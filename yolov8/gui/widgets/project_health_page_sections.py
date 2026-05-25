@@ -25,9 +25,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.project_health_page_helpers import PAGE_STYLE
+
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("ProjectHealthPage")
+    self.setStyleSheet(PAGE_STYLE)
 
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
@@ -65,6 +69,7 @@ def _build_main_tabs(self) -> QTabWidget:
 
 def _make_tab_page(*items: tuple[QWidget, int]) -> QScrollArea:
     content = QWidget()
+    content.setObjectName("HealthTabContent")
     layout = QVBoxLayout(content)
     layout.setContentsMargins(10, 10, 10, 10)
     layout.setSpacing(10)
@@ -74,6 +79,7 @@ def _make_tab_page(*items: tuple[QWidget, int]) -> QScrollArea:
     layout.addStretch(1)
 
     scroll = QScrollArea()
+    scroll.setObjectName("HealthTabScroll")
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

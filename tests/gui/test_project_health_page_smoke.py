@@ -94,6 +94,23 @@ def test_project_health_page_uses_extracted_helpers_and_sections(qtbot, monkeypa
     assert page._warn_value_lbl.text() == "1"
 
 
+def test_project_health_page_applies_dark_theme_to_tab_content(qtbot, monkeypatch):
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _stub_results(),
+    )
+
+    page = health_page_module.ProjectHealthPage()
+    qtbot.addWidget(page)
+
+    first_tab = page._diagnostic_tabs.widget(0)
+    assert page.objectName() == "ProjectHealthPage"
+    assert health_helpers_module.PAGE_STYLE in page.styleSheet()
+    assert first_tab.objectName() == "HealthTabScroll"
+    assert first_tab.widget().objectName() == "HealthTabContent"
+
+
 def test_project_health_page_copy_summary_uses_chinese_text(qtbot, monkeypatch):
     monkeypatch.setattr(
         health_page_module,
