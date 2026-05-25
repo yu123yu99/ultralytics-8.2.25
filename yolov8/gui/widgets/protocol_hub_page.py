@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""工业协议中心页面运行逻辑。"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Optional
+
+from PySide6.QtCore import Q_ARG, QMetaObject, QTimer, Qt
+from PySide6.QtWidgets import QTableWidgetItem, QWidget
+
+from yolov8.gui.widgets.protocol_hub_page_helpers import (
+    _CYAN,
+    _ERROR,
+    _MQTTConnectThread,
+    _ModbusOpThread,
+    _SUCCESS,
+    _TEXT_DIM,
+    _TEXT_MUTED,
+    _TEXT_PRIMARY,
+)
+from yolov8.gui.widgets.protocol_hub_page_sections import (
+    install_protocol_hub_page_sections,
+)
+from yolov8.gui.widgets.protocol_hub_page_tabs import install_protocol_hub_page_tabs
+
+logger = logging.getLogger(__name__)
+
+
+class ProtocolHubPage(QWidget):
+    """Modbus-TCP 与 MQTT 工业协议控制中心。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._modbus: Optional[object] = None
+        self._mqtt: Optional[object] = None
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._on_modbus_poll)
+        self._prev_reg_vals: list[int] = []
+        self._setup_ui()
+
+    def _set_status_label(self, label, text: str, color: str) -> None:
+        label.setText(text)
+        label.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 600;")
+
+    def _set_status_label_queued(self, label, text: str, color: str) -> None:
+        style = f"color: {color}; font-size: 11px; font-weight: 600;"
+        QMetaObject.invokeMethod(
+            label,
+            "setText",
+            Qt.ConnectionType.QueuedConnection,
+            Q_ARG(str, text),
+        )
+        QMetaObject.invokeMethod(
+            label,
+            "setStyleSheet",
+            Qt.ConnectionType.QueuedConnection,
+            Q_ARG(str, style),
+        )
+
+    def _on_modbus_connect(self) -> None:
+        from yolov8.core.protocols.modbus_client import ModbusTCPClient
+
+        self._modbus = ModbusTCPClient(
+            host=self._mb_host.text().strip(),
+            port=self._mb_port.value(),
+            unit_id=self._mb_unit.value(),
+            timeout=self._mb_timeout.value(),
+        )
+        self._modbus.register_status_callback(self._on_mb_status_msg)
+        self._mb_log.append("正在连接 Modbus 从站...")
+        ok = self._modbus.connect()
+        if ok:
+            self._set_status_label(self._mb_status_lbl, "已连接", _SUCCESS)
+        else:
+            self._set_status_label(self._mb_status_lbl, "连接失败", _ERROR)
+
+    def _on_mb_status_msg(self, msg: str) -> None:
+        QMetaObject.invokeMethod(
+            self._mb_log,
+            "append",
+            Qt.ConnectionType.QueuedConnection,
+            Q_ARG(str, msg),
+        )
+
+    def _on_modbus_disconnect(self) -> None:
+        self._poll_timer.stop()
+        if self._modbus:
+            self._modbus.close()
+        self._set_status_label(self._mb_status_lbl, "已断开", _TEXT_MUTED)
+
+    def _on_modbus_read(self) -> None:
+        if not self._modbus:
+            self._mb_log.append("请先连接 Modbus 从站。")
+            return
+
+        op_map = {
+            0: "read_hr",
+            1: "read_ir",
+            2: "read_coils",
+            3: "read_di",
+        }
+        op = op_map.get(self._mb_fc_sel.currentIndex(), "read_hr")
+        thread = _ModbusOpThread(
+            self._modbus,
+            op,
+            self._mb_read_addr.value(),
+            self._mb_read_cnt.value(),
+            parent=self,
+        )
+        thread.result_ready.connect(self._on_modbus_result)
+        thread.error_occurred.connect(lambda err: self._mb_log.append(f"错误: {err}"))
+        thread.start()
+
+    def _on_modbus_result(self, values: list, desc: str) -> None:
+        self._mb_log.append(f"{desc}: {values}")
+        base_addr = self._mb_read_addr.value()
+        self._mb_reg_table.setRowCount(0)
+        changed_rows = set()
+        for index, value in enumerate(values):
+            if index < len(self._prev_reg_vals) and self._prev_reg_vals[index] != value:
+                changed_rows.add(index)
+            row = self._mb_reg_table.rowCount()
+            self._mb_reg_table.insertRow(row)
+            self._mb_reg_table.setItem(row, 0, QTableWidgetItem(str(base_addr + index)))
+            dec_item = QTableWidgetItem(str(value))
+            hex_item = QTableWidgetItem(f"0x{int(value):04X}")
+            if index in changed_rows:
+                dec_item.setForeground(Qt.GlobalColor.yellow)
+                hex_item.setForeground(Qt.GlobalColor.yellow)
+            self._mb_reg_table.setItem(row, 1, dec_item)
+            self._mb_reg_table.setItem(row, 2, hex_item)
+        self._prev_reg_vals = list(values)
+
+    def _on_modbus_write(self) -> None:
+        if not self._modbus:
+            self._mb_log.append("请先连接 Modbus 从站。")
+            return
+        raw = self._mb_write_val.text().strip()
+        try:
+            values = [int(item.strip()) for item in raw.split(",") if item.strip()]
+        except ValueError:
+            self._mb_log.append("写入值必须是用逗号分隔的整数。")
+            return
+        if not values:
+            self._mb_log.append("写入值为空。")
+            return
+
+        fc_index = self._mb_write_fc.currentIndex()
+        if fc_index == 0:
+            op, write_values = "write_sr", values[:1]
+        elif fc_index == 1:
+            op, write_values = "write_mr", values
+        else:
+            op, write_values = "write_coil", values[:1]
+
+        thread = _ModbusOpThread(
+            self._modbus,
+            op,
+            self._mb_write_addr.value(),
+            1,
+            write_values,
+            parent=self,
+        )
+        thread.log_line.connect(self._mb_log.append)
+        thread.error_occurred.connect(lambda err: self._mb_log.append(f"错误: {err}"))
+        thread.start()
+
+    def _on_poll_toggle(self, checked: bool) -> None:
+        if checked:
+            self._poll_timer.start(self._poll_interval.value())
+        else:
+            self._poll_timer.stop()
+
+    def _on_modbus_poll(self) -> None:
+        self._on_modbus_read()
+
+    def _on_mqtt_connect(self) -> None:
+        from yolov8.core.protocols.mqtt_client import MQTTClient, MQTTConfig
+
+        config = MQTTConfig(
+            host=self._mq_host.text().strip(),
+            port=self._mq_port.value(),
+            client_id=self._mq_client_id.text().strip() or "yolov8_gui",
+            username=self._mq_user.text().strip(),
+            password=self._mq_pass.text().strip(),
+        )
+        self._mqtt = MQTTClient(config)
+        self._mqtt.on_message = self._on_mqtt_message
+        self._mqtt.on_connect = self._on_mqtt_connected
+        self._mqtt.on_disconnect = self._on_mqtt_disconnected
+
+        thread = _MQTTConnectThread(self._mqtt, parent=self)
+        thread.connected_ok.connect(self._on_mqtt_connected)
+        thread.log_line.connect(self._mq_pub_log.append)
+        thread.start()
+
+    def _on_mqtt_connected(self, ok: bool) -> None:
+        if ok:
+            self._set_status_label_queued(self._mq_status_lbl, "已连接", _SUCCESS)
+        else:
+            self._set_status_label_queued(self._mq_status_lbl, "连接失败", _ERROR)
+
+    def _on_mqtt_disconnected(self) -> None:
+        self._set_status_label(self._mq_status_lbl, "已断开", _TEXT_MUTED)
+
+    def _on_mqtt_disconnect(self) -> None:
+        if self._mqtt:
+            self._mqtt.disconnect()
+
+    def _on_mqtt_subscribe(self) -> None:
+        topic = self._mq_sub_topic.text().strip()
+        if not topic or not self._mqtt:
+            return
+        self._mqtt.subscribe(topic)
+        row = self._mq_sub_table.rowCount()
+        self._mq_sub_table.insertRow(row)
+        self._mq_sub_table.setItem(row, 0, QTableWidgetItem(topic))
+        self._mq_pub_log.append(f"已订阅: {topic}")
+
+    def _on_mqtt_unsubscribe(self) -> None:
+        items = self._mq_sub_table.selectedItems()
+        if not items:
+            return
+        row = items[0].row()
+        topic = self._mq_sub_table.item(row, 0).text()
+        self._mq_sub_table.removeRow(row)
+        if self._mqtt:
+            try:
+                if hasattr(self._mqtt, "_paho_client") and self._mqtt._paho_client:
+                    self._mqtt._paho_client.unsubscribe(topic)
+            except Exception:
+                logger.debug("MQTT unsubscribe failed for topic %s", topic, exc_info=True)
+        self._mq_pub_log.append(f"已取消订阅: {topic}")
+
+    def _on_mqtt_publish(self) -> None:
+        if not self._mqtt:
+            self._mq_pub_log.append("请先连接 MQTT Broker。")
+            return
+        topic = self._mq_pub_topic.text().strip()
+        payload = self._mq_pub_payload.toPlainText().strip()
+        qos = self._mq_pub_qos.currentIndex()
+        ok = self._mqtt.publish(topic, payload, qos=qos)
+
+        import datetime
+
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        status = "已发布" if ok else "发布失败"
+        self._mq_pub_log.append(f"[{timestamp}] {status} -> {topic}")
+
+    def _on_mqtt_message(self, topic: str, payload) -> None:
+        import datetime
+
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        if isinstance(payload, dict):
+            payload_str = json.dumps(payload, ensure_ascii=False, indent=2)
+        else:
+            payload_str = str(payload)
+        html = (
+            f'<span style="color:{_TEXT_DIM}">[{timestamp}]</span> '
+            f'<span style="color:{_CYAN}; font-weight:600">{topic}</span><br>'
+            f'<span style="color:{_TEXT_PRIMARY}">{payload_str}</span>'
+        )
+        QMetaObject.invokeMethod(
+            self._mq_recv_log,
+            "append",
+            Qt.ConnectionType.QueuedConnection,
+            Q_ARG(str, html),
+        )
+
+    def _on_format_json(self) -> None:
+        raw = self._mq_pub_payload.toPlainText().strip()
+        try:
+            parsed = json.loads(raw)
+            self._mq_pub_payload.setPlainText(
+                json.dumps(parsed, indent=2, ensure_ascii=False)
+        )
+        except Exception:
+            self._mq_pub_log.append("消息内容不是有效 JSON，已跳过格式化。")
+
+
+    def closeEvent(self, event) -> None:
+        self._poll_timer.stop()
+        try:
+            self._on_modbus_disconnect()
+        except Exception:
+            logger.debug("ProtocolHub 页面关闭时停止 Modbus 失败", exc_info=True)
+        try:
+            self._on_mqtt_disconnect()
+        except Exception:
+            logger.debug("ProtocolHub 页面关闭时停止 MQTT 失败", exc_info=True)
+        super().closeEvent(event)
+
+
+install_protocol_hub_page_tabs(ProtocolHubPage)
+install_protocol_hub_page_sections(ProtocolHubPage)
+
+__all__ = ["ProtocolHubPage"]

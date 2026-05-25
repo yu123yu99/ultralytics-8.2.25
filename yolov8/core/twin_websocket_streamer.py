@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+yolov8/core/twin_websocket_streamer.py — 3D 数字孪生 WebSocket 推流器
+
+职责：
+  - 将每帧 YOLO 检测结果从 2D 像素坐标反投影为 3D 厂房世界坐标
+  - 以低延迟 JSON 数据包通过 WebSocket 推送给 3D 引擎（Unreal/Unity/Web3D）
+  - 3D 引擎端可直接驱动人偶/叉车等仿真实体移动，实现数字孪生实时映射
+  - 支持多订阅方同时接收（一路推流可被多个大屏消费）
+  - 与已有 twin_sync_engine.py 互补：本模块专注外部 WebSocket 推流，
+    twin_sync_engine 专注内部 event_bus 发布
+
+3D 坐标计算原理：
+  采用"透视投影反投影 + 地平面约束"方法：
+    1. 以目标 bbox 底边中心点为地平面接触点
+    2. 结合摄像头标定参数（内参矩阵 K + 外参旋转 R/平移 T）计算 3D 世界坐标
+    3. 若未提供标定参数，退化为比例估算（简易模式，仍可驱动 3D 引擎）
+
+JSON 数据包格式（每帧推送一次）::
+
+    {
+        "ts": 1712345678.123,
+        "cam_id": 0,
+        "frame_id": 1234,
+        "entities": [
+            {
+                "id": "track_001",
+                "class": "person",
+                "conf": 0.92,
+                "bbox_px": [x1, y1, x2, y2],
+                "pos_3d": {"x": 3.14, "y": 0.0, "z": 7.28},  # 米
+                "size_3d": {"w": 0.6, "h": 1.7, "d": 0.3}
+            }
+        ],
+        "summary": {"total": 3, "person": 2, "forklift": 1}
+    }
+
+严禁引入任何 Qt/GUI 依赖。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# WebSocket 库可选导入
+try:
+    import websockets
+    from websockets.server import serve as ws_serve
+    _WS_AVAILABLE = True
+except ImportError:
+    _WS_AVAILABLE = False
+    logger.warning(
+        "[TwinStreamer] websockets 库未安装，请执行: pip install websockets\n"
+        "3D 数字孪生推流功能将不可用。"
+    )
+
+
+# ── 摄像头标定参数 ────────────────────────────────────────────────────────────
+
+@dataclass
+class CameraCalibration:
+    """
+    摄像头标定参数（简化版，适合工厂顶置固定摄像头场景）。
+
+    使用 OpenCV calibrateCamera() 获取 K, dist, rvec, tvec 后填入即可。
+    若全部为 None，则退化为比例估算模式。
+    """
+    # 图像分辨率
+    img_width  : int = 1920
+    img_height : int = 1080
+
+    # 内参矩阵 K（3x3 numpy array 或 None）
+    K : Optional[Any] = None
+
+    # 畸变系数（1x5，用于 undistort，可选）
+    dist : Optional[Any] = None
+
+    # 外参：旋转向量 rvec（3x1）和平移向量 tvec（3x1）
+    rvec : Optional[Any] = None
+    tvec : Optional[Any] = None
+
+    # 摄像头安装高度（米），用于地平面约束
+    cam_height_m : float = 4.0
+
+    # 比例估算模式下的参考尺度（地面范围：宽 x 深，米）
+    ground_w_m : float = 30.0
+    ground_d_m : float = 20.0
+
+    @classmethod
+    def from_config(cls, cfg=None, cam_id: int = 0) -> "CameraCalibration":
+        """从 config.yaml 加载标定参数（若未配置则使用默认值）。"""
+        if cfg is None:
+            return cls()
+        def g(key, default):
+            try:
+                return cfg.get(key, default=default)
+            except Exception:
+                return default
+        prefix = f"camera_calibration.cam_{cam_id}"
+        return cls(
+            img_width  = int(  g(f"{prefix}.width",          1920)),
+            img_height = int(  g(f"{prefix}.height",         1080)),
+            cam_height_m = float(g(f"{prefix}.height_m",    4.0)),
+            ground_w_m   = float(g(f"{prefix}.ground_w_m",  30.0)),
+            ground_d_m   = float(g(f"{prefix}.ground_d_m",  20.0)),
+        )
+
+
+# ── 推流器配置 ────────────────────────────────────────────────────────────────
+
+@dataclass
+class StreamerConfig:
+    host          : str   = "0.0.0.0"
+    port          : int   = 8765
+    max_fps       : float = 10.0    # 推流最大帧率（3D引擎一般 10Hz 足够）
+    max_clients   : int   = 16      # 最大同时订阅方数
+    compress      : bool  = False   # 是否启用 JSON 压缩（gzip）
+
+    @classmethod
+    def from_config(cls, cfg=None) -> "StreamerConfig":
+        if cfg is None:
+            return cls()
+        def g(key, default):
+            try:
+                return cfg.get(key, default=default)
+            except Exception:
+                return default
+        return cls(
+            host        = str(  g("twin_streamer.host",       "0.0.0.0")),
+            port        = int(  g("twin_streamer.port",       8765)),
+            max_fps     = float(g("twin_streamer.max_fps",    10.0)),
+            max_clients = int(  g("twin_streamer.max_clients",16)),
+            compress    = bool( g("twin_streamer.compress",   False)),
+        )
+
+
+# ── 3D 坐标计算器 ─────────────────────────────────────────────────────────────
+
+class Projector3D:
+    """
+    2D 像素坐标 → 3D 世界坐标投影器。
+
+    支持两种模式：
+      1. 透视反投影模式（提供了摄像头标定参数时）
+      2. 比例估算模式（未提供标定参数时的退化方案）
+    """
+
+    def __init__(self, calib: CameraCalibration) -> None:
+        self._calib = calib
+        self._use_full_calib = (
+            calib.K is not None and
+            calib.rvec is not None and
+            calib.tvec is not None
+        )
+        if self._use_full_calib:
+            logger.info("[Projector3D] 使用完整标定参数模式（透视反投影）")
+        else:
+            logger.info("[Projector3D] 使用比例估算模式（未提供完整标定参数）")
+
+    def pixel_to_world(self, px: float, py: float, bbox_h_px: float = 0.0) -> Dict[str, float]:
+        """
+        将 2D 像素坐标（bbox 底边中心）转换为 3D 世界坐标。
+
+        Args:
+            px:       x 像素坐标（bbox 底边中心 x）
+            py:       y 像素坐标（bbox 底边中心 y）
+            bbox_h_px: bbox 高度（像素，用于估算目标尺寸）
+
+        Returns:
+            {"x": float, "y": float, "z": float}（米）
+        """
+        if self._use_full_calib:
+            return self._full_backproject(px, py)
+        else:
+            return self._ratio_estimate(px, py, bbox_h_px)
+
+    def _full_backproject(self, px: float, py: float) -> Dict[str, float]:
+        """使用内参+外参做完整透视反投影（地平面约束 Y=0）。"""
+        try:
+            K    = np.array(self._calib.K,    dtype=np.float64)
+            rvec = np.array(self._calib.rvec, dtype=np.float64).flatten()
+            tvec = np.array(self._calib.tvec, dtype=np.float64).flatten()
+
+            import cv2
+            R, _ = cv2.Rodrigues(rvec)
+
+            # 逆投影：像素 → 相机坐标系归一化方向向量
+            # p_cam = K^{-1} * [px, py, 1]^T
+            K_inv = np.linalg.inv(K)
+            p_img = np.array([px, py, 1.0])
+            d_cam = K_inv @ p_img   # 方向向量（相机坐标系）
+
+            # 世界坐标系：地平面 Z_world = 0（Y_world 为高度轴）
+            # 射线：P_world = R^T * (s * d_cam - tvec)
+            # 约束：P_world[1] = 0 → 求 s
+            Rt = R.T
+            d_world = Rt @ d_cam
+            t_world = Rt @ (-tvec)
+
+            # d_world[1] * s + t_world[1] = 0 → s = -t_world[1] / d_world[1]
+            if abs(d_world[1]) < 1e-8:
+                return {"x": 0.0, "y": 0.0, "z": 0.0}
+
+            s       = -t_world[1] / d_world[1]
+            p_world = s * d_world + t_world
+
+            return {
+                "x": round(float(p_world[0]), 3),
+                "y": round(float(p_world[1]), 3),
+                "z": round(float(p_world[2]), 3),
+            }
+        except Exception as exc:
+            logger.debug(f"[Projector3D] 透视反投影失败，退化到比例估算: {exc}")
+            return self._ratio_estimate(px, py, 0)
+
+    def _ratio_estimate(self, px: float, py: float, bbox_h_px: float) -> Dict[str, float]:
+        """
+        简易比例估算（无标定参数时使用）。
+        将像素位置线性映射到地面范围，Y 轴估算为 0（地面）。
+        """
+        c    = self._calib
+        norm_x = px / max(c.img_width,  1)
+        norm_z = py / max(c.img_height, 1)
+        world_x = (norm_x - 0.5) * c.ground_w_m
+        world_z = norm_z * c.ground_d_m
+
+        # 粗略用 bbox 高度估算目标到摄像头的距离
+        est_dist = 0.0
+        if bbox_h_px > 0 and c.cam_height_m > 0:
+            # 假设标准人高 1.7m，利用简单针孔估算
+            focal_approx = c.img_height * 0.8
+            est_dist = (1.7 * focal_approx) / max(bbox_h_px, 1)
+
+        return {
+            "x": round(world_x,  3),
+            "y": 0.0,             # 地面约束
+            "z": round(world_z,  3),
+        }
+
+    def estimate_size_3d(self, bbox_w_px: float, bbox_h_px: float, cls: str = "unknown") -> Dict[str, float]:
+        """
+        用 bbox 尺寸估算目标的 3D 尺寸（结合类别先验比例）。
+        """
+        priors = {
+            "person": (0.6, 1.7, 0.3),
+            "forklift": (1.5, 2.0, 2.5),
+            "car": (1.8, 1.5, 4.5),
+            "truck": (2.5, 3.5, 8.0)
+        }
+        cls_lower = cls.lower()
+        if cls_lower in priors:
+            w, h, d = priors[cls_lower]
+            return {"w": w, "h": h, "d": d}
+
+        c = self._calib
+        # 归一化 bbox 尺寸
+        norm_w = bbox_w_px / max(c.img_width, 1)
+        norm_h = bbox_h_px / max(c.img_height, 1)
+        return {
+            "w": round(norm_w * c.ground_w_m, 2),
+            "h": round(norm_h * c.cam_height_m * 1.5, 2),
+            "d": round(norm_w * c.ground_d_m * 0.5, 2),
+        }
+
+
+# ── 数字孪生 WebSocket 推流器主体 ─────────────────────────────────────────────
+
+class TwinWebSocketStreamer:
+    """
+    3D 数字孪生 WebSocket 推流服务（线程安全，单例友好）。
+
+    工作流程：
+      1. start() 启动 asyncio WebSocket 服务（独立线程）
+      2. 每帧推理完成后调用 push_frame(detections, cam_id)
+      3. 推流器将检测结果转换为 3D 坐标并广播给所有已连接的 3D 引擎客户端
+      4. 客户端（Web3D / Unity / Unreal）接收 JSON 包并驱动场景中的实体移动
+    """
+
+    _instance: Optional["TwinWebSocketStreamer"] = None
+    _inst_lock = threading.Lock()
+
+    @classmethod
+    def instance(cls, **kwargs) -> "TwinWebSocketStreamer":
+        with cls._inst_lock:
+            if cls._instance is None:
+                cls._instance = cls(**kwargs)
+            return cls._instance
+
+    def __init__(self, cfg=None) -> None:
+        self._cfg    = cfg
+        self._config = StreamerConfig.from_config(cfg)
+        self._calibs: Dict[int, CameraCalibration] = {}  # cam_id → 标定参数
+        self._projectors: Dict[int, Projector3D] = {}
+
+        # WebSocket 状态
+        self._clients: Set[Any] = set()
+        self._client_lock = threading.Lock()
+        self._running = False
+
+        # asyncio 事件循环（独立线程）
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._server_thread: Optional[threading.Thread] = None
+
+        # 帧率限速
+        self._min_interval = 1.0 / max(self._config.max_fps, 0.1)
+        self._last_push_ts = 0.0
+        self._frame_id     = 0
+
+        logger.info(
+            f"[TwinStreamer] 初始化完成 | "
+            f"ws://{self._config.host}:{self._config.port} | "
+            f"max_fps={self._config.max_fps}"
+        )
+
+    # ------------------------------------------------------------------
+    # 公开 API：标定配置
+    # ------------------------------------------------------------------
+
+    def set_calibration(self, cam_id: int, calib: CameraCalibration) -> None:
+        """为指定摄像头设置标定参数。"""
+        self._calibs[cam_id]    = calib
+        self._projectors[cam_id] = Projector3D(calib)
+        logger.info(f"[TwinStreamer] 摄像头 {cam_id} 标定参数已设置")
+
+    def get_projector(self, cam_id: int) -> Projector3D:
+        """获取投影器（不存在时用默认参数创建）。"""
+        if cam_id not in self._projectors:
+            calib = CameraCalibration.from_config(self._cfg, cam_id)
+            self._projectors[cam_id] = Projector3D(calib)
+        return self._projectors[cam_id]
+
+    # ------------------------------------------------------------------
+    # 公开 API：服务器生命周期
+    # ------------------------------------------------------------------
+
+    def start(self) -> bool:
+        """
+        启动后台 WebSocket 推流服务。
+
+        Returns:
+            True = 启动成功（WebSocket 可用）
+            False = WebSocket 库缺失，已降级运行
+        """
+        if not _WS_AVAILABLE:
+            logger.warning("[TwinStreamer] websockets 未安装，推流服务未启动")
+            return False
+        if self._running:
+            return True
+
+        self._running = True
+        self._server_thread = threading.Thread(
+            target=self._run_server_in_thread,
+            name="TwinWSServer",
+            daemon=True,
+        )
+        self._server_thread.start()
+        logger.info(
+            f"[TwinStreamer] ✅ WebSocket 推流服务已启动 "
+            f"ws://{self._config.host}:{self._config.port}"
+        )
+        return True
+
+    def stop(self) -> None:
+        """停止推流服务。"""
+        self._running = False
+        if self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        logger.info("[TwinStreamer] 推流服务已停止")
+
+    @property
+    def client_count(self) -> int:
+        with self._client_lock:
+            return len(self._clients)
+
+    # ------------------------------------------------------------------
+    # 公开 API：推送帧数据（推理层调用）
+    # ------------------------------------------------------------------
+
+    def push_frame(
+        self,
+        detections: List[dict],
+        cam_id: int = 0,
+        frame_w: int = 1920,
+        frame_h: int = 1080,
+    ) -> None:
+        """
+        将当前帧的检测结果转换为 3D 坐标并广播给所有客户端。
+
+        Args:
+            detections: YOLO 检测结果列表，每项需含：
+                          class_name / conf / bbox (x1,y1,x2,y2) / track_id（可选）
+            cam_id:     摄像头 ID
+            frame_w:    帧宽度（像素）
+            frame_h:    帧高度（像素）
+        """
+        # FPS 限速
+        now = time.time()
+        if now - self._last_push_ts < self._min_interval:
+            return
+        self._last_push_ts = now
+        self._frame_id    += 1
+
+        # 无客户端则跳过转换开销
+        with self._client_lock:
+            if not self._clients:
+                return
+
+        projector = self.get_projector(cam_id)
+        entities  = []
+        summary: Dict[str, int] = {}
+
+        for det in detections:
+            cls  = str(det.get("class_name", det.get("class", "unknown")))
+            conf = float(det.get("conf", det.get("confidence", 0.0)))
+            bbox = det.get("bbox", det.get("xyxy", None))
+            tid  = str(det.get("track_id", det.get("id", f"obj_{len(entities)}")))
+
+            if bbox is None:
+                continue
+            x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+            cx_px = (x1 + x2) / 2.0       # bbox 中心 x
+            by_px = y2                      # bbox 底部 y（地面接触点）
+            bw_px = x2 - x1
+            bh_px = y2 - y1
+
+            pos_3d  = projector.pixel_to_world(cx_px, by_px, bh_px)
+            size_3d = projector.estimate_size_3d(bw_px, bh_px, cls)
+
+            entities.append({
+                "id"      : tid,
+                "class"   : cls,
+                "conf"    : round(conf, 3),
+                "bbox_px" : [round(x1), round(y1), round(x2), round(y2)],
+                "pos_3d"  : pos_3d,
+                "size_3d" : size_3d,
+            })
+            summary[cls] = summary.get(cls, 0) + 1
+
+        summary["total"] = len(entities)
+
+        packet = {
+            "ts"       : round(now, 3),
+            "cam_id"   : cam_id,
+            "frame_id" : self._frame_id,
+            "entities" : entities,
+            "summary"  : summary,
+        }
+
+        self._broadcast(packet)
+
+    # ------------------------------------------------------------------
+    # 内部：WebSocket 服务器
+    # ------------------------------------------------------------------
+
+    def _run_server_in_thread(self) -> None:
+        """在独立线程中运行 asyncio 事件循环。"""
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._serve())
+        except Exception as exc:
+            logger.error(f"[TwinStreamer] 服务器异常: {exc}")
+        finally:
+            self._loop.close()
+
+    async def _serve(self) -> None:
+        async with ws_serve(
+            self._ws_handler,
+            self._config.host,
+            self._config.port,
+            max_size=10 * 1024 * 1024,
+        ):
+            while self._running:
+                await asyncio.sleep(0.5)
+
+    async def _ws_handler(self, websocket, path=None) -> None:
+        """处理新 WebSocket 连接。"""
+        with self._client_lock:
+            if len(self._clients) >= self._config.max_clients:
+                await websocket.close(code=1008, reason="max_clients reached")
+                return
+            self._clients.add(websocket)
+
+        logger.info(
+            f"[TwinStreamer] 新客户端连接: {websocket.remote_address} "
+            f"（当前共 {self.client_count} 个客户端）"
+        )
+        try:
+            async for _ in websocket:
+                pass  # 忽略客户端发来的消息（只读模式）
+        except Exception:
+            pass
+        finally:
+            with self._client_lock:
+                self._clients.discard(websocket)
+            logger.info(f"[TwinStreamer] 客户端断开: {websocket.remote_address}")
+
+    def _broadcast(self, packet: dict) -> None:
+        """向所有已连接客户端广播 JSON 数据包。"""
+        if not _WS_AVAILABLE or self._loop is None:
+            return
+        msg = json.dumps(packet, ensure_ascii=False)
+
+        async def _send_all():
+            with self._client_lock:
+                clients = list(self._clients)
+            dead = []
+            for ws in clients:
+                try:
+                    await ws.send(msg)
+                except Exception:
+                    dead.append(ws)
+            if dead:
+                with self._client_lock:
+                    for ws in dead:
+                        self._clients.discard(ws)
+
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(_send_all(), self._loop)
+
+
+__all__ = [
+    "TwinWebSocketStreamer",
+    "StreamerConfig",
+    "CameraCalibration",
+    "Projector3D",
+]

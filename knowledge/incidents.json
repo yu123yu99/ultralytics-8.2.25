@@ -1,0 +1,12 @@
+{
+    "incidents": [
+        {
+            "id": "INC-20260227-01",
+            "type": "Architecture Intervention",
+            "title": "ConfigManager and Interface Alignment",
+            "description": "System detected missing `yolov8.utils.config_manager.ConfigManager` dependency which halted core data and cli pipelines. Architect agent safely implemented the missing singleton yaml manager and retrofitted `yolov8.utils.device.py` and `audit_ledger.py` without causing ontological drift.",
+            "status": "Resolved",
+            "date": "2026-02-27T21:50:00+08:00"
+        }
+    ]
+}

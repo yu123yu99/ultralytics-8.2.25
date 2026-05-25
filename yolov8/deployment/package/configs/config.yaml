@@ -1,0 +1,323 @@
+# YOLOv8 轻量级配置文件
+# 修改此文件即可完成所有路径和参数配置
+
+# 路径配置
+paths:
+  # 数据集根目录
+  dataset: data
+  # 训练、验证、测试数据路径
+  train: data/images/train
+  val: data/images/val
+  test: data/images/test
+  # 数据集配置文件（YAML格式）
+  data_config: ''
+  # 输出目录
+  output: runs/detect
+  # 图像和视频目录
+  images: data/images
+  videos: data/videos
+  # 临时目录
+  temp: temp
+  # 数据集子目录配置
+  datasets:
+    root: data
+    images: data/images
+    labels: data/labels
+
+data:
+  active_dataset: ''
+  registry_path: yolov8/config/datasets/registry.yaml
+
+# 模型配置
+model:
+  # 基础模型类型 (yolov8/weights/yolov8n.pt, yolov8/weights/yolov8s.pt 等)
+  type: yolov8/weights/yolov8n.pt
+  # 主模型路径
+  path: yolov8/weights/yolov8n.pt
+  # 备份模型路径
+  backup_path: runs/detect/train/weights/last.pt
+  # 各场景模型路径
+  paths:
+    train: yolov8/weights/yolov8n.pt
+    predict: runs/detect/train12/weights/best.pt
+    val: runs/detect/train12/weights/best.pt
+    webcam: runs/detect/train12/weights/best.pt
+    video: runs/detect/train12/weights/best.pt
+    edge: runs/detect/train12/weights/best.pt
+  # 训练输出路径
+  output_dir: runs/detect/train12
+  # 推理设备 (0: GPU0, 1: GPU1, cpu: CPU, auto: 自动选择)
+  device: 0
+  # 输入图像尺寸
+  imgsz: 640
+
+# 训练配置
+training:
+  # 训练轮数
+  epochs: 200
+  # 批次大小
+  batch: 16
+  # 数据加载线程数
+  workers: 8
+  # 优化器 (SGD, Adam, AdamW)
+  optimizer: SGD
+  # 初始学习率
+  lr0: 0.001
+  # 混合精度训练
+  amp: true
+  # 数据缓存
+  cache: false
+  # 预热轮数
+  warmup_epochs: 3.0
+  # 混合增强
+  mixup: 0.1
+  # 旋转角度范围
+  degrees: 0.0
+  # 缩放范围
+  scale: 0.2
+  # 水平翻转概率
+  fliplr: 0.5
+  # 是否恢复训练
+  resume: true
+  # 保存检查点间隔
+  save_period: 10
+  # 运行名称
+  name: train
+
+# 预测配置
+prediction:
+  # 置信度阈值 (0-1)
+  conf: 0.25
+  # IOU阈值 (0-1)
+  iou: 0.7
+  # 最大检测数
+  max_det: 300
+  # 是否保存结果
+  save: true
+
+# 视频检测配置
+video:
+  # 默认视频源 (0=摄像头, 或视频文件路径)
+  default_source: "0"
+  # 编码器 (mp4v, H264, avc1)
+  codec: mp4v
+  # 帧率
+  fps: 30
+  # 是否显示FPS
+  show_fps: true
+  # 是否保存结果视频
+  save_result: true
+  # 是否显示结果窗口
+  show_result: true
+  # 置信度阈值
+  conf: 0.25
+  # IOU阈值
+  iou: 0.45
+
+# 摄像头配置
+webcam:
+  # 是否显示结果
+  show_result: true
+  # 是否保存截图
+  save_screenshot: true
+  # 截图保存目录
+  screenshot_dir: temp/webcam_screenshots
+  # 置信度阈值
+  conf: 0.25
+  # IOU阈值
+  iou: 0.45
+
+# 边缘设备配置
+edge:
+  # 图像尺寸
+  imgsz: 640
+  # 帧跳过数（0: 不跳帧）
+  frame_skip: 0
+  # 低设备帧跳过数
+  frame_skip_low_device: 5
+  # 是否自动检测设备（推荐true）
+  # true: 自动检测设备类型并应用最佳优化策略
+  # false: 使用下面手动配置的device_type
+  auto_detect: true
+  # 设备类型 (auto, jetson, raspberry, x86, gpu, cpu)
+  # 当auto_detect=false时使用此配置
+  device_type: auto
+  # 是否使用TensorRT（当auto_detect=true时会被自动设置）
+  use_tensorrt: false
+  # 是否使用量化（当auto_detect=true时会被自动设置）
+  use_quantization: false
+  # 量化类型 (int8, fp16)（当auto_detect=true时会被自动设置）
+  quantization_type: int8
+  # 图像尺寸覆盖（null表示不覆盖）
+  img_size_override: null
+
+# 部署配置
+deployment:
+  # 目标平台 (edge, cloud)
+  target_platform: edge
+  # 最大内存限制 (MB)
+  max_memory: 1024
+  # 优化选项
+  optimization:
+    # 量化 (int8, fp16, none)
+    quantization: int8
+    # 是否剪枝
+    pruning: false
+    # 是否使用TensorRT
+    tensorrt: false
+    # 是否导出ONNX
+    onnx: true
+    # 是否使用FP16
+    fp16: false
+  # 部署包名称
+  package_name: yolov8_deploy_package
+  # 是否包含依赖
+  include_dependencies: true
+  # 是否压缩
+  compress: false
+  # 部署包目录
+  package_dir: deploy_package
+  # 临时目录
+  temp_dir: temp/deploy
+
+# 工作流配置
+workflow:
+  # 是否自动准备数据
+  auto_data_prep: false
+  # 是否自动训练
+  auto_train: true
+  # 是否自动优化
+  auto_optimize: true
+  # 是否自动部署
+  auto_deploy: true
+
+# 数据集划分配置
+data_split:
+  images_dir: data/images
+  labels_dir: data/labels
+  output_dir: data/VOCdevkit
+  train_rate: 0.8
+  val_rate: 0.1
+  test_rate: 0.1
+  random_seed: 42
+  use_hardlinks: false
+
+# 数据格式转换配置
+data_convert:
+  # VOC转YOLO配置
+  voc:
+    input_dir: data/Annotations
+    output_dir: data/labels
+    classes_file: data/classes.txt
+    # 默认类别列表
+    default_classes:
+      - person
+      - car
+      - dog
+      - cat
+  # COCO转YOLO配置
+  coco:
+    input_json: data/coco.json
+    output_dir: data/yolo_output
+    copy_images: true
+
+# 模型优化配置
+runtime_discovery:
+  search_roots: []
+
+legacy_runtime:
+  search_roots: []
+
+ecosystem_runtime:
+  search_roots: []
+
+optimization:
+  # 是否自动优化
+  auto_export: true
+  # 导出格式 (onnx, tensorrt, openvino, torchscript)
+  # 当edge.auto_detect=true时，此设置会被自动覆盖
+  export_format: onnx
+  # 导出格式列表
+  export_formats: [onnx]
+  # 量化类型 (int8, fp16, none)
+  # 当edge.auto_detect=true时，此设置会被自动覆盖
+  quantization: int8
+  # 图像尺寸
+  imgsz: 640
+  # 是否使用FP16
+  # 当edge.auto_detect=true时，此设置会被自动覆盖
+  fp16: false
+  # 目标设备 (cpu, gpu, jetson, raspberry, x86, auto)
+  # 设为'auto'时将自动检测设备
+  target_device: auto
+  # ONNX导出配置
+  onnx_dynamic: false
+  onnx_half: false
+  # TensorRT导出配置
+  tensorrt_workspace: 4
+  # OpenVINO导出配置
+  openvino_dynamic: true
+  openvino_half: false
+  # TorchScript导出配置
+  torchscript_half: false
+  # 模型剪枝配置
+  prune: false
+  pruning_ratio: 0.2
+  pruning_method: l1
+  prune_type: unstructured
+  # 动态分辨率调整配置
+  dynamic_resolution: false
+  min_fps: 15.0
+  max_fps: 30.0
+  min_resolution: 320
+  max_resolution: 1280
+  resolution_step: 64
+
+# 日志配置（统一管理所有日志参数）
+logging:
+  # 日志级别 (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+  level: INFO
+  # 主日志文件路径
+  file: logs/yolov8.log
+  # 是否输出到控制台
+  console: true
+  # 日志格式
+  format: '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+  # 各模块日志文件
+  modules:
+    train: logs/train.log
+    predict: logs/predict.log
+    evaluate: logs/evaluate.log
+
+# 截图配置（摄像头和视频检测）
+screenshot:
+  # 截图快捷键
+  key: s
+  # 截图文件名格式 {frame_count} 会被替换为帧号
+  format: 'screenshot_{frame_count}.jpg'
+  # 截图保存目录
+  webcam_dir: temp/webcam_screenshots
+  video_dir: screenshots/video
+
+# 工作流脚本配置
+workflow:
+  scripts:
+    train: yolov8_train.py
+    python: python
+  # 超时配置（秒）
+  timeout:
+    optimization: 600
+
+# 性能优化配置
+performance:
+  # 是否启用模型预加载（显著提升启动速度）
+  preload_models: true
+  # 要预加载的模型类型列表
+  preload_model_types:
+    - webcam
+    - video
+    - predict
+  # 是否启用模型预热（加载后进行一次虚拟推理以初始化模型）
+  warmup_enabled: true
+  # 预热图像尺寸
+  warmup_image_size: 640

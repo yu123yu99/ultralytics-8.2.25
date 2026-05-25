@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""模型导出页面。"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtWidgets import QFileDialog, QWidget
+
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.utils.open_path import open_path
+from yolov8.gui.widgets.export_page_helpers import _ExportThread
+from yolov8.gui.widgets.export_page_sections import install_export_page_sections
+from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.yolo_support_panel import populate_yolo_support_panel
+from yolov8.utils.yolo_legacy_runtime import (
+    build_legacy_export_reason,
+    discover_legacy_runtime,
+    legacy_export_bridge_ready,
+)
+from yolov8.utils.yolo_ecosystem_bridge import (
+    build_ecosystem_export_reason,
+    ecosystem_export_bridge_ready,
+    preferred_ecosystem_export_format,
+)
+from yolov8.utils.yolo_ecosystem_runtime import discover_ecosystem_runtime
+from yolov8.utils.yolo_family_adapter import (
+    build_capability_hint,
+    build_model_profile,
+    is_legacy_yolo_family,
+    is_external_yolo_family,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ExportPage(QWidget):
+    """用于模型导出与部署格式转换的页面。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._config = GUIConfigManager()
+        self._thread: Optional[_ExportThread] = None
+        self._model_path = ""
+        self._build_ui()
+        if hasattr(self, "_fmt_combo"):
+            self._fmt_combo.currentTextChanged.connect(lambda *_: self._refresh_model_capability_state())
+        self._refresh_model_capability_state()
+
+    def _format_support_state(
+        self,
+        profile,
+        model_path: str,
+        export_format: str,
+    ) -> tuple[bool, str]:
+        export_format = str(export_format or "onnx").strip().lower()
+        can_export = profile.capability_enabled("export")
+        hint = build_capability_hint(profile, "export")
+        if is_legacy_yolo_family(profile.family):
+            runtime = discover_legacy_runtime(profile.family, config=self._config)
+            can_export = legacy_export_bridge_ready(
+                profile.family,
+                task_type=profile.task_type,
+                runtime=runtime,
+                model_path=model_path,
+                export_format=export_format,
+            )
+            hint = (
+                ""
+                if can_export
+                else build_legacy_export_reason(
+                    runtime,
+                    task_type=profile.task_type,
+                    model_path=model_path,
+                    export_format=export_format,
+                )
+            )
+        elif is_external_yolo_family(profile.family):
+            runtime = discover_ecosystem_runtime(profile.family, config=self._config)
+            can_export = ecosystem_export_bridge_ready(
+                profile.family,
+                task_type=profile.task_type,
+                runtime=runtime,
+                model_path=model_path,
+                export_format=export_format,
+            )
+            hint = (
+                ""
+                if can_export
+                else build_ecosystem_export_reason(
+                    runtime,
+                    task_type=profile.task_type,
+                    model_path=model_path,
+                    export_format=export_format,
+                )
+            )
+        return can_export, hint
+
+    def _preferred_export_format_for_model(self, profile, model_path: str) -> Optional[str]:
+        if is_external_yolo_family(profile.family):
+            runtime = discover_ecosystem_runtime(profile.family, config=self._config)
+            return preferred_ecosystem_export_format(
+                profile.family,
+                task_type=profile.task_type,
+                runtime=runtime,
+                model_path=model_path,
+            )
+        if is_legacy_yolo_family(profile.family):
+            runtime = discover_legacy_runtime(profile.family, config=self._config)
+            for index in range(self._fmt_combo.count()):
+                candidate = self._fmt_combo.itemText(index).strip().lower()
+                if legacy_export_bridge_ready(
+                    profile.family,
+                    task_type=profile.task_type,
+                    runtime=runtime,
+                    model_path=model_path,
+                    export_format=candidate,
+                ):
+                    return candidate
+        return None
+
+    def _sync_preferred_export_format(self, profile, model_path: str) -> None:
+        if not hasattr(self, "_fmt_combo"):
+            return
+        current_format = self._fmt_combo.currentText().strip().lower()
+        current_ready, _ = self._format_support_state(profile, model_path, current_format)
+        if current_ready:
+            return
+        preferred_format = self._preferred_export_format_for_model(profile, model_path)
+        if not preferred_format or preferred_format == current_format:
+            return
+        self._fmt_combo.blockSignals(True)
+        self._fmt_combo.setCurrentText(preferred_format)
+        self._fmt_combo.blockSignals(False)
+
+    def _resolve_export_capability_state(
+        self,
+        model_path: str,
+    ) -> tuple[object, bool, str]:
+        profile = build_model_profile(model_path, config=self._config)
+        self._refresh_support_panel(profile)
+        self._sync_preferred_export_format(profile, model_path)
+        export_format = self._fmt_combo.currentText().strip().lower() if hasattr(self, "_fmt_combo") else "onnx"
+        can_export, hint = self._format_support_state(profile, model_path, export_format)
+        return profile, can_export, hint
+
+    def _refresh_support_panel(self, profile=None) -> None:
+        populate_yolo_support_panel(
+            getattr(self, "_support_table", None),
+            getattr(self, "_support_summary_lbl", None),
+            config=self._config,
+            current_profile=profile,
+            summary_prefix="当前导出链已纳入",
+        )
+
+    def _refresh_model_capability_state(self) -> None:
+        model_path = self._model_path or self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        profile, can_export, hint = self._resolve_export_capability_state(model_path)
+        if hasattr(self, "_btn_export"):
+            self._btn_export.setEnabled(can_export)
+            self._btn_export.setToolTip("" if can_export else hint)
+        if hasattr(self, "_status_lbl") and not (self._thread and self._thread.isRunning()):
+            self._status_lbl.setText(
+                f"当前模型：{profile.version} / {profile.task_label} / {self._fmt_combo.currentText().upper()}"
+                if can_export
+                else hint
+            )
+
+    def _on_choose_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择模型权重文件",
+            "",
+            "权重文件 (*.pt *.pth *.weights *.pdparams)",
+        )
+        if path:
+            self._model_path = path
+            self._model_lbl.setText(Path(path).name)
+            self._refresh_model_capability_state()
+
+    def _resolve_default_model_path(self) -> Optional[str]:
+        try:
+            from yolov8.utils.common.path import get_path_helper
+
+            model_path = get_path_helper()._resolve_path(
+                self._config.get_model_path("yolov8/weights/yolov8n.pt"),
+                create=False,
+            )
+            self._model_lbl.setText(Path(model_path).name)
+            return str(model_path)
+        except Exception:
+            ToastNotification.show_message(
+                "请先选择模型权重文件。",
+                level="WARN",
+            )
+            return None
+
+    def _on_export(self) -> None:
+        if self._thread and self._thread.isRunning():
+            return
+
+        model_path = self._model_path or self._resolve_default_model_path()
+        if not model_path:
+            return
+        _profile, can_export, hint = self._resolve_export_capability_state(model_path)
+        if not can_export:
+            ToastNotification.show_message(hint, level="WARN")
+            self._refresh_model_capability_state()
+            return
+
+        fmt = self._fmt_combo.currentText()
+        imgsz = int(self._imgsz_combo.currentText())
+        half = self._half_cb.isChecked()
+
+        self._progress.setValue(0)
+        self._result_path_lbl.setText("—")
+        self._result_size_lbl.setText("文件大小: —")
+        self._btn_open.setEnabled(False)
+        self._btn_export.setEnabled(False)
+        self._btn_export.setText("导出中...")
+
+        self._thread = _ExportThread(
+            model_path=model_path,
+            fmt=fmt,
+            imgsz=imgsz,
+            half=half,
+            parent=self,
+        )
+        self._thread.progress_changed.connect(self._on_progress)
+        self._thread.result_ready.connect(self._on_result)
+        self._thread.error_occurred.connect(self._on_error)
+        self._thread.finished.connect(self._on_finished)
+        self._thread.start()
+        ToastNotification.show_message(f"已开始导出 {fmt.upper()}。", level="INFO")
+
+    def _on_progress(self, pct: int, msg: str) -> None:
+        self._progress.setValue(pct)
+        self._status_lbl.setText(msg)
+
+    def _on_result(self, path: str) -> None:
+        self._exported_path = path
+        self._result_path_lbl.setText(path)
+        try:
+            size_mb = Path(path).stat().st_size / 1024 / 1024
+            self._result_size_lbl.setText(f"文件大小: {size_mb:.2f} MB")
+        except Exception:
+            pass
+        self._btn_open.setEnabled(True)
+        ToastNotification.show_message(f"导出完成: {Path(path).name}", level="OK")
+
+    def _on_error(self, msg: str) -> None:
+        self._status_lbl.setText(f"[错误] {msg[:80]}")
+        ToastNotification.show_message(f"导出失败: {msg[:40]}", level="ERROR")
+
+    def _on_finished(self) -> None:
+        self._refresh_model_capability_state()
+        self._btn_export.setText("开始导出")
+
+    def _on_open_dir(self) -> None:
+        if self._exported_path:
+            open_path(Path(self._exported_path), select=True)
+
+
+install_export_page_sections(ExportPage)
+
+
+__all__ = ["ExportPage"]

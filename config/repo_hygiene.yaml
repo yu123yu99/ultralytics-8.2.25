@@ -1,0 +1,44 @@
+tracked_artifact_cleanup:
+  require_gitignore_match: true
+  batch_size: 5000
+  roots:
+    - cache/test_tensorboard
+    - datasets
+    - tests/pytest_tmp
+    - temp
+    - runs
+    - weights
+    - models
+    - logs
+    - output
+    - wandb
+    - mlruns
+    - yolov8/runs
+    - yolov8/logs
+    - yolov8/temp
+    - yolov8/weights/hub
+  globs:
+    - "*.pt"
+    - "*.pth"
+    - "*.onnx"
+    - "*.engine"
+    - "*.safetensors"
+    - "*.labels.cache"
+    - "*.npy"
+
+hardcoded_path_guard:
+  forbidden_fragments:
+    - D:\YOLOv8\ultralytics-8.2.25
+    - D:/YOLOv8/ultralytics-8.2.25
+    - D:\Anaconda3\envs\yolov8_cu122
+  scan_roots:
+    - README.md
+    - tests/README.md
+    - yolov8/tests/README.md
+    - support
+    - tools
+    - yolov8
+  allowed_paths:
+    # Deferred with the dataset path remediation work.
+    - support/traffic_intersection_model_report.md
+    - tools/traffic_intersection/intersection_dataset_config.yaml

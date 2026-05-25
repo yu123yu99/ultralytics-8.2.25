@@ -1,0 +1,71 @@
+[tool.black]
+line-length = 120
+target-version = ['py310']
+include = '\.pyi?$'
+# yolov8/tests is included in pytest.ini and intentionally no longer skipped here.
+exclude = '''
+/(
+    \.git
+  | \.venv
+  | __pycache__
+  | build
+  | cache
+  | datasets
+  | dist
+  | logs
+  | models
+  | output
+  | runs
+  | temp
+  | weights
+  | yolocode
+  | htmlcov
+  | \.pytest_cache
+  | yolov8/\.github
+  | yolov8/\.idea
+  | yolov8/\.kiro
+  | yolov8/\.vscode
+  | yolov8/blackbox_records
+  | yolov8/deployed_models
+  | yolov8/logs
+  | yolov8/mined_samples
+  | yolov8/runs
+  | yolov8/temp
+  | yolov8/test_assets
+  | yolov8/test_data
+  | yolov8/weights/hub
+)/
+'''
+
+[tool.isort]
+profile = "black"
+line_length = 120
+skip_gitignore = true
+known_first_party = ["yolov8"]
+skip = [
+    "yolocode",
+    ".venv",
+    "__pycache__",
+    "cache",
+    "datasets",
+    "logs",
+    "models",
+    "output",
+    "runs",
+    "temp",
+    "weights",
+    "yolov8/.github",
+    "yolov8/.idea",
+    "yolov8/.kiro",
+    "yolov8/.vscode",
+    "yolov8/blackbox_records",
+    "yolov8/deployed_models",
+    "yolov8/logs",
+    "yolov8/mined_samples",
+    "yolov8/runs",
+    "yolov8/temp",
+    "yolov8/test_assets",
+    "yolov8/test_data",
+    "yolov8/weights/hub",
+]
+

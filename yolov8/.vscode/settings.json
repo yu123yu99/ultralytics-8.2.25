@@ -1,0 +1,18 @@
+{
+    "python.defaultInterpreterPath": "D:\\Anaconda3\\envs\\yolov8_cu122\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.terminal.activateEnvInCurrentTerminal": true,
+    "python.condaPath": "D:\\Anaconda3\\Scripts\\conda.exe",
+    "python.envFile": "${workspaceFolder}/.env",
+    "terminal.integrated.env.windows": {
+        "CONDA_DEFAULT_ENV": "yolov8_cu122"
+    },
+    "python.testing.pytestEnabled": true,
+    "python.testing.pytestArgs": [
+        "tests"
+    ],
+    "python.linting.enabled": true,
+    "python.linting.pylintEnabled": false,
+    "python.linting.flake8Enabled": true,
+    "python.formatting.provider": "black"
+}

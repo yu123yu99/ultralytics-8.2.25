@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VLM (Vision Language Model) 集成框架
+支持多种 VLM 后端
+"""
+
+from abc import ABC, abstractmethod
+from typing import Any, Dict, List, Optional, Union
+from pathlib import Path
+import logging
+import os
+import hashlib
+from .vlm_router import VLMCloudRouter
+from .vlm_schema import VLMSchemaManager, AlertAnalysis
+from yolov8.utils.shared_buffer import SharedImageBuffer
+
+
+class VLMBackend(ABC):
+    """VLM 后端抽象基类"""
+    
+    def __init__(self, model_path: Optional[str] = None, logger: Optional[logging.Logger] = None):
+        """
+        初始化 VLM 后端
+        
+        Args:
+            model_path: 模型路径
+            logger: 日志记录器
+        """
+        self.model_path = model_path
+        self.logger = logger or logging.getLogger(__name__)
+        self.model = None
+        self.tokenizer = None
+        from yolov8.utils.config import ConfigManager
+        self.router = VLMCloudRouter(ConfigManager())
+        self._warmup_complete = False
+    
+    def _get_adaptive_precision(self) -> str:
+        """根据剩余显存自动选择推荐精度"""
+        try:
+            import torch
+            if not torch.cuda.is_available():
+                return "fp32" # CPU 默认
+            
+            # 获取剩余显存 (单位: GB)
+            free_memory = torch.cuda.mem_get_info()[0] / (1024**3)
+            
+            if free_memory < 6:
+                return "int4"   # 显存极限制：使用 4-bit
+            elif free_memory < 12:
+                return "int8"   # 显存一般：使用 8-bit
+            else:
+                return "fp16"   # 显存充足：使用 FP16
+        except Exception as e:
+            self.logger.warning(f"自适应精度检测失败: {e}, 默认使用 fp16")
+            return "fp16"
+    
+    @abstractmethod
+    def load_model(self):
+        """加载模型"""
+        pass
+    
+    @abstractmethod
+    def analyze_image(self, image_path: str, prompt: str) -> str:
+        """
+        分析图像
+        
+        Args:
+            image_path: 图像路径
+            prompt: 提示词
+            
+        Returns:
+            分析结果
+        """
+        pass
+    
+    @abstractmethod
+    def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
+        """生成报告"""
+        pass
+
+    def analyze_batch(self, images: List[str], prompts: List[str]) -> List[str]:
+        """
+        批量分析图像的默认实现（如果后端未重写，则退回到串行执行）
+        """
+        return [self.analyze_image(img, pt) for img, pt in zip(images, prompts)]
+
+
+class MiniCPMBackend(VLMBackend):
+    """MiniCPM-V 后端"""
+    
+    def load_model(self, precision: str = "auto"):
+        """加载 MiniCPM-V 模型 (🔴 增强：支持自适应量化)"""
+        if precision == "auto":
+            precision = self._get_adaptive_precision()
+            self.logger.info(f"VLM: 已自动选择最优推理精度 -> {precision}")
+        
+        try:
+            from transformers import AutoModel, AutoTokenizer
+            import torch
+            
+            self.logger.info(f"加载 MiniCPM-V 模型: {self.model_path} (精度: {precision})")
+            
+            # 配置量化参数
+            load_params = {
+                "pretrained_model_name_or_path": self.model_path,
+                "trust_remote_code": True,
+                "device_map": "auto"
+            }
+            
+            if precision == "int4":
+                from transformers import BitsAndBytesConfig
+                load_params["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.float16,
+                    bnb_4bit_use_double_quant=True,
+                    bnb_4bit_quant_type="nf4"
+                )
+            elif precision == "int8":
+                load_params["load_in_8bit"] = True
+            elif precision == "fp16":
+                load_params["torch_dtype"] = torch.float16
+
+            self.model = AutoModel.from_pretrained(**load_params)
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                self.model_path,
+                trust_remote_code=True
+            )
+            
+            self.model.eval()
+            self.logger.info(f"✓ MiniCPM-V 模型加载成功 (Precision: {precision})")
+            
+        except Exception as e:
+            self.logger.error(f"加载 MiniCPM-V 模型失败: {e}")
+            raise
+    
+    def analyze_image(self, image_path: str, prompt: str) -> str:
+        """
+        使用 MiniCPM-V 分析图像
+        
+        Args:
+            image_path: 图像路径
+            prompt: 提示词
+            
+        Returns:
+            分析结果
+        """
+        if self.model is None:
+            self.load_model()
+        
+        try:
+            from PIL import Image
+            
+            # 加载图像
+            image = Image.open(image_path).convert('RGB')
+            
+            # 生成回复
+            response = self.model.chat(
+                image=image,
+                msgs=[{'role': 'user', 'content': prompt}],
+                tokenizer=self.tokenizer
+            )
+            
+            return response
+            
+        except Exception as e:
+            self.logger.error(f"MiniCPM 分析图像失败: {e}")
+            return f"Error: {e}"
+            
+    def analyze_batch(self, images: List[str], prompts: List[str]) -> List[str]:
+        """批量分析接口"""
+        return self._inference_batch(images, prompts)
+
+    def _inference_batch(self, images: List[str], prompts: List[str]) -> List[str]:
+        """
+        [高性能推理] 真正的 Tensor-Level 批处理实现
+        """
+        if self.model is None:
+            self.load_model()
+        
+        try:
+            from PIL import Image
+            import torch
+            
+            # 加载并处理图像
+            pil_images = [Image.open(img).convert('RGB') for img in images]
+            
+            # 使用模型的高级 chat/generate batch 接口 (适配 MiniCPM-V 2.5/2.6)
+            # 注意：MiniCPM 的 batch 处理需要特定的数据结构封装
+            if hasattr(self.model, 'chat'):
+                # 某些版本直接支持列表传入实现并行
+                with torch.inference_mode():
+                    responses = self.model.chat(
+                        image=pil_images,  # 传入图像列表
+                        msgs=[[{'role': 'user', 'content': pt}] for pt in prompts],
+                        tokenizer=self.tokenizer,
+                        batch_size=len(images)
+                    )
+                return responses if isinstance(responses, list) else [responses]
+            
+            return [self.analyze_image(img, pt) for img, pt in zip(images, prompts)]
+            
+        except Exception as e:
+            self.logger.error(f"MiniCPM 批处理推理失败: {e}")
+            return [f"Error: {e}"] * len(images)
+    
+    def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
+        """
+        生成分析报告
+        
+        Args:
+            images: 图像列表
+            context: 上下文信息
+            
+        Returns:
+            生成的报告
+        """
+        report_parts = []
+        
+        # 分析每张图像
+        for idx, image_path in enumerate(images):
+            prompt = f"""请分析这张图像中的目标检测结果。
+            
+上下文信息:
+- 检测到的对象: {context.get('detected_objects', [])}
+- 置信度: {context.get('confidence', [])}
+- 时间: {context.get('timestamp', 'N/A')}
+
+请提供:
+1. 场景描述
+2. 主要对象分析
+3. 潜在问题或异常
+4. 建议措施
+"""
+            
+            analysis = self.analyze_image(image_path, prompt)
+            report_parts.append(f"## 图像 {idx + 1} 分析\n\n{analysis}\n")
+        
+        # 汇总报告
+        full_report = "\n".join(report_parts)
+        return full_report
+
+
+# LLaVA后端已移至独立的llava_backend.py文件
+# 这里保留类定义以保持向后兼容，实际使用llava_backend.py中的实现
+try:
+    from .llava_backend import LLaVABackend
+except ImportError:
+    # 如果导入失败，使用占位实现
+    class LLaVABackend(VLMBackend):
+        """LLaVA 后端（占位实现）"""
+        
+        def load_model(self):
+            """加载 LLaVA 模型"""
+            self.logger.warning("LLaVA 后端未安装，请安装 llava 包")
+            self.logger.info("安装方法: pip install llava")
+            
+        def analyze_image(self, image_path: str, prompt: str) -> str:
+            """使用 LLaVA 分析图像"""
+            return "LLaVA 后端未安装"
+        
+        def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
+            """生成分析报告"""
+            return "LLaVA 后端未安装"
+
+    class GeminiBackend(VLMBackend):
+        """Google Gemini 后端 (独立实现)"""
+        def load_model(self): pass
+        def analyze_image(self, image_path: str, prompt: str) -> str:
+            # 移至具体实现类
+            return "Gemini 尚未配置"
+        def generate_report(self, images, context): return ""
+
+
+class APIBackend(VLMBackend):
+    """API 后端（OpenAI GPT-4V, Google Gemini 等）"""
+    
+    def __init__(self, api_type: str = 'openai', api_key: Optional[str] = None, **kwargs):
+        """
+        初始化 API 后端
+        
+        Args:
+            api_type: API 类型 (openai, gemini, claude)
+            api_key: API 密钥
+        """
+        super().__init__(**kwargs)
+        self.api_type = api_type
+        self.api_key = api_key or self._get_api_key()
+    
+    def _get_api_key(self) -> Optional[str]:
+        """从环境变量获取 API 密钥"""
+        import os
+        
+        if self.api_type == 'openai':
+            return os.getenv('OPENAI_API_KEY')
+        elif self.api_type == 'gemini':
+            return os.getenv('GOOGLE_API_KEY')
+        elif self.api_type == 'claude':
+            return os.getenv('ANTHROPIC_API_KEY')
+        
+        return None
+    
+    def load_model(self):
+        """API 后端无需加载模型"""
+        self.logger.info(f"使用 {self.api_type} API 后端")
+    
+    def analyze_image(self, image_path: str, prompt: str) -> str:
+        """使用 API 分析图像"""
+        if self.api_type == 'openai':
+            return self._analyze_with_openai(image_path, prompt)
+        elif self.api_type == 'gemini':
+            return self._analyze_with_gemini(image_path, prompt)
+        elif self.api_type == 'claude':
+            return self._analyze_with_claude(image_path, prompt)
+        else:
+            return f"不支持的 API 类型: {self.api_type}"
+    
+    def _analyze_with_openai(self, image_path: str, prompt: str) -> str:
+        """使用 OpenAI GPT-4V 分析"""
+        try:
+            from openai import OpenAI
+            import httpx
+            import base64
+            from yolov8.utils.config import ConfigManager
+            
+            cfg = ConfigManager().get("vlm", {})
+            api_timeout = float(cfg.get("api_timeout", 25.0))
+            max_tokens = int(cfg.get("max_tokens", 500))
+            
+            # 读取图像
+            with open(image_path, 'rb') as f:
+                image_data = base64.b64encode(f.read()).decode('utf-8')
+            
+            # 🔴 [防死锁保护]: 使用自定义 httpx 客户端注入超时熔断，并配置内置重传
+            http_client = httpx.Client(timeout=httpx.Timeout(api_timeout * 0.8, connect=5.0))
+            # 使用新版 OpenAI API (v1.0+)
+            client = OpenAI(
+                api_key=self.api_key, 
+                max_retries=2, 
+                http_client=http_client
+            )
+            response = client.chat.completions.create(
+                model="gpt-4-vision-preview",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": f"data:image/jpeg;base64,{image_data}"
+                                }
+                            }
+                        ]
+                    }
+                ],
+                max_tokens=max_tokens,
+                timeout=api_timeout # 会话级强杀
+            )
+            
+            return response.choices[0].message.content
+            
+        except Exception as e:
+            self.logger.error(f"OpenAI API 调用失败: {e}")
+            return f"API 调用失败: {str(e)}"
+    
+    def _analyze_with_gemini(self, image_path: str, prompt: str) -> str:
+        """使用 Google Gemini 分析"""
+        try:
+            import google.generativeai as genai
+            from PIL import Image
+            from yolov8.utils.config import ConfigManager
+            
+            cfg = ConfigManager().get("vlm", {})
+            api_timeout = float(cfg.get("api_timeout", 25.0))
+            
+            genai.configure(api_key=self.api_key)
+            model = genai.GenerativeModel('gemini-pro-vision')
+            
+            image = Image.open(image_path)
+            # 🔴 [防死锁保护]: 给 Gemini 请求附加全局大超时截断机制
+            response = model.generate_content(
+                [prompt, image],
+                request_options={"timeout": api_timeout}
+            )
+            
+            return response.text
+            
+        except Exception as e:
+            self.logger.error(f"Gemini API 调用失败: {e}")
+            return f"API 调用失败: {str(e)}"
+    
+    def _analyze_with_claude(self, image_path: str, prompt: str) -> str:
+        """使用 Anthropic Claude 分析"""
+        # Claude API 调用已移至独立的claude_backend.py文件
+        # 这里使用ClaudeBackend实现
+        try:
+            from .claude_backend import ClaudeBackend
+            claude = ClaudeBackend(api_key=self.api_key, logger=self.logger)
+            return claude.analyze_image(image_path, prompt)
+        except ImportError:
+            return "Claude API 后端未安装，请安装 anthropic 库: pip install anthropic"
+        except Exception as e:
+            self.logger.error(f"Claude API 调用失败: {e}")
+            return f"API 调用失败: {str(e)}"
+    
+    def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
+        """生成分析报告"""
+        report_parts = []
+        
+        for idx, image_path in enumerate(images):
+            prompt = f"""请分析这张目标检测结果图像。
+
+上下文: {context}
+
+请提供详细分析报告。"""
+            
+            analysis = self.analyze_image(image_path, prompt)
+            report_parts.append(f"## 图像 {idx + 1}\n\n{analysis}\n")
+        
+        return "\n".join(report_parts)
+
+
+class VLMManager:
+    """VLM 管理器"""
+    
+    def __init__(
+        self,
+        backend: str = 'auto',
+        model_path: Optional[str] = None,
+        api_key: Optional[str] = None,
+        logger: Optional[logging.Logger] = None
+    ):
+        """
+        初始化 VLM 管理器
+        
+        Args:
+            backend: 后端类型 (auto, minicpm, llava, openai, gemini, claude)
+            model_path: 模型路径（本地模型）
+            api_key: API 密钥（API 后端）
+            logger: 日志记录器
+        """
+        self.logger = logger or logging.getLogger(__name__)
+        self.config = self._load_vlm_config()
+        self.backend = self._create_backend(backend, model_path, api_key)
+        
+        # ✅ 新增：零拷贝共享缓冲区
+        self.shm_buffer = SharedImageBuffer("vlm_shared_frame", (640, 640, 3))
+        self.shm_buffer.attach()
+        
+        # ✅ 增强：双级语义缓存 (L1: Memory, L2: SQLite)
+        self.semantic_cache: Dict[str, str] = {} # L1 内存缓存
+        
+        # ✅ 新增：异步预热 (Warmup)
+        self._warmup_thread = None
+        self.start_warmup()
+
+    def _load_vlm_config(self) -> Dict[str, Any]:
+        """加载 VLM 特定配置"""
+        try:
+            from yolov8.utils.config import ConfigManager
+            return ConfigManager().get("vlm", default={})
+        except Exception:
+            return {}
+
+    def start_warmup(self):
+        """后台预热后端模型"""
+        import threading
+        self._warmup_thread = threading.Thread(target=self._warmup_worker, daemon=True)
+        self._warmup_thread.start()
+
+    def _warmup_worker(self):
+        """预热作业"""
+        try:
+            from yolov8.utils.resource_context import MemoryOrchestrator
+            self.logger.info("[VLMManager] Starting asynchronous warmup...")
+            
+            # 🔴 关键优化：大模型加载前执行全局资源协调
+            required_gb = float(self.config.get("heavy_model_gb", 6.0))
+            MemoryOrchestrator().prepare_for_heavy_model(required_gb=required_gb)
+            
+            precision = self.config.get("precision", "fp16")
+            self.backend.load_model(precision=precision)
+            self.logger.info("[VLMManager] Warmup completed successfully.")
+        except Exception as e:
+            self.logger.warning(f"[VLMManager] Warmup failed: {e}")
+    
+    def _create_backend(
+        self,
+        backend: str,
+        model_path: Optional[str],
+        api_key: Optional[str]
+    ) -> VLMBackend:
+        """创建后端实例"""
+        backend = backend.lower()
+        
+        # 本地模型后端
+        if backend == 'minicpm':
+            return MiniCPMBackend(model_path=model_path, logger=self.logger)
+        elif backend == 'llava':
+            from .llava_backend import LLaVABackend as LLaVABackendImpl
+            return LLaVABackendImpl(model_path=model_path, logger=self.logger)
+        
+        # API 后端
+        elif backend == 'claude':
+            from .claude_backend import ClaudeBackend
+            return ClaudeBackend(api_key=api_key, logger=self.logger)
+        elif backend == 'gemini':
+            from .gemini_backend import GeminiBackend
+            return GeminiBackend(api_key=api_key, logger=self.logger)
+        elif backend in ['openai']:
+            return APIBackend(api_type=backend, api_key=api_key, logger=self.logger)
+        
+        # 自动选择
+        elif backend == 'auto':
+            import os
+            
+            # 优先级 1: 本地模型
+            if model_path and Path(model_path).exists():
+                if 'llava' in model_path.lower():
+                    self.logger.info("自动选择: LLaVA 本地模型")
+                    from .llava_backend import LLaVABackend as LLaVABackendImpl
+                    return LLaVABackendImpl(model_path=model_path, logger=self.logger)
+                else:
+                    self.logger.info("自动选择: MiniCPM 本地模型")
+                    return MiniCPMBackend(model_path=model_path, logger=self.logger)
+            
+            # 优先级 2: API 后端
+            if os.getenv('ANTHROPIC_API_KEY'):
+                self.logger.info("自动选择: Claude API")
+                from .claude_backend import ClaudeBackend
+                return ClaudeBackend(logger=self.logger)
+            elif os.getenv('GOOGLE_API_KEY'):
+                self.logger.info("自动选择: Gemini API")
+                from .gemini_backend import GeminiBackend
+                return GeminiBackend(logger=self.logger)
+            elif os.getenv('OPENAI_API_KEY'):
+                self.logger.info("自动选择: OpenAI API")
+                return APIBackend(api_type='openai', logger=self.logger)
+            
+            # 默认: Mock 模式
+            self.logger.warning("未找到可用的 VLM 后端，使用 Mock 模式")
+            return MockBackend(logger=self.logger)
+        
+        else:
+            raise ValueError(f"不支持的后端类型: {backend}")
+    
+    def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
+        """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""
+        # 1. 缓存查询 (双级校验)
+        img_hash = self._get_image_hash(image_path if not use_shm else "shm_buffer")
+        cache_key = f"{img_hash}_{hashlib.md5(prompt.encode()).hexdigest()}"
+        
+        # L1: 内存命中
+        if cache_key in self.semantic_cache:
+            return f"[L1-Memory-Cached] {self.semantic_cache[cache_key]}"
+            
+        # L2: 数据库持久化命中 (解决冷启动)
+        try:
+            from yolov8.utils.database import db_manager
+            db_res = db_manager.query_semantic_cache(cache_key)
+            if db_res:
+                self.semantic_cache[cache_key] = db_res # 填回 L1
+                return f"[L2-DB-Cached] {db_res}"
+        except Exception as exc:
+            self.logger.debug("VLM semantic cache lookup skipped: %s", exc, exc_info=True)
+        # 2. 推理执行 (🔴 修复：确保所有路径都有返回值)
+        result = ""
+        try:
+            if use_shm and self.shm_buffer.buffer is not None:
+                # 🔴 关键修复：从共享内存读取时使用 context manager 确保线程安全
+                with self.shm_buffer.lock:
+                    result = self.backend.analyze_image(image_path, prompt)
+            else:
+                result = self.backend.analyze_image(image_path, prompt)
+        except Exception as e:
+            self.logger.error(f"VLM 推理执行时发生严重崩溃: {str(e)}", exc_info=True)
+            raise RuntimeError(f"VLM 端点分析中断: {str(e)}") from e
+             
+        # 3. 写入缓存并持久化
+        self.semantic_cache[cache_key] = result
+        try:
+            from yolov8.utils.database import db_manager
+            db_manager.upsert_semantic_cache(cache_key, result)
+        except Exception as exc:
+            self.logger.debug("VLM semantic cache persistence skipped: %s", exc, exc_info=True)
+        if len(self.semantic_cache) > 200: # 内存淘汰策略 (数据库是持久的，内存限制更宽松)
+            try:
+                # 🔴 修复：更健壮的淘汰逻辑
+                first_key = next(iter(self.semantic_cache))
+                self.semantic_cache.pop(first_key)
+            except (StopIteration, KeyError):
+                pass
+        
+        return result
+            
+    def analyze_structured(self, image_path: str, prompt: str, model_class: Any = AlertAnalysis) -> Any:
+        """
+        [P0 增强] 结构化分析接口。
+        支持：Prompt 自动增强、结果解析、主备后端故障转移。
+        """
+        # 1. 增强 Prompt 以获取 JSON
+        instruction = VLMSchemaManager.get_json_instruction(model_class)
+        full_prompt = f"{prompt}\n\n{instruction}"
+        
+        # 2. 推理执行 (带多级故障转移)
+        raw_response = ""
+        backends_to_try = [
+            ("Main", self.backend),
+            ("Gemini", lambda: self._get_backend_instance('gemini')),
+            ("OpenAI", lambda: self._get_backend_instance('openai')),
+            ("Mock", lambda: self._get_backend_instance('mock'))
+        ]
+        
+        for name, provider in backends_to_try:
+            try:
+                backend_obj = provider() if callable(provider) else provider
+                if backend_obj is None: continue
+                
+                # 优先调用带重试的接口
+                if hasattr(backend_obj, 'analyze_image_robust'):
+                    raw_response = backend_obj.analyze_image_robust(image_path, full_prompt)
+                else:
+                    raw_response = backend_obj.analyze_image(image_path, full_prompt)
+                
+                if raw_response and "Error" not in raw_response:
+                    self.logger.info(f"VLM [{name}] 推理成功")
+                    break
+            except Exception as e:
+                self.logger.warning(f"VLM [{name}] 失败，尝试下一级: {e}")
+                continue
+        else:
+            self.logger.error("所有 VLM 后端（包括 Mock）均无法提供服务")
+            return None
+
+        # 3. 结构化解析
+        structured_obj = VLMSchemaManager.parse_response(model_class, raw_response)
+        if structured_obj is None:
+            self.logger.warning("VLM 返回成功但无法解析为 Schema，尝试返回原始文本包装类")
+            # 可以在这里做一些模糊匹配或降级处理
+        
+        return structured_obj
+
+    def _get_backend_instance(self, backend_type: str) -> Optional[VLMBackend]:
+        """按需获取后端实例（避免提前初始化产生开销）"""
+        try:
+            return self._create_backend(backend_type, None, None)
+        except Exception:
+            return None
+
+    def analyze_batch(self, images: List[str], prompts: List[str]) -> List[str]:
+        """批量分析接口"""
+        return self.backend.analyze_batch(images, prompts)
+
+    def _get_image_hash(self, path: str) -> str:
+        """获取图像语义签名"""
+        # 在实时流中，通常基于时间窗口或特征指纹。这里以路径作为占位
+        return hashlib.md5(path.encode()).hexdigest()
+    
+    def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
+        """生成报告"""
+        return self.backend.generate_report(images, context)
+
+
+class OptimizedVLMManager(VLMManager):
+    """高性能队列驱动的 VLM 管理器"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        import queue
+        import threading
+        self._request_queue = queue.Queue()
+        self._batch_timeout = float(self.config.get("batch_timeout", 0.1))  # 默认 100ms
+        self._max_batch_size = int(self.config.get("max_batch_size", 8))
+        self._stop_event = threading.Event()
+        self._worker_thread = threading.Thread(target=self._inference_worker, daemon=True)
+        self._worker_thread.start()
+        self.logger.info("[OptimizedVLMManager] Concurrent inference engine started.")
+
+    def _inference_worker(self):
+        """核心推理工作流：聚合 -> 推理 -> 分发"""
+        import time
+        while not self._stop_event.is_set():
+            batch_reqs = []
+            start_time = time.time()
+
+            # 聚合 Batch
+            while len(batch_reqs) < self._max_batch_size:
+                try:
+                    remaining = self._batch_timeout - (time.time() - start_time)
+                    if remaining <= 0 and batch_reqs: break
+                    
+                    req = self._request_queue.get(timeout=max(0.001, remaining))
+                    batch_reqs.append(req)
+                except Exception:
+                    break
+
+            if not batch_reqs:
+                continue
+
+            # 执行批量推理
+            try:
+                images = [r['image'] for r in batch_reqs]
+                prompts = [r['prompt'] for r in batch_reqs]
+                
+                self.logger.info(f"[VLM Batch] Processing {len(batch_reqs)} requests...")
+                responses = self.backend.analyze_batch(images, prompts)
+
+                for req, resp in zip(batch_reqs, responses):
+                    req['future'].set_result(resp)
+            except Exception as e:
+                for req in batch_reqs:
+                    req['future'].set_exception(e)
+
+    def analyze_async(self, image: str, prompt: str):
+        """异步接口"""
+        import concurrent.futures
+        future = concurrent.futures.Future()
+        self._request_queue.put({'image': image, 'prompt': prompt, 'future': future})
+        return future
+
+class MockBackend(VLMBackend):
+    """Mock 后端（用于测试）"""
+    
+    def load_model(self):
+        """无需加载"""
+        pass
+    
+    def analyze_image(self, image_path: str, prompt: str) -> str:
+        """返回模拟结果"""
+        return f"[Mock] 图像分析结果 (提示: {prompt[:50]}...)"
+    
+    def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
+        """返回模拟报告"""
+        return f"[Mock] 分析报告 ({len(images)} 张图像)"

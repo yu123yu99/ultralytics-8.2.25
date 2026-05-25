@@ -1,0 +1,38 @@
+ultralytics>=8.0.0
+opencv-python>=4.6.0
+numpy>=1.21.0
+pyyaml>=5.4.0
+torch>=1.13.0
+Pillow>=9.0.0  # For Chinese text rendering in visualization
+PySide6>=6.5.0  # For GUI interface (optional)
+psutil>=5.9.0  # For system health monitoring
+tensorboard>=2.10.0
+tqdm>=4.64.0
+scikit-optimize>=0.9.0  # 用于贝叶斯优化（AutoML）
+matplotlib>=3.5.0  # 用于训练回放可视化  # For training visualization (optional, but recommended)
+aiofiles>=23.0.0  # For async file operations (VLM module)
+
+# Optional: enable if you need specific runtimes/accelerators
+# onnxruntime>=1.10.0
+# openvino-dev>=2022.1.0
+# tensorrt>=8.0.0
+
+# Optional: Text-to-Speech (TTS) for voice announcement
+# For cross-platform support (Linux/Windows/Mac) - Recommended for edge devices
+# pyttsx3>=2.90
+# For Windows with better Chinese support
+# edge-tts>=6.1.0
+# For online TTS (requires internet)
+# gtts>=2.3.0
+
+# YOLOSHOW GUI dependencies
+colorlog>=6.0.0  # For colored logging in YOLOSHOW
+PySide6-Fluent-Widgets[full]>=1.0.0  # For YOLOSHOW GUI components
+
+# VLM (Vision Language Model) dependencies (Optional)
+# Required for VLM integration features (MiniCPM-V, LLaVA, etc.)
+# Install with: pip install peft timm transformers accelerate
+# peft>=0.5.0  # Parameter-Efficient Fine-Tuning
+# timm>=0.9.0  # PyTorch Image Models
+# transformers>=4.30.0  # Hugging Face Transformers
+# accelerate>=0.20.0  # Accelerate library for distributed training

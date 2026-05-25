@@ -1,0 +1,443 @@
+debug: false
+deployment:
+  fp16: false
+  onnx: true
+  package_name: yolov8_deploy_package
+  quantization: int8
+  target_platform: edge
+  tensorrt: false
+detection:
+  agnostic_nms: false
+  classes: null
+  confidence_threshold: 0.25
+  iou_threshold: 0.45
+  max_detections: 1000
+  multi_label: false
+display:
+  line_width: 1
+  ui_throttling:
+    high: 0.016
+    medium: 0.1
+    low: 0.5
+logging:
+  backup_count: 5
+  console_output: true
+  file_output: true
+  file_path: logs/yolov8.log
+  level: INFO
+  max_file_size: 10485760
+model:
+  device: auto
+  dnn: false
+  half: false
+  imgsz: 640
+  type: yolov8n.pt
+  path: yolov8/weights/yolov8n.pt
+  cache_size: 3
+optimization:
+  fp16: true
+  quantization: fp16
+  target_device: gpu
+automl:
+  n_trials: 50
+  metric: map50
+  quantum:
+    initial_temperature: 1.0
+    cooling_rate: 0.95
+    max_iterations: 20
+    random_seed: null
+automl_agent:
+  enabled: true
+  max_trials: 50
+  optimization_target: map50-95
+  diminishing_returns_tolerance: 0.001
+  integer_params:
+  - batch
+  hyperparameter_space:
+    lr0:
+    - 0.001
+    - 0.01
+    batch:
+    - 8
+    - 32
+    momentum:
+    - 0.9
+    - 0.98
+    weight_decay:
+    - 0.0001
+    - 0.001
+paths:
+  data_config: data.yaml
+  dataset: data
+  images: data/images
+  output: test_integration_runs
+  temp: temp
+  test: data/images/test
+  train: data/images/train
+  val: data/images/val
+  videos: data/videos
+nvr:
+  clip_dir: data/nvr_clips
+audit:
+  db_path: data/audit.db
+retention:
+  max_days: 30
+  min_free_gb: 10.0
+  check_interval_h: 1.0
+security:
+  trusted_model_dirs:
+  - yolov8/weights
+  - weights
+  - runs
+  - tests
+prediction:
+  conf: 0.34
+  iou: 0.55
+api:
+  host: 0.0.0.0
+  port: 8000
+  inference_proxy:
+    url: http://127.0.0.1:8080/inference
+    timeout_sec: 2.0
+    redirect_levels:
+    - critical
+    - warning
+  grpc:
+    bind_host: '[::]'
+    port: 50051
+    max_workers: 10
+    max_batch_size: 8
+    device: auto
+test:
+  key: value
+training:
+  amp: true
+  batch_size: 16
+  cache: false
+  device: auto
+  epochs: 30
+  imgsz: 640
+  learning_rate: 0.01
+  lr0: 0.01
+  optimizer: SGD
+  patience: 50
+  resume: null
+  save: true
+  save_period: 10
+  workers: 8
+  max_workers: 4
+  max_workers_windows: 2
+  cpu_count_fallback: 4
+  early_stopping:
+    enabled: false
+    patience: 50
+  oom_retry:
+    max_retries: 3
+    release_delay_sec: 2.0
+  evolution:
+    generations: 5
+    population_size: 3
+    trial_epochs: 5
+validation:
+  imgsz: 640
+  batch: 16
+  device: auto
+  workers: 0
+  conf: 0.001
+  iou: 0.6
+  plots: true
+  save_json: true
+  hard_example_export:
+    iou_threshold: 0.3
+    conf_threshold: 0.25
+    max_export: 0
+gui:
+  defaults:
+    alert_rules:
+      enabled: true
+      condition_min_count: 1
+      condition_min_conf: 0.4
+      conf_step: 0.05
+      cooldown_sec: 15.0
+      cooldown_step_sec: 5.0
+      test_conf: 0.85
+      replay_lookback_days: 7
+      log_action_enabled: true
+      modbus_default_value: 1
+      mqtt_topic: yolo/alerts
+    open_vocab:
+      conf: 0.25
+      conf_step: 0.05
+    rtsp_manager:
+      frame_refresh_interval_ms: 100
+      status_refresh_interval_ms: 2000
+      policy_conf: 0.25
+      policy_conf_step: 0.05
+      policy_enabled: true
+    dataset_curation:
+      autolabel_conf: 0.25
+      autolabel_conf_step: 0.05
+    api_server:
+      host: 127.0.0.1
+      port: 8000
+      grpc_enabled: false
+      health_check_interval_ms: 5000
+      health_timeout_sec: 2.0
+    automl:
+      max_trials: 10
+      epochs_per_trial: 30
+    calibration:
+      camera_index: 0
+      board_width: 9
+      board_height: 6
+      square_size_mm: 25.0
+      target_frames: 20
+      min_frames_to_calibrate: 5
+      recommended_frames: 10
+    audit_log:
+      nvr_refresh_interval_ms: 2000
+      storage_refresh_interval_ms: 5000
+      retention_max_days: 30
+      retention_min_free_gb: 10.0
+      retention_check_interval_h: 1.0
+    dataset_mix:
+      initial_source_weights:
+      - 0.8
+      - 0.2
+      source_default_weight: 1.0
+      weight_step: 0.1
+    dataset_augmentation:
+      copies_per_image: 3
+      copy_original: true
+      flip_h_enabled: true
+      flip_v_enabled: false
+      rotate_enabled: true
+      bright_enabled: true
+      hsv_enabled: true
+      noise_enabled: true
+      blur_enabled: false
+      scale_enabled: false
+      cutout_enabled: false
+      mosaic_enabled: true
+    protocol_hub:
+      modbus_host: 127.0.0.1
+      modbus_port: 502
+      modbus_unit_id: 1
+      modbus_timeout_sec: 3.0
+      modbus_read_count: 10
+      modbus_poll_interval_ms: 2000
+      modbus_write_value: '0'
+      mqtt_host: 127.0.0.1
+      mqtt_port: 1883
+      mqtt_client_id: yolov8_gui
+      mqtt_publish_topic: factory/alerts
+      mqtt_subscribe_topic: factory/#
+    notification_hub:
+      smtp_port: 465
+      cooldown_min: 5.0
+      wxwork_url_placeholder: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
+      dingtalk_url_placeholder: https://oapi.dingtalk.com/robot/send?access_token=...
+      smtp_host_placeholder: smtp.qq.com
+      smtp_user_placeholder: sender@example.com
+      smtp_to_placeholder: receiver@example.com
+    mlops:
+      refresh_interval_ms: 3000
+      drift_threshold_pct: 10.0
+      idle_start_hour: 2
+      idle_end_hour: 6
+      max_auto_train_count: 5
+    model_library:
+      cleanup_keep_groups: 5
+      ab_candidate_ratio_pct: 30
+      ab_metric_step: 0.1
+      ab_stop_loss_step: 1.0
+      ab_stop_loss_alert_pct: 20.0
+      ab_stop_loss_fps_pct: 15.0
+      ab_stop_loss_hit_pct: 10.0
+    deploy:
+      platform: edge
+      export_onnx_enabled: true
+      trt_fp16_enabled: true
+      benchmark_runs: 50
+      restore_config_enabled: true
+      restore_ops_enabled: true
+      restore_weights_enabled: true
+    compression:
+      quantization_enabled: true
+      pruning_enabled: true
+      quant_type: int8
+      prune_ratio: 0.2
+      prune_step: 0.05
+      min_accuracy: 0.0
+      min_accuracy_step: 0.01
+    prune:
+      type: unstructured
+      ratio: 0.30
+      ratio_step: 0.05
+    profiler:
+      default_device: cpu
+      default_imgsz: 640
+      repeat_count: 10
+version: 8.4.19
+video:
+  conf: 0.25
+  frame_skip: 0
+  iou: 0.7
+  max_fps: 60       # 推理帧率上限（FPS），防止 CPU 空转。设为 null 则不限速
+  save_result: true
+  show_result: true
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能A：VLM 视觉推理联动引擎（vlm_rule_engine.py）
+# ═══════════════════════════════════════════════════════════════════════
+vlm_rule_engine:
+  enabled: true
+  # 示例规则（可在运行时通过 VLMRuleEngine.register_rule() 动态添加）
+  # 规则结构:
+  #   rule_id: 唯一标识
+  #   base_class: YOLO 检测类名关键字（空=任意目标即触发第一道门）
+  #   base_min_conf: 第一道门最低置信度
+  #   vlm_prompt: 发给 VLM 的自然语言问题
+  #   expected_keyword: VLM 回答中需包含的关键词
+  #   industrial_actions: 命中后执行的工业动作列表
+  #   cooldown_sec: 同一规则两次触发最短间隔（秒）
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能D：灰度发布 / A-B 测试（canary_deployer.py）
+# ═══════════════════════════════════════════════════════════════════════
+canary:
+  traffic_pct: 10.0         # 灰度模型处理的流量占比（0-100）
+  eval_window_frames: 500   # 评估所需最少帧数
+  eval_window_sec: 300.0    # 评估最长等待时间（秒）
+  min_conf_delta: -2.0      # 允许灰度模型低于稳定模型的最大置信度差值（%）
+  auto_promote: true        # 通过评估后自动提升灰度模型为稳定模型
+  auto_rollback: true       # 未通过后自动记录回滚决策
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能E：手势/语音 → 工业指令路由（gesture_command_router.py）
+# ═══════════════════════════════════════════════════════════════════════
+gesture_command_router:
+  enabled: true
+  cooldown_sec: 2.0         # 同一意图两次触发最短冷却时间（秒）
+  commands:
+    # 手势意图 → 工业动作列表（意图名需与 gesture_map 的 value 对应）
+    thumbs_up:
+      - type: tts
+        text: "确认，已接收拇指上扬指令，准备启动"
+      # 示例 Modbus 动作（取消注释并填写真实 PLC 地址后生效）
+      # - type: modbus
+      #   host: "192.168.1.200"
+      #   port: 502
+      #   unit_id: 1
+      #   address: 40
+      #   value: 1
+
+    open_palm:
+      - type: tts
+        text: "确认，掌停指令已接收，准备停止"
+      # - type: modbus
+      #   host: "192.168.1.200"
+      #   port: 502
+      #   unit_id: 1
+      #   address: 40
+      #   value: 0
+
+    # 语音意图示例
+    voice_start_conveyor:
+      - type: tts
+        text: "语音指令：传送带启动"
+      # - type: mqtt
+      #   host: "127.0.0.1"
+      #   port: 1883
+      #   topic: "factory/conveyor"
+      #   payload: "START"
+
+    voice_stop_conveyor:
+      - type: tts
+        text: "语音指令：传送带停止"
+      # - type: mqtt
+      #   host: "127.0.0.1"
+      #   port: 1883
+      #   topic: "factory/conveyor"
+      #   payload: "STOP"
+
+    voice_emergency_stop:
+      - type: tts
+        text: "紧急停机！语音指令已接收！"
+      # - type: modbus
+      #   host: "192.168.1.200"
+      #   address: 99
+      #   value: 1
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能C：合成数据增强器（synthetic_augmentor.py）
+# ═══════════════════════════════════════════════════════════════════════
+synthetic_augmentor:
+  enabled: true
+  default_strategy: "moderate"   # light / moderate / aggressive
+  default_copies: 10             # 每张难例图像生成几张变体
+  source_dir: "yolov8/mined_samples"   # 难例来源目录（相对于项目根）
+  output_dir: "yolov8/data/augmented"  # 合成图像输出目录
+  val_split: 0.1                 # 生成 data.yaml 时验证集占比
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能1：边缘芯片热管控看门狗（hardware_watchdog.py）
+# ═══════════════════════════════════════════════════════════════════════
+hardware_watchdog:
+  enabled: true
+  temp_yellow: 75.0          # 黄色警戒温度（°C）→ 中速降帧
+  temp_red: 83.0             # 红色危险温度（°C）→ 低速降帧 + 切换轻量模型
+  temp_critical: 90.0        # 临界紧急温度（°C）→ 最低帧率保活
+  temp_cool: 68.0            # 恢复全速的回滞温度（°C，需降到此值才解除限速）
+  fps_full: 30.0             # 正常全速帧率
+  fps_mid: 15.0              # 黄色区降帧帧率
+  fps_low: 6.0               # 红色区降帧帧率
+  fps_minimal: 2.0           # 临界区最低保活帧率
+  poll_interval_sec: 5.0     # 温度采样间隔（秒）
+  hysteresis_count: 2        # 连续 N 次高温才升级状态（防单帧抖动误触发）
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能2：模型资产加密（model_encryption.py）
+# ═══════════════════════════════════════════════════════════════════════
+model_encryption:
+  enabled: false             # 默认关闭，需要时手动启用
+  # passphrase 强烈建议通过环境变量 YOLOV8_MODEL_KEY 传入，不要写在配置文件中
+  # passphrase: "change-me-use-env-var"
+  bind_machine: false        # 是否绑定机器硬件指纹（防止密钥复制到其他机器）
+  encrypted_model_dir: "yolov8/weights/encrypted"   # 加密模型存储目录
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能3：OPC-UA 工业协议客户端（protocols/opcua_client.py）
+# ═══════════════════════════════════════════════════════════════════════
+opcua:
+  enabled: false             # 需要 OPC-UA PLC 时启用
+  endpoint: "opc.tcp://127.0.0.1:4840"   # PLC OPC-UA 服务端端点
+  namespace: "urn:factory:plc"
+  timeout_sec: 10.0
+  reconnect_sec: 30.0        # 断线重连间隔（秒）
+  security_mode: "None"      # None / Sign / SignAndEncrypt
+  # username: ""             # 若 PLC 需要身份认证则填写
+  # password: ""
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能4：3D 数字孪生 WebSocket 推流器（twin_websocket_streamer.py）
+# ═══════════════════════════════════════════════════════════════════════
+twin_streamer:
+  enabled: false             # 需要连接 3D 引擎时启用
+  host: "0.0.0.0"           # WebSocket 监听地址（0.0.0.0 = 所有网卡）
+  port: 8765                 # WebSocket 端口（3D 引擎连接此端口）
+  max_fps: 10.0              # 推流最大帧率（3D 引擎通常 10Hz 足够）
+  max_clients: 16            # 最大同时订阅方数（大屏数量）
+  compress: false            # JSON gzip 压缩（多路大屏时可开启节省带宽）
+
+# 摄像头标定参数（可选，不配置则使用比例估算模式）
+camera_calibration:
+  cam_0:
+    width: 1920              # 图像分辨率宽
+    height: 1080             # 图像分辨率高
+    height_m: 4.0            # 摄像头安装高度（米）
+    ground_w_m: 30.0         # 摄像头视野地面宽度（米）
+    ground_d_m: 20.0         # 摄像头视野地面深度（米）
+    # K:  [[fx,0,cx],[0,fy,cy],[0,0,1]]  # 内参矩阵（可选，提供后使用完整透视反投影）
+    # rvec: [rx, ry, rz]                  # 旋转向量（可选）
+    # tvec: [tx, ty, tz]                  # 平移向量（可选）

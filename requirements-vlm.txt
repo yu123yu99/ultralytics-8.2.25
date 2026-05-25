@@ -1,0 +1,7 @@
+# 🔵 VLM 认知扩展版依赖 (支持 Claude/Gemini 及本地大模型)
+-r requirements.txt
+peft>=0.5.0
+timm>=0.9.0
+transformers>=4.30.0,<4.41.0
+accelerate>=0.20.0
+sentencepiece

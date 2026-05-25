@@ -1,0 +1,8 @@
+ultralytics>=8.0.0
+opencv-python
+numpy
+# 如需使用 ONNX Runtime，请取消下一行注释
+# onnxruntime
+# 如需使用 OpenVINO，请取消下一行注释
+# openvino-dev
+# 如需使用 TensorRT，请参考 NVIDIA 官方安装文档

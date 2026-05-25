@@ -1,0 +1,50 @@
+[
+  {
+    "id": "rule_001",
+    "name": "未戴安全帽报警",
+    "enabled": true,
+    "condition": {
+      "class_name": "no_helmet",
+      "min_count": 1,
+      "min_conf": 0.4
+    },
+    "actions": [
+      "tts",
+      "log"
+    ],
+    "tts_text": "警告！检测到未戴安全帽人员，请立即整改！",
+    "cooldown_sec": 15
+  },
+  {
+    "id": "rule_002",
+    "name": "火焰检测告警",
+    "enabled": true,
+    "condition": {
+      "class_name": "fire",
+      "min_count": 1,
+      "min_conf": 0.5
+    },
+    "actions": [
+      "tts",
+      "log",
+      "webhook"
+    ],
+    "tts_text": "紧急警报！检测到火焰，请立即启动应急预案！",
+    "webhook_url": "",
+    "cooldown_sec": 10
+  },
+  {
+    "id": "rule_003",
+    "name": "未经授权车辆入侵",
+    "enabled": false,
+    "condition": {
+      "class_name": "car",
+      "min_count": 1,
+      "min_conf": 0.6
+    },
+    "actions": [
+      "log"
+    ],
+    "cooldown_sec": 30
+  }
+]

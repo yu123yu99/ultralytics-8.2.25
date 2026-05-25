@@ -1,0 +1,100 @@
+version: "3.9"
+
+# =============================================================================
+# YOLOv8 AI 平台 — Docker Compose 编排文件
+# =============================================================================
+# 启动（CPU 模式）:
+#   docker-compose up -d
+#
+# 启动（GPU 模式）:
+#   docker-compose --profile gpu up -d
+#
+# 查看日志:
+#   docker-compose logs -f api
+#
+# 停止并清理:
+#   docker-compose down -v
+# =============================================================================
+
+services:
+
+  # ── CPU 推理服务（默认）─────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    image: yolov8-platform:latest
+    container_name: yolov8-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # 挂载配置文件（修改配置无需重新构建镜像）
+      - ./config.yaml:/app/config.yaml:ro
+      # 挂载模型权重目录（放入新权重后无需重启）
+      - ./yolov8/weights:/app/yolov8/weights
+      # 挂载推理结果/报告目录（持久化数据不丢失）
+      - ./yolov8/runs:/app/yolov8/runs
+      # 挂载日志目录
+      - ./yolov8/logs:/app/yolov8/logs
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: "2.0"
+        reservations:
+          memory: 1G
+
+  # ── GPU 推理服务（需 NVIDIA Container Toolkit）────────────────────────────
+  api-gpu:
+    extends:
+      service: api
+    container_name: yolov8-api-gpu
+    profiles: ["gpu"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - CUDA_VISIBLE_DEVICES=0
+      - LOG_LEVEL=INFO
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+        limits:
+          memory: 8G
+
+  # ── 向量索引服务监控（可选，用于 Prometheus 抓取指标）─────────────────────
+  # 如不需要监控，可删除此服务
+  # prometheus:
+  #   image: prom/prometheus:latest
+  #   container_name: yolov8-prometheus
+  #   volumes:
+  #     - ./support/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  #   ports:
+  #     - "9090:9090"
+  #   profiles: ["monitoring"]
+
+networks:
+  default:
+    name: yolov8-network
+    driver: bridge
+
+volumes:
+  yolov8-runs:
+    name: yolov8-runs
+  yolov8-logs:
+    name: yolov8-logs

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+实验性核心模块集合 (Experimental Core Modules)
+
+架构约定（2026-02-20）：
+  - 本目录下的所有模块均处于【实验性】状态，API 随时可能变更。
+  - 稳定化后的模块应迁移回 yolov8/core/ 根目录，并从此处移除。
+  - 调用方不应直接从此包导入，而应通过 yolov8.core 的兼容层访问。
+
+当前包含的模块分类：
+  - 内核/硬件抽象: edge_federated_kernel, elastic_node_sync_kernel, fusion_ops_kernel, ...
+  - 分布式/联邦:   distributed_gradient_accumulation, distributed_inference_manager, ...
+  - 编排/调度:     cluster_manager, compute_orchestrator, system_orchestrator, ...
+  - 数据/图形:     cross_view_aligner, graph_extractor, knowledge_graph, ...
+  - 训练变体:      private_trainer, specialized_trainer, batch_optimizer_helper, ...
+  - 推理/导出辅助: auto_exporter, predict_export, video_detector_api, ...
+  - 工作流辅助:    workflow_steps, workflow_utils
+"""

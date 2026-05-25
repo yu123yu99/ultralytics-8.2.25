@@ -1,0 +1,53 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "YOLOv8 训练",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/core/train.py",
+            "console": "integratedTerminal",
+            "python": "D:\\Anaconda3\\envs\\yolov8_cu122\\python.exe",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "CONDA_DEFAULT_ENV": "yolov8_cu122"
+            }
+        },
+        {
+            "name": "YOLOv8 预测",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/core/predict.py",
+            "console": "integratedTerminal",
+            "python": "D:\\Anaconda3\\envs\\yolov8_cu122\\python.exe",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "CONDA_DEFAULT_ENV": "yolov8_cu122"
+            }
+        },
+        {
+            "name": "主程序",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "python": "D:\\Anaconda3\\envs\\yolov8_cu122\\python.exe",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "CONDA_DEFAULT_ENV": "yolov8_cu122"
+            }
+        },
+        {
+            "name": "质量系统测试",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/test_basic_quality.py",
+            "console": "integratedTerminal",
+            "python": "D:\\Anaconda3\\envs\\yolov8_cu122\\python.exe",
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "CONDA_DEFAULT_ENV": "yolov8_cu122"
+            }
+        }
+    ]
+}

@@ -1,0 +1,19 @@
+[run]
+source = ..
+omit = 
+    */test_assets/*
+    */__pycache__/*
+    */ultralytics-8.2.25/*
+    */venv/*
+    */env/*
+    */build/*
+    */dist/*
+    setup.py
+
+[report]
+precision = 2
+show_missing = True
+skip_covered = False
+
+[html]
+directory = test_assets/coverage_html

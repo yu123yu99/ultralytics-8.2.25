@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""TrackPage 的辅助线程。"""
+from __future__ import annotations
+
+import logging
+import time
+
+import cv2
+
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QImage, QPixmap
+from yolov8.utils.yolo_family_adapter import load_yolo_family_model
+
+logger = logging.getLogger(__name__)
+
+
+class _TrackThread(QThread):
+    frame_ready = Signal(QPixmap)
+    stats_updated = Signal(dict)
+    status_changed = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        source,
+        model_path: str,
+        tracker: str,
+        conf: float,
+        iou: float,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.source = source
+        self.model_path = model_path
+        self.tracker = tracker
+        self.conf = conf
+        self.iou = iou
+        self._running = False
+
+    def stop(self) -> None:
+        self._running = False
+        self.wait(3000)
+
+    def run(self) -> None:
+        self._running = True
+        self.status_changed.emit("跟踪中")
+        try:
+            import torch
+
+            device = "cuda:0" if torch.cuda.is_available() else "cpu"
+            model, _profile = load_yolo_family_model(self.model_path)
+
+            capture = cv2.VideoCapture(self.source)
+            if not capture.isOpened():
+                self.error_occurred.emit(f"无法打开视频源: {self.source}")
+                return
+
+            fps_timer = time.time()
+            fps_counter = 0
+            current_fps = 0.0
+
+            while self._running:
+                ret, frame = capture.read()
+                if not ret:
+                    break
+
+                results = model.track(
+                    frame,
+                    tracker=f"{self.tracker}.yaml",
+                    conf=self.conf,
+                    iou=self.iou,
+                    device=device,
+                    persist=True,
+                    verbose=False,
+                )
+
+                annotated = results[0].plot()
+
+                fps_counter += 1
+                elapsed = time.time() - fps_timer
+                if elapsed >= 1.0:
+                    current_fps = fps_counter / elapsed
+                    fps_counter = 0
+                    fps_timer = time.time()
+
+                boxes = results[0].boxes
+                det_count = len(boxes) if boxes is not None else 0
+                track_ids = []
+                if boxes is not None and boxes.id is not None:
+                    track_ids = boxes.id.tolist()
+
+                self.stats_updated.emit(
+                    {
+                        "fps": round(current_fps, 1),
+                        "count": det_count,
+                        "track_ids": track_ids,
+                        "tracker": self.tracker,
+                    }
+                )
+
+                rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+                height, width, channels = rgb.shape
+                image = QImage(
+                    rgb.data,
+                    width,
+                    height,
+                    channels * width,
+                    QImage.Format.Format_RGB888,
+                )
+                self.frame_ready.emit(QPixmap.fromImage(image))
+
+            capture.release()
+        except Exception as exc:
+            logger.error("TrackThread error: %s", exc, exc_info=True)
+            self.error_occurred.emit(str(exc))
+        finally:
+            self._running = False
+            self.status_changed.emit("已停止")
+
+
+__all__ = ["_TrackThread"]

@@ -1,0 +1,4 @@
+prediction:
+  model_path: yolov8/weights/source_best.pt
+train:
+  model: yolov8/weights/source_best.pt

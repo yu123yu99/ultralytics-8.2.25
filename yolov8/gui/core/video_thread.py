@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+视频推理线程 (VideoThread)
+
+职责：在后台 QThread 中持续执行 YOLO 推理，并通过信号槽向 UI 层
+      发送推理结果帧和统计信息，确保 UI 主线程完全不阻塞。
+
+约束：
+  - 禁止在此线程中直接操作任何 QWidget 控件。
+  - 所有配置参数均通过 GUIConfigManager 从 config.yaml 读取，绝对禁止硬编码。
+  - 推理结果以标准 Python 字典或 QPixmap 形式通过信号传出。
+"""
+from __future__ import annotations
+
+import logging
+import time
+import os
+from typing import Optional
+
+import cv2
+import numpy as np
+
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QImage, QPixmap
+
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.core.inference.inference_engine import InferenceEngine as UnifiedInferenceEngine
+from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.core.alert_rule_engine import AlertRuleEngine
+from yolov8.core.vlm_rule_engine import VLMRuleEngine
+from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
+
+logger = logging.getLogger(__name__)
+
+
+class VideoThread(QThread):
+    """
+    YOLO 视频推理后台线程。
+
+    Signals:
+        frame_ready (QPixmap):   每帧推理结果画面（带标注框）。
+        stats_updated (dict):    每帧的统计信息字典，包含 fps/count/classes。
+        error_occurred (str):    出现异常时发出的错误描述字符串。
+        status_changed (str):    线程状态文本变化（"Running" / "Stopped" 等）。
+    """
+
+    frame_ready    = Signal(QPixmap)
+    stats_updated  = Signal(dict)
+    error_occurred = Signal(str)
+    status_changed = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._config         = GUIConfigManager()
+        self._running        = False
+        self._show_frames    = True   # False 时跳过 result.plot()，节省 CPU/GPU
+        self._source: Optional[int | str] = None
+        self._engine         = None
+        self._model          = None
+        self._device         = "auto"
+        self._cap: Optional[cv2.VideoCapture] = None
+        self._filter_classes: Optional[list[int]] = None
+        # 动态推理参数（可通过 update_config() 实时修改）
+        self._dyn_conf: Optional[float] = None
+        self._dyn_iou:  Optional[float] = None
+        self._reconnect_delay = 1.0
+
+    # ------------------------------------------------------------------
+    # 公有控制 API
+    # ------------------------------------------------------------------
+
+    def set_source(self, source: int | str) -> None:
+        """设置推理源（摄像头 ID 整数，或视频/图片文件路径字符串）。"""
+        self._source = source
+
+    @property
+    def source(self) -> str:
+        return str(self._source) if self._source is not None else "0"
+
+    @property
+    def conf(self) -> float:
+        return self._dyn_conf if self._dyn_conf is not None else float(build_inference_params(self._config)["conf"])
+
+    @property
+    def iou(self) -> float:
+        return self._dyn_iou if self._dyn_iou is not None else float(build_inference_params(self._config)["iou"])
+
+    def set_show_frames(self, visible: bool) -> None:
+        """控制是否渲染并发射帧画面（False 时跳过 plot()，节省 CPU/GPU）。"""
+        self._show_frames = visible
+
+    def set_filter_classes(self, class_ids: Optional[list[int]]) -> None:
+        """
+        动态更新类别过滤列表（线程安全，下一帧推理时生效）。
+
+        Args:
+            class_ids: 需要检测的 YOLO 类别 ID 列表；传 None 则不过滤（显示全部）。
+        """
+        self._filter_classes = class_ids if class_ids else None
+
+    def update_config(self, conf: float, iou: float) -> None:
+        """
+        动态更新推理置信度和 IOU 阈值（线程安全，下一帧生效）。
+        供 MainWindow 在设置保存后调用，无需重启线程。
+
+        Args:
+            conf: 新的置信度阈值 (0.01 ~ 0.99)
+            iou:  新的 IOU 阈值 (0.01 ~ 0.99)
+        """
+        self._dyn_conf = max(0.01, min(0.99, float(conf)))
+        self._dyn_iou  = max(0.01, min(0.99, float(iou)))
+        logger.debug("VideoThread: 动态更新 conf=%.2f, iou=%.2f", self._dyn_conf, self._dyn_iou)
+
+    def update_params(self, conf: float, iou: float) -> None:
+        """Backward-compatible alias used by older tests and callers."""
+        self.update_config(conf, iou)
+
+    def stop(self) -> None:
+        """发出停止信号（非阻塞）。
+        调用方在 closeEvent 中负责等待线程退出，此处不阻塞主线程。"""
+        self._running = False
+
+    def load_model(self) -> None:
+        """
+        按统一推理配置加载 YOLO 模型权重。
+        必须在 start() 之前调用，或在子线程内部调用（本实现在 run() 内调用）。
+        """
+        model_path = get_inference_model_path(self._config, self._config.get_model_path("yolov8/weights/yolov8n.pt"))
+        params = build_inference_params(self._config)
+        self._engine = UnifiedInferenceEngine(self._config)
+        self._engine.load_model(model_path)
+        self._model = self._engine.model
+        self._device = str(params["device"])
+        logger.info("VideoThread: 模型已加载 -> %s (device=%s)", model_path, self._device)
+
+
+    # ------------------------------------------------------------------
+    # QThread 主体
+    # ------------------------------------------------------------------
+
+    def run(self) -> None:
+        """线程入口：加载模型 → 打开视频源 → 逐帧推理 → 发射信号。"""
+        self._running = True
+        self.status_changed.emit("Running")
+
+        # 1. 加载模型
+        try:
+            self.load_model()
+        except Exception as exc:
+            logger.error("VideoThread: 加载模型失败 — %s", exc, exc_info=True)
+            self.error_occurred.emit(f"模型加载失败：{exc}")
+            self.status_changed.emit("Error")
+            return
+
+        # 2. 打开视频源
+        source = self._source if self._source is not None else 0
+        # 如果 source 是字符串类型的数字（如 "0"），转换为整数
+        if isinstance(source, str) and source.isdigit():
+            source = int(source)
+
+        self._cap = cv2.VideoCapture(source)
+        if not self._cap.isOpened():
+            msg = f"无法打开视频源：{source}"
+            logger.error("VideoThread: %s", msg)
+            self.error_occurred.emit(msg)
+            self.status_changed.emit("Error")
+            if self._engine is not None:
+                self._engine.release()
+                self._engine = None
+                self._model = None
+            return
+
+        # 3. 读取推理配置（优先使用统一配置适配层）
+        inference_params = build_inference_params(self._config)
+        conf_thresh: float = float(inference_params["conf"])
+        iou_thresh:  float = float(inference_params["iou"])
+        imgsz:       int   = int(inference_params["imgsz"])
+        frame_skip:  int   = self._config.get("video.frame_skip", 0)
+        max_fps  = self._config.get("video.max_fps", 60)  # FPS 上限
+        # None / 负数 / 0 均视为不限速
+        _min_frame_time = (1.0 / int(max_fps)) if (max_fps and int(max_fps) > 0) else 0.0
+
+        # 4. 推理循环
+        frame_idx    = 0
+        fps_timer    = time.time()
+        fps_counter  = 0
+        current_fps  = 0.0
+        _frame_start = time.time()    # FPS 限制用
+
+        try:
+            reconnect_attempts = 0
+            max_reconnects = 50  # 允许较长时间的断连重试（应对USB重新插拔或短暂的网络抖动）
+
+            while self._running:
+                _frame_start = time.time()
+                ret, frame = self._cap.read()
+                if not ret:
+                    # 判断当前源是否为流媒体或摄像头（非本地文件）
+                    is_stream = False
+                    if self._source is None:
+                        is_stream = True
+                    elif isinstance(self._source, int) or (isinstance(self._source, str) and self._source.isdigit()):
+                        is_stream = True
+                    elif isinstance(self._source, str) and self._source.startswith(('rtsp://', 'http://', 'https://')):
+                        is_stream = True
+
+                    if is_stream:
+                        reconnect_attempts += 1
+                        if reconnect_attempts > max_reconnects:
+                            logger.error(f"VideoThread: 视频流频繁重连失败，停止推理。")
+                            self.error_occurred.emit("视频流彻底丢失，重连失败。请检查设备后重试。")
+                            break
+                        
+                        logger.warning(f"VideoThread: 读取失败，尝试重连 ({reconnect_attempts}/{max_reconnects})...")
+                        self.status_changed.emit("Reconnecting")
+                        time.sleep(self._reconnect_delay)
+                        
+                        # 尝试重新打开
+                        if self._cap:
+                            self._cap.release()
+                        
+                        source_to_open = self._source if self._source is not None else 0
+                        if isinstance(source_to_open, str) and source_to_open.isdigit():
+                            source_to_open = int(source_to_open)
+
+                        self._cap = cv2.VideoCapture(source_to_open)
+                        if self._cap.isOpened():
+                            logger.info("VideoThread: 视频流重连成功！")
+                            self.status_changed.emit("Running")
+                            reconnect_attempts = 0  # 重置计数器
+                        continue
+                    else:
+                        break  # 本地视频文件读取完毕，正常结束
+
+                reconnect_attempts = 0  # 成功读取帧，重置重连计数
+                frame_idx += 1
+                if frame_skip > 0 and (frame_idx % (frame_skip + 1) != 0):
+                    continue
+
+                # 执行推理（使用动态参数如果已设置）
+                _conf = self._dyn_conf if self._dyn_conf is not None else conf_thresh
+                _iou  = self._dyn_iou  if self._dyn_iou  is not None else iou_thresh
+                results = self._engine.predict_raw(
+                    frame,
+                    conf=_conf,
+                    iou=_iou,
+                    imgsz=imgsz,
+                    classes=self._filter_classes,
+                    verbose=False,
+                )
+                if not results:
+                    self.stats_updated.emit(
+                        {
+                            "fps": round(current_fps, 1),
+                            "count": 0,
+                            "class_counts": {},
+                            "frame_idx": frame_idx,
+                            "timestamp": time.time(),
+                            "model_names": {},
+                        }
+                    )
+                    continue
+                result = results[0]
+
+                # 计算 FPS
+                fps_counter += 1
+                elapsed = time.time() - fps_timer
+                if elapsed >= 1.0:
+                    current_fps = fps_counter / elapsed
+                    fps_counter = 0
+                    fps_timer   = time.time()
+
+                # 构造统计字典（stats 无论是否渲染都需要发射）
+                boxes  = result.boxes
+                n_dets = len(boxes) if boxes is not None else 0
+                names  = result.names or {}
+                class_counts: dict[str, int] = {}
+                if boxes is not None and boxes.cls is not None:
+                    for cls_id in boxes.cls.tolist():
+                        label = names.get(int(cls_id), str(int(cls_id)))
+                        class_counts[label] = class_counts.get(label, 0) + 1
+
+                stats = {
+                    "fps":          round(current_fps, 1),
+                    "count":        n_dets,
+                    "class_counts": class_counts,
+                    "frame_idx":    frame_idx,
+                    "timestamp":    time.time(),
+                    "model_names":  names,
+                }
+                self.stats_updated.emit(stats)
+
+                # ── 引擎挂载与联动 ──────────────────────────────────────
+                h, w = frame.shape[:2]
+                cam_id_int = 0
+                if isinstance(source, int):
+                    cam_id_int = source
+                elif isinstance(source, str) and source.isdigit():
+                    cam_id_int = int(source)
+
+                detections_pixel = []
+                detections_norm = []
+                if boxes is not None and boxes.xyxy is not None:
+                    for i in range(len(boxes)):
+                        cls_id = int(boxes.cls[i].item())
+                        label = names.get(cls_id, str(cls_id))
+                        conf = float(boxes.conf[i].item())
+                        xyxy = boxes.xyxy[i].tolist()  # [x1, y1, x2, y2] 绝对像素
+                        track_id = int(boxes.id[i].item()) if (boxes.id is not None) else f"obj_{i}"
+
+                        detections_pixel.append({
+                            "class_name": label,
+                            "conf": conf,
+                            "bbox": xyxy,
+                            "track_id": track_id
+                        })
+
+                        detections_norm.append({
+                            "class_name": label,
+                            "conf": conf,
+                            "bbox": [xyxy[0] / w, xyxy[1] / h, xyxy[2] / w, xyxy[3] / h],
+                            "track_id": track_id
+                        })
+
+                # 1. 联动数字孪生 3D 推流
+                streamer = TwinWebSocketStreamer.instance()
+                if streamer._running:
+                    try:
+                        streamer.push_frame(detections_pixel, cam_id=cam_id_int, frame_w=w, frame_h=h)
+                    except Exception as e:
+                        logger.debug("TwinWebSocketStreamer push error: %s", e)
+
+                # 2. 联动工控报警规则引擎
+                try:
+                    AlertRuleEngine.instance().evaluate(detections_norm, cam_id=cam_id_int)
+                except Exception as e:
+                    logger.debug("AlertRuleEngine evaluate error: %s", e)
+
+                # 3. 联动 VLM 多模态双重验证规则引擎
+                try:
+                    vlm_engine = VLMRuleEngine.instance()
+                    vlm_rules = vlm_engine.get_rules()
+                    now_t = time.time()
+                    vlm_triggered = False
+                    for r in vlm_rules:
+                        if r.enabled and (now_t - r._last_trigger >= r.cooldown_sec):
+                            if vlm_engine._first_gate(r, detections_norm):
+                                vlm_triggered = True
+                                break
+
+                    if vlm_triggered:
+                        temp_dir = self._config.get("paths.temp", "temp")
+                        if not os.path.exists(temp_dir):
+                            os.makedirs(temp_dir, exist_ok=True)
+                        temp_file = os.path.join(temp_dir, f"vlm_temp_{cam_id_int}_{int(now_t * 1000)}.jpg")
+                        cv2.imwrite(temp_file, frame)
+                        vlm_engine.evaluate(temp_file, detections_norm, cam_id=cam_id_int)
+                except Exception as e:
+                    logger.debug("VLMRuleEngine evaluate error: %s", e)
+
+                # 仅在需要显示时才渲染带注释帧（set_show_frames(False) 可跳过 plot()）
+                if self._show_frames:
+                    annotated = result.plot()
+                    pixmap = self._bgr_to_pixmap(annotated)
+                    self.frame_ready.emit(pixmap)
+
+                # FPS 上限控制：若当帧耗时短于最小帧间隔，则 sleep 补齐
+                elapsed_frame = time.time() - _frame_start
+                if elapsed_frame < _min_frame_time:
+                    time.sleep(_min_frame_time - elapsed_frame)
+
+        except Exception as exc:
+            logger.error("VideoThread: 推理异常 — %s", exc, exc_info=True)
+            self.error_occurred.emit(f"推理错误：{exc}")
+        finally:
+            if self._cap:
+                self._cap.release()
+            if self._engine is not None:
+                self._engine.release()
+                self._engine = None
+                self._model = None
+            self._running = False
+            self.status_changed.emit("Stopped")
+
+    # ------------------------------------------------------------------
+    # 私有工具方法
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _bgr_to_pixmap(bgr_frame: np.ndarray) -> QPixmap:
+        """将 OpenCV BGR 帧转换为 PySide6 QPixmap。"""
+        rgb  = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+        h, w, ch = rgb.shape
+        img  = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
+        return QPixmap.fromImage(img)

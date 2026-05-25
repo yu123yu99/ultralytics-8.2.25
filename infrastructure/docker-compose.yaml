@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  # 推理能力节点 (侧重计算)
+  # 使用此命令水平扩展: docker-compose up -d --scale infer=3
+  infer:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.minimal
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [ gpu ]
+    volumes:
+      - ./data/hard_examples:/app/data/hard_examples
+      - ./logs:/app/logs
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: always
+
+  # 监控与日志聚合节点 (示例)
+  monitor:
+    image: prom/prometheus:latest
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+networks:
+  v8-net:
+    driver: bridge

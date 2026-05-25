@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+yolov8/vision/depth_learning/depth_exporter.py — MiDaS 深度模型 ONNX/TensorRT 导出
+
+职责：
+  - 将已加载到内存的 MiDaS PyTorch 模型导出为 ONNX 格式
+  - 可选：使用 TensorRT（tensorrt 包，可选依赖）将 ONNX 编译为 .engine
+  - DepthEstimator 在 load() 时自动探测本地是否有 .onnx / .engine，优先使用
+  - 支持进度回调（供 GUI 进度条使用）
+
+严禁在此模块引入任何 Qt / GUI 依赖。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import pathlib
+from typing import Callable, Optional, Tuple
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# 默认导出目录（与权重文件同级）
+_THIS_DIR   = pathlib.Path(__file__).resolve().parent
+_EXPORT_DIR = _THIS_DIR.parent.parent.parent / "weights" / "depth"
+
+
+class DepthModelExporter:
+    """
+    MiDaS 深度模型导出器。
+
+    使用示例::
+
+        exporter = DepthModelExporter()
+
+        # 导出 ONNX
+        onnx_path = exporter.export_onnx(model, input_size=(384, 384))
+
+        # 可选：ONNX → TensorRT
+        engine_path = exporter.export_tensorrt(onnx_path)
+    """
+
+    def __init__(
+        self,
+        export_dir: Optional[str] = None,
+        progress_cb: Optional[Callable[[str, int], None]] = None,
+    ) -> None:
+        """
+        Args:
+            export_dir:   导出文件存放目录，默认 weights/depth/
+            progress_cb:  进度回调 (message: str, percent: int)
+        """
+        self._export_dir = pathlib.Path(export_dir) if export_dir else _EXPORT_DIR
+        self._export_dir.mkdir(parents=True, exist_ok=True)
+        self._progress_cb = progress_cb or (lambda m, p: None)
+
+    # ------------------------------------------------------------------
+    # ONNX 导出
+    # ------------------------------------------------------------------
+
+    def export_onnx(
+        self,
+        model,
+        input_size: Tuple[int, int] = (384, 384),
+        model_name: str = "midas_small",
+        opset: int = 12,
+    ) -> pathlib.Path:
+        """
+        将 PyTorch MiDaS 模型导出为 ONNX 格式。
+
+        Args:
+            model:       已加载的 torch.nn.Module
+            input_size:  (H, W) 固定输入分辨率
+            model_name:  导出文件的基础名
+            opset:       ONNX opset 版本（推荐 12）
+
+        Returns:
+            导出的 .onnx 文件路径
+        """
+        import torch
+
+        onnx_path = self._export_dir / f"{model_name}.onnx"
+        self._progress_cb("准备导出 ONNX…", 5)
+
+        h, w = input_size
+        dummy_input = torch.zeros(1, 3, h, w)
+        device = next(model.parameters()).device
+        dummy_input = dummy_input.to(device)
+
+        model.eval()
+        self._progress_cb("正在运行 torch.onnx.export…", 20)
+
+        torch.onnx.export(
+            model,
+            dummy_input,
+            str(onnx_path),
+            opset_version=opset,
+            input_names=["input"],
+            output_names=["output"],
+            dynamic_axes={
+                "input":  {0: "batch"},
+                "output": {0: "batch"},
+            },
+            do_constant_folding=True,
+        )
+
+        self._progress_cb(f"✅ ONNX 导出完成 → {onnx_path.name}", 60)
+        logger.info(f"[DepthExporter] ONNX 导出完成: {onnx_path}")
+        return onnx_path
+
+    # ------------------------------------------------------------------
+    # ONNX Runtime 推理后端
+    # ------------------------------------------------------------------
+
+    def load_onnx_session(self, onnx_path: pathlib.Path):
+        """
+        加载 ONNX Runtime 推理 Session，优先使用 CUDAExecutionProvider。
+
+        Returns:
+            onnxruntime.InferenceSession
+        """
+        try:
+            import onnxruntime as ort
+        except ImportError:
+            raise RuntimeError(
+                "onnxruntime 未安装，请运行：pip install onnxruntime-gpu"
+            )
+
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        session = ort.InferenceSession(str(onnx_path), providers=providers)
+        logger.info(
+            f"[DepthExporter] ONNX Runtime Session 已加载: {onnx_path.name} "
+            f"(provider={session.get_providers()[0]})"
+        )
+        return session
+
+    # ------------------------------------------------------------------
+    # TensorRT 编译（可选依赖）
+    # ------------------------------------------------------------------
+
+    def export_tensorrt(
+        self,
+        onnx_path: pathlib.Path,
+        fp16: bool = True,
+        workspace_gb: int = 2,
+    ) -> Optional[pathlib.Path]:
+        """
+        将 ONNX 编译为 TensorRT .engine 文件。
+
+        需要已安装 tensorrt 包（`pip install tensorrt`）且 CUDA 可用。
+
+        Args:
+            onnx_path:    已导出的 .onnx 文件路径
+            fp16:         是否启用 FP16 半精度加速
+            workspace_gb: TRT Builder 最大 workspace 大小（GB）
+
+        Returns:
+            .engine 文件路径（若失败则返回 None）
+        """
+        engine_path = onnx_path.with_suffix(".engine")
+        self._progress_cb("检测 TensorRT 环境…", 62)
+
+        try:
+            import tensorrt as trt
+        except ImportError:
+            msg = "tensorrt 未安装，跳过 TRT 编译（可用 onnxruntime 推理）"
+            logger.warning(f"[DepthExporter] {msg}")
+            self._progress_cb(f"⚠️ {msg}", 100)
+            return None
+
+        self._progress_cb("正在编译 TensorRT engine（首次较慢）…", 65)
+        logger.info(f"[DepthExporter] 开始 TRT 编译: {onnx_path}")
+
+        try:
+            TRT_LOGGER = trt.Logger(trt.Logger.WARNING)
+            builder    = trt.Builder(TRT_LOGGER)
+            network    = builder.create_network(
+                1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH)
+            )
+            parser     = trt.OnnxParser(network, TRT_LOGGER)
+
+            with open(str(onnx_path), "rb") as f:
+                if not parser.parse(f.read()):
+                    for i in range(parser.num_errors):
+                        logger.error(parser.get_error(i))
+                    raise RuntimeError("ONNX 解析失败")
+
+            config = builder.create_builder_config()
+            config.set_memory_pool_limit(
+                trt.MemoryPoolType.WORKSPACE, workspace_gb * (1 << 30)
+            )
+            if fp16 and builder.platform_has_fast_fp16:
+                config.set_flag(trt.BuilderFlag.FP16)
+                logger.info("[DepthExporter] 启用 FP16 加速")
+
+            self._progress_cb("正在序列化 engine…", 85)
+            serialized = builder.build_serialized_network(network, config)
+            if serialized is None:
+                raise RuntimeError("engine 序列化失败")
+
+            with open(str(engine_path), "wb") as f:
+                f.write(serialized)
+
+            self._progress_cb(f"✅ TensorRT engine 编译完成 → {engine_path.name}", 100)
+            logger.info(f"[DepthExporter] TRT engine 完成: {engine_path}")
+            return engine_path
+        except Exception as exc:
+            logger.error(f"[DepthExporter] TRT 编译失败: {exc}")
+            self._progress_cb(f"❌ TRT 编译失败: {exc}", 100)
+            return None
+
+    # ------------------------------------------------------------------
+    # 自动探测最优后端
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def detect_best_backend(cls, model_name: str = "midas_small") -> str:
+        """
+        探测本地权重目录中存在的最优推理后端。
+
+        Returns:
+            "engine" | "onnx" | "torch"
+        """
+        base = _EXPORT_DIR / model_name
+        if (base.with_suffix(".engine")).exists():
+            return "engine"
+        if (base.with_suffix(".onnx")).exists():
+            return "onnx"
+        return "torch"
+
+
+__all__ = ["DepthModelExporter"]

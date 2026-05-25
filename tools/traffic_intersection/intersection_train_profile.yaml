@@ -1,0 +1,21 @@
+task: detect
+recommended_model: yolov8m.pt
+alternate_models:
+  - yolo26m.pt
+  - yolov8s.pt
+data: datasets/traffic_intersection_v1/data.yaml
+imgsz: 896
+epochs: 100
+batch: 8
+patience: 30
+workers: 4
+device: 0
+cache: disk
+optimizer: auto
+close_mosaic: 10
+cos_lr: true
+amp: true
+plots: true
+save: true
+project: runs/traffic_intersection
+name: yolov8m_rtx4060_first_round

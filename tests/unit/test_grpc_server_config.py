@@ -1,0 +1,186 @@
+import builtins
+
+import pytest
+
+from yolov8.api import grpc_server
+
+
+class _Config:
+    def __init__(self, values):
+        self._values = values
+
+    def get(self, key, default=None):
+        return self._values.get(key, default)
+
+
+class _FakeGrpcServer:
+    def __init__(self):
+        self.addresses = []
+        self.started = False
+        self.waited = False
+        self.stopped_with = None
+
+    def add_insecure_port(self, address):
+        self.addresses.append(address)
+
+    def start(self):
+        self.started = True
+
+    def wait_for_termination(self):
+        self.waited = True
+
+    def stop(self, grace):
+        self.stopped_with = grace
+
+
+def _fail_print(*args, **kwargs):
+    raise AssertionError("runtime status must use logger instead of print")
+
+
+def test_resolve_grpc_server_config_uses_unified_config(monkeypatch):
+    monkeypatch.setattr(grpc_server.torch.cuda, "is_available", lambda: False)
+    cfg = _Config(
+        {
+            "prediction.model_path": "weights/custom.pt",
+            "api.grpc.bind_host": "127.0.0.1",
+            "api.grpc.port": "5051",
+            "api.grpc.max_workers": "3",
+            "api.grpc.max_batch_size": "4",
+            "api.grpc.device": "cpu",
+        }
+    )
+
+    resolved = grpc_server.resolve_grpc_server_config(config_manager=cfg)
+
+    assert resolved.model_path == "weights/custom.pt"
+    assert resolved.bind_host == "127.0.0.1"
+    assert resolved.port == 5051
+    assert resolved.max_workers == 3
+    assert resolved.max_batch_size == 4
+    assert resolved.device == "cpu"
+
+
+def test_resolve_grpc_server_config_explicit_args_override_config(monkeypatch):
+    monkeypatch.setattr(grpc_server.torch.cuda, "is_available", lambda: True)
+    cfg = _Config(
+        {
+            "model.path": "weights/config.pt",
+            "api.host": "0.0.0.0",
+            "cluster.port": 50051,
+            "api.grpc.max_workers": 2,
+            "api.grpc.max_batch_size": 8,
+            "api.grpc.device": "auto",
+        }
+    )
+
+    resolved = grpc_server.resolve_grpc_server_config(
+        config_manager=cfg,
+        model_path="weights/override.pt",
+        bind_host="localhost",
+        port=60001,
+        max_workers=5,
+        max_batch_size=6,
+        device="cpu",
+    )
+
+    assert resolved.model_path == "weights/override.pt"
+    assert resolved.bind_host == "localhost"
+    assert resolved.port == 60001
+    assert resolved.max_workers == 5
+    assert resolved.max_batch_size == 6
+    assert resolved.device == "cpu"
+
+
+def test_resolve_grpc_server_config_auto_device_uses_cuda_when_available(monkeypatch):
+    monkeypatch.setattr(grpc_server.torch.cuda, "is_available", lambda: True)
+    cfg = _Config(
+        {
+            "model.path": "weights/model.pt",
+            "api.grpc.bind_host": "[::]",
+            "api.grpc.port": 50051,
+            "api.grpc.max_workers": 10,
+            "api.grpc.max_batch_size": 8,
+            "api.grpc.device": "auto",
+        }
+    )
+
+    resolved = grpc_server.resolve_grpc_server_config(config_manager=cfg)
+
+    assert resolved.device == "cuda"
+
+
+def test_serve_uses_config_without_printing(monkeypatch):
+    monkeypatch.setattr(builtins, "print", _fail_print)
+    fake_server = _FakeGrpcServer()
+    constructed = {}
+
+    def fake_grpc_server(executor):
+        constructed["executor"] = executor
+        return fake_server
+
+    class FakeServicer:
+        def __init__(self, model_path, *, device, max_batch_size, config_manager):
+            constructed["servicer"] = {
+                "model_path": model_path,
+                "device": device,
+                "max_batch_size": max_batch_size,
+                "config_manager": config_manager,
+            }
+
+    cfg = _Config(
+        {
+            "prediction.model_path": "weights/grpc.pt",
+            "api.grpc.bind_host": "127.0.0.1",
+            "api.grpc.port": 61000,
+            "api.grpc.max_workers": 2,
+            "api.grpc.max_batch_size": 5,
+            "api.grpc.device": "cpu",
+        }
+    )
+
+    monkeypatch.setattr(grpc_server.grpc, "server", fake_grpc_server)
+    monkeypatch.setattr(grpc_server, "ModelServicer", FakeServicer)
+
+    grpc_server.serve(config_manager=cfg)
+
+    assert fake_server.addresses == ["127.0.0.1:61000"]
+    assert fake_server.started is True
+    assert fake_server.waited is True
+    assert constructed["servicer"] == {
+        "model_path": "weights/grpc.pt",
+        "device": "cpu",
+        "max_batch_size": 5,
+        "config_manager": cfg,
+    }
+
+
+def test_model_servicer_only_requires_model_service_config(monkeypatch):
+    class FakeModel:
+        def __init__(self):
+            self.target_device = None
+
+        def eval(self):
+            return None
+
+        def to(self, device):
+            self.target_device = device
+
+    class FakeServicer(grpc_server.ModelServicer):
+        def _load_model(self):
+            self.loaded_path = self.model_path
+            return FakeModel()
+
+    cfg = _Config({"api.grpc.max_batch_size": 7, "api.grpc.device": "cpu"})
+
+    servicer = FakeServicer("weights/service-only.pt", config_manager=cfg)
+
+    assert servicer.loaded_path.name == "service-only.pt"
+    assert servicer.max_batch_size == 7
+    assert servicer.device == "cpu"
+
+
+def test_resolve_grpc_server_config_requires_complete_config():
+    cfg = _Config({})
+
+    with pytest.raises(ValueError, match="Missing gRPC server configuration"):
+        grpc_server.resolve_grpc_server_config(config_manager=cfg)

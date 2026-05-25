@@ -1,0 +1,34 @@
+# 第一阶段：编译与依赖准备
+FROM python:3.10-slim-bullseye as builder
+
+WORKDIR /build
+COPY requirements.txt .
+
+# 极致精简：仅安装运行时必需依赖
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+# 第二阶段：极致压缩运行镜像
+FROM python:3.10-slim-bullseye
+
+WORKDIR /app
+
+# 从构建阶段拷贝依赖
+COPY --from=builder /install /usr/local
+
+# 拷贝核心代码 (排除 tests, docs, dev_tools)
+COPY yolov8 ./yolov8
+COPY main.py .
+
+# 设置环境变量，确保 Python 无缓冲输出且支持 UTF-8
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONIOENCODING=UTF-8
+
+# 🔴 关键：注入环境自愈守卫作为程序入口
+ENTRYPOINT ["python", "yolov8/gui/yoloshow/yoloshow_main.py"]
+
+# 极致体积优化：清理 apt 缓存
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1-mesa-glx \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*

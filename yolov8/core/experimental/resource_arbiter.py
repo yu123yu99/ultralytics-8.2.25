@@ -1,0 +1,124 @@
+﻿#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+硬件资源仲裁器 (Hardware Resource Arbiter)
+负责监控 CPU/GPU/显存负载，并根据优先级动态调整各任务的计算权重。
+"""
+
+import time
+import threading
+import logging
+from typing import Dict, List, Any, Optional
+from yolov8.utils.common.event_bus import event_bus
+
+logger = logging.getLogger(__name__)
+
+class ResourceArbiter:
+    """动态算力仲裁引擎"""
+    
+    def __init__(self, mem_threshold: float = 0.90, compute_threshold: float = 0.85):
+        self.mem_threshold = mem_threshold
+        self.compute_threshold = compute_threshold
+        self.tasks: Dict[str, Any] = {} # task_id -> {priority, current_fps, target_fps}
+        self._stop_event = threading.Event()
+        self._monitor_thread = threading.Thread(target=self._resource_monitor_loop, daemon=True)
+        self._lock = threading.Lock()
+
+    def register_task(self, task_id: str, priority: int = 1, target_fps: float = 30.0):
+        """注册受控任务（如视频流）"""
+        with self._lock:
+            self.tasks[task_id] = {
+                "priority": priority, # 1: Low, 5: Critical
+                "target_fps": target_fps,
+                "current_fps": target_fps,
+                "last_active": time.time()
+            }
+            logger.info("[Arbiter] Task %s registered with priority %s", task_id, priority)
+
+    def start(self):
+        """启动资源监控闭环"""
+        if not self._monitor_thread.is_alive():
+            self._monitor_thread.start()
+
+    def _get_hardware_load(self) -> Dict[str, float]:
+        """获取当前硬件负载快照 (Mock 实现，需接实际监控模块)"""
+        try:
+            import torch
+            vram_usage = 0.0
+            if torch.cuda.is_available():
+                # 计算显存占用率
+                t = torch.cuda.get_device_properties(0).total_memory
+                r = torch.cuda.memory_reserved(0)
+                a = torch.cuda.memory_allocated(0)
+                vram_usage = r / t
+            
+            # 此处可扩展 CPU/NPU 监控
+            return {"vram": vram_usage, "compute": 0.5} 
+        except Exception:
+            return {"vram": 0.0, "compute": 0.0}
+
+    def _resource_monitor_loop(self):
+        """核心仲裁循环"""
+        while not self._stop_event.is_set():
+            load = self._get_hardware_load()
+            
+            # ✅ 巅峰级优化：如果负载极高，先尝试集群卸载
+            if load["vram"] > self.mem_threshold * 1.05 and self.tasks:
+                self._try_cluster_offload()
+
+            # 如果显存或算力超过阈值，启动压制 (Throttle)
+            if load["vram"] > self.mem_threshold or load["compute"] > self.compute_threshold:
+                self._apply_throttling()
+            else:
+                self._apply_recovery()
+            
+            time.sleep(1.0) # 每秒仲裁一次
+
+    def _apply_throttling(self):
+        """执行负载压制：优先级低的任务首当其冲"""
+        with self._lock:
+            # 排序：按优先级升序，优先级越低越先被压制
+            sorted_tasks = sorted(self.tasks.items(), key=lambda x: x[1]["priority"])
+            
+            for tid, info in sorted_tasks:
+                if info["current_fps"] > 5.0: # 最低保留 5fps
+                    old_fps = info["current_fps"]
+                    info["current_fps"] = max(5.0, info["current_fps"] * 0.5)
+                    self._emit_adjustment(tid, info["current_fps"])
+                    logger.warning("[Arbiter] Throttling task %s: %s -> %s FPS", tid, old_fps, info["current_fps"])
+                    break # 每次压制一个，逐步降压
+
+    def _apply_recovery(self):
+        """执行负载恢复：优先级高的任务优先恢复"""
+        with self._lock:
+            sorted_tasks = sorted(self.tasks.items(), key=lambda x: x[1]["priority"], reverse=True)
+            for tid, info in sorted_tasks:
+                if info["current_fps"] < info["target_fps"]:
+                    info["current_fps"] = min(info["target_fps"], info["current_fps"] + 5.0)
+                    self._emit_adjustment(tid, info["current_fps"])
+                    break
+
+    def _try_cluster_offload(self):
+        """尝试将任务卸载到集群其他节点"""
+        try:
+            from yolov8.core.cluster_manager import cluster_manager
+            if not cluster_manager.running: return
+
+            with self._lock:
+                if not self.tasks: return
+                # 挑选最低优先级的任务进行卸载
+                tid = min(self.tasks.keys(), key=lambda x: self.tasks[x]["priority"])
+                # 假设此处能获取流地址
+                cluster_manager.request_offload(tid, f"stream_from_{tid}")
+        except Exception as _e:
+            logger.debug("Resource offload request failed: %s", _e, exc_info=True)
+    def _emit_adjustment(self, task_id: str, new_fps: float):
+        """通过事件总线发布频率调整指令"""
+        event_bus.publish("RESOURCE_FPS_ADJUST", {
+            "task_id": task_id,
+            "fps": new_fps,
+            "reason": "Hardware Load Arbitration"
+        }, sender="ResourceArbiter")
+
+# 单例
+resource_arbiter = ResourceArbiter()

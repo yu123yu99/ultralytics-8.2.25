@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Core refresh, summary, and report actions for ProjectHealthPage."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QTableWidgetItem
+
+from yolov8.gui.widgets.project_health_page_helpers import (
+    HealthCheckResult,
+    build_diagnostic_report,
+    collect_project_health,
+    export_diagnostic_report,
+    find_missing_config_paths,
+    status_to_color,
+    status_to_text,
+    summarize_results,
+)
+from yolov8.utils.yolo_support_report import export_yolo_support_report
+
+
+logger = logging.getLogger(__name__)
+
+
+def _project_health_facade():
+    module = sys.modules.get("yolov8.gui.widgets.project_health_page")
+    if module is None:
+        from yolov8.gui.widgets import project_health_page as module
+    return module
+
+
+def _project_health_callable(name: str, fallback):
+    return getattr(_project_health_facade(), name, fallback)
+
+
+def _refresh_health(self, show_toast: bool = False) -> None:
+        try:
+            self._results = _project_health_callable('collect_project_health', collect_project_health)(self._project_root)
+            self._missing_config_paths = _project_health_callable('find_missing_config_paths', find_missing_config_paths)(self._project_root)
+            self._last_checked_at = datetime.now()
+            self._populate_results()
+            self._refresh_yolo_support_panel()
+            self._refresh_ecosystem_capability_smoke_panel()
+            if show_toast:
+                _project_health_facade().ToastNotification.show_message("项目健康检查已完成", level="OK")
+        except Exception as exc:
+            logger.exception("项目健康检查失败")
+            self._results = [
+                HealthCheckResult(
+                    "健康检查",
+                    "fail",
+                    f"执行检查时发生异常: {exc}",
+                    "请查看运行日志并反馈异常堆栈。",
+                )
+            ]
+            self._missing_config_paths = []
+            self._last_checked_at = datetime.now()
+            self._populate_results()
+            self._refresh_yolo_support_panel()
+            self._refresh_ecosystem_capability_smoke_panel()
+            if show_toast:
+                _project_health_facade().ToastNotification.show_message("项目健康检查失败", level="ERROR")
+
+
+def _populate_results(self) -> None:
+        summary = _project_health_callable('summarize_results', summarize_results)(self._results)
+        self._total_value_lbl.setText(str(summary["total"]))
+        self._ok_value_lbl.setText(str(summary["ok"]))
+        self._warn_value_lbl.setText(str(summary["warn"]))
+        self._fail_value_lbl.setText(str(summary["fail"]))
+
+        self._check_table.setRowCount(len(self._results))
+        for row, result in enumerate(self._results):
+            values = [
+                result.name,
+                status_to_text(result.status),
+                result.detail,
+                result.suggestion,
+            ]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if col == 1:
+                    item.setForeground(QColor(status_to_color(result.status)))
+                self._check_table.setItem(row, col, item)
+
+        self._detail_text.setPlainText(self._format_summary())
+        self._refresh_repair_panel()
+        checked_at = self._last_checked_at.strftime("%Y-%m-%d %H:%M:%S") if self._last_checked_at else "-"
+        if summary["fail"]:
+            self._status_lbl.setText(f"最近检测: {checked_at}，发现 {summary['fail']} 项异常")
+        elif summary["warn"]:
+            self._status_lbl.setText(f"最近检测: {checked_at}，有 {summary['warn']} 项需要关注")
+        else:
+            self._status_lbl.setText(f"最近检测: {checked_at}，项目基础状态正常")
+
+
+def _format_summary(self) -> str:
+        return build_diagnostic_report(
+            self._results,
+            checked_at=self._last_checked_at,
+            project_root=self._project_root,
+        )
+
+
+def _copy_summary(self) -> None:
+        _project_health_facade().QApplication.clipboard().setText(self._format_summary())
+        _project_health_facade().ToastNotification.show_message("诊断摘要已复制到剪贴板", level="OK")
+
+
+def _export_report(self) -> None:
+        path = _project_health_callable('export_diagnostic_report', export_diagnostic_report)(
+            self._results,
+            project_root=self._project_root,
+            checked_at=self._last_checked_at,
+        )
+        self._status_lbl.setText(f"诊断报告已导出: {path}")
+        _project_health_facade().ToastNotification.show_message(f"诊断报告已导出: {path.name}", level="OK")
+
+
+def _export_yolo_support_report(self) -> None:
+        path = _project_health_callable('export_yolo_support_report', export_yolo_support_report)(
+            project_root=self._project_root,
+            ecosystem_results=self._ecosystem_smoke_results,
+            checked_at=self._last_checked_at,
+        )
+        text = self._read_markdown_report(path, "YOLO 支持报告")
+        if text is None:
+            return
+        self._detail_text.setPlainText(text)
+        self._status_lbl.setText(f"YOLO 支持报告已导出: {path}")
+        _project_health_facade().ToastNotification.show_message(f"YOLO 支持报告已导出: {path.name}", level="OK")
+
+
+def _read_markdown_report(self, path_like, report_label: str) -> str | None:
+        path = Path(path_like)
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.exception("%s 璇诲彇澶辫触", report_label)
+            _project_health_facade().ToastNotification.show_message(f"{report_label}璇诲彇澶辫触: {exc}", level="ERROR")
+            return None
+
+
+_CORE_METHODS = ('_refresh_health', '_populate_results', '_format_summary', '_copy_summary', '_export_report', '_export_yolo_support_report', '_read_markdown_report')
+
+
+def install_project_health_page_core_actions(page_cls) -> None:
+    for name in _CORE_METHODS:
+        setattr(page_cls, name, globals()[name])

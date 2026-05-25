@@ -1,0 +1,730 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Viewer, split/merge and dedup tabs extracted from DatasetPage."""
+
+from __future__ import annotations
+
+import ast
+import shutil
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDoubleSpinBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    QPushButton,
+    QSizePolicy,
+    QSpinBox,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from yolov8.gui.widgets.dataset_page_workers import (
+    _DeduplicationThread,
+    _SplitMergeThread,
+)
+from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.utils.ops_feature_hub import record_active_learning_sample
+
+
+def _small_label(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+    label.setFixedWidth(72)
+    return label
+
+
+def _build_viewer_tab(self) -> QWidget:
+    """Build the dataset viewer tab with hard-example marking."""
+    widget = QWidget()
+    layout = QVBoxLayout(widget)
+    layout.setSpacing(6)
+    layout.setContentsMargins(10, 10, 10, 10)
+
+    top = QHBoxLayout()
+    top.addWidget(_small_label("图像目录:"))
+    self._vw_dir_lbl = QLabel("— 未选择 —")
+    self._vw_dir_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._vw_dir_lbl.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+    top.addWidget(self._vw_dir_lbl, 1)
+
+    btn_dir = QPushButton("浏览")
+    btn_dir.setObjectName("BtnSecondary")
+    btn_dir.setFixedWidth(56)
+    btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_dir.clicked.connect(self._on_vw_browse)
+    top.addWidget(btn_dir)
+
+    top.addWidget(_small_label("data.yaml:"))
+    self._vw_yaml_lbl = QLabel("（可选）")
+    self._vw_yaml_lbl.setStyleSheet("color:#6B7280; font-size:10px;")
+    top.addWidget(self._vw_yaml_lbl)
+
+    btn_yaml = QPushButton("选择")
+    btn_yaml.setObjectName("BtnSecondary")
+    btn_yaml.setFixedWidth(48)
+    btn_yaml.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_yaml.clicked.connect(self._on_vw_yaml)
+    top.addWidget(btn_yaml)
+    layout.addLayout(top)
+
+    body = QHBoxLayout()
+    body.setSpacing(6)
+
+    self._vw_list = QListWidget()
+    self._vw_list.setFixedWidth(160)
+    self._vw_list.setStyleSheet(
+        "QListWidget{background:#111827;color:#D1D5DB;font-size:10px;border:none;}"
+        "QListWidget::item:selected{background:#1E3A5F;color:#00E5FF;}"
+    )
+    self._vw_list.currentRowChanged.connect(self._on_vw_select)
+    body.addWidget(self._vw_list)
+
+    preview_frame = QWidget()
+    preview_frame.setStyleSheet("background:#0D1117;border-radius:6px;")
+    preview_layout = QVBoxLayout(preview_frame)
+    preview_layout.setContentsMargins(4, 4, 4, 4)
+
+    self._vw_img_lbl = QLabel("→ 从左侧选择图片")
+    self._vw_img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    self._vw_img_lbl.setStyleSheet("color:#374151;font-size:11px;")
+    preview_layout.addWidget(self._vw_img_lbl, 1)
+
+    self._vw_info = QLabel("")
+    self._vw_info.setStyleSheet("color:#6B7280;font-size:9px;padding:2px;")
+    preview_layout.addWidget(self._vw_info)
+    body.addWidget(preview_frame, 1)
+    layout.addLayout(body, 1)
+
+    nav = QHBoxLayout()
+    btn_prev = QPushButton("◀ 上一张")
+    btn_prev.setObjectName("BtnSecondary")
+    btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_prev.clicked.connect(self._on_vw_prev)
+    nav.addWidget(btn_prev)
+    nav.addStretch()
+
+    self._vw_hard_btn = QPushButton("⚠️ 标记为难例")
+    self._vw_hard_btn.setObjectName("BtnWarn")
+    self._vw_hard_btn.setStyleSheet(
+        "QPushButton#BtnWarn{background:#78350F;color:#FCD34D;"
+        "border:none;border-radius:6px;padding:5px 14px;font-size:11px;}"
+        "QPushButton#BtnWarn:hover{background:#92400E;}"
+        "QPushButton#BtnWarn:disabled{background:#1F2937;color:#4B5563;}"
+    )
+    self._vw_hard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    self._vw_hard_btn.setEnabled(False)
+    self._vw_hard_btn.clicked.connect(self._on_vw_mark_hard)
+    nav.addWidget(self._vw_hard_btn)
+
+    self._vw_hard_count = QLabel("难例: 0")
+    self._vw_hard_count.setStyleSheet("color:#F59E0B;font-size:10px;")
+    nav.addWidget(self._vw_hard_count)
+    nav.addStretch()
+
+    btn_next = QPushButton("下一张 ▶")
+    btn_next.setObjectName("BtnSecondary")
+    btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_next.clicked.connect(self._on_vw_next)
+    nav.addWidget(btn_next)
+    layout.addLayout(nav)
+
+    self._vw_imgs: list[Path] = []
+    self._vw_names: list[str] = []
+    self._vw_hard_set: set[str] = set()
+    return widget
+
+
+def _on_vw_browse(self) -> None:
+    folder = QFileDialog.getExistingDirectory(self, "选择图片目录")
+    if not folder:
+        return
+
+    self._vw_dir = Path(folder)
+    self._vw_dir_lbl.setText(self._vw_dir.name)
+    exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    self._vw_imgs = sorted(
+        path for path in self._vw_dir.rglob("*") if path.suffix.lower() in exts
+    )
+    self._vw_list.clear()
+    self._vw_hard_btn.setEnabled(False)
+    self._vw_info.clear()
+    for path in self._vw_imgs:
+        self._vw_list.addItem(path.name)
+    if self._vw_imgs:
+        self._vw_list.setCurrentRow(0)
+
+
+def _on_vw_yaml(self) -> None:
+    path, _ = QFileDialog.getOpenFileName(
+        self,
+        "选择 data.yaml",
+        "",
+        "YAML 文件 (*.yaml *.yml)",
+    )
+    if not path:
+        return
+
+    yaml_path = Path(path)
+    self._vw_yaml_lbl.setText(yaml_path.name)
+    self._vw_names = []
+    try:
+        content = yaml_path.read_text(encoding="utf-8")
+        names_by_index: dict[int, str] = {}
+        in_names = False
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("names:"):
+                rest = stripped[6:].strip()
+                if rest.startswith("["):
+                    self._vw_names = [str(value) for value in ast.literal_eval(rest)]
+                in_names = True
+                continue
+            if in_names:
+                if not (line.startswith(" ") or line.startswith("\t")):
+                    break
+                if ":" in stripped:
+                    key, value = stripped.split(":", 1)
+                    try:
+                        names_by_index[int(key.strip())] = value.strip()
+                    except ValueError:
+                        pass
+        if names_by_index and not self._vw_names:
+            self._vw_names = [names_by_index[key] for key in sorted(names_by_index)]
+    except Exception:
+        self._vw_names = []
+
+
+def _on_vw_select(self, row: int) -> None:
+    if row < 0 or row >= len(self._vw_imgs):
+        self._vw_hard_btn.setEnabled(False)
+        return
+
+    img_path = self._vw_imgs[row]
+    try:
+        import cv2
+
+        img = cv2.imread(str(img_path))
+        if img is None:
+            self._vw_img_lbl.setText("无法读取图片")
+            self._vw_hard_btn.setEnabled(False)
+            return
+        height, width = img.shape[:2]
+
+        label_candidates = [
+            img_path.parent.parent / "labels" / (img_path.stem + ".txt"),
+            img_path.parent / (img_path.stem + ".txt"),
+            img_path.with_suffix(".txt"),
+        ]
+        for label_path in label_candidates:
+            if label_path.exists():
+                for line in label_path.read_text(encoding="utf-8").splitlines():
+                    parts = line.strip().split()
+                    if len(parts) < 5:
+                        continue
+                    cls_id = int(parts[0])
+                    cx, cy, bw, bh = map(float, parts[1:5])
+                    x1 = int((cx - bw / 2) * width)
+                    y1 = int((cy - bh / 2) * height)
+                    x2 = int((cx + bw / 2) * width)
+                    y2 = int((cy + bh / 2) * height)
+                    cv2.rectangle(img, (x1, y1), (x2, y2), (0, 229, 255), 2)
+                    label = self._vw_names[cls_id] if cls_id < len(self._vw_names) else str(cls_id)
+                    cv2.putText(
+                        img,
+                        label,
+                        (x1, max(y1 - 4, 10)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45,
+                        (0, 229, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
+                break
+
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        qimage = QImage(rgb.data, width, height, width * 3, QImage.Format.Format_RGB888)
+        pixmap = QPixmap.fromImage(qimage)
+        disp_w = self._vw_img_lbl.width() or 400
+        disp_h = self._vw_img_lbl.height() or 320
+        pixmap = pixmap.scaled(
+            disp_w,
+            disp_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._vw_img_lbl.setPixmap(pixmap)
+        self._vw_img_lbl.setText("")
+        self._vw_info.setText(f"{img_path.name}  |  {width}x{height}  |  {row + 1}/{len(self._vw_imgs)}")
+        self._vw_hard_btn.setEnabled(True)
+    except Exception as exc:
+        self._vw_img_lbl.setText(f"加载失败: {exc}")
+        self._vw_hard_btn.setEnabled(False)
+
+
+def _on_vw_prev(self) -> None:
+    row = self._vw_list.currentRow()
+    if row > 0:
+        self._vw_list.setCurrentRow(row - 1)
+
+
+def _on_vw_next(self) -> None:
+    row = self._vw_list.currentRow()
+    if row < self._vw_list.count() - 1:
+        self._vw_list.setCurrentRow(row + 1)
+
+
+def _on_vw_mark_hard(self) -> None:
+    row = self._vw_list.currentRow()
+    if row < 0 or row >= len(self._vw_imgs):
+        return
+
+    img_path = self._vw_imgs[row]
+    key = str(img_path)
+    if key in self._vw_hard_set:
+        ToastNotification.show_message("已标记为难例", level="WARN")
+        return
+
+    out_dir = img_path.parent.parent / "hard_examples"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(img_path, out_dir / img_path.name)
+    for label_path in [
+        img_path.parent.parent / "labels" / (img_path.stem + ".txt"),
+        img_path.parent / (img_path.stem + ".txt"),
+        img_path.with_suffix(".txt"),
+    ]:
+        if label_path.exists():
+            shutil.copy2(label_path, out_dir / label_path.name)
+            break
+
+    self._vw_hard_set.add(key)
+    count = len(self._vw_hard_set)
+    self._vw_hard_count.setText(f"难例: {count}")
+    item = self._vw_list.item(row)
+    if item and not item.text().startswith("⚠️"):
+        item.setText("⚠️ " + item.text())
+        item.setForeground(Qt.GlobalColor.yellow)
+    try:
+        record_active_learning_sample(
+            out_dir / img_path.name,
+            reason="人工标记难例",
+            source="数据集浏览器",
+            dataset_path=str(img_path.parent.parent),
+        )
+    except Exception:
+        pass
+    ToastNotification.show_message(f"已标记难例（{img_path.name}），保存至 {out_dir.name}/", level="OK")
+
+
+def _build_splitmerge_tab(self) -> QWidget:
+    """Build the split/merge tab."""
+    widget = QWidget()
+    root = QVBoxLayout(widget)
+    root.setSpacing(6)
+    root.setContentsMargins(10, 10, 10, 10)
+
+    tabs = QTabWidget()
+    tabs.setStyleSheet(
+        "QTabBar::tab{background:#1F2937;color:#6B7280;padding:4px 12px;border:none;font-size:10px;}"
+        "QTabBar::tab:selected{color:#00E5FF;border-bottom:2px solid #00E5FF;}"
+        "QTabWidget::pane{border:1px solid #1F2937;}"
+    )
+
+    split_tab = QWidget()
+    split_layout = QVBoxLayout(split_tab)
+    split_layout.setSpacing(6)
+    split_layout.setContentsMargins(8, 8, 8, 8)
+
+    row1 = QHBoxLayout()
+    row1.addWidget(_small_label("数据集目录:"))
+    self._sp_dir_lbl = QLabel("— 未选择 —")
+    self._sp_dir_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._sp_dir_lbl.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+    row1.addWidget(self._sp_dir_lbl, 1)
+    btn_browse = QPushButton("浏览")
+    btn_browse.setObjectName("BtnSecondary")
+    btn_browse.setFixedWidth(56)
+    btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_browse.clicked.connect(self._on_sp_browse)
+    row1.addWidget(btn_browse)
+    split_layout.addLayout(row1)
+
+    row2 = QHBoxLayout()
+    for label_text, attr, default in [
+        ("Train 比例:", "_sp_train", 0.7),
+        ("Val 比例:", "_sp_val", 0.2),
+        ("Test 比例:", "_sp_test", 0.1),
+    ]:
+        row2.addWidget(_small_label(label_text))
+        spinbox = QDoubleSpinBox()
+        spinbox.setRange(0.0, 1.0)
+        spinbox.setValue(default)
+        spinbox.setSingleStep(0.05)
+        spinbox.setDecimals(2)
+        spinbox.setFixedWidth(65)
+        setattr(self, attr, spinbox)
+        row2.addWidget(spinbox)
+        row2.addSpacing(8)
+    row2.addStretch()
+    split_layout.addLayout(row2)
+
+    self._sp_log = QTextEdit()
+    self._sp_log.setReadOnly(True)
+    self._sp_log.setStyleSheet(
+        "background:#0A0E1A;color:#D1D5DB;font-size:10px;border:none;"
+    )
+    split_layout.addWidget(self._sp_log, 1)
+
+    btn_split = QPushButton("✂️ 开始切分")
+    btn_split.setObjectName("BtnPrimary")
+    btn_split.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_split.clicked.connect(self._on_sp_start)
+    split_layout.addWidget(btn_split, 0, Qt.AlignmentFlag.AlignRight)
+    tabs.addTab(split_tab, "✂️ 随机切分")
+
+    merge_tab = QWidget()
+    merge_layout = QVBoxLayout(merge_tab)
+    merge_layout.setSpacing(6)
+    merge_layout.setContentsMargins(8, 8, 8, 8)
+
+    for attr_dir, attr_lbl, label_text in [
+        ("_mg_dir_a", "_mg_dir_a_lbl", "数据集 A:"),
+        ("_mg_dir_b", "_mg_dir_b_lbl", "数据集 B:"),
+        ("_mg_out", "_mg_out_lbl", "输出目录:"),
+    ]:
+        row = QHBoxLayout()
+        row.addWidget(_small_label(label_text))
+        label = QLabel("— 未选择 —")
+        label.setStyleSheet("color:#6B7280; font-size:11px;")
+        label.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        setattr(self, attr_lbl, label)
+        row.addWidget(label, 1)
+        button = QPushButton("浏览")
+        button.setObjectName("BtnSecondary")
+        button.setFixedWidth(56)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(lambda _=False, a=attr_dir, l=attr_lbl: self._on_mg_browse(a, l))
+        row.addWidget(button)
+        merge_layout.addLayout(row)
+
+    self._mg_log = QTextEdit()
+    self._mg_log.setReadOnly(True)
+    self._mg_log.setStyleSheet(
+        "background:#0A0E1A;color:#D1D5DB;font-size:10px;border:none;"
+    )
+    merge_layout.addWidget(self._mg_log, 1)
+
+    btn_merge = QPushButton("🔆 开始合并")
+    btn_merge.setObjectName("BtnPrimary")
+    btn_merge.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_merge.clicked.connect(self._on_mg_start)
+    merge_layout.addWidget(btn_merge, 0, Qt.AlignmentFlag.AlignRight)
+    tabs.addTab(merge_tab, "🔆 合并")
+
+    root.addWidget(tabs, 1)
+    return widget
+
+
+def _on_sp_browse(self) -> None:
+    folder = QFileDialog.getExistingDirectory(self, "选择数据集根目录")
+    if folder:
+        self._sp_dir = folder
+        self._sp_dir_lbl.setText(Path(folder).name)
+
+
+def _on_sp_start(self) -> None:
+    dataset_dir = getattr(self, "_sp_dir", "")
+    if not dataset_dir:
+        ToastNotification.show_message("请先选择数据集目录", level="WARN")
+        return
+
+    train_ratio = self._sp_train.value()
+    val_ratio = self._sp_val.value()
+    test_ratio = self._sp_test.value()
+    total = train_ratio + val_ratio + test_ratio
+    if abs(total - 1.0) > 0.01:
+        ToastNotification.show_message(f"比例之和应为 1.0，当前为 {total:.2f}", level="WARN")
+        return
+
+    self._sp_log.clear()
+    self._sp_log.append("⏳ 正在切分，请稍候…")
+    self._thread = _SplitMergeThread(
+        "split",
+        dataset_dir,
+        "",
+        "",
+        train_ratio,
+        val_ratio,
+        test_ratio,
+        parent=self,
+    )
+    self._thread.log_msg.connect(
+        lambda message: self._sp_log.append(
+            f'<span style="color:#D1D5DB;font-size:10px;">{message}</span>'
+        )
+    )
+    self._thread.finished_ok.connect(lambda: ToastNotification.show_message("切分完成", level="OK"))
+    self._thread.error_occurred.connect(
+        lambda message: ToastNotification.show_message(f"切分失败: {message[:60]}", level="ERROR")
+    )
+    self._thread.start()
+
+
+def _on_mg_browse(self, attr_dir: str, attr_lbl: str) -> None:
+    folder = QFileDialog.getExistingDirectory(self, "选择目录")
+    if folder:
+        setattr(self, attr_dir, folder)
+        getattr(self, attr_lbl).setText(Path(folder).name)
+
+
+def _on_mg_start(self) -> None:
+    dir_a = getattr(self, "_mg_dir_a", "")
+    dir_b = getattr(self, "_mg_dir_b", "")
+    out_dir = getattr(self, "_mg_out", "")
+    if not dir_a or not dir_b or not out_dir:
+        ToastNotification.show_message("请选择 A、B 数据集目录及输出目录", level="WARN")
+        return
+
+    self._mg_log.clear()
+    self._mg_log.append("⏳ 正在合并，请稍候…")
+    self._thread = _SplitMergeThread("merge", dir_a, dir_b, out_dir, 0, 0, 0, parent=self)
+    self._thread.log_msg.connect(
+        lambda message: self._mg_log.append(
+            f'<span style="color:#D1D5DB;font-size:10px;">{message}</span>'
+        )
+    )
+    self._thread.finished_ok.connect(lambda: ToastNotification.show_message("合并完成", level="OK"))
+    self._thread.error_occurred.connect(
+        lambda message: ToastNotification.show_message(f"合并失败: {message[:60]}", level="ERROR")
+    )
+    self._thread.start()
+
+
+def _build_dedup_tab(self) -> QWidget:
+    """Build the image deduplication tab."""
+    widget = QWidget()
+    layout = QVBoxLayout(widget)
+    layout.setSpacing(6)
+    layout.setContentsMargins(10, 10, 10, 10)
+
+    hint = QLabel(
+        "利用 pHash 扫描数据集中的重复或高度相似图片，并支持一键删除多余图片及对应标注。"
+    )
+    hint.setWordWrap(True)
+    hint.setStyleSheet("color:#6B7280; font-size:10px; padding-bottom:4px;")
+    layout.addWidget(hint)
+
+    top = QHBoxLayout()
+    top.addWidget(_small_label("图片目录:"))
+    self._dd_dir_lbl = QLabel("— 未选择 —")
+    self._dd_dir_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._dd_dir_lbl.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+    top.addWidget(self._dd_dir_lbl, 1)
+
+    btn_dir = QPushButton("浏览")
+    btn_dir.setObjectName("BtnSecondary")
+    btn_dir.setFixedWidth(56)
+    btn_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_dir.clicked.connect(self._on_dd_browse)
+    top.addWidget(btn_dir)
+
+    top.addWidget(_small_label("阈值:"))
+    self._dd_thresh = QSpinBox()
+    self._dd_thresh.setRange(0, 20)
+    self._dd_thresh.setValue(6)
+    self._dd_thresh.setFixedWidth(55)
+    self._dd_thresh.setToolTip("汉明距离阈值，越小越严格。")
+    top.addWidget(self._dd_thresh)
+
+    self._dd_btn_scan = QPushButton("🔳 扫描")
+    self._dd_btn_scan.setObjectName("BtnPrimary")
+    self._dd_btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
+    self._dd_btn_scan.clicked.connect(self._on_dd_scan)
+    top.addWidget(self._dd_btn_scan)
+    layout.addLayout(top)
+
+    self._dd_progress = QProgressBar()
+    self._dd_progress.setRange(0, 100)
+    self._dd_progress.setValue(0)
+    self._dd_progress.setFixedHeight(8)
+    self._dd_progress.setStyleSheet(
+        "QProgressBar{background:#1F2937;border-radius:4px;border:none;}"
+        "QProgressBar::chunk{background:#F59E0B;border-radius:4px;}"
+    )
+    layout.addWidget(self._dd_progress)
+
+    self._dd_result = QListWidget()
+    self._dd_result.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+    self._dd_result.setStyleSheet(
+        "QListWidget{background:#0D1117;color:#D1D5DB;font-size:10px;border:none;}"
+        "QListWidget::item{padding:2px 4px;border-bottom:1px solid #1F2937;}"
+    )
+    layout.addWidget(self._dd_result, 1)
+
+    btn_row = QHBoxLayout()
+    btn_row.addStretch()
+    self._dd_btn_del = QPushButton("🗏 删除勾选的重复图片")
+    self._dd_btn_del.setObjectName("BtnDanger")
+    self._dd_btn_del.setStyleSheet(
+        "QPushButton#BtnDanger{background:#7F1D1D;color:#FCA5A5;border:none;border-radius:6px;padding:5px 14px;}"
+        "QPushButton#BtnDanger:hover{background:#991B1B;}"
+    )
+    self._dd_btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
+    self._dd_btn_del.setEnabled(False)
+    self._dd_btn_del.clicked.connect(self._on_dd_delete)
+    btn_row.addWidget(self._dd_btn_del)
+    layout.addLayout(btn_row)
+
+    self._dd_dup_groups: list[list[Path]] = []
+    return widget
+
+
+def _on_dd_browse(self) -> None:
+    folder = QFileDialog.getExistingDirectory(self, "选择含图片的目录")
+    if folder:
+        self._dd_dir = folder
+        self._dd_dir_lbl.setText(Path(folder).name)
+
+
+def _on_dd_scan(self) -> None:
+    dedup_dir = getattr(self, "_dd_dir", "")
+    if not dedup_dir:
+        ToastNotification.show_message("请先选择图片目录", level="WARN")
+        return
+
+    self._dd_result.clear()
+    self._dd_dup_groups.clear()
+    self._dd_btn_del.setEnabled(False)
+    self._dd_progress.setValue(0)
+    self._dd_btn_scan.setEnabled(False)
+    self._dd_btn_scan.setText("⏳ 扫描中…")
+
+    self._thread = _DeduplicationThread(dedup_dir, self._dd_thresh.value(), parent=self)
+    self._thread.progress.connect(self._dd_progress.setValue)
+    self._thread.finished_ok.connect(self._on_dd_done)
+    self._thread.error_occurred.connect(
+        lambda message: ToastNotification.show_message(f"扫描失败: {message[:60]}", level="ERROR")
+    )
+    self._thread.finished.connect(
+        lambda: (
+            self._dd_btn_scan.setEnabled(True),
+            self._dd_btn_scan.setText("🔳 扫描"),
+        )
+    )
+    self._thread.start()
+
+
+def _on_dd_done(self, groups: list) -> None:
+    self._dd_dup_groups = [list(map(Path, group)) for group in groups]
+    if not self._dd_dup_groups:
+        self._dd_result.addItem("✅ 未发现重复图片")
+        ToastNotification.show_message("未发现重复图片", level="OK")
+        return
+
+    total_dup = sum(len(group) - 1 for group in self._dd_dup_groups)
+    ToastNotification.show_message(
+        f"发现 {len(self._dd_dup_groups)} 组重复，共 {total_dup} 张待删",
+        level="WARN",
+    )
+
+    for index, group in enumerate(self._dd_dup_groups, start=1):
+        separator = QListWidgetItem(f"━━ 组 {index}（保留第一张，以下可删）")
+        separator.setFlags(Qt.ItemFlag.NoItemFlags)
+        separator.setForeground(Qt.GlobalColor.darkCyan)
+        self._dd_result.addItem(separator)
+        for pos, path in enumerate(group):
+            item = QListWidgetItem(f"  {'【保留】 ' if pos == 0 else ''}{path.name}")
+            if pos > 0:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked)
+                item.setData(Qt.ItemDataRole.UserRole, str(path))
+            else:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                item.setForeground(Qt.GlobalColor.darkGray)
+            self._dd_result.addItem(item)
+
+    self._dd_btn_del.setEnabled(True)
+
+
+def _on_dd_delete(self) -> None:
+    to_delete: list[Path] = []
+    for index in range(self._dd_result.count()):
+        item = self._dd_result.item(index)
+        if (
+            item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+            and item.checkState() == Qt.CheckState.Checked
+        ):
+            path_str = item.data(Qt.ItemDataRole.UserRole)
+            if path_str:
+                to_delete.append(Path(path_str))
+
+    if not to_delete:
+        ToastNotification.show_message("未勾选任何图片", level="WARN")
+        return
+
+    deleted = 0
+    for path in to_delete:
+        try:
+            path.unlink(missing_ok=True)
+            for label_path in [
+                path.parent.parent / "labels" / (path.stem + ".txt"),
+                path.parent / (path.stem + ".txt"),
+                path.with_suffix(".txt"),
+            ]:
+                if label_path.exists():
+                    label_path.unlink()
+                    break
+            deleted += 1
+        except Exception:
+            pass
+
+    ToastNotification.show_message(f"已删除 {deleted} 张重复图片（及对应标注）", level="OK")
+    self._on_dd_scan()
+
+
+def install_dataset_page_browse_tabs(dataset_page_cls) -> None:
+    """Attach viewer, split/merge and dedup tabs to DatasetPage."""
+    for fn in [
+        _build_viewer_tab,
+        _on_vw_browse,
+        _on_vw_yaml,
+        _on_vw_select,
+        _on_vw_prev,
+        _on_vw_next,
+        _on_vw_mark_hard,
+        _build_splitmerge_tab,
+        _on_sp_browse,
+        _on_sp_start,
+        _on_mg_browse,
+        _on_mg_start,
+        _build_dedup_tab,
+        _on_dd_browse,
+        _on_dd_scan,
+        _on_dd_done,
+        _on_dd_delete,
+    ]:
+        setattr(dataset_page_cls, fn.__name__, fn)
+
+
+__all__ = ["install_dataset_page_browse_tabs"]

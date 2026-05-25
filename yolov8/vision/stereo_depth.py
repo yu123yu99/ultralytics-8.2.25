@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+双目深度估计模块
+Stereo Depth Estimation Module
+
+功能:
+- 立体匹配
+- 深度图生成
+- 3D点云重建
+- 距离测量
+"""
+
+import cv2
+import numpy as np
+from typing import Tuple, Optional, Dict
+from pathlib import Path
+
+
+class StereoDepthEstimator:
+    """双目深度估计器"""
+    
+    def __init__(self, config: Optional[Dict] = None):
+        """
+        初始化双目深度估计器
+        
+        Args:
+            config: 配置字典,包含:
+                - algorithm: 'sgbm' or 'bm' (默认: 'sgbm')
+                - min_disparity: 最小视差 (默认: 0)
+                - num_disparities: 视差范围 (默认: 128)
+                - block_size: 块大小 (默认: 11)
+                - uniqueness_ratio: 唯一性比率 (默认: 10)
+                - speckle_window_size: 斑点窗口大小 (默认: 100)
+                - speckle_range: 斑点范围 (默认: 32)
+        """
+        self.config = config or {}
+        self.algorithm = self.config.get('algorithm', 'sgbm')
+        
+        # 标定参数
+        self.camera_matrix_left = None
+        self.camera_matrix_right = None
+        self.dist_coeffs_left = None
+        self.dist_coeffs_right = None
+        self.R = None  # 旋转矩阵
+        self.T = None  # 平移向量
+        self.Q = None  # 重投影矩阵
+        
+        # 立体校正映射
+        self.map1_left = None
+        self.map2_left = None
+        self.map1_right = None
+        self.map2_right = None
+        self.current_image_size = None
+        
+        # 创建立体匹配器
+        self._create_stereo_matcher()
+        
+    def _create_stereo_matcher(self):
+        """创建立体匹配器"""
+        min_disp = self.config.get('min_disparity', 0)
+        num_disp = self.config.get('num_disparities', 128)
+        block_size = self.config.get('block_size', 11)
+        
+        if self.algorithm == 'sgbm':
+            # SGBM算法 - 更精确但较慢
+            self.stereo_matcher = cv2.StereoSGBM_create(
+                minDisparity=min_disp,
+                numDisparities=num_disp,
+                blockSize=block_size,
+                P1=8 * 3 * block_size ** 2,
+                P2=32 * 3 * block_size ** 2,
+                disp12MaxDiff=1,
+                uniquenessRatio=self.config.get('uniqueness_ratio', 10),
+                speckleWindowSize=self.config.get('speckle_window_size', 100),
+                speckleRange=self.config.get('speckle_range', 32),
+                mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY
+            )
+        else:
+            # BM算法 - 更快但精度较低
+            self.stereo_matcher = cv2.StereoBM_create(
+                numDisparities=num_disp,
+                blockSize=block_size
+            )
+            
+    def load_calibration(self, calibration_file: str) -> bool:
+        """
+        加载标定参数
+        
+        Args:
+            calibration_file: 标定文件路径 (.npz格式)
+            
+        Returns:
+            是否成功加载
+        """
+        try:
+            data = np.load(calibration_file)
+            self.camera_matrix_left = data['camera_matrix_left']
+            self.camera_matrix_right = data['camera_matrix_right']
+            self.dist_coeffs_left = data['dist_coeffs_left']
+            self.dist_coeffs_right = data['dist_coeffs_right']
+            self.R = data['R']
+            self.T = data['T']
+            self.Q = data['Q']
+            
+            # 计算立体校正映射
+            self._compute_rectification_maps()
+            return True
+        except Exception as e:
+            print(f"加载标定参数失败: {e}")
+            return False
+            
+    def _compute_rectification_maps(self, image_size: Tuple[int, int] = (640, 480)):
+        """计算立体校正映射"""
+        if self.camera_matrix_left is None:
+            return
+            
+        self.current_image_size = image_size
+        
+        # 计算立体校正
+        R1, R2, P1, P2, Q, roi1, roi2 = cv2.stereoRectify(
+            self.camera_matrix_left,
+            self.dist_coeffs_left,
+            self.camera_matrix_right,
+            self.dist_coeffs_right,
+            image_size,
+            self.R,
+            self.T,
+            alpha=0
+        )
+        
+        self.Q = Q
+        
+        # 计算校正映射
+        self.map1_left, self.map2_left = cv2.initUndistortRectifyMap(
+            self.camera_matrix_left,
+            self.dist_coeffs_left,
+            R1,
+            P1,
+            image_size,
+            cv2.CV_16SC2
+        )
+        
+        self.map1_right, self.map2_right = cv2.initUndistortRectifyMap(
+            self.camera_matrix_right,
+            self.dist_coeffs_right,
+            R2,
+            P2,
+            image_size,
+            cv2.CV_16SC2
+        )
+        
+    def rectify_images(self, left_img: np.ndarray, right_img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        立体校正图像
+        
+        Args:
+            left_img: 左图像
+            right_img: 右图像
+            
+        Returns:
+            校正后的左右图像
+        """
+        if self.camera_matrix_left is None:
+            # 如果没有标定参数,返回原图
+            return left_img, right_img
+            
+        h, w = left_img.shape[:2]
+        if self.map1_left is None or self.current_image_size != (w, h):
+            self._compute_rectification_maps((w, h))
+            
+        left_rectified = cv2.remap(left_img, self.map1_left, self.map2_left, cv2.INTER_LINEAR)
+        right_rectified = cv2.remap(right_img, self.map1_right, self.map2_right, cv2.INTER_LINEAR)
+        
+        return left_rectified, right_rectified
+        
+    def compute_disparity(self, left_img: np.ndarray, right_img: np.ndarray) -> np.ndarray:
+        """
+        计算视差图
+        
+        Args:
+            left_img: 左图像
+            right_img: 右图像
+            
+        Returns:
+            视差图 (float32)
+        """
+        # 转换为灰度图
+        if len(left_img.shape) == 3:
+            left_gray = cv2.cvtColor(left_img, cv2.COLOR_BGR2GRAY)
+        else:
+            left_gray = left_img
+            
+        if len(right_img.shape) == 3:
+            right_gray = cv2.cvtColor(right_img, cv2.COLOR_BGR2GRAY)
+        else:
+            right_gray = right_img
+            
+        # 立体校正
+        left_rect, right_rect = self.rectify_images(left_gray, right_gray)
+        
+        # 计算视差
+        disparity = self.stereo_matcher.compute(left_rect, right_rect)
+        
+        # 转换为float32并归一化
+        disparity = disparity.astype(np.float32) / 16.0
+        
+        return disparity
+        
+    def compute_depth(self, disparity: np.ndarray) -> np.ndarray:
+        """
+        从视差图计算深度图
+        
+        Args:
+            disparity: 视差图
+            
+        Returns:
+            深度图 (单位: 米)
+        """
+        if self.Q is None:
+            # 如果没有Q矩阵,使用简单公式: depth = baseline * focal / disparity
+            # 假设基线距离为0.1米,焦距为500像素
+            baseline = 0.1
+            focal_length = 500
+            depth = np.zeros_like(disparity)
+            mask = disparity > 0
+            depth[mask] = (baseline * focal_length) / disparity[mask]
+        else:
+            # 使用Q矩阵进行重投影
+            points_3d = cv2.reprojectImageTo3D(disparity, self.Q)
+            depth = points_3d[:, :, 2]
+            
+        return depth
+        
+    def generate_point_cloud(self, depth: np.ndarray, color_img: np.ndarray) -> np.ndarray:
+        """
+        生成3D点云
+        
+        Args:
+            depth: 深度图
+            color_img: 彩色图像
+            
+        Returns:
+            点云数组 (N, 6) - [x, y, z, r, g, b]
+        """
+        h, w = depth.shape
+        
+        # 生成像素坐标网格
+        u, v = np.meshgrid(np.arange(w), np.arange(h))
+        # 从标定参数中提取真实内参
+        fx, fy, cx, cy = 500.0, 500.0, w / 2, h / 2
+        if self.camera_matrix_left is not None:
+            fx = self.camera_matrix_left[0, 0]
+            fy = self.camera_matrix_left[1, 1]
+            cx = self.camera_matrix_left[0, 2]
+            cy = self.camera_matrix_left[1, 2]
+        
+        # 计算3D坐标
+        z = depth
+        x = (u - cx) * z / fx
+        y = (v - cy) * z / fy
+        
+        # 过滤无效点
+        valid_mask = (z > 0) & (z < 10)  # 深度范围0-10米
+        
+        # 提取有效点
+        points = np.stack([x[valid_mask], y[valid_mask], z[valid_mask]], axis=1)
+        
+        # 提取颜色
+        if len(color_img.shape) == 3:
+            colors = color_img[valid_mask] / 255.0
+        else:
+            colors = np.stack([color_img[valid_mask]] * 3, axis=1) / 255.0
+            
+        # 合并点云和颜色
+        point_cloud = np.hstack([points, colors])
+        
+        return point_cloud
+        
+    def measure_distance(self, pixel_x: int, pixel_y: int, depth_map: np.ndarray) -> float:
+        """
+        测量指定像素的距离
+        
+        Args:
+            pixel_x: 像素x坐标
+            pixel_y: 像素y坐标
+            depth_map: 深度图
+            
+        Returns:
+            距离 (单位: 米)
+        """
+        if 0 <= pixel_y < depth_map.shape[0] and 0 <= pixel_x < depth_map.shape[1]:
+            return float(depth_map[pixel_y, pixel_x])
+        return 0.0
+        
+    def process_stereo_pair(self, left_img: np.ndarray, right_img: np.ndarray) -> Dict:
+        """
+        处理双目图像对,返回完整结果
+        
+        Args:
+            left_img: 左图像
+            right_img: 右图像
+            
+        Returns:
+            结果字典,包含:
+                - disparity: 视差图
+                - depth: 深度图
+                - point_cloud: 点云 (可选)
+        """
+        # 计算视差
+        disparity = self.compute_disparity(left_img, right_img)
+        
+        # 计算深度
+        depth = self.compute_depth(disparity)
+        
+        # 生成点云 (可选)
+        point_cloud = self.generate_point_cloud(depth, left_img)
+        
+        return {
+            'disparity': disparity,
+            'depth': depth,
+            'point_cloud': point_cloud
+        }

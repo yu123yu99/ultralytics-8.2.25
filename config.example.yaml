@@ -1,0 +1,197 @@
+# YOLOv8项目配置示例
+
+# ==========================================
+# 此文件是配置模板，请复制为config.yaml后使用
+# 命令：cp config.example.yaml config.yaml
+# ==========================================
+
+# 训练配置
+training:
+  # 数据加载workers数量（根据系统调整）
+  max_workers_windows: 2  # Windows系统推荐值：2-4
+  max_workers: 4          # Linux/Mac系统推荐值：4-16
+  
+  # ✅ 新增：梯度累积配置（性能优化）
+  gradient_accumulation_steps: 1  # 梯度累积步数，1=不累积，4=模拟4倍batch size
+  adjust_lr_for_accumulation: true  # 是否自动调整学习率
+  
+  # ✅ 新增：分布式训练配置（中期增强）
+  distributed:
+    enabled: false       # 是否启用分布式训练
+    backend: nccl        # 分布式后端：nccl(GPU), gloo(CPU)
+    world_size: null     # GPU数量（null=自动检测）
+    init_method: env://  # 初始化方法
+  
+  # ✅ 新增：混合精度训练（长期研究）
+  mixed_precision:
+    enabled: true        # 启用AMP，训练速度2-3倍
+    init_scale: 65536.0  # 初始损失缩放因子
+    growth_interval: 2000  # 缩放因子增长间隔
+  
+  # 说明：
+  # - 如遇"can't start new thread"错误，请降低workers值
+  # - 高性能服务器可适当增加
+  # - 验证时会自动使用workers*2
+  # - 梯度累积可在显存受限时模拟大batch训练
+  # - 分布式训练：有效batch = batch * accumulation_steps * world_size
+  # - 混合精度：建议启用，可显著提升训练速度
+
+# 模型优化配置（长期研究）
+optimization:
+  # 模型剪枝
+  pruning:
+    enabled: false       # 是否启用剪枝
+    strategy: l1_norm    # 策略: l1_norm, structured, progressive
+    sparsity: 0.3        # 稀疏度 (0.3 = 30%)
+    finetune_epochs: 10  # 剪枝后微调轮数
+
+# 路径配置（通常使用默认值即可）
+paths:
+  root: .
+  data: data
+  datasets: data/datasets
+  models: models
+  checkpoints: models/checkpoints
+  output: output
+  logs: logs
+  cache: .cache
+
+# 模型配置
+model:
+  default_size: n  # 模型大小：n(最快), s, m, l, x(最准)
+  auto_download: true
+  hub_url: https://github.com/ultralytics/assets/releases/download/v8.2.0
+
+# 推理配置
+prediction:
+  conf: 0.25           # 置信度阈值（0.0-1.0）
+  iou: 0.7             # NMS IoU阈值
+  batch_size: 1        # 批处理大小
+  auto_batch: true     # 自动调整批大小
+  enable_cache: true   # 启用预测缓存
+  cache_ttl: 3600      # 缓存有效期（秒）
+  export_format: null  # 导出格式：json, csv, xml, coco
+  
+  # ✅ 新增：推理后端配置（性能优化）
+  backend: auto        # 推理后端：auto, pytorch, tensorrt, onnx
+  tensorrt:
+    enabled: true      # 是否启用TensorRT加速
+    precision: fp16    # 精度：fp32, fp16, int8
+    workspace_gb: 4    # 工作空间大小（GB）
+    
+    # ✅ 新增：INT8量化配置（中期增强）
+    int8:
+      enabled: false   # 是否启用INT8量化（需要校准数据）
+      calibration_dataset: null  # 校准数据集路径
+      num_calibration_samples: 100  # 校准样本数量
+
+# 视频处理配置
+video:
+  fps: 30              # 输出帧率
+  codec: mp4v          # 视频编码器
+  save_frames: false   # 是否保存单帧图片
+  skip_frames: 0       # 跳帧数（0=不跳帧，1=每2帧处理1帧）
+
+# 摄像头配置
+webcam:
+  device: 0            # 摄像头设备ID
+  resolution: [640, 480]
+  fps: 30
+
+# VLM（视觉语言模型）配置
+vlm:
+  default_backend: minicpm  # 后端：minicpm, llava, claude, gemini, openai
+  enable_cache: true
+  cache_dir: .cache/vlm
+  
+  # API密钥（建议使用环境变量）
+  api_keys:
+    claude: null   # 或从环境变量ANTHROPIC_API_KEY读取
+    gemini: null   # 或从环境变量GOOGLE_API_KEY读取
+    openai: null   # 或从环境变量OPENAI_API_KEY读取
+
+# GUI配置
+gui:
+  theme: dark          # 主题：dark, light
+  language: zh_CN      # 语言：zh_CN, en_US
+  window_size: [1280, 720]
+  remember_position: true
+
+# 系统配置
+system:
+  log_level: INFO      # 日志级别：DEBUG, INFO, WARNING, ERROR
+  device: auto         # 设备：auto, cpu, cuda:0, cuda:1
+  num_threads: null    # CPU线程数（null=自动检测）
+  cudnn_benchmark: true
+
+# 进度跟踪
+progress:
+  enabled: true
+  resume: true         # 支持断点续传
+
+# 可视化配置
+visualization:
+  show_fps: true
+  show_conf: true
+  line_width: 2
+  font_size: 12
+  
+# 部署配置
+deployment:
+  onnx:
+    opset: 12
+    dynamic: false
+  tensorrt:
+    workspace: 4  # GB
+    fp16: true
+
+# ==========================================
+# 快速配置场景示例
+# ==========================================
+
+# 场景1：开发环境（Windows + 低配）
+# training:
+#   max_workers_windows: 2
+# model:
+#   default_size: n
+# system:
+#   device: cpu
+
+# 场景2：生产环境（Linux + GPU服务器）
+# training:
+#   max_workers: 16
+# model:
+#   default_size: l
+# prediction:
+#   batch_size: 16
+# system:
+#   device: cuda:0
+
+# 场景3：边缘设备（Jetson）
+# training:
+#   max_workers: 2
+# model:
+#   default_size: n
+# prediction:
+#   batch_size: 1
+#   enable_cache: false
+
+# ========================================
+# 双目 3D 测距配置
+# ========================================
+stereo_depth:
+  algorithm: 'sgbm'
+  min_disparity: 0
+  num_disparities: 128
+  block_size: 11
+  min_depth: 0.5
+  max_depth: 10.0
+  calibration_file: 'calibration/stereo_calibration.npz'
+
+# ========================================
+# 3D 全息雷达配置
+# ========================================
+holographic_radar:
+  max_range: 20.0
+  scan_speed: 180.0
+  target_lifetime: 2.0

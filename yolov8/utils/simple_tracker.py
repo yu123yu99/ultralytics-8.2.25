@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+简单目标跟踪器
+Simple Object Tracker
+
+功能:
+- 基于IoU的目标跟踪
+- 自动分配track_id
+- 目标生命周期管理
+"""
+
+import numpy as np
+from typing import List, Dict, Optional, Tuple
+from collections import defaultdict
+
+
+class SimpleTracker:
+    """简单的目标跟踪器 (基于IoU匹配)"""
+    
+    def __init__(self, iou_threshold: float = 0.3, max_age: int = 30):
+        """
+        初始化跟踪器
+        
+        Args:
+            iou_threshold: IoU匹配阈值
+            max_age: 目标最大消失帧数
+        """
+        self.iou_threshold = iou_threshold
+        self.max_age = max_age
+        
+        # 跟踪状态
+        self.tracks: Dict[int, Dict] = {}  # {track_id: track_info}
+        self.next_track_id = 1
+        self.frame_count = 0
+        
+    def update(self, detections: List[Dict]) -> List[Dict]:
+        """
+        更新跟踪器
+        
+        Args:
+            detections: 检测结果列表,每个包含 {bbox, confidence, class_id, label}
+            
+        Returns:
+            添加了track_id的检测结果
+        """
+        self.frame_count += 1
+        
+        # 如果没有现有轨迹,直接初始化
+        if not self.tracks:
+            return self._initialize_tracks(detections)
+            
+        # 匹配检测框和现有轨迹
+        matched_pairs, unmatched_detections, unmatched_tracks = self._match_detections_to_tracks(detections)
+        
+        # 更新匹配的轨迹
+        updated_detections = []
+        for det_idx, track_id in matched_pairs:
+            detection = detections[det_idx]
+            detection['track_id'] = track_id
+            
+            # 更新轨迹信息
+            self.tracks[track_id]['bbox'] = detection['bbox']
+            self.tracks[track_id]['last_seen'] = self.frame_count
+            self.tracks[track_id]['age'] += 1
+            
+            # 计算速度 (简化)
+            if 'position_3d' in detection and 'position_3d' in self.tracks[track_id]:
+                dt = 1.0 / 30.0  # 假设30fps
+                velocity = (detection['position_3d'] - self.tracks[track_id]['position_3d']) / dt
+                detection['velocity'] = velocity
+                self.tracks[track_id]['velocity'] = velocity
+                
+            if 'position_3d' in detection:
+                self.tracks[track_id]['position_3d'] = detection['position_3d']
+                
+            updated_detections.append(detection)
+            
+        # 为未匹配的检测创建新轨迹
+        for det_idx in unmatched_detections:
+            detection = detections[det_idx]
+            track_id = self.next_track_id
+            self.next_track_id += 1
+            
+            detection['track_id'] = track_id
+            
+            # 创建新轨迹
+            self.tracks[track_id] = {
+                'bbox': detection['bbox'],
+                'last_seen': self.frame_count,
+                'age': 1,
+                'position_3d': detection.get('position_3d'),
+                'velocity': np.zeros(3)
+            }
+            
+            detection['velocity'] = np.zeros(3)
+            updated_detections.append(detection)
+            
+        # 删除过期的轨迹
+        self._remove_old_tracks(unmatched_tracks)
+        
+        return updated_detections
+        
+    def _initialize_tracks(self, detections: List[Dict]) -> List[Dict]:
+        """初始化轨迹"""
+        updated_detections = []
+        
+        for detection in detections:
+            track_id = self.next_track_id
+            self.next_track_id += 1
+            
+            detection['track_id'] = track_id
+            detection['velocity'] = np.zeros(3)
+            
+            self.tracks[track_id] = {
+                'bbox': detection['bbox'],
+                'last_seen': self.frame_count,
+                'age': 1,
+                'position_3d': detection.get('position_3d'),
+                'velocity': np.zeros(3)
+            }
+            
+            updated_detections.append(detection)
+            
+        return updated_detections
+        
+    def _match_detections_to_tracks(self, detections: List[Dict]) -> Tuple[List[Tuple[int, int]], List[int], List[int]]:
+        """
+        匹配检测框和轨迹
+        
+        Returns:
+            (matched_pairs, unmatched_detections, unmatched_tracks)
+        """
+        if not detections or not self.tracks:
+            return [], list(range(len(detections))), list(self.tracks.keys())
+            
+        # 计算IoU矩阵
+        iou_matrix = np.zeros((len(detections), len(self.tracks)))
+        track_ids = list(self.tracks.keys())
+        
+        for i, detection in enumerate(detections):
+            det_bbox = detection['bbox']
+            for j, track_id in enumerate(track_ids):
+                track_bbox = self.tracks[track_id]['bbox']
+                iou_matrix[i, j] = self._calculate_iou(det_bbox, track_bbox)
+                
+        # 贪婪匹配
+        matched_pairs = []
+        unmatched_detections = list(range(len(detections)))
+        unmatched_tracks = track_ids.copy()
+        
+        while True:
+            # 找到最大IoU
+            max_iou = np.max(iou_matrix) if iou_matrix.size > 0 else 0
+            
+            if max_iou < self.iou_threshold:
+                break
+                
+            # 找到最大IoU的位置
+            max_idx = np.unravel_index(np.argmax(iou_matrix), iou_matrix.shape)
+            det_idx, track_idx = max_idx
+            
+            # 添加匹配
+            matched_pairs.append((det_idx, track_ids[track_idx]))
+            
+            # 移除已匹配的
+            if det_idx in unmatched_detections:
+                unmatched_detections.remove(det_idx)
+            if track_ids[track_idx] in unmatched_tracks:
+                unmatched_tracks.remove(track_ids[track_idx])
+                
+            # 将已匹配的行列设为0
+            iou_matrix[det_idx, :] = 0
+            iou_matrix[:, track_idx] = 0
+            
+        return matched_pairs, unmatched_detections, unmatched_tracks
+        
+    def _calculate_iou(self, bbox1: Tuple, bbox2: Tuple) -> float:
+        """
+        计算两个边界框的IoU
+        
+        Args:
+            bbox1, bbox2: (x1, y1, x2, y2)
+            
+        Returns:
+            IoU值
+        """
+        x1_1, y1_1, x2_1, y2_1 = bbox1
+        x1_2, y1_2, x2_2, y2_2 = bbox2
+        
+        # 计算交集
+        x1_i = max(x1_1, x1_2)
+        y1_i = max(y1_1, y1_2)
+        x2_i = min(x2_1, x2_2)
+        y2_i = min(y2_1, y2_2)
+        
+        if x2_i < x1_i or y2_i < y1_i:
+            return 0.0
+            
+        intersection = (x2_i - x1_i) * (y2_i - y1_i)
+        
+        # 计算并集
+        area1 = (x2_1 - x1_1) * (y2_1 - y1_1)
+        area2 = (x2_2 - x1_2) * (y2_2 - y1_2)
+        union = area1 + area2 - intersection
+        
+        if union == 0:
+            return 0.0
+            
+        return intersection / union
+        
+    def _remove_old_tracks(self, unmatched_tracks: List[int]):
+        """删除过期的轨迹"""
+        for track_id in unmatched_tracks:
+            if track_id in self.tracks:
+                age_since_seen = self.frame_count - self.tracks[track_id]['last_seen']
+                if age_since_seen > self.max_age:
+                    del self.tracks[track_id]
+                    
+    def reset(self):
+        """重置跟踪器"""
+        self.tracks.clear()
+        self.next_track_id = 1
+        self.frame_count = 0
+        
+    def get_active_tracks(self) -> Dict[int, Dict]:
+        """获取活跃的轨迹"""
+        return self.tracks.copy()

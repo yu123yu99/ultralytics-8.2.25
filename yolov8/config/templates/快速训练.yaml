@@ -1,0 +1,16 @@
+created_at: '2026-01-16T20:02:30.930512'
+description: 较小模型+中等输入尺寸，快速迭代
+model:
+  device: auto
+  type: yolov8/weights/yolov8n.pt
+paths: {}
+template_name: 快速训练
+training:
+  amp: true
+  batch: 16
+  epochs: 50
+  imgsz: 640
+  lr0: 0.01
+  name: fast_train
+  optimizer: SGD
+  workers: 8

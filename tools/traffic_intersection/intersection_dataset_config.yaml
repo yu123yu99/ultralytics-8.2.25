@@ -1,0 +1,37 @@
+dataset_name: traffic_intersection_v1
+output_root: datasets/traffic_intersection_v1
+
+target_classes:
+  - person
+  - rider
+  - car
+  - truck
+  - bus
+  - train
+  - motorcycle
+  - bicycle
+  - traffic_light
+  - traffic_sign
+
+sources:
+  bdd100k:
+    enabled: true
+    root: datasets/bdd100k_nuimages
+
+  ua_detrac:
+    enabled: false
+    root: ../UA-DETRAC-DATASET-10K.v1-2024-11-14-3-44pm.yolov8
+
+  dawn:
+    enabled: false
+    root: ../DAWN
+    train_ratio: 0.85
+
+  acdc:
+    enabled: false
+    root: ../ACDC/acdc
+    weathers:
+      - fog
+      - night
+      - rain
+      - snow

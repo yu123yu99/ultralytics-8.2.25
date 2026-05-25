@@ -1,0 +1,303 @@
+schema_version: "2.5"
+paths:
+  root: .
+  data: data
+  datasets: data/datasets
+  models: models
+  checkpoints: models/checkpoints
+  weights: yolov8/weights
+  output: runs
+  logs: logs
+  cache: .cache
+  temp: temp
+training:
+  model_path: yolov8n.pt
+  name: train
+  epochs: 100
+  batch: 16
+  imgsz: 640
+  optimizer: SGD
+  lr0: 0.01
+  lrf: 0.01
+  momentum: 0.937
+  weight_decay: 0.0005
+  warmup_epochs: 3.0
+  warmup_momentum: 0.8
+  warmup_bias_lr: 0.1
+  amp: true
+  data_config: null
+  workers: 8
+  max_workers_windows: 2
+  max_workers: 4
+  save_period: -1
+  checkpoint:
+    auto_resume_best: false
+    keep_last_n: 5
+  early_stopping:
+    enabled: false
+    patience: 50
+  gradient_accumulation_steps: 1
+  adjust_lr_for_accumulation: true
+  distributed:
+    enabled: false
+    backend: nccl
+    world_size: null
+    init_method: env://
+  mixed_precision:
+    enabled: true
+    init_scale: 65536.0
+    growth_interval: 2000
+optimization:
+  pruned_model_path: yolov8/weights/pruned.pt
+  quantized_model_path: yolov8/weights/quantized.pt
+  pruning:
+    method: l1_unstructured
+    sparsity: 0.3
+  quantization:
+    backend: fbgemm
+    calibration_batches: 100
+  benchmark:
+    warmup_runs: 10
+    test_runs: 100
+automl:
+    n_trials: 50
+    metric: map50
+
+automl_agent:
+  enabled: true
+  max_trials: 50
+  optimization_target: "map50-95"
+  diminishing_returns_tolerance: 0.001
+  hyperparameter_space:
+    lr0: [0.001, 0.01]
+    momentum: [0.9, 0.98]
+    weight_decay: [0.0001, 0.001]
+model:
+  weights_path: yolov8/yolov8n.pt
+  name: yolov8n
+  export_dir: runs/train
+prediction:
+  conf: 0.35
+  iou: 0.45
+  batch_size: 1
+  auto_batch: true
+  enable_cache: true
+  cache_ttl: 3600
+  export_format: null
+  backend: tensorrt
+  tensorrt:
+    enabled: true
+    precision: fp16
+    workspace_gb: 8
+    int8:
+      enabled: false
+      calibration_dataset: null
+      num_calibration_samples: 100
+video:
+  fps: 30
+  codec: mp4v
+  save_frames: false
+  skip_frames: 0
+webcam:
+  device: 0
+  resolution:
+  - 640
+  - 480
+  fps: 30
+  max_retries: 3
+  retry_interval: 1.0
+data:
+  dataset_path: data/datasets
+  num_classes: 80
+  class_names: []
+  split:
+    train_ratio: 0.8
+    val_ratio: 0.1
+    test_ratio: 0.1
+    seed: 42
+  quality_threshold: 80.0
+  augmented_path: data/augmented
+  coco_annotation_path: ''
+  voc_annotation_dir: ''
+  augmentation:
+    multiplier: 3
+    flip_horizontal: true
+    brightness_range:
+    - 0.8
+    - 1.2
+    rotation_degrees: 15
+tools:
+  auto_label:
+    default_input_dir: data/samples
+    default_output_dir: data/labels/auto_samples
+    default_model: yolov8x.pt
+    conf_threshold: 0.6
+    iou_threshold: 0.45
+gui:
+  theme: dark
+  language: zh_CN
+  window_width: 1280
+  window_height: 800
+  remember_position: true
+  display_fps: true
+system:
+  log_level: INFO
+  device: auto
+  num_threads: null
+  cudnn_benchmark: true
+  documentation:
+    auto_generate: true
+    snapshot_before_deploy: true
+    history_limit: 3
+    compliance_audit: strict
+progress:
+  enabled: true
+  resume: true
+visualization:
+  show_fps: true
+  show_conf: true
+  line_width: 2
+  font_size: 12
+deployment:
+  target: onnx
+  output_dir: deployed_models/
+  validate_after_deploy: true
+data_pipeline:
+  image:
+    extensions:
+    - .jpg
+    - .jpeg
+    - .png
+    - .bmp
+    - .tiff
+    - .tif
+    - .webp
+    recursive_scan: true
+  preprocess:
+    letterbox_fill_color:
+    - 114
+    - 114
+    - 114
+    normalize_mean:
+    - 0.0
+    - 0.0
+    - 0.0
+    normalize_std:
+    - 1.0
+    - 1.0
+    - 1.0
+    auto_orient: true
+  dataset_validation:
+    check_label_bounds: true
+    check_empty_images: true
+    check_orphan_files: true
+    max_workers: 4
+    image_extensions:
+    - .jpg
+    - .jpeg
+    - .png
+    - .bmp
+    - .tiff
+    - .tif
+    - .webp
+inference:
+  img_size: 640
+  conf_threshold: 0.35
+  iou_threshold: 0.45
+  half_precision: true
+  device: cuda
+  output_dir: runs/predict
+  record_path: runs/recordings
+  enable_cache: true
+  cache_ttl_sec: 300
+api:
+  host: 0.0.0.0
+  port: 8000
+  max_concurrent_requests: 4
+  oom_memory_threshold_gb: 1.0
+plugins:
+  gesture:
+    enabled: false
+    camera_index: 0
+    sensitivity: 0.7
+    gesture_map:
+      thumbs_up: start_detect
+      thumbs_down: stop_detect
+      open_palm: take_screenshot
+  tts:
+    enabled: false
+    engine: pyttsx3
+    rate: 150
+    volume: 0.9
+    language: zh
+  voice_assistant:
+    enabled: false
+    wake_word: "\u5C0F\u725B"
+    asr_backend: whisper
+vision:
+  depth:
+    model: midas
+    model_path: models/midas_v31.pt
+    device: cuda
+    output_scale: 1.0
+  stereo:
+    baseline_mm: 60.0
+    enable: false
+    stereo_camera_index_left: 0
+    stereo_camera_index_right: 1
+  camera:
+    fx: 718.856
+    fy: 718.856
+    cx: 607.193
+    cy: 185.216
+    distortion:
+    - 0
+    - 0
+    - 0
+    - 0
+    - 0
+  radar:
+    fov_degrees: 120
+    max_distance_m: 50.0
+    grid_size: 10
+monitoring:
+  enabled: true
+  metrics_interval_sec: 5
+  alert_fps_threshold: 10.0
+  alert_gpu_util_pct: 95.0
+  export_path: logs/metrics
+maintenance:
+  keep_runs_days: 7
+  auto_cleanup: false
+security:
+  audit_log_path: logs/audit
+  enable_consistency_check: true
+  governance:
+    enable_rbac: false
+    admin_token_env: ADMIN_TOKEN
+logging:
+  level: INFO
+  output_dir: runs/logs
+dev:
+  audit_rules:
+    max_file_lines: 500
+    forbidden_patterns:
+    - 'except:'
+    - print(
+vlm:
+  default_backend: gemini
+  timeout_seconds: 30
+  max_retries: 3
+  batch_size: 4
+  enable_cache: true
+  cache_dir: .cache/vlm
+  prompt: ''
+  gemini:
+    api_key: ${GEMINI_API_KEY}
+    model: gemini-1.5-pro-vision
+  claude:
+    api_key: ${CLAUDE_API_KEY}
+    model: claude-3-opus-20240229
+  llava:
+    model_path: models/llava-v1.6
+    device: cuda

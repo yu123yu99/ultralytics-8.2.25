@@ -1,0 +1,38 @@
+# ========================================
+# YOLOv8 核心依赖 (最小化安装)
+# ========================================
+# 这些是运行YOLOv8训练和推理的最基本依赖
+# 如需GUI界面,请安装: pip install -r requirements-gui.txt
+# 如需完整功能,请安装: pip install -r requirements-full.txt
+
+# 深度学习框架
+ultralytics>=8.0.0
+torch>=1.13.0
+torchvision>=0.14.0
+
+# 计算机视觉
+opencv-python>=4.6.0
+Pillow>=9.0.0
+
+# 数据处理
+numpy>=1.21.0
+pandas>=1.5.0
+
+# 配置和验证
+pyyaml>=5.4.0
+pydantic>=2.0.0
+
+# 进度显示
+tqdm>=4.64.0
+
+# 系统监控
+psutil>=5.8.0
+
+# 命令行工具 (CLI必需)
+click>=8.1.0
+
+# HTTP请求
+requests>=2.28.0
+
+# 科学计算
+scipy>=1.9.0

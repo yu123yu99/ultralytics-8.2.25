@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+本地REST API服务器
+提供图像检测、视频检测、模型管理等API端点
+无需联网，完全本地运行
+"""
+
+import sys
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+# 仅在脚本直接运行时补充工程根路径，避免全局污染
+if __package__ is None:
+    project_root = Path(__file__).resolve().parents[1]
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+
+import logging
+import base64
+import time
+from typing import Optional, List, Dict, Any, TYPE_CHECKING
+from datetime import datetime
+import uvicorn
+
+try:
+    from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
+    from fastapi.responses import JSONResponse, StreamingResponse
+    from starlette.middleware.cors import CORSMiddleware
+    from fastapi import status
+    from pydantic import BaseModel, Field
+    from yolov8.utils.api.api_middleware import create_api_middleware
+    from yolov8.utils.api_auth import AuthMethod
+    FASTAPI_AVAILABLE = True
+    WEBSOCKET_AVAILABLE = True
+except ImportError:
+    FASTAPI_AVAILABLE = False
+    WEBSOCKET_AVAILABLE = False
+    Request = None
+    status = None
+    # 兼容：在未安装 fastapi/pydantic 时允许导入本模块（仅用于类型/工具引用）
+    BaseModel = object  # type: ignore
+    def Field(*args, **kwargs):  # type: ignore
+        return None
+
+from yolov8.utils.common_init import init_common_modules
+from yolov8.utils.inference_config import build_inference_params
+from yolov8.api.detection_service import DetectionService
+from yolov8.api.runtime import ApiRuntime
+
+# FastAPI/Starlette 相关依赖在部分环境可能未安装：
+# 将依赖性导入放到 FASTAPI_AVAILABLE 分支里，保证“仅导入模块”不会直接崩溃。
+if FASTAPI_AVAILABLE:
+    from yolov8.api.auth_routes import register_auth_routes
+    from yolov8.api.error_handlers import register_error_handlers
+    from yolov8.utils.api.api_middleware import create_api_middleware
+    from yolov8.utils.api.api_auth import AuthMethod
+    from yolov8.api.detection_routes import register_detection_routes
+    from yolov8.api.health_routes import register_health_routes
+    from yolov8.api.industrial_routes import register_industrial_routes
+    from yolov8.api.model_routes import register_model_routes
+    from yolov8.api.ops_routes import register_ops_routes
+    from yolov8.api.stream_routes import register_stream_routes
+
+# 注意：ultralytics/opencv/numpy/PIL 可能在“仅安装GUI/仅跑测试”的环境缺失。
+# 这些依赖应在真正启动 API 或调用检测端点时再要求存在，避免 import 阶段直接崩溃。
+if TYPE_CHECKING:
+    from yolov8.core.inference.inference_engine import InferenceEngine as YOLOType  # pragma: no cover
+else:
+    YOLOType = object  # type: ignore
+
+YOLO = None  # runtime YOLO class if available  # type: ignore
+cv2 = None  # type: ignore
+np = None  # type: ignore
+Image = None  # type: ignore
+
+_INFERENCE_DEPS_AVAILABLE = False
+try:
+    import cv2 as _cv2  # type: ignore
+    import numpy as _np  # type: ignore
+    from PIL import Image as _Image  # type: ignore
+
+    cv2 = _cv2
+    np = _np
+    Image = _Image
+    _INFERENCE_DEPS_AVAILABLE = True
+except Exception:
+    _INFERENCE_DEPS_AVAILABLE = False
+
+# 初始化通用模块
+config, logger, path_helper = init_common_modules()
+
+# 创建FastAPI应用
+if FASTAPI_AVAILABLE:
+    app = FastAPI(
+        title="YOLOv8 Local API",
+        description="本地YOLOv8检测API服务器（无需联网）",
+        version="1.0.0"
+    )
+    
+    # 配置CORS（允许本地访问）
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],  # 本地使用，允许所有来源
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    
+    # ✅ 新增：API认证和限流中间件
+    # 从配置读取认证设置（默认关闭，本地使用）
+    auth_enabled = config.get('api.auth_enabled', default=False)
+    rate_limit_enabled = config.get('api.rate_limit_enabled', default=True)
+    auth_method_str = config.get('api.auth_method', default='api_key')
+    
+    # 转换认证方法
+    auth_method_map = {
+        'api_key': AuthMethod.API_KEY,
+        'jwt': AuthMethod.JWT,
+        'session': AuthMethod.SESSION,
+        'none': AuthMethod.NONE
+    }
+    auth_method = auth_method_map.get(auth_method_str.lower(), AuthMethod.API_KEY)
+    
+    # 创建中间件
+    api_middleware = create_api_middleware(
+        auth_enabled=auth_enabled,
+        rate_limit_enabled=rate_limit_enabled,
+        auth_method=auth_method,
+        max_requests=config.get('api.max_requests', default=100),
+        time_window=config.get('api.time_window', default=60.0),
+        logger=logger
+    )
+    
+    # 添加认证中间件
+    @app.middleware("http")
+    async def auth_middleware(request, call_next):
+        return await api_middleware.auth_middleware(request, call_next)
+    
+    # ✅ 新增：创建默认API密钥（如果启用认证）
+    if auth_enabled:
+        default_key = api_middleware.authenticator.create_api_key(
+            key_id='default',
+            permissions=['*'],  # 所有权限
+            expires_in=None  # 永不过期
+        )
+        logger.info(f"默认API密钥已创建（仅显示一次）: {default_key}")
+        logger.warning("请妥善保管API密钥，生产环境请修改默认密钥！")
+else:
+    app = None
+    api_middleware = None
+
+
+import asyncio
+
+_api_runtime = ApiRuntime(
+    config=config,
+    logger=logger,
+    fastapi_available=FASTAPI_AVAILABLE,
+    app=app,
+    create_api_middleware=create_api_middleware if FASTAPI_AVAILABLE else None,
+    auth_method_enum=AuthMethod if FASTAPI_AVAILABLE else None,
+)
+
+_model_cache = _api_runtime.model_cache
+
+
+def get_detect_semaphore():
+    return _api_runtime.get_detect_semaphore()
+
+
+def _build_api_middleware(current_config):
+    return _api_runtime.build_api_middleware(current_config)
+
+
+def _refresh_api_runtime(cfg=None, clear_model_cache: bool = False):
+    global config, api_middleware
+    _api_runtime.refresh(cfg, clear_model_cache=clear_model_cache)
+    config = _api_runtime.config
+    api_middleware = _api_runtime.api_middleware
+
+
+_refresh_api_runtime(config)
+
+_detection_service = DetectionService(
+    runtime=_api_runtime,
+    logger=logger,
+    http_exception_cls=HTTPException if FASTAPI_AVAILABLE else RuntimeError,
+    inference_deps_available=_INFERENCE_DEPS_AVAILABLE,
+    cv2_module=cv2,
+    np_module=np,
+)
+
+def check_oom_protection():
+    try:
+        import torch
+        if torch.cuda.is_available():
+            free_gb = torch.cuda.mem_get_info()[0] / (1024**3)
+            threshold = config.get("api.oom_memory_threshold_gb", default=1.0)
+            if free_gb < threshold:
+                raise HTTPException(503, f"显存不足，请稍后重试 (Free: {free_gb:.2f}GB)")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.debug(f"检查显存失败或环境不支持: {e}")
+
+class DetectionRequest(BaseModel):
+    """检测请求模型"""
+    model_path: Optional[str] = None
+    conf_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    iou_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
+    image_size: Optional[int] = Field(default=640, ge=320, le=1920)
+
+
+class DetectionResponse(BaseModel):
+    """检测响应模型"""
+    success: bool
+    detections: List[Dict[str, Any]]
+    processing_time: float
+    model_path: str
+    image_size: tuple
+
+
+class ModelInfoResponse(BaseModel):
+    """模型信息响应"""
+    model_path: str
+    model_size_mb: float
+    classes: List[str]
+    input_size: tuple
+    device: str
+
+
+def _normalize_detection_output(result: Any) -> List[Dict[str, Any]]:
+    return _detection_service.normalize_detection_output(result)
+
+
+def _run_image_inference(
+    model: "YOLOType",
+    image: Any,
+    cfg: Any,
+    conf: Optional[float] = None,
+    iou: Optional[float] = None,
+    imgsz: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    params = build_inference_params(cfg, conf=conf, iou=iou, imgsz=imgsz)
+    return _detection_service.run_image_inference(
+        model,
+        image,
+        conf=params["conf"],
+        iou=params["iou"],
+        imgsz=params["imgsz"],
+    )
+
+
+def get_model(model_path: Optional[str] = None) -> "YOLOType":
+    """获取模型实例（带缓存）。"""
+    return _detection_service.get_model(model_path)
+
+
+def process_image(image_data: bytes, model: "YOLOType", conf: float, iou: float, imgsz: int) -> Dict[str, Any]:
+    """处理图像检测。"""
+    return _detection_service.process_image(image_data, model, conf, iou, imgsz)
+
+
+def _build_route_dependencies() -> SimpleNamespace:
+    return SimpleNamespace(
+        logger=logger,
+        path_helper=path_helper,
+        runtime=_api_runtime,
+        websocket_available=WEBSOCKET_AVAILABLE,
+        detection_response_model=DetectionResponse,
+        model_info_response_model=ModelInfoResponse,
+        build_inference_params=build_inference_params,
+        get_api_middleware=lambda: api_middleware,
+        get_config=lambda: config,
+        get_detect_semaphore=get_detect_semaphore,
+        get_model=lambda model_path=None: get_model(model_path),
+        process_image=lambda *args, **kwargs: process_image(*args, **kwargs),
+        check_oom_protection=check_oom_protection,
+    )
+
+
+if FASTAPI_AVAILABLE:
+    _route_deps = _build_route_dependencies()
+    register_error_handlers(app, _route_deps)
+    register_health_routes(app, _route_deps)
+    register_model_routes(app, _route_deps)
+    register_detection_routes(app, _route_deps)
+
+    register_ops_routes(app, _route_deps)
+    register_auth_routes(app, _route_deps)
+    register_stream_routes(app, _route_deps)
+    register_industrial_routes(app, _route_deps)
+
+
+def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = False):
+    """
+    运行API服务器
+    
+    Args:
+        host: 主机地址
+        port: 端口号
+        reload: 是否启用自动重载
+    """
+    if not FASTAPI_AVAILABLE:
+        logger.error("FastAPI未安装，无法启动API服务器")
+        logger.error("安装命令: pip install fastapi uvicorn python-multipart")
+        return
+    
+    try:
+        import uvicorn
+        logger.info(f"启动API服务器: http://{host}:{port}")
+        logger.info(f"API文档: http://{host}:{port}/docs")
+        uvicorn.run(app, host=host, port=port, reload=reload)
+    except ImportError:
+        logger.error("uvicorn未安装，无法启动API服务器")
+        logger.error("安装命令: pip install uvicorn")
+    except Exception as e:
+        logger.error(f"启动API服务器失败: {e}")
+
+
+def start_server(cfg=None):
+    """Backward-compatible API startup entry used by main.py."""
+    host = "127.0.0.1"
+    port = 8000
+    reload = False
+
+    if cfg is not None:
+        _refresh_api_runtime(cfg)
+        host = cfg.get("api.host", host)
+        port = int(cfg.get("api.port", port))
+        reload = bool(cfg.get("api.reload", reload))
+
+    run_api_server(host=host, port=port, reload=reload)
+
+
+def init_api() -> bool:
+    """
+    初始化 API（依赖检查 + 运行前提示）。
+
+    Returns:
+        True 表示可以启动；False 表示当前环境缺少关键依赖。
+    """
+    if not FASTAPI_AVAILABLE or app is None:
+        # 已在 run_api_server 里输出更详细的安装提示
+        return False
+
+    # 推理依赖并非启动 uvicorn 的硬门槛，但如果缺失，检测端点无法工作；这里给出明确提示。
+    if not _INFERENCE_DEPS_AVAILABLE:
+        logger.warning("API 将启动，但检测相关依赖缺失：请安装 ultralytics opencv-python numpy pillow")
+
+    return True
+
+
+if __name__ == "__main__":
+    if init_api():
+        run_api_server()
+
+
+# =============================================================================
+# 以下由部署智能体追加（2026-02-21）
+# create_app 工厂函数 + 标准 /detect + /health 端点
+# 满足 QA 测试要求的接口契约：
+#   POST /detect  → {"success": bool, "detections": List[Dict]}
+#   GET  /health  → {"status": "ok", "gpu_available": bool, "vram_free_gb": float}
+# =============================================================================
+
+def create_app(cfg=None):
+    """
+    FastAPI 应用工厂函数（供测试和生产调用）。
+
+    Args:
+        cfg: ConfigManager 实例，若为 None 则使用全局配置
+
+    Returns:
+        已注册完整路由的 FastAPI 应用实例
+
+    Example::
+        from yolov8.api.server import create_app
+        app = create_app(cfg)
+        client = TestClient(app)
+    """
+    if not FASTAPI_AVAILABLE:
+        raise ImportError("FastAPI 未安装，请运行: pip install fastapi uvicorn")
+
+    if cfg is None:
+        from yolov8.utils.config import get_config
+        cfg = get_config()
+
+    _refresh_api_runtime(cfg, clear_model_cache=True)
+    return app

@@ -1,0 +1,129 @@
+"""Dataset governance task helpers."""
+
+from __future__ import annotations
+
+import yolov8.utils.ops_feature_hub_compat as _compat
+
+__all__ = [
+    "create_dataset_governance_tasks",
+    "list_dataset_governance_tasks",
+    "update_dataset_governance_task",
+    "summarize_dataset_governance_tasks",
+]
+
+_COMPAT_NAMES = (
+    "DatasetGovernanceTask",
+    "Path",
+    "_DATASET_GOVERNANCE_FILE",
+    "_now_text",
+    "_ops_center_dir",
+    "_read_list_payload",
+    "_sha1_text",
+    "_write_list_payload",
+    "asdict",
+)
+
+for _name in _COMPAT_NAMES:
+    if hasattr(_compat, _name):
+        globals()[_name] = getattr(_compat, _name)
+
+def _dataset_governance_path(project_root: str | Path | None = None) -> Path:
+    return _ops_center_dir(project_root) / _DATASET_GOVERNANCE_FILE
+
+def create_dataset_governance_tasks(
+    record: DatasetQualityRecord,
+    *,
+    project_root: str | Path | None = None,
+) -> list[DatasetGovernanceTask]:
+    now_text = _now_text()
+    dataset_name = Path(record.image_dir).parent.name or Path(record.image_dir).name or record.dataset_key
+    candidates: list[tuple[str, str, str, str]] = []
+    if record.bad_images:
+        candidates.append(("清理坏图", "高", f"发现 {record.bad_images} 个坏图，建议生成清理清单并人工复核。", "bad_images"))
+    if record.empty_labels:
+        candidates.append(("修复空标签", "中", f"发现 {record.empty_labels} 个空标签，建议检查是否漏标或应移入负样本集。", "empty_labels"))
+    if record.out_of_bounds_labels:
+        candidates.append(("修复越界标签", "高", f"发现 {record.out_of_bounds_labels} 个越界标签，建议重新裁剪或修正标注框。", "out_of_bounds_labels"))
+    if record.long_tail_classes:
+        candidates.append(("补齐长尾类别", "中", f"长尾类别：{'、'.join(record.long_tail_classes[:12])}，建议进入主动学习补样。", "long_tail_classes"))
+    if not candidates:
+        candidates.append(("持续质量观察", "低", "当前质量风险较低，建议保留快照并持续观察趋势。", "quality_watch"))
+
+    path = _dataset_governance_path(project_root)
+    rows = _read_list_payload(path, "tasks")
+    existing_ids = {str(row.get("task_id", "")) for row in rows if isinstance(row, dict)}
+    created: list[DatasetGovernanceTask] = []
+    for task_type, priority, suggestion, metric in candidates:
+        task_id = f"govern_{record.dataset_key}_{_sha1_text(task_type + metric)[:8]}"
+        if task_id in existing_ids:
+            continue
+        created_at = now_text
+        task = DatasetGovernanceTask(
+            task_id=task_id,
+            dataset_key=record.dataset_key,
+            dataset_name=dataset_name,
+            task_type=task_type,
+            priority=priority,
+            created_at=created_at,
+            updated_at=created_at,
+            suggestion=suggestion,
+            source_metric=metric,
+        )
+        rows.insert(0, asdict(task))
+        created.append(task)
+    _write_list_payload(path, "tasks", rows[:500])
+    return created
+
+def list_dataset_governance_tasks(
+    *,
+    project_root: str | Path | None = None,
+    dataset_key: str | None = None,
+) -> list[DatasetGovernanceTask]:
+    records: list[DatasetGovernanceTask] = []
+    for row in _read_list_payload(_dataset_governance_path(project_root), "tasks"):
+        if not isinstance(row, dict):
+            continue
+        try:
+            task = DatasetGovernanceTask(**row)
+        except TypeError:
+            continue
+        if dataset_key and task.dataset_key != dataset_key:
+            continue
+        records.append(task)
+    return sorted(records, key=lambda item: item.created_at, reverse=True)
+
+def update_dataset_governance_task(
+    task_id: str,
+    *,
+    project_root: str | Path | None = None,
+    status: str | None = None,
+    suggestion: str | None = None,
+) -> DatasetGovernanceTask:
+    allowed = {"待处理", "处理中", "已完成", "已忽略"}
+    if status is not None and status not in allowed:
+        raise ValueError(f"不支持的治理任务状态: {status}")
+    path = _dataset_governance_path(project_root)
+    rows = _read_list_payload(path, "tasks")
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or str(row.get("task_id", "")) != str(task_id):
+            continue
+        row["updated_at"] = _now_text()
+        if status is not None:
+            row["status"] = status
+        if suggestion is not None:
+            row["suggestion"] = suggestion
+        rows[index] = row
+        _write_list_payload(path, "tasks", rows)
+        return DatasetGovernanceTask(**row)
+    raise ValueError(f"未找到治理任务: {task_id}")
+
+def summarize_dataset_governance_tasks(
+    *,
+    project_root: str | Path | None = None,
+    dataset_key: str | None = None,
+) -> dict[str, int]:
+    summary = {"待处理": 0, "处理中": 0, "已完成": 0, "已忽略": 0}
+    for task in list_dataset_governance_tasks(project_root=project_root, dataset_key=dataset_key):
+        summary[task.status] = summary.get(task.status, 0) + 1
+    summary["总数"] = sum(summary.values())
+    return summary

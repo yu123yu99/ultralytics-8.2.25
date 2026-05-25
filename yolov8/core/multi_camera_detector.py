@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+多摄像头同步检测模块
+支持同时处理多个摄像头，实现多路视频流同步检测
+"""
+
+import cv2
+import time
+import threading
+import logging
+from typing import List, Dict, Optional, Callable, Any, Tuple
+from pathlib import Path
+from collections import deque
+import numpy as np
+
+# ✅ 统一初始化通用模块（配置、日志、路径）
+from yolov8.utils.common.standardized_logger import get_logger
+from yolov8.utils.common.event_bus import event_bus
+from yolov8.utils.data.input_validator import create_input_validator
+
+# ✅ 统一初始化通用模块
+from yolov8.utils.common.env_config import ConfigManager
+from yolov8.utils.common.path import get_path_helper
+
+try:
+    from yolov8.utils.common.retry_utils import retry
+except ImportError:
+    # 若 retry_utils 不可用，提供一个空操作装饰器保持接口兼容
+    def retry(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+config = ConfigManager()
+logger = get_logger(__name__)
+path_helper = get_path_helper()
+
+
+class CameraStream:
+    """单个摄像头流"""
+
+    def __init__(
+        self,
+        source: str,
+        camera_id: int,
+        model,
+        conf_threshold: float = 0.25,
+        iou_threshold: float = 0.45,
+        logger: Optional[logging.Logger] = None,
+    ):
+        """
+        初始化摄像头流
+
+        Args:
+            source: 视频源（摄像头ID或URL）
+            camera_id: 摄像头ID（用于标识）
+            model: YOLO模型实例
+            conf_threshold: 置信度阈值
+            iou_threshold: IoU阈值
+            logger: 日志记录器
+        """
+        self.source = source
+        self.camera_id = camera_id
+        self.model = model
+        self.conf_threshold = conf_threshold
+        self.iou_threshold = iou_threshold
+        self.logger = logger or logging.getLogger(__name__)
+
+        self.cap: Optional[cv2.VideoCapture] = None
+        self.is_running = False
+        self.frame_count = 0
+        self.last_frame: Optional[np.ndarray] = None
+        self.last_results: Optional[Any] = None
+        self.last_timestamp = 0.0
+        self.lock = threading.Lock()
+
+        # 错误恢复
+        self.retry_count = 0
+        self.max_retries = 3
+        self.last_error_time = 0.0
+
+    @retry(max_attempts=3, initial_delay=1.0, backoff="exponential")
+    def _open_camera(self) -> bool:
+        """打开摄像头（带重试）"""
+        try:
+            if self.source.isdigit() or self.source == "0":
+                source_id = int(self.source)
+            else:
+                source_id = self.source
+
+            cap = cv2.VideoCapture(source_id)
+            if cap.isOpened():
+                self.cap = cap
+                self.retry_count = 0
+                return True
+            else:
+                raise ConnectionError(f"无法打开摄像头: {self.source}")
+        except Exception as e:
+            self.logger.error(f"打开摄像头失败 {self.source}: {e}")
+            raise
+
+    def start(self):
+        """启动摄像头流"""
+        if self.is_running:
+            return
+
+        self._open_camera()
+        self.is_running = True
+        self.frame_count = 0
+        self.logger.info(f"摄像头 {self.camera_id} 已启动: {self.source}")
+
+    def stop(self):
+        """停止摄像头流（增强版：确保资源释放）"""
+        self.is_running = False
+        if self.cap:
+            try:
+                self.cap.release()
+            except Exception as e:
+                self.logger.warning(f"释放摄像头 {self.camera_id} 资源时出错: {e}")
+            finally:
+                self.cap = None
+        self.logger.info(f"摄像头 {self.camera_id} 已停止")
+
+    def __enter__(self):
+        """上下文管理器入口（增强版：新增功能）"""
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """上下文管理器出口（增强版：新增功能）"""
+        self.stop()
+        return False
+
+    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
+        """
+        读取一帧
+
+        Returns:
+            (是否成功, 帧数据)
+        """
+        if not self.cap or not self.cap.isOpened():
+            # 尝试重连
+            if self.is_running:
+                try:
+                    self._open_camera()
+                except Exception:
+                    return False, None
+            else:
+                return False, None
+
+        ret, frame = self.cap.read()
+
+        if not ret or frame is None:
+            # 读取失败，尝试重连
+            if self.is_running and time.time() - self.last_error_time > 5.0:
+                self.logger.warning(f"摄像头 {self.camera_id} 读取失败，尝试重连...")
+                self.last_error_time = time.time()
+                try:
+                    self.cap.release()
+                    self._open_camera()
+                except Exception:
+                    self.logger.warning(f"摄像头 {self.camera_id} 重连失败（将继续重试）", exc_info=True)
+            return False, None
+
+        self.frame_count += 1
+        return True, frame
+
+    def detect_frame(self, frame: np.ndarray) -> Any:
+        """
+        检测帧
+
+        Args:
+            frame: 帧数据
+
+        Returns:
+            检测结果
+        """
+        try:
+            results = self.model.predict(frame, conf=self.conf_threshold, iou=self.iou_threshold, verbose=False)
+            return results[0] if results else None
+        except Exception as e:
+            self.logger.error(f"检测失败: {e}")
+            return None
+
+
+class MultiCameraDetector:
+    """
+    多摄像头检测器
+    同步处理多个摄像头
+    """
+
+    def __init__(
+        self,
+        model_path: str,
+        camera_sources: List[str],
+        conf_threshold: float = 0.25,
+        iou_threshold: float = 0.45,
+        frame_skip: int = 0,
+        sync_mode: bool = True,
+        logger: Optional[logging.Logger] = None,
+    ):
+        """
+        初始化多摄像头检测器
+
+        Args:
+            model_path: 模型路径
+            camera_sources: 摄像头源列表（摄像头ID或URL）
+            conf_threshold: 置信度阈值
+            iou_threshold: IoU阈值
+            frame_skip: 帧跳过数
+            sync_mode: 是否同步模式（True：等待所有摄像头，False：独立处理）
+            logger: 日志记录器
+        """
+        self.model_path = model_path
+        self.camera_sources = camera_sources
+        self.conf_threshold = conf_threshold
+        self.iou_threshold = iou_threshold
+        self.frame_skip = frame_skip
+        self.sync_mode = sync_mode
+        # ✅ 使用统一初始化机制
+        self.logger = (
+            logger if logger is not None else (logger if "logger" in globals() else logging.getLogger(__name__))
+        )
+        self.config = config if "config" in globals() else None
+
+        # 加载模型
+        try:
+            from ultralytics import YOLO
+
+            self.model = YOLO(model_path)
+        except Exception as e:
+            self.logger.error(f"加载模型失败: {e}")
+            raise
+
+        # 创建摄像头流
+        self.camera_streams: List[CameraStream] = []
+        for i, source in enumerate(camera_sources):
+            stream = CameraStream(
+                source=source,
+                camera_id=i,
+                model=self.model,
+                conf_threshold=conf_threshold,
+                iou_threshold=iou_threshold,
+                logger=self.logger if self.logger else logger,
+            )
+            self.camera_streams.append(stream)
+
+        self.is_running = False
+        self.detection_callback: Optional[Callable[[Dict[int, Any]], None]] = None
+
+        # ✅ 增强：性能统计
+        self.stats = {
+            "total_frames": 0,
+            "total_detections": 0,
+            "fps_history": deque(maxlen=100),  # 最近100帧的FPS
+            "error_count": 0,
+            "start_time": None,
+        }
+
+    def set_detection_callback(self, callback: Callable[[Dict[int, Any]], None]):
+        """
+        设置检测回调函数
+
+        Args:
+            callback: 回调函数，接收 {camera_id: results} 字典
+        """
+        self.detection_callback = callback
+
+    def start(self):
+        """启动所有摄像头（增强版：初始化统计）"""
+        for stream in self.camera_streams:
+            stream.start()
+        self.is_running = True
+        self.stats["start_time"] = time.time()
+        self.stats["total_frames"] = 0
+        self.stats["total_detections"] = 0
+        self.stats["error_count"] = 0
+        self.logger.info(f"多摄像头检测已启动: {len(self.camera_streams)} 个摄像头")
+
+    def stop(self):
+        """停止所有摄像头"""
+        self.is_running = False
+        for stream in self.camera_streams:
+            stream.stop()
+        self.logger.info("多摄像头检测已停止")
+
+    def get_statistics(self) -> Dict[str, Any]:
+        """
+        获取多摄像头检测统计信息（增强版：新增功能）
+
+        Returns:
+            统计字典
+        """
+        elapsed_time = time.time() - self.stats["start_time"] if self.stats["start_time"] else 0
+        avg_fps = self.stats["total_frames"] / elapsed_time if elapsed_time > 0 else 0
+
+        stats = {
+            "total_frames": self.stats["total_frames"],
+            "total_detections": self.stats["total_detections"],
+            "error_count": self.stats["error_count"],
+            "elapsed_time": elapsed_time,
+            "average_fps": avg_fps,
+            "cameras_count": len(self.camera_streams),
+            "is_running": self.is_running,
+            "recent_fps": list(self.stats["fps_history"]) if self.stats["fps_history"] else [],
+            "average_recent_fps": (
+                sum(self.stats["fps_history"]) / len(self.stats["fps_history"]) if self.stats["fps_history"] else 0.0
+            ),
+        }
+        return stats
+
+    def detect_all(self) -> Dict[int, Any]:
+        """
+        检测所有摄像头（同步模式）（增强版：添加性能统计）
+
+        Returns:
+            {camera_id: results} 字典
+        """
+        import time
+
+        start_time = time.time()
+        results = {}
+
+        for stream in self.camera_streams:
+            if not stream.is_running:
+                continue
+
+            # 读取帧
+            success, frame = stream.read_frame()
+            if not success or frame is None:
+                self.stats["error_count"] += 1
+                continue
+
+            # 帧跳过
+            if self.frame_skip > 0 and stream.frame_count % (self.frame_skip + 1) != 0:
+                continue
+
+            # 检测
+            result = stream.detect_frame(frame)
+            if result:
+                # ✅ 增强：统计检测数量
+                num_detections = 0
+                if hasattr(result, "boxes") and result.boxes is not None:
+                    num_detections = len(result.boxes)
+                    self.stats["total_detections"] += num_detections
+
+                results[stream.camera_id] = {
+                    "frame": frame,
+                    "result": result,
+                    "timestamp": time.time(),
+                    "frame_count": stream.frame_count,
+                    "num_detections": num_detections,
+                }
+
+        # ✅ 增强：更新性能统计
+        processing_time = time.time() - start_time
+        if processing_time > 0:
+            fps = 1.0 / processing_time
+            self.stats["fps_history"].append(fps)
+        self.stats["total_frames"] += 1
+
+        # 触发回调
+        if self.detection_callback and results:
+            self.detection_callback(results)
+
+        return results
+
+    def get_stats(self) -> Dict[str, Any]:
+        """
+        获取性能统计信息
+
+        Returns:
+            统计信息字典
+        """
+        avg_fps = 0.0
+        if self.stats["fps_history"]:
+            avg_fps = sum(self.stats["fps_history"]) / len(self.stats["fps_history"])
+
+        runtime = 0.0
+        if self.stats["start_time"]:
+            runtime = time.time() - self.stats["start_time"]
+
+        from yolov8.utils.format_utils import format_duration, format_fps
+
+        return {
+            "total_frames": self.stats["total_frames"],
+            "total_detections": self.stats["total_detections"],
+            "avg_fps": avg_fps,
+            "avg_fps_formatted": format_fps(avg_fps) if avg_fps > 0 else "0.00 FPS",
+            "current_fps": self.stats["fps_history"][-1] if self.stats["fps_history"] else 0.0,
+            "current_fps_formatted": (
+                format_fps(self.stats["fps_history"][-1]) if self.stats["fps_history"] else "0.00 FPS"
+            ),
+            "error_count": self.stats["error_count"],
+            "runtime_seconds": runtime,
+            "runtime_formatted": format_duration(runtime),
+            "num_cameras": len(self.camera_streams),
+            "active_cameras": sum(1 for s in self.camera_streams if s.is_running),
+        }
+
+    def run_continuous(self, show_result: bool = True, save_result: bool = False, output_dir: Optional[str] = None):
+        """
+        持续运行检测
+
+        Args:
+            show_result: 是否显示结果
+            save_result: 是否保存结果
+            output_dir: 输出目录
+        """
+        self.start()
+
+        try:
+            while self.is_running:
+                results = self.detect_all()
+
+                if show_result:
+                    # 显示结果（可以合并显示或分别显示）
+                    for camera_id, data in results.items():
+                        annotated = data["result"].plot()
+                        cv2.imshow(f"Camera {camera_id}", annotated)
+
+                if save_result and output_dir:
+                    # 保存结果
+                    output_path = Path(output_dir)
+                    output_path.mkdir(parents=True, exist_ok=True)
+                    for camera_id, data in results.items():
+                        timestamp = int(data["timestamp"])
+                        filename = output_path / f"camera_{camera_id}_{timestamp}.jpg"
+                        cv2.imwrite(str(filename), data["result"].plot())
+
+                # 按'q'退出
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+
+                time.sleep(0.01)  # 避免CPU占用过高
+
+        finally:
+            # ✅ 增强：确保资源正确释放
+            self.stop()
+            if show_result:
+                try:
+                    cv2.destroyAllWindows()
+                except Exception as e:
+                    self.logger.warning(f"清理OpenCV窗口时出错: {e}")
+
+
+def create_multi_camera_detector(
+    model_path: str,
+    camera_sources: List[str],
+    conf_threshold: float = 0.25,
+    iou_threshold: float = 0.45,
+    frame_skip: int = 0,
+    sync_mode: bool = True,
+    logger: Optional[logging.Logger] = None,
+) -> MultiCameraDetector:
+    """
+    创建多摄像头检测器实例
+
+    Args:
+        model_path: 模型路径
+        camera_sources: 摄像头源列表
+        conf_threshold: 置信度阈值
+        iou_threshold: IoU阈值
+        frame_skip: 帧跳过数
+        sync_mode: 是否同步模式
+        logger: 日志记录器
+
+    Returns:
+        MultiCameraDetector实例
+    """
+    return MultiCameraDetector(
+        model_path=model_path,
+        camera_sources=camera_sources,
+        conf_threshold=conf_threshold,
+        iou_threshold=iou_threshold,
+        frame_skip=frame_skip,
+        sync_mode=sync_mode,
+        logger=logger,
+    )

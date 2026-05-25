@@ -1,0 +1,87 @@
+# YOLOv8 轻量级配置文件
+# 修改此文件即可完成所有路径和参数配置
+
+# 路径配置
+paths:
+  dataset: data
+  train: data/images/train
+  val: data/images/val
+  test: data/images/test
+  data_config: ''
+  output: runs/detect
+  images: data/images
+  videos: data/videos
+  temp: temp
+
+data:
+  active_dataset: ''
+  registry_path: yolov8/config/datasets/registry.yaml
+
+# 模型配置
+model:
+  type: yolov8n.pt
+  path: yolov8n.pt
+  paths:
+    train: yolov8n.pt
+    predict: yolov8n.pt
+    webcam: yolov8n.pt
+    video: yolov8n.pt
+  device: auto
+  imgsz: 640
+
+# 训练配置
+training:
+  epochs: 200
+  batch: 16
+  workers: 8
+  optimizer: SGD
+  lr0: 0.001
+  amp: true
+  resume: true
+  name: train
+
+# 预测配置
+prediction:
+  conf: 0.25
+  iou: 0.7
+  max_det: 300
+  save: true
+
+# 视频检测配置
+video:
+  default_source: "0"
+  webcam_fps: 30.0
+  conf: 0.25
+  iou: 0.7
+
+# 摄像头配置
+webcam:
+  device_id: 0
+  show_result: true
+  save_screenshot: true
+  screenshot_dir: temp/webcam_screenshots
+
+# TTS配置
+tts:
+  enabled: false
+  engine: auto
+  cooldown: 2.0
+  min_confidence: 0.5
+
+# 可视化配置
+visualization:
+  enabled: true
+  show_panel: true
+  show_count: true
+  panel_alpha: 0.85
+  font_scale: 1.0
+
+# 可选 YOLO 运行时发现路径（可通过环境变量覆盖）
+runtime_discovery:
+  search_roots: []
+
+legacy_runtime:
+  search_roots: []
+
+ecosystem_runtime:
+  search_roots: []

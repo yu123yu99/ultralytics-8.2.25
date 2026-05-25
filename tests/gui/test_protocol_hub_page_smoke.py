@@ -1,0 +1,91 @@
+from PySide6.QtWidgets import QTabWidget
+
+from yolov8.gui.widgets import protocol_hub_page as protocol_hub_page_module
+from yolov8.gui.widgets.gui_defaults import (
+    get_gui_default,
+    get_gui_float_default,
+    get_gui_int_default,
+)
+
+
+def test_protocol_hub_page_uses_extracted_helpers_tabs_and_sections(qtbot):
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+
+    tabs = page.findChild(QTabWidget, "PageTab")
+    assert tabs is not None
+    assert tabs.count() == 2
+    assert page._mb_host.text() == str(get_gui_default("protocol_hub.modbus_host"))
+    assert page._mb_port.value() == get_gui_int_default("protocol_hub.modbus_port")
+    assert page._mb_unit.value() == get_gui_int_default("protocol_hub.modbus_unit_id")
+    assert page._mb_timeout.value() == get_gui_float_default("protocol_hub.modbus_timeout_sec")
+    assert page._mb_read_cnt.value() == get_gui_int_default("protocol_hub.modbus_read_count")
+    assert page._poll_interval.value() == get_gui_int_default("protocol_hub.modbus_poll_interval_ms")
+    assert page._mb_write_val.text() == str(get_gui_default("protocol_hub.modbus_write_value"))
+    assert page._mq_host.text() == str(get_gui_default("protocol_hub.mqtt_host"))
+    assert page._mq_port.value() == get_gui_int_default("protocol_hub.mqtt_port")
+    assert page._mq_client_id.text() == str(get_gui_default("protocol_hub.mqtt_client_id"))
+    assert page._mq_pub_topic.text() == str(get_gui_default("protocol_hub.mqtt_publish_topic"))
+    assert page._mq_sub_topic.text() == str(get_gui_default("protocol_hub.mqtt_subscribe_topic"))
+    assert tabs.tabText(0) == "Modbus-TCP"
+    assert tabs.tabText(1) == "MQTT 总线"
+    assert page._mb_status_lbl.text() == "● 未连接"
+    assert page._mq_status_lbl.text() == "● 未连接"
+
+    assert protocol_hub_page_module._ModbusOpThread.__module__.endswith(
+        "protocol_hub_page_helpers"
+    )
+    assert protocol_hub_page_module._MQTTConnectThread.__module__.endswith(
+        "protocol_hub_page_helpers"
+    )
+    assert page._setup_ui.__module__.endswith("protocol_hub_page_sections")
+    assert page._make_header.__module__.endswith("protocol_hub_page_sections")
+    assert page._make_modbus_tab.__func__.__module__.endswith("protocol_hub_page_tabs")
+    assert page._make_mqtt_tab.__func__.__module__.endswith("protocol_hub_page_tabs")
+
+
+def test_protocol_hub_page_modbus_read_uses_selected_function_code(qtbot, monkeypatch):
+    captured_ops = []
+
+    class FakeSignal:
+        def connect(self, callback):
+            self.callback = callback
+
+    class FakeThread:
+        def __init__(self, client, op, address, count, write_vals=None, parent=None):
+            captured_ops.append(op)
+            self.result_ready = FakeSignal()
+            self.error_occurred = FakeSignal()
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(protocol_hub_page_module, "_ModbusOpThread", FakeThread)
+
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+    page._modbus = object()
+
+    expected = {
+        0: "read_hr",
+        1: "read_ir",
+        2: "read_coils",
+        3: "read_di",
+    }
+    for index, op in expected.items():
+        page._mb_fc_sel.setCurrentIndex(index)
+        page._on_modbus_read()
+        assert captured_ops[-1] == op
+
+
+def test_protocol_hub_page_modbus_result_populates_table(qtbot):
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+
+    page._mb_read_addr.setValue(10)
+    page._on_modbus_result([1, 2, True], "demo")
+
+    assert page._mb_reg_table.rowCount() == 3
+    assert page._mb_reg_table.item(0, 0).text() == "10"
+    assert page._mb_reg_table.item(2, 1).text() == "True"
+    assert page._mb_reg_table.item(2, 2).text() == "0x0001"

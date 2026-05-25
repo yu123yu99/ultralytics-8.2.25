@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ExportPage 的线程辅助逻辑。"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import QThread, Signal
+
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.utils.yolo_ecosystem_bridge import (
+    create_ecosystem_predict_adapter,
+    ecosystem_export_bridge_ready,
+)
+from yolov8.utils.yolo_ecosystem_runtime import discover_ecosystem_runtime
+from yolov8.utils.yolo_family_adapter import (
+    build_model_profile,
+    is_external_yolo_family,
+    load_yolo_family_model,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class _ExportThread(QThread):
+    progress_changed = Signal(int, str)
+    result_ready = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        model_path: str,
+        fmt: str,
+        imgsz: int,
+        half: bool,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.model_path = model_path
+        self.fmt = fmt
+        self.imgsz = imgsz
+        self.half = half
+
+    def _load_export_model(self):
+        config = GUIConfigManager()
+        profile = build_model_profile(self.model_path, config=config)
+        if is_external_yolo_family(profile.family):
+            runtime = discover_ecosystem_runtime(profile.family, config=config)
+            if ecosystem_export_bridge_ready(
+                profile.family,
+                task_type=profile.task_type,
+                runtime=runtime,
+                model_path=self.model_path,
+                export_format=self.fmt,
+            ):
+                return create_ecosystem_predict_adapter(runtime, self.model_path)
+        model, _profile = load_yolo_family_model(self.model_path)
+        return model
+
+    def run(self) -> None:
+        try:
+            self.progress_changed.emit(10, f"正在加载模型: {Path(self.model_path).name}")
+            import torch
+
+            device = "cuda:0" if torch.cuda.is_available() else "cpu"
+            model = self._load_export_model()
+
+            self.progress_changed.emit(40, f"正在导出 {self.fmt.upper()}...")
+            out_path = model.export(
+                format=self.fmt,
+                imgsz=self.imgsz,
+                half=self.half and (device != "cpu"),
+                device=device,
+                verbose=False,
+            )
+            self.progress_changed.emit(100, "导出完成")
+            self.result_ready.emit(str(out_path))
+        except Exception as exc:
+            logger.error("导出线程执行失败: %s", exc, exc_info=True)
+            self.error_occurred.emit(str(exc))
+
+
+__all__ = ["_ExportThread"]

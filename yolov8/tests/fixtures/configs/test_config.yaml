@@ -1,0 +1,29 @@
+# 测试配置文件
+# 用于测试配置管理功能
+
+model:
+  type: yolov8n.pt
+  output_dir: runs/detect/train
+
+training:
+  epochs: 100
+  batch: 16
+  imgsz: 640
+
+edge:
+  auto_detect: true
+  device_type: auto
+
+deployment:
+  target_platform: edge
+  max_memory: 1024
+  optimization:
+    quantization: int8
+    pruning: false
+    tensorrt: false
+    onnx: true
+    fp16: false
+
+logging:
+  level: INFO
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"

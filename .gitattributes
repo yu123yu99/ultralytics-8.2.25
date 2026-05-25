@@ -1,0 +1,77 @@
+# Auto detect text files and keep repository text normalized to LF.
+* text=auto eol=lf
+
+# Source and configuration files.
+*.py text eol=lf
+*.pyi text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.cfg text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.csv text eol=lf
+*.ps1 text eol=lf
+*.sh text eol=lf
+
+# Windows launchers keep native endings.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets and model artifacts.
+*.bmp binary
+*.gif binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.png binary
+*.webp binary
+*.pdf binary
+*.pt binary
+*.pth binary
+*.onnx binary
+*.engine binary
+*.zip binary
+*.7z binary
+*.tar binary
+*.gz binary
+*.sqlite binary
+*.sqlite3 binary
+*.db binary
+*.cache binary
+
+# Keep non-runtime cargo out of exported source archives.
+.github export-ignore
+.idea export-ignore
+.vscode export-ignore
+htmlcov export-ignore
+cache export-ignore
+datasets export-ignore
+datasets/**/*.yaml text eol=lf -export-ignore
+logs export-ignore
+models export-ignore
+output export-ignore
+runs export-ignore
+temp export-ignore
+tests/pytest_tmp export-ignore
+weights export-ignore
+wandb export-ignore
+mlruns export-ignore
+yolov8/.github export-ignore
+yolov8/.idea export-ignore
+yolov8/.kiro export-ignore
+yolov8/.vscode export-ignore
+yolov8/blackbox_records export-ignore
+yolov8/deployed_models export-ignore
+yolov8/logs export-ignore
+yolov8/mined_samples export-ignore
+yolov8/runs export-ignore
+yolov8/temp export-ignore
+yolov8/test_assets export-ignore
+yolov8/test_data export-ignore
+yolov8/tests export-ignore
+yolov8/utils/ops_feature_hub.bootstrap.bak.py export-ignore
+yolov8/weights/hub export-ignore
+yolov8/*.pt export-ignore

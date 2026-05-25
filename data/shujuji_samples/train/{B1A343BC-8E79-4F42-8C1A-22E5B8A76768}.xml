@@ -1,0 +1,26 @@
+<annotation>
+	<folder>images</folder>
+	<filename>{B1A343BC-8E79-4F42-8C1A-22E5B8A76768}.png</filename>
+	<path>D:\YOLOv8\ultralytics-8.2.25\shujuji\train\images\{B1A343BC-8E79-4F42-8C1A-22E5B8A76768}.png</path>
+	<source>
+		<database>Unknown</database>
+	</source>
+	<size>
+		<width>335</width>
+		<height>312</height>
+		<depth>1</depth>
+	</size>
+	<segmented>0</segmented>
+	<object>
+		<name>5.箭头</name>
+		<pose>Unspecified</pose>
+		<truncated>0</truncated>
+		<difficult>0</difficult>
+		<bndbox>
+			<xmin>28</xmin>
+			<ymin>8</ymin>
+			<xmax>316</xmax>
+			<ymax>306</ymax>
+		</bndbox>
+	</object>
+</annotation>
