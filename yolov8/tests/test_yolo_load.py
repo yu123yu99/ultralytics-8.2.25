@@ -1,17 +1,24 @@
-import sys
-import os
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from types import SimpleNamespace
 
+from yolov8.core.inference import inference_engine as inference_engine_module
 from yolov8.core.inference.inference_engine import InferenceEngine
 from yolov8.utils.config import get_config
 
-print("1. Getting Config...")
-cfg = get_config("config.yaml")
 
-print("2. Instantiating Engine...")
-engine = InferenceEngine(cfg)
+class _FakeYOLO:
+    def __init__(self, model_path):
+        self.model_path = model_path
 
-print("3. Loading Model (yolov8n.pt)...")
-engine.load("yolov8n.pt")
 
-print("4. Done!")
+def test_inference_engine_load_uses_injected_yolo_loader(monkeypatch):
+    monkeypatch.setattr(
+        inference_engine_module,
+        "load_yolo_module_with_retry",
+        lambda logger=None: (SimpleNamespace(), _FakeYOLO),
+    )
+
+    engine = InferenceEngine(get_config("config.yaml"))
+    engine.load("yolov8n.pt")
+
+    assert isinstance(engine.model, _FakeYOLO)
+    assert engine.model.model_path == "yolov8n.pt"
