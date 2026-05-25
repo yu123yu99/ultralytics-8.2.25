@@ -1,5 +1,6 @@
 import cv2
 import numpy as np
+import argparse
 import os
 import random
 import sys
@@ -43,6 +44,18 @@ def _load_bg_images(bg_dir):
     return [str(path) for path in sorted(root.iterdir()) if path.suffix.lower() in exts]
 
 
+def _normalize_class_filter(selected_classes):
+    if selected_classes in (None, ""):
+        return []
+    if isinstance(selected_classes, str):
+        raw_items = selected_classes.replace(";", ",").split(",")
+    else:
+        raw_items = []
+        for item in selected_classes:
+            raw_items.extend(str(item).replace(";", ",").split(","))
+    return [item.strip() for item in raw_items if item.strip()]
+
+
 def apply_motion_blur(img, degree=10, angle=45):
     """应用定向运动模糊，模拟手抖或高速移动"""
     M = cv2.getRotationMatrix2D((degree / 2, degree / 2), angle, 1)
@@ -76,7 +89,14 @@ def add_advanced_shadow(img, x, y, size, shape_type, angle=0):
     shadow_mask = cv2.GaussianBlur(shadow_mask, (blur_k, blur_k), 0)
     return cv2.addWeighted(img, 1.0, shadow_mask, 0.4, 0)
 
-def generate_v3_professional(output_dir=None, num_images=None, img_size=640):
+def generate_v3_professional(
+    output_dir=None,
+    num_images=None,
+    img_size=640,
+    val_ratio=None,
+    bg_dir=None,
+    selected_classes=None,
+):
     """
     【v3.0 专业版】数据集生成引擎
     支持从 FACTORY_* 环境变量接收 GUI 传递的参数。
@@ -89,15 +109,17 @@ def generate_v3_professional(output_dir=None, num_images=None, img_size=640):
     # 优先读取 GUI 通过环境变量注入的参数
     output_dir = output_dir or os.environ.get("FACTORY_OUTPUT_DIR", "datasets/shape_v3_pro")
     num_images = int(os.environ.get("FACTORY_NUM_IMAGES", num_images or 500))
-    val_ratio = float(os.environ.get("FACTORY_VAL_RATIO", 0.2))
+    val_ratio = float(os.environ.get("FACTORY_VAL_RATIO", val_ratio if val_ratio is not None else 0.2))
 
     shapes = ["circle", "rectangle", "triangle", "pentagon"]
     colors = ["red", "green", "blue", "yellow"]
 
     # 读取 GUI 传入的类别筛选列表（逗号分隔的 color_shape 字符串）
-    _sel_env = os.environ.get("FACTORY_SELECTED_CLASSES", "").strip()
-    if _sel_env:
-        selected = set(_sel_env.split(","))
+    selected_tokens = _normalize_class_filter(selected_classes) or _normalize_class_filter(
+        os.environ.get("FACTORY_SELECTED_CLASSES", "")
+    )
+    if selected_tokens:
+        selected = set(selected_tokens)
         # 提取被选中的颜色和形状（保持原始顺序）
         shapes = [s for s in shapes if any(f"{c}_{s}" in selected for c in colors)]
         colors = [c for c in colors if any(f"{c}_{s}" in selected for s in shapes)]
@@ -107,7 +129,7 @@ def generate_v3_professional(output_dir=None, num_images=None, img_size=640):
 
     classes = [f"{c}_{s}" for c in colors for s in shapes]
     # 如果有筛选，只保留用户选中的组合
-    if _sel_env:
+    if selected_tokens:
         classes = [cls for cls in classes if cls in selected]
         if not classes:
             print("⚠️ 溡过筛选后没有匹配的类别。")
@@ -119,13 +141,13 @@ def generate_v3_professional(output_dir=None, num_images=None, img_size=640):
         os.makedirs(f"{output_dir}/{sub}", exist_ok=True)
 
     # 真实背景图片列表
-    bg_dir = os.environ.get("FACTORY_BG_DIR", "").strip()
+    bg_dir = os.environ.get("FACTORY_BG_DIR", bg_dir or "").strip()
     bg_images = _load_bg_images(bg_dir)
 
     print(f"💎 正在启动【v3.0 专业版】生成引擎...")
 
     for i in range(num_images):
-        split = "train" if i < num_images * 0.8 else "val"
+        split = "train" if i < num_images * (1 - val_ratio) else "val"
         
         # 1. 背景生成：优先使用真实背景，否则用仿工业纹理
         if bg_images:
@@ -220,5 +242,33 @@ def generate_v3_professional(output_dir=None, num_images=None, img_size=640):
     
     print(f"✅ 生成完成！请查看预览图核验标注精度: {os.path.abspath(output_dir)}/visualized_samples")
 
+def _build_arg_parser():
+    parser = argparse.ArgumentParser(description="Generate a synthetic YOLO shape dataset.")
+    parser.add_argument("--output-dir", default=None, help="Output dataset directory.")
+    parser.add_argument("--num-images", type=int, default=None, help="Number of images to generate.")
+    parser.add_argument("--img-size", type=int, default=640, help="Square image size in pixels.")
+    parser.add_argument("--val-ratio", type=float, default=None, help="Validation split ratio.")
+    parser.add_argument("--bg-dir", default=None, help="Optional background image directory.")
+    parser.add_argument(
+        "--classes",
+        nargs="*",
+        default=None,
+        help="Optional color_shape filters, for example red_circle blue_triangle.",
+    )
+    return parser
+
+
+def main(argv=None):
+    args = _build_arg_parser().parse_args(argv)
+    generate_v3_professional(
+        output_dir=args.output_dir,
+        num_images=args.num_images,
+        img_size=args.img_size,
+        val_ratio=args.val_ratio,
+        bg_dir=args.bg_dir,
+        selected_classes=args.classes,
+    )
+
+
 if __name__ == "__main__":
-    generate_v3_professional()
+    main()

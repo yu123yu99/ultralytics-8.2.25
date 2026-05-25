@@ -8,6 +8,7 @@ DATASET_META 协议：供 GUI DatasetFactoryDialog 自动扫描注册。
 """
 from __future__ import annotations
 
+import argparse
 import sys
 # Windows GBK 终端兼容
 if hasattr(sys.stdout, "reconfigure"):
@@ -51,6 +52,18 @@ def _load_bg_images(bg_dir: str) -> list[str]:
         return []
     exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
     return [str(path) for path in sorted(root.iterdir()) if path.suffix.lower() in exts]
+
+
+def _normalize_class_filter(selected_classes):
+    if selected_classes in (None, ""):
+        return []
+    if isinstance(selected_classes, str):
+        raw_items = selected_classes.replace(";", ",").split(",")
+    else:
+        raw_items = []
+        for item in selected_classes:
+            raw_items.extend(str(item).replace(";", ",").split(","))
+    return [item.strip() for item in raw_items if item.strip()]
 
 
 # ── 常量定义 ──────────────────────────────────────────────────
@@ -220,25 +233,30 @@ def _draw_sign(canvas: np.ndarray, class_id: int,
 
 def generate_traffic_sign_dataset(output_dir: str | None = None,
                                   num_images: int | None = None,
-                                  img_size: int = 640) -> None:
+                                  img_size: int = 640,
+                                  val_ratio: float | None = None,
+                                  bg_dir: str | None = None,
+                                  selected_classes=None) -> None:
     """
     【交通标志 v1.0】数据集生成引擎
     支持从 FACTORY_* 环境变量接收 GUI 传递参数。
     """
     output_dir = output_dir or os.environ.get("FACTORY_OUTPUT_DIR", "datasets/traffic_signs")
     num_images = int(os.environ.get("FACTORY_NUM_IMAGES", num_images or 500))
-    val_ratio  = float(os.environ.get("FACTORY_VAL_RATIO", 0.2))
+    val_ratio  = float(os.environ.get("FACTORY_VAL_RATIO", val_ratio if val_ratio is not None else 0.2))
     min_radius = max(8, int(img_size * 0.06))
     max_radius = min(max(8, img_size // 3), max(min_radius, int(img_size * 0.18)))
-    bg_images = _load_bg_images(os.environ.get("FACTORY_BG_DIR", "").strip())
+    bg_images = _load_bg_images(os.environ.get("FACTORY_BG_DIR", bg_dir or "").strip())
 
     for sub in ["train/images", "train/labels", "val/images", "val/labels", "visualized_samples"]:
         os.makedirs(f"{output_dir}/{sub}", exist_ok=True)
 
     # 类别筛选：支持 GUI 传入的 FACTORY_SELECTED_CLASSES
-    _sel_env = os.environ.get("FACTORY_SELECTED_CLASSES", "").strip()
-    if _sel_env:
-        selected = set(_sel_env.split(","))
+    selected_tokens = _normalize_class_filter(selected_classes) or _normalize_class_filter(
+        os.environ.get("FACTORY_SELECTED_CLASSES", "")
+    )
+    if selected_tokens:
+        selected = set(selected_tokens)
         active_classes = [n for n in _ALL_CLASS_NAMES if n in selected]
     else:
         active_classes = _ALL_CLASS_NAMES[:]
@@ -349,5 +367,33 @@ def generate_traffic_sign_dataset(output_dir: str | None = None,
     print(f"✅ 生成完成！预览图路径: {preview_path}")
 
 
+def _build_arg_parser():
+    parser = argparse.ArgumentParser(description="Generate a synthetic YOLO traffic-sign dataset.")
+    parser.add_argument("--output-dir", default=None, help="Output dataset directory.")
+    parser.add_argument("--num-images", type=int, default=None, help="Number of images to generate.")
+    parser.add_argument("--img-size", type=int, default=640, help="Square image size in pixels.")
+    parser.add_argument("--val-ratio", type=float, default=None, help="Validation split ratio.")
+    parser.add_argument("--bg-dir", default=None, help="Optional background image directory.")
+    parser.add_argument(
+        "--classes",
+        nargs="*",
+        default=None,
+        help="Optional traffic-sign class filters, for example speed_30 stop.",
+    )
+    return parser
+
+
+def main(argv=None):
+    args = _build_arg_parser().parse_args(argv)
+    generate_traffic_sign_dataset(
+        output_dir=args.output_dir,
+        num_images=args.num_images,
+        img_size=args.img_size,
+        val_ratio=args.val_ratio,
+        bg_dir=args.bg_dir,
+        selected_classes=args.classes,
+    )
+
+
 if __name__ == "__main__":
-    generate_traffic_sign_dataset()
+    main()
