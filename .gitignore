@@ -213,6 +213,7 @@ temp/
 tests/pytest_tmp/
 deploy_package/
 deploy_tools/
+YOLOv8_*.md
 
 # Training/export caches and experiment trackers
 output/
