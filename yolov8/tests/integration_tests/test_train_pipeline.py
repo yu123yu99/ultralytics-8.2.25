@@ -25,7 +25,7 @@ def _resolve_training_model() -> Path:
     for candidate in candidate_paths:
         if candidate.exists():
             return candidate
-    raise FileNotFoundError("未找到可用于训练工作流测试的 yolov8n.pt")
+    return Path("yolov8n.yaml")
 
 
 class TestTrainingPipeline(unittest.TestCase):

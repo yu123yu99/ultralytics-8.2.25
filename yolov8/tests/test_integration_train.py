@@ -59,7 +59,7 @@ def _resolve_training_model() -> str:
     for candidate in candidate_paths:
         if candidate.exists():
             return str(candidate)
-    raise FileNotFoundError("未找到可用于训练集成测试的 yolov8n.pt")
+    return "yolov8n.yaml"
 
 
 @pytest.fixture

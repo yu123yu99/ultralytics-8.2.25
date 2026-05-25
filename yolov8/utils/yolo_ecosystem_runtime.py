@@ -73,7 +73,11 @@ def _config_get(config, key: str, default: str = "") -> str:
     return default
 
 
-def _configured_export_python(family: str, config=None) -> str:
+def _configured_export_python(
+    family: str,
+    config=None,
+    project_root: str | Path | None = None,
+) -> str:
     key = _EXPORT_PYTHON_CONFIG_KEY_MAP.get(family, "")
     env_key = _EXPORT_PYTHON_ENV_KEY_MAP.get(family, "")
     cfg_value = _config_get(config, key, "").strip() if key else ""
@@ -81,17 +85,21 @@ def _configured_export_python(family: str, config=None) -> str:
     candidate = cfg_value or env_value
     if not candidate:
         return ""
-    path = resolve_configured_path(candidate, config=config)
+    path = resolve_configured_path(candidate, config=config, project_root=project_root)
     return str(path.resolve()) if path.exists() else candidate
 
 
-def _candidate_roots(family: str, config=None) -> list[Path]:
+def _candidate_roots(
+    family: str,
+    config=None,
+    project_root: str | Path | None = None,
+) -> list[Path]:
     candidates: list[Path] = []
     env_value = os.environ.get(_ENV_KEY_MAP[family], "").strip()
     cfg_value = _config_get(config, _CONFIG_KEY_MAP[family], "").strip()
     for raw in (cfg_value, env_value):
         for item in split_config_path_list(raw):
-            candidates.append(resolve_configured_path(item, config=config))
+            candidates.append(resolve_configured_path(item, config=config, project_root=project_root))
 
     family_token = family.replace("_", "")
     aliases = (family_token,) if family_token != family else ()
@@ -103,6 +111,7 @@ def _candidate_roots(family: str, config=None) -> list[Path]:
             env_search_key="YOLO_ECOSYSTEM_RUNTIME_SEARCH_ROOTS",
             default_parent_dirs=("ecosystem_runtimes",),
             aliases=aliases,
+            project_root=project_root,
         )
     )
     return unique_paths(candidates)
@@ -255,16 +264,24 @@ def _ensure_darknet_binary(
     return False, "Darknet 构建命令已执行，但仍未找到可用的 darknet.exe。"
 
 
-def discover_ecosystem_runtime(family: str, config=None) -> EcosystemRuntimeInfo:
+def discover_ecosystem_runtime(
+    family: str,
+    config=None,
+    project_root: str | Path | None = None,
+) -> EcosystemRuntimeInfo:
     family = str(family or "").strip().lower()
     if family not in EXTERNAL_YOLO_FAMILIES:
         raise ValueError(f"不支持的 YOLO 外部生态家族：{family}")
 
     display_name = _DISPLAY_NAME_MAP[family]
-    export_python = _configured_export_python(family, config=config)
+    export_python = _configured_export_python(family, config=config, project_root=project_root)
     if family == "yolo_nas" and find_spec("super_gradients") is not None:
         preferred_root = next(
-            (root for root in _candidate_roots(family, config=config) if root.exists() and root.is_dir()),
+            (
+                root
+                for root in _candidate_roots(family, config=config, project_root=project_root)
+                if root.exists() and root.is_dir()
+            ),
             Path.cwd(),
         )
         return EcosystemRuntimeInfo(
@@ -278,7 +295,7 @@ def discover_ecosystem_runtime(family: str, config=None) -> EcosystemRuntimeInfo
             discovery_notes=["检测到 super-gradients Python 包，可作为 YOLO-NAS 生态入口。"],
         )
 
-    for root in _candidate_roots(family, config=config):
+    for root in _candidate_roots(family, config=config, project_root=project_root):
         if not root.exists() or not root.is_dir():
             continue
         if family == "yolor":
@@ -479,7 +496,7 @@ def install_ecosystem_runtime(
             importlib.invalidate_caches()
 
     _persist_runtime_dir(family, str(target), config=config, project_root=project_root)
-    runtime = discover_ecosystem_runtime(family, config=config)
+    runtime = discover_ecosystem_runtime(family, config=config, project_root=project_root)
     success = runtime.available
     return EcosystemRuntimeInstallResult(
         family=family,

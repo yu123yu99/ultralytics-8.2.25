@@ -93,9 +93,10 @@ def build_runtime_root_candidates(
         roots.append(resolve_configured_path(raw, config=config, project_root=project_root))
 
     cwd = Path.cwd()
+    default_root = get_project_root(project_root) if project_root is not None else cwd
     for dirname in default_parent_dirs:
-        roots.append(cwd / dirname)
-    roots.extend([cwd, cwd.parent])
+        roots.append(default_root / dirname)
+    roots.extend([default_root, default_root.parent])
 
     candidates: list[Path] = []
     configured_root_count = len(configured_roots)

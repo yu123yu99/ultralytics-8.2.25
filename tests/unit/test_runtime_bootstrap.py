@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PPYOLOE_ROOT = REPO_ROOT / "ecosystem_runtimes" / "ppyoloe"
@@ -40,6 +42,8 @@ def test_yolov8_bootstrap_unblocks_paddle_then_torch_import_order():
 
 
 def test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order():
+    if not PPYOLOE_ROOT.is_dir():
+        pytest.skip("PP-YOLOE runtime is not checked into the repository.")
     try:
         import paddle  # noqa: F401
     except Exception:
@@ -55,6 +59,8 @@ def test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order():
 
 
 def test_ext_op_bootstrap_unblocks_paddle_then_torch_import_order():
+    if not PPYOLOE_ROOT.is_dir():
+        pytest.skip("PP-YOLOE runtime is not checked into the repository.")
     try:
         import paddle  # noqa: F401
     except Exception:

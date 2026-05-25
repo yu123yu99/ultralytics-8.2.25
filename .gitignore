@@ -188,7 +188,7 @@ cython_debug/
 runs/
 # Local datasets are machine-specific. Keep dataset definitions in
 # yolov8/config/datasets/ or another tracked config directory instead.
-datasets/
+/datasets/
 weights/
 minicpm-v-2/
 assets/weights/

@@ -16,7 +16,7 @@ target_classes:
 sources:
   bdd100k:
     enabled: true
-    root: datasets/bdd100k_nuimages
+    root: yolov8/tests/fixtures/traffic_intersection_bdd100k
 
   ua_detrac:
     enabled: false

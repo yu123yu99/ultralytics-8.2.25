@@ -208,7 +208,7 @@ def install_legacy_runtime(
 
         _persist_runtime_dir(family, str(install_dir), config=config, project_root=root)
         command_log.extend(_apply_legacy_runtime_compat_patches(family, install_dir))
-        runtime_info = discover_runtime(family, config=config)
+        runtime_info = discover_runtime(family, config=config, project_root=root)
         success = runtime_info.available
         message = (
             f"{display_name} runtime 已安装并写入设置：{install_dir}"

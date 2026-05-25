@@ -22,13 +22,13 @@ from yolov8.utils.yolo_legacy_runtime_constants import (
 from yolov8.utils.yolo_legacy_runtime_results import LegacyRuntimeInfo
 
 
-def _candidate_roots(family: str, config=None) -> list[Path]:
+def _candidate_roots(family: str, config=None, project_root: str | Path | None = None) -> list[Path]:
     candidates: list[Path] = []
     env_value = os.environ.get(_ENV_KEY_MAP[family], "").strip()
     cfg_value = _config_get(config, _CONFIG_KEY_MAP[family], "").strip()
     for raw in (cfg_value, env_value):
         if raw:
-            candidates.append(resolve_configured_path(raw, config=config))
+            candidates.append(resolve_configured_path(raw, config=config, project_root=project_root))
 
     family_token = family.replace("v", "")
     aliases = (family_token,) if family_token != family else ()
@@ -40,18 +40,23 @@ def _candidate_roots(family: str, config=None) -> list[Path]:
             env_search_key="YOLO_LEGACY_RUNTIME_SEARCH_ROOTS",
             default_parent_dirs=("legacy_runtimes",),
             aliases=aliases,
+            project_root=project_root,
         )
     )
     return unique_paths(candidates)
 
 
-def discover_legacy_runtime(family: str, config=None) -> LegacyRuntimeInfo:
+def discover_legacy_runtime(
+    family: str,
+    config=None,
+    project_root: str | Path | None = None,
+) -> LegacyRuntimeInfo:
     family = str(family or "").strip().lower()
     if family not in LEGACY_YOLO_FAMILIES:
         raise ValueError(f"不支持的 legacy 家族：{family}")
 
     display_name = _DISPLAY_NAME_MAP[family]
-    for root in _candidate_roots(family, config=config):
+    for root in _candidate_roots(family, config=config, project_root=project_root):
         if not root.exists() or not root.is_dir():
             continue
         train_script = ""
@@ -100,5 +105,11 @@ def discover_legacy_runtime(family: str, config=None) -> LegacyRuntimeInfo:
     )
 
 
-def list_legacy_runtimes(config=None) -> list[LegacyRuntimeInfo]:
-    return [discover_legacy_runtime(family, config=config) for family in LEGACY_YOLO_FAMILIES]
+def list_legacy_runtimes(
+    config=None,
+    project_root: str | Path | None = None,
+) -> list[LegacyRuntimeInfo]:
+    return [
+        discover_legacy_runtime(family, config=config, project_root=project_root)
+        for family in LEGACY_YOLO_FAMILIES
+    ]
