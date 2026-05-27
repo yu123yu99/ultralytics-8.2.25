@@ -65,6 +65,9 @@ class CollisionDetector:
         # 相对位置和速度
         rel_pos = pos2 - pos1
         rel_vel = vel2 - vel1
+
+        if np.linalg.norm(rel_pos) <= self.safety_margin:
+            return 0.0
         
         # 如果相对速度接近0,不会碰撞
         rel_speed = np.linalg.norm(rel_vel)

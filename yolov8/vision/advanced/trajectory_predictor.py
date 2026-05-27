@@ -154,6 +154,8 @@ class TrajectoryPredictor:
             
             # 初始化状态
             self.trackers[target_id].state[:3] = position
+        else:
+            self.trackers[target_id].predict()
             
         # 更新卡尔曼滤波器
         self.trackers[target_id].update(position)
