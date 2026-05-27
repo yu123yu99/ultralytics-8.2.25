@@ -64,7 +64,7 @@ class FakeWebSocket:
 
 def _install_fake_stream_processor(monkeypatch):
     instances = []
-    fake_module = types.ModuleType("yolov8.utils.realtime_stream_api")
+    fake_module = types.ModuleType("yolov8.utils.api.realtime_stream_api")
 
     def factory(model_path, logger):
         processor = FakeProcessor(model_path, logger)
@@ -72,7 +72,7 @@ def _install_fake_stream_processor(monkeypatch):
         return processor
 
     fake_module.create_realtime_stream_processor = factory
-    monkeypatch.setitem(sys.modules, "yolov8.utils.realtime_stream_api", fake_module)
+    monkeypatch.setitem(sys.modules, "yolov8.utils.api.realtime_stream_api", fake_module)
     return instances
 
 

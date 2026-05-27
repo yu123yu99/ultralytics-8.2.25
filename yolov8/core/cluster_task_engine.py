@@ -22,11 +22,13 @@ from yolov8.utils.config import get_config_manager
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.security import security_layer
 from yolov8.utils.cluster_security_manager import cluster_security_manager
+from yolov8.utils.system.config_schema import ClusterConfig
 
 logger = get_logger(__name__)
 
-DEFAULT_TASK_BIND_HOST = "0.0.0.0"
-DEFAULT_TASK_PORT = 57422
+_CLUSTER_SCHEMA_DEFAULTS = ClusterConfig()
+DEFAULT_TASK_BIND_HOST = _CLUSTER_SCHEMA_DEFAULTS.task_bind_host
+DEFAULT_TASK_PORT = _CLUSTER_SCHEMA_DEFAULTS.task_port
 TASK_PORT = DEFAULT_TASK_PORT
 
 
@@ -142,7 +144,7 @@ class TaskSpec:
 # ─────────────────────────────────────────────────────────────────
 class ClusterWorkerServer:
     """
-    从机服务端，监听 TASK_PORT，接收主机推送的任务并执行推理。
+    从机服务端，监听统一配置中的 TCP 任务分发地址，接收主机推送的任务并执行推理。
     结果通过同一 TCP 连接以 JSON 流回传。
     """
 

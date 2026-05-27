@@ -105,7 +105,7 @@ def register_stream_routes(app, deps) -> None:
         client_id = None
 
         try:
-            from yolov8.utils.realtime_stream_api import create_realtime_stream_processor
+            from yolov8.utils.api.realtime_stream_api import create_realtime_stream_processor
 
             await websocket.accept()
             config = deps.get_config()
