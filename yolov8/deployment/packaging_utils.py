@@ -142,16 +142,30 @@ class DeploymentPackager:
         # Try to copy project requirements
         if not safe_copy_file("requirements.txt", requirements_path, overwrite=True):
              # 🔴 优化：根据部署目标精简依赖
-             all_deps = [
-                "ultralytics>=8.2.0",
-                "opencv-python",
-                "numpy",
-                "PySide6",
-                "psutil"
-            ]
+             all_deps = self._build_fallback_dependencies()
              # 如果是边缘推理部署，可以省略大型 LLM 相关的库
              with open(requirements_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(all_deps))
+
+    def _build_fallback_dependencies(self) -> List[str]:
+        """Build fallback requirements from the unified project config."""
+        expected_version = str(
+            self.config.get(
+                "project_health.expected_ultralytics_version",
+                self.config.get("version", ""),
+            )
+            or ""
+        ).strip()
+        ultralytics_requirement = (
+            f"ultralytics=={expected_version}" if expected_version else "ultralytics"
+        )
+        return [
+            ultralytics_requirement,
+            "opencv-python",
+            "numpy",
+            "PySide6",
+            "psutil",
+        ]
 
     def _create_deployment_script(self, script_dir: str, model_filename: str, model_ext: str):
         """Create run_deployment.py script."""
