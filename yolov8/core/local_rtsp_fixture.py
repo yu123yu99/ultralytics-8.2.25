@@ -25,6 +25,7 @@ class LocalRTSPFixtureConfig:
     timeout_sec: float = 10.0
     min_frames: int = 2
     fps_target: float = 15.0
+    soak_sec: float = 0.0
     width: int = 320
     height: int = 240
     fixture_fps: float = 8.0
@@ -193,6 +194,7 @@ def run_local_rtsp_self_test(config: LocalRTSPFixtureConfig) -> StreamValidation
             timeout_sec=config.timeout_sec,
             min_frames=config.min_frames,
             fps_target=config.fps_target,
+            soak_sec=config.soak_sec,
         )
     finally:
         _stop_process(publisher)

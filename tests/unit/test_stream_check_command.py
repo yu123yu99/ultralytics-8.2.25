@@ -21,6 +21,7 @@ def test_stream_check_command_warns_when_no_targets(monkeypatch, capsys):
             timeout=None,
             min_frames=None,
             fps=None,
+            soak_sec=None,
             json=True,
             self_test_rtsp=False,
             mediamtx_bin="",
@@ -60,6 +61,7 @@ def test_stream_check_command_validates_explicit_source(monkeypatch, capsys):
             timeout=1.5,
             min_frames=2,
             fps=15.0,
+            soak_sec=0.4,
             json=False,
             self_test_rtsp=False,
             mediamtx_bin="",
@@ -77,6 +79,7 @@ def test_stream_check_command_validates_explicit_source(monkeypatch, capsys):
     assert calls[0][1]["timeout_sec"] == 1.5
     assert calls[0][1]["min_frames"] == 2
     assert calls[0][1]["fps_target"] == 15.0
+    assert calls[0][1]["soak_sec"] == 0.4
     assert callable(calls[0][1]["manager_factory"])
     assert "[PASS] source:1" in output
 
@@ -104,6 +107,7 @@ def test_stream_check_command_runs_local_rtsp_self_test(monkeypatch, capsys):
             timeout=3.0,
             min_frames=2,
             fps=15.0,
+            soak_sec=0.5,
             json=True,
             self_test_rtsp=True,
             mediamtx_bin="D:/tools/mediamtx.exe",
@@ -119,3 +123,4 @@ def test_stream_check_command_runs_local_rtsp_self_test(monkeypatch, capsys):
     assert payload["summary"] == {"passed": 1, "failed": 0}
     assert captured["config"].mediamtx_bin == "D:/tools/mediamtx.exe"
     assert captured["config"].port == 18570
+    assert captured["config"].soak_sec == 0.5
