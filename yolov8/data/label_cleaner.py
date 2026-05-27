@@ -37,11 +37,15 @@ class LabelCleaner:
             for line in f:
                 parts = line.strip().split()
                 if len(parts) >= 5:
-                    cid = int(parts[0])
-                    cx = float(parts[1]) * img_w
-                    cy = float(parts[2]) * img_h
-                    w = float(parts[3]) * img_w
-                    h = float(parts[4]) * img_h
+                    try:
+                        cid = int(parts[0])
+                        cx = float(parts[1]) * img_w
+                        cy = float(parts[2]) * img_h
+                        w = float(parts[3]) * img_w
+                        h = float(parts[4]) * img_h
+                    except ValueError as exc:
+                        logger.debug("Invalid YOLO label skipped in %s: %s", txt_path, exc, exc_info=True)
+                        continue
                     
                     x1 = cx - w / 2
                     y1 = cy - h / 2

@@ -23,6 +23,14 @@ def _first_config_value(config_manager: Any, *keys: str) -> Any:
     return None
 
 
+def _normalize_redirect_levels(levels: Iterable[str] | str) -> set[str]:
+    if isinstance(levels, str):
+        values = levels.replace(";", ",").split(",")
+    else:
+        values = levels
+    return {str(level).strip() for level in values if str(level).strip()}
+
+
 class InferenceProxy:
     """推理请求转发代理"""
     
@@ -60,7 +68,7 @@ class InferenceProxy:
 
         self.remote_url = str(configured_url)
         self.timeout_sec = float(configured_timeout)
-        self.redirect_levels = {str(level) for level in configured_redirect_levels}
+        self.redirect_levels = _normalize_redirect_levels(configured_redirect_levels)
         self.is_active = True
 
     def forward_request(self, frame: np.ndarray, meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -69,7 +77,10 @@ class InferenceProxy:
             # 在没有物理 gRPC 环境下，使用 HTTP POST 作为高层协议封装
             # 真实场景建议使用 gRPC 以降低序列化开销
             import cv2
-            _, img_encoded = cv2.imencode('.jpg', frame)
+            ok, img_encoded = cv2.imencode('.jpg', frame)
+            if not ok:
+                logger.debug("Inference proxy image encoding failed")
+                return None
             
             payload = {
                 "metadata": meta,

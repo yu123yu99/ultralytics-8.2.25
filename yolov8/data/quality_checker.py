@@ -312,10 +312,11 @@ class DatasetQualityChecker:
         # 获取所有图像文件
         image_files = list(self.images_dir.glob('*.jpg')) + list(self.images_dir.glob('*.png'))
         total_images = len(image_files)
+        sampled_images = image_files
         
         # 采样处理
-        if sample_ratio < 1.0:
-            sample_size = max(1, int(total_images * sample_ratio))
+        if sample_ratio < 1.0 and total_images > 0:
+            sample_size = min(total_images, max(1, int(total_images * sample_ratio)))
             
             if sample_method == 'random':
                 # 随机采样
@@ -328,9 +329,6 @@ class DatasetQualityChecker:
             else:
                 sampled_images = random.sample(image_files, sample_size)
                 self.logger.info(f"默认随机采样: {sample_size}/{total_images} 张图像")
-        else:
-            sampled_images = image_files
-        
         corrupted_images = []
         invalid_format_images = []
         size_stats = []
