@@ -130,7 +130,9 @@ class MainWindow(QMainWindow):
         self.resize(width, height)
 
     def _apply_stylesheet(self) -> None:
-        qss = load_stylesheet("command_center")
+        theme = self._config.get("gui.theme", "dark")
+        style_name = "command_center_light" if theme == "light" else "command_center"
+        qss = load_stylesheet(style_name)
         if qss:
             self.setStyleSheet(qss)
 
@@ -316,6 +318,7 @@ class MainWindow(QMainWindow):
 
     def _on_settings_saved(self) -> None:
         """设置保存后联动刷新各组件（ControlBar 模型列表、VideoThread 参数、TrainPage 超参）。"""
+        self._apply_stylesheet()
         lm = self._layout_manager
 
         # 1. 刷新训练参数显示（若已初始化）

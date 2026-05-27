@@ -45,7 +45,7 @@ QFrame#Card:hover {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                     stop:0 rgba(23, 33, 56, 0.95), stop:1 rgba(15, 23, 40, 0.95));
     border: 1px solid rgba(0, 229, 255, 0.35);
-    border-top: 2px solid rgba(0, 229, 255, 0.7);
+    border-top: 2px solid #00E5FF;
 }
 
 QFrame#CardGlow {
@@ -126,8 +126,9 @@ QPushButton#NavBtn {
 }
 
 QPushButton#NavBtn:hover {
-    background-color: #1F2937;
+    background-color: rgba(0, 229, 255, 0.08);
     color: #00E5FF;
+    border-left: 2px solid rgba(0, 229, 255, 0.4);
 }
 
 QPushButton#NavBtn:checked {
