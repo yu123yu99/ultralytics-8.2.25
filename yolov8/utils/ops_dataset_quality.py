@@ -2,7 +2,28 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    DatasetQualityRecord,
+    Path,
+    ProductionReviewReport,
+    _IMG_EXTS,
+    _QUALITY_FILE,
+    _first_present,
+    _get_project_root,
+    _issue_count,
+    _normalize_path_text,
+    _now_text,
+    _read_json,
+    _sha1_text,
+    _to_float,
+    _to_int,
+    _write_json,
+    asdict,
+    csv,
+    datetime,
+    json,
+)
 
 __all__ = [
     "resolve_dataset_quality_leaderboard_path",
@@ -34,10 +55,6 @@ _COMPAT_NAMES = (
     "datetime",
     "json",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _quality_dir(project_root: str | Path | None = None) -> Path:
     return _get_project_root(project_root) / "runs" / "reports" / "dataset_quality"

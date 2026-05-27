@@ -23,8 +23,10 @@ import socket
 import struct
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Union
+
+from yolov8.core.protocol_runtime_config import mqtt_defaults
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +45,8 @@ class MQTTMessage:
 
 @dataclass
 class MQTTConfig:
-    host: str = "127.0.0.1"
-    port: int = 1883
+    host: str = ""
+    port: int = 0
     client_id: str = "yolov8_client"
     keepalive: int = 60
     username: str = ""
@@ -74,6 +76,17 @@ class MQTTClient:
     def __init__(self, cfg: MQTTConfig = None, config_manager=None) -> None:
         self._cfg = cfg or MQTTConfig()
         self._cm = config_manager
+        defaults = mqtt_defaults(config_manager)
+        if not self._cfg.host:
+            self._cfg.host = str(defaults.get("broker") or "")
+        if not self._cfg.port:
+            self._cfg.port = int(defaults.get("port") or 0)
+        else:
+            self._cfg.port = int(self._cfg.port)
+        if not self._cfg.qos_default:
+            self._cfg.qos_default = int(defaults.get("qos") or 0)
+        else:
+            self._cfg.qos_default = int(self._cfg.qos_default)
         self._lock = threading.Lock()
         self._connected = False
         self._backend = "none"

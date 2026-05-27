@@ -4,7 +4,7 @@
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from yolov8.api.response_models import MessageResponse, ModelsListResponse, ModelUploadResponse
 from yolov8.api.route_utils import (
@@ -13,6 +13,61 @@ from yolov8.api.route_utils import (
     require_permission,
     success_response,
 )
+
+
+_MODEL_ROOT_KEYS = ("paths.weights", "paths.models", "paths.checkpoints", "model.dir")
+_DEFAULT_MODEL_EXTENSIONS = [".pt", ".onnx", ".engine", ".torchscript", ".tflite", ".pb", ".xml", ".bin"]
+
+
+def _config_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [item.strip() for item in value.replace(";", ",").split(",") if item.strip()]
+    if isinstance(value, Iterable):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+def _allowed_model_extensions(config) -> set[str]:
+    values = _config_list(config.get("api.allowed_model_extensions", default=_DEFAULT_MODEL_EXTENSIONS))
+    return {value.lower() if value.startswith(".") else f".{value.lower()}" for value in values}
+
+
+def _configured_model_roots(config) -> list[Path]:
+    roots = []
+    for key in _MODEL_ROOT_KEYS:
+        value = config.get(key, default=None)
+        if value:
+            roots.append(Path(value).resolve())
+    return roots
+
+
+def _is_relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_managed_model_path(config, model_path: str) -> Path:
+    from fastapi import HTTPException
+
+    resolved = Path(model_path).resolve()
+    roots = _configured_model_roots(config)
+    if not roots or not any(_is_relative_to(resolved, root) for root in roots):
+        raise HTTPException(status_code=403, detail="模型路径不在允许的模型目录内")
+    return resolved
+
+
+def _validate_model_extension(config, model_path: Path) -> None:
+    from fastapi import HTTPException
+
+    allowed_extensions = _allowed_model_extensions(config)
+    if allowed_extensions and model_path.suffix.lower() not in allowed_extensions:
+        allowed = ", ".join(sorted(allowed_extensions))
+        raise HTTPException(status_code=400, detail=f"不支持的模型文件扩展名，允许: {allowed}")
 
 
 def register_model_routes(app, deps) -> None:
@@ -52,13 +107,14 @@ def register_model_routes(app, deps) -> None:
     @app.get(
         "/api/v1/models/{model_path:path}/info",
         response_model=deps.model_info_response_model,
-        responses=build_error_responses(404, 500),
+        responses=build_error_responses(403, 404, 500),
     )
     async def get_model_info(model_path: str):
         try:
             config = deps.get_config()
-            model = deps.get_model(model_path)
-            model_file = Path(model_path)
+            model_file = _resolve_managed_model_path(config, model_path)
+            _validate_model_extension(config, model_file)
+            model = deps.get_model(str(model_file))
             model_size_mb = model_file.stat().st_size / (1024 * 1024) if model_file.exists() else 0
 
             classes = []
@@ -66,7 +122,7 @@ def register_model_routes(app, deps) -> None:
                 classes = list(model.model.names.values())
 
             return deps.model_info_response_model(
-                model_path=model_path,
+                model_path=str(model_file),
                 model_size_mb=round(model_size_mb, 2),
                 classes=classes,
                 input_size=tuple(config.get("model.input_size", [640, 640])),
@@ -74,6 +130,8 @@ def register_model_routes(app, deps) -> None:
                 if hasattr(model, "model") and hasattr(model.model, "device")
                 else "unknown",
             )
+        except HTTPException:
+            raise
         except Exception as exc:
             log_and_raise_http_error(deps.logger, "获取模型信息失败", exc)
 
@@ -101,6 +159,7 @@ def register_model_routes(app, deps) -> None:
             save_dir = Path(config.get("paths.weights", "yolov8/weights"))
             save_dir.mkdir(parents=True, exist_ok=True)
             save_path = save_dir / model_name
+            _validate_model_extension(config, save_path)
 
             max_mb = float(config.get("api.max_upload_size_mb", 500))
             max_upload_size = int(max_mb * 1024 * 1024)
@@ -114,6 +173,8 @@ def register_model_routes(app, deps) -> None:
                     handle.write(chunk)
 
             return success_response(message="模型上传成功", model_path=str(save_path))
+        except HTTPException:
+            raise
         except Exception as exc:
             log_and_raise_http_error(deps.logger, "上传模型失败", exc)
 
@@ -126,11 +187,13 @@ def register_model_routes(app, deps) -> None:
         require_permission(deps, request, "admin")
 
         try:
-            model_file = Path(model_path)
+            config = deps.get_config()
+            model_file = _resolve_managed_model_path(config, model_path)
             if not model_file.exists():
                 raise HTTPException(status_code=404, detail="模型文件不存在")
 
-            deps.runtime.discard_cached_model(model_path)
+            _validate_model_extension(config, model_file)
+            deps.runtime.discard_cached_model(str(model_file))
             model_file.unlink()
 
             return success_response(message="模型已删除")

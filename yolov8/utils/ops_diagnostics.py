@@ -2,7 +2,54 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+import re
+
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    DiagnosticShareAuditRecord,
+    OfflineDiagnosticPackage,
+    Path,
+    ProtectedDiagnosticPackage,
+    _ALERT_TICKET_FILE,
+    _CAMERA_POLICY_FILE,
+    _DATASET_SNAPSHOT_FILE,
+    _FIELD_INSPECTION_TASK_FILE,
+    _LOG_ANOMALY_FILE,
+    _MODEL_RELEASE_FILE,
+    _OPS_CORRELATION_FILE,
+    _PRODUCTION_AUDIT_FILE,
+    _RUNTIME_GUARD_EVENT_FILE,
+    _SENSITIVE_TEXT_EXTS,
+    _SITE_BACKUP_INDEX_FILE,
+    _STABILITY_FILE,
+    _STABILITY_REPORT_FILE,
+    _STABILITY_SAMPLE_FILE,
+    _diagnostic_share_audit_path,
+    _discover_log_paths,
+    _get_project_root,
+    _hash_file,
+    _list_records_from_index,
+    _now_text,
+    _offline_diagnostic_index_path,
+    _ops_center_dir,
+    _protected_diagnostic_index_path,
+    _read_json,
+    _read_list_payload,
+    _redact_sensitive_text,
+    _sha1_text,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    base64,
+    classify_log_anomalies,
+    datetime,
+    export_production_audit_report,
+    hashlib,
+    hmac,
+    list_unified_models,
+    secrets,
+    shutil,
+)
 
 __all__ = [
     "list_offline_diagnostic_packages",
@@ -62,10 +109,6 @@ _COMPAT_NAMES = (
     "secrets",
     "shutil",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _copy_file_into_package(source: Path, package_dir: Path, relative_dir: str, included: list[str]) -> None:
     if not source.is_file():

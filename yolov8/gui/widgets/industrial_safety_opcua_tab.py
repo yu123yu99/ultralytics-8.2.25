@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from yolov8.core.protocol_runtime_config import cfg_get, float_or_default, load_runtime_config
 from yolov8.gui.widgets.industrial_safety_common import *  # noqa: F403
 
 class _OPCUATab(QWidget):
@@ -23,12 +24,14 @@ class _OPCUATab(QWidget):
         ch = QHBoxLayout(conn_box)
         ch.setSpacing(8)
 
-        self._opc_endpoint = QLineEdit("opc.tcp://127.0.0.1:4840")
+        cfg = load_runtime_config()
+        self._opc_endpoint = QLineEdit(str(cfg_get(cfg, "opcua.endpoint", "") or ""))
         _apply_input(self._opc_endpoint)
-        self._opc_namespace = QLineEdit("urn:factory:plc")
+        self._opc_namespace = QLineEdit(str(cfg_get(cfg, "opcua.namespace", "") or ""))
         _apply_input(self._opc_namespace)
         self._opc_timeout = QDoubleSpinBox()
-        self._opc_timeout.setRange(1, 60); self._opc_timeout.setValue(10)
+        self._opc_timeout.setRange(1, 60)
+        self._opc_timeout.setValue(float_or_default(cfg_get(cfg, "opcua.timeout_sec", 1), 1.0))
         _apply_input(self._opc_timeout)
         self._opc_user = QLineEdit(); self._opc_user.setPlaceholderText("用户名（可选）")
         _apply_input(self._opc_user)

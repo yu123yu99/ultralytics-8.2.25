@@ -6,6 +6,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from yolov8.utils.ops_feature_hub_records_governance import (
+    OpsPeriodicDigestScheduleRecord,
+)
+from yolov8.utils.ops_feature_hub_records_runtime import (
+    OpsPeriodicDigestReport,
+)
 from yolov8.utils.ops_governance_periodic import (
     _archive_ops_periodic_digest_report_impl,
     _export_ops_periodic_digest_bundle_impl,

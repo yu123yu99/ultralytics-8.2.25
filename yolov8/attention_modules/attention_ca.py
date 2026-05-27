@@ -42,7 +42,7 @@ class CABlock(nn.Module):
         # 沿宽度池化 (H x 1)
         x_h = self.pool_h(x)
         # 沿高度池化 (1 x W) —— 先转置为 (N, C, W, H) 再池化
-        x_w = self.pool_w(x.transpose(2, 3))
+        x_w = self.pool_w(x).transpose(2, 3)
 
         # 拼接并编码
         y = torch.cat([x_h, x_w], dim=2)  # (N, C, H+W, 1)
@@ -88,4 +88,3 @@ def register_attention(
 
 
 __all__ = ["register_attention", "CABlock"]
-

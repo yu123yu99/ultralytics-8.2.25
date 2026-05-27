@@ -14,14 +14,14 @@ from yolov8.api.route_utils import (
 
 
 def register_auth_routes(app, deps) -> None:
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Request
 
     @app.get(
         "/api/v1/auth/statistics",
         response_model=AuthStatisticsResponse,
         responses=build_error_responses(403, 500),
     )
-    async def get_auth_statistics(request):
+    async def get_auth_statistics(request: Request):
         require_permission(deps, request, "admin")
 
         try:
@@ -40,7 +40,7 @@ def register_auth_routes(app, deps) -> None:
         response_model=ApiKeyCreateResponse,
         responses=build_error_responses(400, 403, 500),
     )
-    async def create_api_key(request_data: dict, request=None):
+    async def create_api_key(request_data: dict, request: Request):
         require_permission(deps, request, "admin", allow_missing_request=True)
 
         try:

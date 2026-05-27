@@ -4,7 +4,27 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import sys
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from yolov8.utils.yolo_family_adapter import (
+        YoloCapability,
+        YoloModelProfile,
+        _build_disabled_capability,
+        _load_ultralytics_registry,
+        _normalize_task,
+        _select_loader,
+        build_model_profile,
+        describe_loaded_model,
+        infer_model_family,
+        infer_model_task_type,
+        infer_model_version,
+        is_external_yolo_family,
+        is_legacy_yolo_family,
+        task_type_to_label,
+    )
 
 _ADAPTER_MODULE = "yolov8.utils.yolo_family_adapter"
 

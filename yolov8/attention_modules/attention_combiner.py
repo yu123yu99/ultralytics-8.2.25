@@ -36,6 +36,11 @@ class ParallelAttentionCombiner(nn.Module):
     """并行组合注意力模块"""
     def __init__(self, attention_modules: List[nn.Module], fusion: str = 'add', channels: int = 256) -> None:
         super().__init__()
+        if not attention_modules:
+            raise ValueError("attention_modules must not be empty")
+        if fusion not in {"add", "concat"}:
+            raise ValueError("fusion must be 'add' or 'concat'")
+
         self.attention_modules = nn.ModuleList(attention_modules)
         self.fusion = fusion  # 'add' or 'concat'
         self.channels = channels
@@ -60,7 +65,9 @@ class ParallelAttentionCombiner(nn.Module):
         
         if self.fusion == 'add':
             # 相加融合
-            result = sum(outputs)
+            result = outputs[0]
+            for output in outputs[1:]:
+                result = result + output
         else:
             # 拼接融合
             result = torch.cat(outputs, dim=1)
@@ -182,7 +189,11 @@ def create_combined_attention(
     
     elif combination_type.lower() == "parallel":
         logger.info(f"创建并行组合注意力: {' + '.join(attention_list)} (融合方式: {fusion})")
-        return ParallelAttentionCombiner(attention_modules, fusion=fusion, channels=channels)
+        try:
+            return ParallelAttentionCombiner(attention_modules, fusion=fusion, channels=channels)
+        except ValueError as e:
+            logger.warning(f"创建并行组合注意力失败: {e}")
+            return None
     
     elif combination_type.lower() == "nested":
         if len(attention_modules) != 2:

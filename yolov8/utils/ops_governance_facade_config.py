@@ -6,6 +6,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from yolov8.utils.ops_feature_hub_records_governance import (
+    OpsConfigApprovalSlaReminderRecord,
+    OpsConfigChangeApprovalRecord,
+    OpsConfigImpactReport,
+    OpsQuickFixActionCandidate,
+    OpsQuickFixActionPreview,
+    OpsQuickFixActionRecord,
+    OpsQuickFixIssue,
+    OpsQuickFixRunRecord,
+)
 from yolov8.utils.ops_governance_config import (
     _approve_ops_config_change_approval_impl,
     _execute_ops_config_change_approval_impl,

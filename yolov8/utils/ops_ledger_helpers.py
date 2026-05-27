@@ -2,7 +2,28 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    OpsLedgerSQLiteSnapshot,
+    OpsLedgerSyncMetric,
+    Path,
+    _format_bytes,
+    _ops_center_dir,
+    _ops_governance_path,
+    _ops_ledger_db_path,
+    _ops_ledger_module_label,
+    _ops_ledger_target_page,
+    _now_text,
+    _read_json,
+    _read_list_payload,
+    _sha1_text,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    datetime,
+    json,
+    sqlite3,
+)
 
 __all__ = [
     "_ops_ledger_record_id",
@@ -39,43 +60,6 @@ _COMPAT_NAMES = (
     "json",
     "sqlite3",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
-
-_OPS_LEDGER_MODULE_LABELS = {
-    "model_release_history": "模型发布",
-    "dataset_version_snapshots": "数据集版本",
-    "alert_ticket_center": "告警工单",
-    "camera_inference_policies": "摄像头策略",
-    "multi_site_registry": "多站点注册表",
-    "multi_site_health_snapshots": "多站点健康",
-    "ops_message_inbox": "运维消息",
-    "ops_policy_orchestration": "策略编排",
-    "offline_diagnostic_packages": "离线诊断包",
-    "protected_diagnostic_packages": "加密诊断包",
-    "ops_center_storage_tiering": "冷热分层",
-    "field_acceptance_score_reports": "验收评分",
-    "multi_site_effect_comparisons": "效果对比",
-}
-
-_OPS_LEDGER_TARGET_PAGES = {
-    "模型发布": "model_library",
-    "数据集版本": "dataset",
-    "告警工单": "ops_closed_loop",
-    "摄像头策略": "multicam",
-    "多站点注册表": "multi_site_registry",
-    "多站点健康": "multi_site_health",
-    "运维消息": "ops_inbox",
-    "策略编排": "ops_policy_orchestration",
-    "离线诊断包": "ops_closed_loop",
-    "加密诊断包": "ops_closed_loop",
-    "冷热分层": "ops_closed_loop",
-    "验收评分": "field_acceptance_score",
-    "效果对比": "multi_site_effect_compare",
-}
-
 
 def _ops_ledger_record_id(payload: dict[str, Any], fallback: str) -> str:
     for key in (

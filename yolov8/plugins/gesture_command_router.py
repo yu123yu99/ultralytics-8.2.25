@@ -39,8 +39,14 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
+
+from yolov8.core.protocol_runtime_config import (
+    load_runtime_config,
+    modbus_defaults,
+    mqtt_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +97,9 @@ class GestureCommandRouter:
             return cls._instance
 
     def __init__(self, cfg=None) -> None:
-        self._cfg = cfg
+        self._cfg = load_runtime_config(cfg)
+        self._modbus_defaults = modbus_defaults(self._cfg)
+        self._mqtt_defaults = mqtt_defaults(self._cfg)
         self._enabled = self._read_cfg("gesture_command_router.enabled", True)
         # 从 config 加载意图→指令映射表
         self._command_map: Dict[str, List[Dict[str, Any]]] = self._load_command_map()
@@ -223,13 +231,16 @@ class GestureCommandRouter:
 
     def _do_modbus(self, action: dict) -> None:
         from yolov8.core.protocols.modbus_client import ModbusTCPClient
+        host = str(action.get("host") or self._modbus_defaults.get("host") or "")
+        port = int(action.get("port") or self._modbus_defaults.get("port") or 0)
+        unit_id = int(action.get("unit_id") or self._modbus_defaults.get("unit_id") or 1)
         client = ModbusTCPClient(
-            host=action.get("host", "127.0.0.1"),
-            port=int(action.get("port", 502)),
-            unit_id=int(action.get("unit_id", 1)),
+            host=host,
+            port=port,
+            unit_id=unit_id,
         )
         if not client.connect():
-            raise ConnectionError(f"Modbus 连接失败: {action.get('host')}")
+            raise ConnectionError(f"Modbus connection failed: {host}:{port}")
         addr  = int(action.get("address", 0))
         value = action.get("value", 0)
         try:
@@ -244,22 +255,33 @@ class GestureCommandRouter:
             client.close()
 
     def _do_mqtt(self, action: dict) -> None:
+        client = None
         try:
-            from yolov8.core.protocols.mqtt_client import MQTTClient
+            from yolov8.core.protocols.mqtt_client import MQTTClient, MQTTConfig
+            topic = action.get("topic") or self._mqtt_defaults.get("topic") or ""
+            qos = int(action.get("qos", self._mqtt_defaults.get("qos", 0)) or 0)
             client = MQTTClient(
-                host=action.get("host", "127.0.0.1"),
-                port=int(action.get("port", 1883)),
+                MQTTConfig(
+                    host=str(action.get("host") or action.get("broker") or self._mqtt_defaults.get("broker") or ""),
+                    port=int(action.get("port") or self._mqtt_defaults.get("port") or 0),
+                    client_id=str(self._mqtt_defaults.get("client_id") or "gesture_command_router"),
+                    qos_default=qos,
+                )
             )
-            client.publish(
-                topic=action.get("topic", "factory/gesture"),
-                payload=str(action.get("payload", "")),
-            )
+            if not client.publish(topic=topic, payload=str(action.get("payload", "")), qos=qos):
+                raise RuntimeError(f"MQTT publish failed: {topic}")
             logger.info(
-                f"[GestureCommandRouter] MQTT → {action.get('topic')}: "
+                f"[GestureCommandRouter] MQTT → {topic}: "
                 f"{action.get('payload')}"
             )
         except ImportError:
             logger.warning("[GestureCommandRouter] MQTT 模块未安装，跳过")
+        finally:
+            if client is not None:
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
 
     def _do_tts(self, text: str) -> None:
         try:

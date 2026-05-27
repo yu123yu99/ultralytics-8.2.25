@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    _sha1_text,
+)
 
 __all__ = [
     "_normalize_ops_inbox_status",
@@ -14,10 +16,6 @@ __all__ = [
 _COMPAT_NAMES = (
     "_sha1_text",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _normalize_ops_inbox_status(status: str) -> str:
     text = str(status or "").strip()

@@ -18,10 +18,39 @@ from pathlib import Path
 from datetime import datetime
 
 
+_DEFAULT_HISTORY_KEY = "paths.attention_history.file"
+_DEFAULT_HISTORY_FILE = "config/attention_history.json"
+
+
 def _ensure_logger(logger: Optional[logging.Logger] = None) -> logging.Logger:
     if logger is not None:
         return logger
     return logging.getLogger(__name__)
+
+
+def _get_path_helper():
+    from yolov8.utils.common.path import get_path_helper
+
+    return get_path_helper()
+
+
+def _resolve_default_history_file() -> Path:
+    try:
+        path_helper = _get_path_helper()
+        return Path(path_helper.get_path(_DEFAULT_HISTORY_KEY, default=_DEFAULT_HISTORY_FILE, create=False))
+    except Exception:
+        pass
+
+    try:
+        from yolov8.utils.config import get_config
+
+        cfg = get_config()
+        if hasattr(cfg, "get"):
+            return Path(cfg.get(_DEFAULT_HISTORY_KEY, default=_DEFAULT_HISTORY_FILE))
+    except Exception:
+        pass
+
+    return Path(_DEFAULT_HISTORY_FILE)
 
 
 class AttentionConfigHistory:
@@ -34,10 +63,10 @@ class AttentionConfigHistory:
             max_history: 最大保存的历史记录数
         """
         if history_file is None:
-            history_file = str(Path.home() / ".yolov8" / "attention_history.json")
+            history_file = _resolve_default_history_file()
         
         self.history_file = Path(history_file)
-        self.max_history = max_history
+        self.max_history = max(0, int(max_history))
         self.history: List[Dict[str, Any]] = []
         self._load_history()
     
@@ -46,10 +75,9 @@ class AttentionConfigHistory:
         try:
             if self.history_file.exists():
                 with open(self.history_file, 'r', encoding='utf-8') as f:
-                    self.history = json.load(f)
-                # 限制历史记录数量
-                if len(self.history) > self.max_history:
-                    self.history = self.history[-self.max_history:]
+                    loaded = json.load(f)
+                self.history = loaded if isinstance(loaded, list) else []
+                self._trim_history()
         except Exception:
             self.history = []
     
@@ -77,20 +105,19 @@ class AttentionConfigHistory:
         Returns:
             配置ID
         """
-        config_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+        now = datetime.now()
+        config_id = self._new_config_id(now)
         
         entry = {
             "id": config_id,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": now.isoformat(),
             "config": config,
             "metadata": metadata or {}
         }
         
         self.history.append(entry)
         
-        # 限制历史记录数量
-        if len(self.history) > self.max_history:
-            self.history = self.history[-self.max_history:]
+        self._trim_history()
         
         self._save_history()
         return config_id
@@ -107,6 +134,8 @@ class AttentionConfigHistory:
         """
         if limit is None:
             return self.history.copy()
+        if limit <= 0:
+            return []
         return self.history[-limit:].copy()
     
     def get_config(self, config_id: str) -> Optional[Dict[str, Any]]:
@@ -201,6 +230,23 @@ class AttentionConfigHistory:
             }
         
         return differences
+
+    def _new_config_id(self, now: datetime) -> str:
+        base_id = now.strftime("%Y%m%d_%H%M%S_%f")
+        existing_ids = {str(entry.get("id")) for entry in self.history if isinstance(entry, dict)}
+        if base_id not in existing_ids:
+            return base_id
+
+        suffix = 1
+        while f"{base_id}_{suffix}" in existing_ids:
+            suffix += 1
+        return f"{base_id}_{suffix}"
+
+    def _trim_history(self) -> None:
+        if self.max_history == 0:
+            self.history = []
+        elif len(self.history) > self.max_history:
+            self.history = self.history[-self.max_history:]
     
     def clear_history(self) -> None:
         """清空历史记录"""

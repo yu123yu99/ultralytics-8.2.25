@@ -6,6 +6,8 @@ import importlib
 from pathlib import Path
 from typing import Any
 
+from yolov8.utils.ops_feature_hub_records_policy import OpsPolicyRule
+
 
 def _hub_module() -> Any:
     return importlib.import_module("yolov8.utils.ops_feature_hub")

@@ -6,6 +6,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from yolov8.utils.ops_feature_hub_records_governance import (
+    OpsGlobalSearchResult,
+    OpsGovernanceSearchExport,
+    OpsLedgerAutoSyncState,
+    OpsLedgerIndexHealthAdvice,
+    OpsLedgerModuleBackupRecord,
+    OpsLedgerSQLiteSnapshot,
+    OpsLedgerSlowQueryRecord,
+    OpsLedgerSyncMetric,
+    OpsSearchTemplateRecord,
+)
 from yolov8.utils.ops_governance_ledger import (
     _analyze_ops_ledger_index_health_impl,
     _apply_ops_search_template_impl,

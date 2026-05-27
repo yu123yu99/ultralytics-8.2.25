@@ -2,7 +2,29 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    DatasetQualityRecord,
+    DatasetVersionDiff,
+    DatasetVersionSnapshot,
+    ModelReleaseRecord,
+    Path,
+    _DATASET_SNAPSHOT_FILE,
+    _MODEL_RELEASE_FILE,
+    _get_project_root,
+    _normalize_path_text,
+    _now_text,
+    _ops_center_dir,
+    _read_list_payload,
+    _safe_config_get,
+    _safe_config_set_prediction_model,
+    _sha1_text,
+    _write_list_payload,
+    asdict,
+    datetime,
+    resolve_project_path,
+    to_unified_relative_path,
+)
 
 __all__ = [
     "list_model_release_records",
@@ -37,10 +59,6 @@ _COMPAT_NAMES = (
     "resolve_project_path",
     "to_unified_relative_path",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _release_history_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _MODEL_RELEASE_FILE

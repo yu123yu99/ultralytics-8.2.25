@@ -2,7 +2,27 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    Path,
+    TrainingScheduleRecord,
+    _TRAINING_SCHEDULE_FILE,
+    _get_project_root,
+    _normalize_path_text,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _read_list_payload,
+    _sha1_text,
+    _to_float,
+    _write_list_payload,
+    datetime,
+    generate_validation_report_bundle,
+    record_model_validation_result,
+    resolve_project_path,
+    timedelta,
+    to_unified_relative_path,
+)
 
 __all__ = [
     "save_training_schedule",
@@ -32,10 +52,6 @@ _COMPAT_NAMES = (
     "timedelta",
     "to_unified_relative_path",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _schedule_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _TRAINING_SCHEDULE_FILE

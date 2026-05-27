@@ -2,7 +2,40 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    MultiSiteHealthPredictionFollowupRecord,
+    MultiSiteHealthSnapshotRecord,
+    MultiSiteHealthTrendBundle,
+    MultiSiteHealthTrendPoint,
+    MultiSiteTopologyEdge,
+    MultiSiteTopologyNode,
+    MultiSiteTopologySnapshot,
+    Path,
+    _average_values,
+    _get_project_root,
+    _list_records_from_index,
+    _multi_site_health_prediction_followup_path,
+    _multi_site_health_prediction_path,
+    _multi_site_health_snapshot_path,
+    _multi_site_topology_path,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _read_list_payload,
+    _resolve_site_group_name,
+    _sha1_text,
+    _to_float,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    build_multi_site_ops_overview,
+    datetime,
+    list_alert_tickets,
+    list_multi_site_registry_sites,
+    run_field_inspection_template,
+    timedelta,
+)
 
 __all__ = [
     "list_multi_site_health_snapshots",
@@ -49,10 +82,6 @@ _COMPAT_NAMES = (
     "run_field_inspection_template",
     "timedelta",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def list_multi_site_health_snapshots(
     *,

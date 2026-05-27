@@ -2,7 +2,34 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    Path,
+    SiteBackupPreview,
+    SiteBackupRecord,
+    _ALERT_TICKET_FILE,
+    _CAMERA_POLICY_FILE,
+    _DATASET_GOVERNANCE_FILE,
+    _DATASET_SNAPSHOT_FILE,
+    _MODEL_RELEASE_FILE,
+    _SITE_BACKUP_INDEX_FILE,
+    _SITE_RESTORE_FILE,
+    _STABILITY_FILE,
+    _TRAINING_SCHEDULE_FILE,
+    _get_project_root,
+    _now_text,
+    _ops_center_dir,
+    _read_json,
+    _read_list_payload,
+    _sha1_text,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    datetime,
+    hashlib,
+    json,
+    shutil,
+)
 
 __all__ = [
     "create_site_backup_package",
@@ -41,10 +68,6 @@ _COMPAT_NAMES = (
     "json",
     "shutil",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _site_backup_index_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _SITE_BACKUP_INDEX_FILE
