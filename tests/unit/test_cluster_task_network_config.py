@@ -51,4 +51,3 @@ def test_cluster_worker_server_stores_configured_bind_target():
 
     assert server._bind_host == "127.0.0.1"
     assert server._task_port == 59002
-

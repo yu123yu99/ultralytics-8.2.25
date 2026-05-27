@@ -23,4 +23,3 @@ def test_run_deployment_import_has_no_runtime_side_effects(capsys):
     assert module.YOLO is None
     assert module.cv2 is None
     assert module.np is None
-

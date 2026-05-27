@@ -71,4 +71,3 @@ def test_alert_history_caps_limit_from_config(monkeypatch) -> None:
     assert response.status_code == 200
     assert response.json()["count"] == 2
     assert [item["id"] for item in response.json()["alerts"]] == [1, 2]
-

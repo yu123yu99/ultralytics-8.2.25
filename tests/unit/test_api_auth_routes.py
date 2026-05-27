@@ -59,4 +59,3 @@ def test_create_api_key_accepts_request_object_and_payload() -> None:
 
     assert response.status_code == 200
     assert response.json()["api_key"] == "secret-ops-admin-60"
-
