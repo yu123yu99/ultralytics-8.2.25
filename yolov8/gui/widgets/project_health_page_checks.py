@@ -30,6 +30,7 @@ from yolov8.gui.widgets.project_health_page_config_checks import (
     repair_config_path,
 )
 from yolov8.gui.widgets.project_health_page_field_checks import (
+    _check_configured_stream_sources,
     _check_field_camera,
     _check_field_config,
     _check_field_models,
@@ -90,6 +91,7 @@ def collect_field_diagnostics(project_root: Path | None = None) -> list[HealthCh
     root = (project_root or get_project_root()).resolve()
     return [
         _check_field_camera(),
+        _check_configured_stream_sources(root),
         _check_field_models(root),
         _check_cuda_runtime(),
         _check_disk_space(root),

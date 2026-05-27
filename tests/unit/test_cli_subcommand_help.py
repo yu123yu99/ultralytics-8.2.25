@@ -10,7 +10,7 @@ def test_top_level_help_stays_at_top_level(capsys):
 
     output = capsys.readouterr().out
     assert "Ultralytics YOLOv8" in output
-    assert "{deploy,doctor,predict,train,video,vlm,webcam}" in output
+    assert "{deploy,doctor,predict,stream-check,train,video,vlm,webcam}" in output
 
 
 def test_train_help_is_dispatched_to_train_command(capsys):
@@ -31,3 +31,14 @@ def test_doctor_help_is_dispatched_to_doctor_command(capsys):
     assert exc_info.value.code == 0
     assert "--json" in output
     assert "--strict" in output
+
+
+def test_stream_check_help_is_dispatched_to_stream_check_command(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["stream-check", "--help"])
+
+    output = capsys.readouterr().out
+    assert exc_info.value.code == 0
+    assert "--source" in output
+    assert "--min-frames" in output
+    assert "--self-test-rtsp" in output

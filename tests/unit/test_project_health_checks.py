@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from yolov8.gui.widgets import project_health_page_checks as health_checks_module
+from yolov8.gui.widgets import project_health_page_field_checks as field_checks_module
 from yolov8.gui.widgets.project_health_page_checks import (
     HealthCheckResult,
     STATUS_OK,
@@ -112,16 +113,76 @@ api:
         "_check_cuda_runtime",
         lambda: HealthCheckResult("CUDA 状态", STATUS_WARN, "测试环境未启用 CUDA", "实机启用时再确认驱动"),
     )
+    monkeypatch.setattr(
+        health_checks_module,
+        "_check_configured_stream_sources",
+        lambda root: HealthCheckResult("真实流验证", STATUS_OK, "测试流可用"),
+    )
     monkeypatch.setattr(health_checks_module, "_is_port_available", lambda port: True)
 
     results = collect_field_diagnostics(tmp_path)
     by_name = {result.name: result for result in results}
 
-    assert set(by_name) == {"摄像头", "模型文件", "CUDA 状态", "磁盘空间", "配置文件", "端口占用", "读写权限"}
+    assert set(by_name) == {
+        "摄像头",
+        "真实流验证",
+        "模型文件",
+        "CUDA 状态",
+        "磁盘空间",
+        "配置文件",
+        "端口占用",
+        "读写权限",
+    }
     assert by_name["模型文件"].status == STATUS_OK
     assert by_name["配置文件"].status == STATUS_OK
     assert by_name["端口占用"].status == STATUS_OK
     assert by_name["读写权限"].status == STATUS_OK
+
+
+def test_configured_stream_sources_warn_when_no_targets(tmp_path):
+    (tmp_path / "config.yaml").write_text("hardware_validation:\n  camera_sources: []\n  rtsp_urls: []\n", encoding="utf-8")
+
+    result = field_checks_module._check_configured_stream_sources(tmp_path)
+
+    assert result.name == "真实流验证"
+    assert result.status == STATUS_WARN
+    assert "未配置" in result.detail
+
+
+def test_configured_stream_sources_reports_validation_failures(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text(
+        """
+hardware_validation:
+  camera_sources: ["0"]
+  timeout_sec: 0.1
+  min_frames: 1
+  fps_target: 15
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        field_checks_module,
+        "validate_configured_stream_sources",
+        lambda config: [
+            type(
+                "_Result",
+                (),
+                {
+                    "ok": False,
+                    "label": "camera:0",
+                    "source": "0",
+                    "frames_seen": 0,
+                    "error": "no frame",
+                },
+            )()
+        ],
+    )
+
+    result = field_checks_module._check_configured_stream_sources(tmp_path)
+
+    assert result.status == STATUS_WARN
+    assert "camera:0" in result.detail
+    assert "no frame" in result.detail
 
 
 def test_config_path_repair_writes_relative_path(tmp_path):

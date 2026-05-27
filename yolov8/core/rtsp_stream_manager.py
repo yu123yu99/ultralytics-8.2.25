@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import random
 import threading
 import time
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 # 夸贸隺负首个重连间隔（秒）和最长间隔
 _BACKOFF_BASE_SEC = 2.0
 _BACKOFF_MAX_SEC  = 60.0
+_DEFAULT_CAPTURE_BUFFER_SIZE = 2
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +63,8 @@ class StreamInfo:
     reconnect_count: int   = field(default=0,     init=False, repr=False)  # 累计重连次数
     retry_in_sec:    float = field(default=0.0,   init=False, repr=False)  # 下次重连倒计时
     error_msg:       str   = field(default="",    init=False, repr=False)
+    frame_count:     int   = field(default=0,     init=False, repr=False)
+    last_frame_ts:   float = field(default=0.0,   init=False, repr=False)
     _thread: Optional[threading.Thread] = field(default=None, init=False, repr=False)
     _frame:  Optional[np.ndarray]       = field(default=None, init=False, repr=False)
     _lock:   threading.Lock  = field(default_factory=threading.Lock, init=False, repr=False)
@@ -75,6 +79,8 @@ class StreamInfo:
     def _put_frame(self, frame: np.ndarray) -> None:
         with self._lock:
             self._frame = frame
+            self.frame_count += 1
+            self.last_frame_ts = time.monotonic()
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +205,12 @@ class RTSPStreamManager:
                     "reconnect_count": info.reconnect_count,
                     "retry_in_sec":    round(info.retry_in_sec, 1),
                     "error_msg":       info.error_msg,
+                    "frame_count":     info.frame_count,
+                    "last_frame_age_sec": (
+                        round(time.monotonic() - info.last_frame_ts, 1)
+                        if info.last_frame_ts
+                        else None
+                    ),
                 })
         return result
 
@@ -343,17 +355,59 @@ class RTSPStreamManager:
     def _open_capture(self, src, gpu_decode: bool) -> Optional[cv2.VideoCapture]:
         """创建 VideoCapture，可选 CUDA 后端。"""
         try:
+            params: list[int] = []
+            buffer_size = self._capture_buffer_size()
+            if str(src).lower().startswith("rtsp://"):
+                open_timeout = int(self._get_config_value("inference.rtsp_open_timeout_ms", 5000))
+                read_timeout = int(self._get_config_value("inference.rtsp_read_timeout_ms", 5000))
+                if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+                    params.extend([cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, open_timeout])
+                if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+                    params.extend([cv2.CAP_PROP_READ_TIMEOUT_MSEC, read_timeout])
+                options = str(self._get_config_value("inference.rtsp_capture_options", "rtsp_transport;tcp") or "")
+                previous_options = os.environ.get("OPENCV_FFMPEG_CAPTURE_OPTIONS")
+                if options:
+                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = options
+                try:
+                    cap = (
+                        cv2.VideoCapture(src, cv2.CAP_FFMPEG, params)
+                        if params
+                        else cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+                    )
+                finally:
+                    if previous_options is None:
+                        os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
+                    else:
+                        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = previous_options
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, buffer_size)
+                return cap
             if gpu_decode:
                 cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
                 cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY)
             else:
                 cap = cv2.VideoCapture(src)
             # RTSP 缓冲优化
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, buffer_size)
             return cap
         except Exception as exc:
             logger.error(f"[RTSPMgr] 创建 VideoCapture 失败: {exc}")
             return None
+
+    def _capture_buffer_size(self) -> int:
+        value = self._get_config_value("inference.rtsp_buffer_size", _DEFAULT_CAPTURE_BUFFER_SIZE)
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return _DEFAULT_CAPTURE_BUFFER_SIZE
+        return max(parsed, 1)
+
+    def _get_config_value(self, key: str, default):
+        if self._cfg is None:
+            return default
+        try:
+            return self._cfg.get(key, default)
+        except Exception:
+            return default
 
     def _get(self, channel_id: str) -> Optional[StreamInfo]:
         with self._global_lock:

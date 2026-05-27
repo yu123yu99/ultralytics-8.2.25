@@ -19,6 +19,18 @@ from yolov8.gui.widgets.project_health_page_check_models import (
     HealthCheckResult,
 )
 from yolov8.gui.widgets.project_health_page_config_checks import _get_nested, _load_yaml_file
+from yolov8.core.stream_source_validator import (
+    collect_configured_stream_targets,
+    validate_configured_stream_sources,
+)
+
+
+class _DictConfig:
+    def __init__(self, data: dict) -> None:
+        self._data = data
+
+    def get(self, key: str, default=None):
+        return _get_nested(self._data, key) if _get_nested(self._data, key) is not None else default
 
 
 def _page_api():
@@ -58,6 +70,51 @@ def _check_field_camera() -> HealthCheckResult:
             "请确认摄像头已连接并授权，必要时在多摄像头页面改用正确的设备索引或 RTSP 地址。",
         )
     return HealthCheckResult("摄像头", STATUS_OK, "默认摄像头 0 可以打开")
+
+def _check_configured_stream_sources(root: Path) -> HealthCheckResult:
+    cfg_path = root / "config.yaml"
+    try:
+        config = _DictConfig(_load_yaml_file(cfg_path)) if cfg_path.exists() else _DictConfig({})
+    except Exception as exc:
+        return HealthCheckResult(
+            "真实流验证",
+            STATUS_WARN,
+            f"无法读取 hardware_validation 配置: {exc}",
+            "请先修复 config.yaml 后再执行真实摄像头/RTSP 验证。",
+        )
+
+    targets = collect_configured_stream_targets(config)
+    if not targets:
+        return HealthCheckResult(
+            "真实流验证",
+            STATUS_WARN,
+            "未配置 hardware_validation.camera_sources 或 hardware_validation.rtsp_urls，未执行真实流验证。",
+            "如需验证实机摄像头或 RTSP，请在 config.yaml 中配置对应源后重新运行现场诊断。",
+        )
+
+    results = validate_configured_stream_sources(config)
+    failed = [result for result in results if not result.ok]
+    passed = [result for result in results if result.ok]
+    detail = (
+        f"通过 {len(passed)}/{len(results)} 路；"
+        + "；".join(
+            f"{result.label or result.source}: {result.frames_seen} 帧"
+            for result in passed[:3]
+        )
+    )
+    if failed:
+        failure_detail = "；".join(
+            f"{result.label or result.source}: {result.error or '未收到帧'}"
+            for result in failed[:3]
+        )
+        return HealthCheckResult(
+            "真实流验证",
+            STATUS_WARN,
+            f"{detail}；失败：{failure_detail}",
+            "请检查摄像头权限、RTSP 地址、网络连通性、账号密码和流媒体服务状态。",
+        )
+
+    return HealthCheckResult("真实流验证", STATUS_OK, detail)
 
 def _check_field_models(root: Path) -> HealthCheckResult:
     weights_dir = root / UNIFIED_MODEL_DIR
@@ -199,6 +256,7 @@ def _is_port_available(port: int) -> bool:
         return False
 
 __all__ = [
+    "_check_configured_stream_sources",
     "_check_field_camera",
     "_check_field_models",
     "_check_field_config",
