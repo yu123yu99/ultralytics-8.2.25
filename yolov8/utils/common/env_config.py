@@ -354,6 +354,21 @@ class ConfigManager:
                 "weight_decay": [0.0001, 0.001]
             }
         },
+        "cluster": {
+            "task_bind_host": "0.0.0.0",
+            "task_port": 57422
+        },
+        "web_mirror": {
+            "host": "0.0.0.0",
+            "port": 5000
+        },
+        "twin_streamer": {
+            "host": "0.0.0.0",
+            "port": 8765,
+            "max_fps": 10.0,
+            "max_clients": 16,
+            "compress": False
+        },
         "opcua": {
             "endpoint": "opc.tcp://127.0.0.1:4840",
             "namespace": "urn:factory:plc",
@@ -662,4 +677,3 @@ def get_env_manager(): return _env_manager
 def load_config(): return _config_manager.data
 
 __all__ = ["ConfigManager", "EnvironmentManager", "get_config_manager", "get_env_manager", "load_config", "config"]
-

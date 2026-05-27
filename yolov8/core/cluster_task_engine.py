@@ -16,15 +16,68 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, asdict
-from typing import Dict, Optional, Callable
+from typing import Any, Dict, Optional, Callable
 
+from yolov8.utils.config import get_config_manager
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.security import security_layer
 from yolov8.utils.cluster_security_manager import cluster_security_manager
+from yolov8.utils.system.config_schema import ClusterConfig
 
 logger = get_logger(__name__)
 
-TASK_PORT = 57422          # TCP 任务分发端口
+_CLUSTER_SCHEMA_DEFAULTS = ClusterConfig()
+DEFAULT_TASK_BIND_HOST = _CLUSTER_SCHEMA_DEFAULTS.task_bind_host
+DEFAULT_TASK_PORT = _CLUSTER_SCHEMA_DEFAULTS.task_port
+TASK_PORT = DEFAULT_TASK_PORT
+
+
+def _read_config_value(config: Any, key: str, default: Any = None) -> Any:
+    if config is None:
+        return default
+    try:
+        if hasattr(config, "get"):
+            return config.get(key, default)
+    except TypeError:
+        return default
+    except Exception as exc:
+        logger.debug(f"[ClusterTask] failed to read config key {key}: {exc}", exc_info=True)
+    return default
+
+
+def load_cluster_task_network_config(
+    config: Any = None,
+    *,
+    bind_host: Optional[str] = None,
+    task_port: Optional[int] = None,
+) -> tuple[str, int]:
+    """Resolve task distribution bind host and TCP port from the unified config."""
+    if config is None:
+        try:
+            config = get_config_manager()
+        except Exception as exc:
+            logger.debug(f"[ClusterTask] failed to load config manager: {exc}", exc_info=True)
+            config = None
+
+    host = bind_host
+    if host in (None, ""):
+        host = _read_config_value(config, "cluster.task_bind_host", None)
+    if host in (None, ""):
+        host = _read_config_value(config, "cluster.task_host", DEFAULT_TASK_BIND_HOST)
+
+    port_value = task_port
+    if port_value in (None, ""):
+        port_value = _read_config_value(config, "cluster.task_port", DEFAULT_TASK_PORT)
+    try:
+        port = int(port_value)
+    except (TypeError, ValueError):
+        logger.warning(f"[ClusterTask] invalid cluster.task_port={port_value!r}, using {DEFAULT_TASK_PORT}")
+        port = DEFAULT_TASK_PORT
+    if not 0 < port <= 65535:
+        logger.warning(f"[ClusterTask] cluster.task_port out of range: {port!r}, using {DEFAULT_TASK_PORT}")
+        port = DEFAULT_TASK_PORT
+
+    return str(host or DEFAULT_TASK_BIND_HOST), port
 
 # ─────────────────────────────────────────────────────────────────
 # 消息帧编解码（4 字节长度前缀 + JSON）
@@ -91,22 +144,34 @@ class TaskSpec:
 # ─────────────────────────────────────────────────────────────────
 class ClusterWorkerServer:
     """
-    从机服务端，监听 TASK_PORT，接收主机推送的任务并执行推理。
+    从机服务端，监听统一配置中的 TCP 任务分发地址，接收主机推送的任务并执行推理。
     结果通过同一 TCP 连接以 JSON 流回传。
     """
 
-    def __init__(self, on_task_start: Optional[Callable] = None,
-                 on_task_stop: Optional[Callable] = None):
+    def __init__(
+        self,
+        on_task_start: Optional[Callable] = None,
+        on_task_stop: Optional[Callable] = None,
+        *,
+        bind_host: Optional[str] = None,
+        task_port: Optional[int] = None,
+        config: Any = None,
+    ):
         self._on_task_start = on_task_start
         self._on_task_stop  = on_task_stop
         self._stop  = threading.Event()
         self._current_task: Optional[str] = None
         self._task_thread: Optional[threading.Thread] = None
+        self._bind_host, self._task_port = load_cluster_task_network_config(
+            config,
+            bind_host=bind_host,
+            task_port=task_port,
+        )
 
     def start_background(self):
         t = threading.Thread(target=self._listen_loop, daemon=True, name="cluster-worker")
         t.start()
-        logger.info(f"[Worker] 从机服务启动，监听端口 {TASK_PORT}")
+        logger.info(f"[Worker] 从机服务启动，监听 {self._bind_host}:{self._task_port}")
 
     def stop(self):
         self._stop.set()
@@ -119,7 +184,7 @@ class ClusterWorkerServer:
             logger.error(f"[Worker] socket 创建失败: {e}")
             return
         try:
-            srv.bind(("0.0.0.0", TASK_PORT))
+            srv.bind((self._bind_host, self._task_port))
             srv.listen(5)
             srv.settimeout(2.0)
             while not self._stop.is_set():
@@ -135,7 +200,7 @@ class ClusterWorkerServer:
                 except socket.timeout as _:
                     continue  # 超时属于正常，继续循环
         except OSError as e:
-            logger.error(f"[Worker] 端口 {TASK_PORT} 绑定失败: {e}")
+            logger.error(f"[Worker] 端口 {self._task_port} 绑定失败: {e}")
         finally:
             srv.close()
 
@@ -244,13 +309,14 @@ class ClusterMasterClient:
     """
 
     @staticmethod
-    def ping(ip: str, timeout: float = 3.0) -> str:
+    def ping(ip: str, timeout: float = 3.0, port: Optional[int] = None) -> str:
         """
         检查目标节点是否可接受任务。
         返回: 'ok', 'auth_failed', 'offline'
         """
         try:
-            with socket.create_connection((ip, TASK_PORT), timeout=timeout) as s:
+            _host, resolved_port = load_cluster_task_network_config(task_port=port)
+            with socket.create_connection((ip, resolved_port), timeout=timeout) as s:
                 _send_msg(s, {"action": "ping"}, sign=True)
                 resp = _recv_msg(s, verify=True)
                 if resp and resp.get("status") == "pong":
@@ -262,13 +328,15 @@ class ClusterMasterClient:
     @staticmethod
     def send_task(ip: str, spec: TaskSpec,
                   on_result: Optional[Callable] = None,
-                  timeout: float = 5.0):
+                  timeout: float = 5.0,
+                  port: Optional[int] = None):
         """
         非阻塞地向目标节点发送任务 (带签名校验)
         """
         def _worker():
             try:
-                with socket.create_connection((ip, TASK_PORT), timeout=timeout) as s:
+                _host, resolved_port = load_cluster_task_network_config(task_port=port)
+                with socket.create_connection((ip, resolved_port), timeout=timeout) as s:
                     _send_msg(s, {"action": "run_task", "spec": asdict(spec)}, sign=True)
                     resp = _recv_msg(s, verify=True)
                     if resp and resp.get("status") == "accepted":
@@ -296,9 +364,10 @@ class ClusterMasterClient:
                          name=f"master-{spec.task_id}").start()
 
     @staticmethod
-    def stop_task(ip: str, timeout: float = 3.0):
+    def stop_task(ip: str, timeout: float = 3.0, port: Optional[int] = None):
         try:
-            with socket.create_connection((ip, TASK_PORT), timeout=timeout) as s:
+            _host, resolved_port = load_cluster_task_network_config(task_port=port)
+            with socket.create_connection((ip, resolved_port), timeout=timeout) as s:
                 _send_msg(s, {"action": "stop_task"}, sign=True)
                 _recv_msg(s, verify=True)
         except Exception as e:

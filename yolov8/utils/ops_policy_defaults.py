@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    OpsPolicyDigestDeliveryTemplate,
+    OpsPolicyRule,
+    Path,
+    _now_text,
+    _resolve_site_group_name,
+    _slug,
+    datetime,
+    list_multi_site_registry_groups,
+    list_multi_site_registry_sites,
+)
 
 __all__ = [
     "_default_ops_policy_rules",
@@ -23,10 +33,6 @@ _COMPAT_NAMES = (
     "list_multi_site_registry_groups",
     "list_multi_site_registry_sites",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _default_ops_policy_rules() -> list[OpsPolicyRule]:
     now_text = _now_text()

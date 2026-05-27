@@ -37,6 +37,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Any
 
+from yolov8.core.protocol_runtime_config import (
+    load_runtime_config,
+    modbus_defaults,
+    mqtt_defaults,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -136,7 +142,9 @@ class VLMRuleEngine:
             return cls._instance
 
     def __init__(self, cfg=None) -> None:
-        self._cfg = cfg
+        self._cfg = load_runtime_config(cfg)
+        self._modbus_defaults = modbus_defaults(self._cfg)
+        self._mqtt_defaults = mqtt_defaults(self._cfg)
         self._rules: List[VLMRule] = []
         self._lock = threading.Lock()
         self._listeners: List[Callable[[VLMEvalResult], None]] = []
@@ -388,10 +396,13 @@ class VLMRuleEngine:
 
     def _do_modbus(self, action: dict) -> None:
         from yolov8.core.protocols.modbus_client import ModbusTCPClient
+        host = str(action.get("host") or self._modbus_defaults.get("host") or "")
+        port = int(action.get("port") or self._modbus_defaults.get("port") or 0)
+        unit_id = int(action.get("unit_id") or self._modbus_defaults.get("unit_id") or 1)
         client = ModbusTCPClient(
-            host=action.get("host", "127.0.0.1"),
-            port=int(action.get("port", 502)),
-            unit_id=int(action.get("unit_id", 1)),
+            host=host,
+            port=port,
+            unit_id=unit_id,
         )
         if client.connect():
             addr  = int(action.get("address", 0))
@@ -404,17 +415,30 @@ class VLMRuleEngine:
             logger.info(f"[VLMRuleEngine] Modbus 写入: addr={addr}, value={value}")
 
     def _do_mqtt(self, action: dict) -> None:
+        client = None
         try:
-            from yolov8.core.protocols.mqtt_client import MQTTClient
-            topic   = action.get("topic", "factory/vlm_alert")
+            from yolov8.core.protocols.mqtt_client import MQTTClient, MQTTConfig
+            topic   = action.get("topic") or self._mqtt_defaults.get("topic") or ""
             payload = str(action.get("payload", "VLM_ALERT"))
+            qos = int(action.get("qos", self._mqtt_defaults.get("qos", 0)) or 0)
             client = MQTTClient(
-                host=action.get("host", "127.0.0.1"),
-                port=int(action.get("port", 1883)),
+                MQTTConfig(
+                    host=str(action.get("host") or action.get("broker") or self._mqtt_defaults.get("broker") or ""),
+                    port=int(action.get("port") or self._mqtt_defaults.get("port") or 0),
+                    client_id=str(self._mqtt_defaults.get("client_id") or "vlm_rule_engine"),
+                    qos_default=qos,
+                )
             )
-            client.publish(topic, payload)
+            if not client.publish(topic, payload, qos=qos):
+                raise RuntimeError(f"MQTT publish failed: {topic}")
         except Exception as exc:
             logger.error(f"[VLMRuleEngine] MQTT 发布失败: {exc}")
+        finally:
+            if client is not None:
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
 
     def _do_tts(self, text: str) -> None:
         try:

@@ -1,19 +1,20 @@
-# 测试依赖
+# Test dependencies
 pytest>=7.0.0
 pytest-cov>=4.0.0,<5.0.0
-pytest-xdist>=3.0.0  # 并行测试
-pytest-timeout>=2.1.0  # 超时控制
-scikit-learn>=1.0.0  # 主动学习 K-means
-watchdog>=2.0.0  # 配置热重载
-coverage>=5.3.1,<5.4.0  # 代码覆盖率
+pytest-xdist>=3.0.0
+pytest-timeout>=2.1.0
+pytest-qt>=4.4.0
+scikit-learn>=1.0.0
+watchdog>=2.0.0
+coverage>=5.3.1,<5.4.0
 
-# 代码质量
+# Code quality
 flake8>=5.0.0
 black>=22.0.0
 isort>=5.10.0
 mypy>=0.990
 
-# 构建工具
+# Build tools
 build>=0.9.0
 wheel>=0.38.0
 setuptools>=65.5.1,<67.0.0

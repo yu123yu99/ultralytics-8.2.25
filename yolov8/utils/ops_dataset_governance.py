@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    DatasetGovernanceTask,
+    DatasetQualityRecord,
+    Path,
+    _DATASET_GOVERNANCE_FILE,
+    _now_text,
+    _ops_center_dir,
+    _read_list_payload,
+    _sha1_text,
+    _write_list_payload,
+    asdict,
+)
 
 __all__ = [
     "create_dataset_governance_tasks",
@@ -13,6 +24,7 @@ __all__ = [
 
 _COMPAT_NAMES = (
     "DatasetGovernanceTask",
+    "DatasetQualityRecord",
     "Path",
     "_DATASET_GOVERNANCE_FILE",
     "_now_text",
@@ -22,10 +34,6 @@ _COMPAT_NAMES = (
     "_write_list_payload",
     "asdict",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _dataset_governance_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _DATASET_GOVERNANCE_FILE

@@ -6,7 +6,7 @@
 # 如需完整功能,请安装: pip install -r requirements-full.txt
 
 # 深度学习框架
-ultralytics>=8.0.0
+ultralytics==8.4.19
 torch>=1.13.0
 torchvision>=0.14.0
 

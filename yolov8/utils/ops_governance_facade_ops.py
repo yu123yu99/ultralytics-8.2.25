@@ -6,6 +6,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from yolov8.utils.ops_feature_hub_records_governance import (
+    OpsCenterColdRestorePreview,
+    OpsCenterColdRestoreRecord,
+    OpsCenterCompressionRecord,
+    OpsGovernanceInspectionRunRecord,
+    OpsGovernanceInspectionScheduleRecord,
+    OpsGovernanceReportBundle,
+    OpsGovernanceSafetyExecutionRecord,
+    OpsGovernanceSafetyPreview,
+    OpsGovernanceTrendSnapshot,
+)
 from yolov8.utils.ops_governance_cold_restore import (
     _execute_ops_center_cold_restore_impl,
     _list_ops_center_cold_restore_previews_impl,

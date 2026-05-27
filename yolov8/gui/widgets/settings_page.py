@@ -79,6 +79,8 @@ class SettingsPage(QWidget):
         self._set_combo(self._log_level_combo, config.get("logging.level", "INFO"))
         self._log_file_edit.setText(config.get("logging.file_path", "logs/yolov8.log"))
         self._console_check.setChecked(config.get("logging.console_output", True))
+        if hasattr(self, "_theme_combo"):
+            self._set_combo(self._theme_combo, config.get("gui.theme", "dark"))
         for family, edit in getattr(self, "_legacy_runtime_edits", {}).items():
             edit.setText(str(config.get(f"legacy_runtime.{family}.root", "")))
         for family, edit in getattr(self, "_ecosystem_runtime_edits", {}).items():
@@ -113,6 +115,8 @@ class SettingsPage(QWidget):
         config.set("logging.level", self._log_level_combo.currentText())
         config.set("logging.file_path", self._log_file_edit.text().strip())
         config.set("logging.console_output", self._console_check.isChecked())
+        if hasattr(self, "_theme_combo"):
+            config.set("gui.theme", self._theme_combo.currentData() or self._theme_combo.currentText())
         for family, edit in getattr(self, "_legacy_runtime_edits", {}).items():
             config.set(f"legacy_runtime.{family}.root", edit.text().strip())
         for family, edit in getattr(self, "_ecosystem_runtime_edits", {}).items():

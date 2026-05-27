@@ -2,7 +2,28 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+import json
+import shutil
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from yolov8.utils.ops_feature_hub_compat import (
+    ACTIVE_LEARNING_STATUSES,
+    ACTIVE_LEARNING_STATUS_ACCEPTED,
+    ACTIVE_LEARNING_STATUS_PENDING,
+    ACTIVE_LEARNING_STATUS_REJECTED,
+    ACTIVE_LEARNING_STATUS_TRAINING,
+    ActiveLearningSample,
+    _ACTIVE_INDEX_FILE,
+    _ACTIVE_LOG_FILE,
+    _IMG_EXTS,
+    _get_project_root,
+    _now_text,
+    _read_json,
+    _sha1_text,
+    _write_json,
+)
 
 __all__ = [
     "normalize_active_learning_status",
@@ -13,31 +34,6 @@ __all__ = [
     "update_active_learning_sample_status",
     "export_active_learning_manifest",
 ]
-
-_COMPAT_NAMES = (
-    "ACTIVE_LEARNING_STATUSES",
-    "ACTIVE_LEARNING_STATUS_ACCEPTED",
-    "ACTIVE_LEARNING_STATUS_PENDING",
-    "ACTIVE_LEARNING_STATUS_REJECTED",
-    "ACTIVE_LEARNING_STATUS_TRAINING",
-    "ActiveLearningSample",
-    "Path",
-    "_ACTIVE_INDEX_FILE",
-    "_ACTIVE_LOG_FILE",
-    "_IMG_EXTS",
-    "_get_project_root",
-    "_now_text",
-    "_read_json",
-    "_sha1_text",
-    "_write_json",
-    "asdict",
-    "json",
-    "shutil",
-)
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _active_dir(project_root: str | Path | None = None) -> Path:
     return _get_project_root(project_root) / "runs" / "active_learning"

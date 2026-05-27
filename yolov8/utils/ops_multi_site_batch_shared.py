@@ -2,7 +2,52 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    MultiSiteBatchCalendarEntry,
+    MultiSiteBatchQueueItem,
+    MultiSiteBatchReportExportBundle,
+    MultiSiteBatchReportRow,
+    MultiSiteBatchReportSummary,
+    MultiSiteBatchScheduleRecord,
+    MultiSiteBatchTaskItem,
+    MultiSiteBatchTaskRecord,
+    MultiSiteRegistrySite,
+    Path,
+    _get_project_root,
+    _html_from_markdown,
+    _list_records_from_index,
+    _multi_site_batch_queue_path,
+    _multi_site_batch_report_path,
+    _multi_site_batch_schedule_path,
+    _multi_site_batch_task_path,
+    _next_daily_run,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _read_list_payload,
+    _resolve_site_group_name,
+    _sha1_text,
+    _site_config_path,
+    _sort_time_key,
+    _to_float,
+    _write_json,
+    _write_list_payload,
+    _write_pdf_report,
+    asdict,
+    check_training_resource_guard,
+    create_site_backup_package,
+    datetime,
+    execute_scheduled_validation_job,
+    json,
+    list_multi_site_registry_sites,
+    list_validation_report_records,
+    run_field_inspection_template,
+    shutil,
+    sync_multi_site_configuration,
+    timedelta,
+    yaml,
+)
 
 _COMPAT_NAMES = (
     "Any",
@@ -36,7 +81,6 @@ _COMPAT_NAMES = (
     "_write_json",
     "_write_list_payload",
     "_write_pdf_report",
-    "add_entry",
     "asdict",
     "check_training_resource_guard",
     "create_site_backup_package",
@@ -52,14 +96,7 @@ _COMPAT_NAMES = (
     "yaml",
 )
 
-_EXPORTED_COMPAT_NAMES = []
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
-        _EXPORTED_COMPAT_NAMES.append(_name)
-
-del _name
+_EXPORTED_COMPAT_NAMES = list(_COMPAT_NAMES)
 
 def _read_site_config_payload(site_root: str | Path) -> dict[str, Any]:
     path = _site_config_path(site_root)

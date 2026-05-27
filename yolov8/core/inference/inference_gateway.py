@@ -36,18 +36,30 @@ class InferenceGateway:
         self._mutex = threading.Lock()
 
         # 从配置中读取显存熔断与降级参数，绝对严禁硬编码
-        self._max_gpu_mem_pct = float(self.config.get("prediction.max_gpu_mem_pct", 90.0))
-        self._max_sys_mem_pct = float(self.config.get("prediction.max_sys_mem_pct", 92.0))
-        self._sys_mem_yellow_pct = float(self.config.get("prediction.sys_mem_yellow_pct", 80.0))
-        self._sys_mem_orange_pct = float(self.config.get("prediction.sys_mem_orange_pct", 85.0))
-        self._gpu_mem_yellow_pct = float(self.config.get("prediction.gpu_mem_yellow_pct", 80.0))
-        self._gpu_mem_orange_pct = float(self.config.get("prediction.gpu_mem_orange_pct", 85.0))
-        self._degradation_ratio = float(self.config.get("prediction.degradation_ratio", 0.7))
+        self._max_gpu_mem_pct = self._float_config("prediction.max_gpu_mem_pct", 90.0)
+        self._max_sys_mem_pct = self._float_config("prediction.max_sys_mem_pct", 92.0)
+        self._sys_mem_yellow_pct = self._float_config("prediction.sys_mem_yellow_pct", 80.0)
+        self._sys_mem_orange_pct = self._float_config("prediction.sys_mem_orange_pct", 85.0)
+        self._gpu_mem_yellow_pct = self._float_config("prediction.gpu_mem_yellow_pct", 80.0)
+        self._gpu_mem_orange_pct = self._float_config("prediction.gpu_mem_orange_pct", 85.0)
+        self._degradation_ratio = self._float_config("prediction.degradation_ratio", 0.7)
         self.logger.info(
             f"[InferenceGateway] 推理网关初始化完成。显存熔断阈值: {self._max_gpu_mem_pct}%, 系统内存熔断阈值: {self._max_sys_mem_pct}%; "
             f"黄线水位: GPU {self._gpu_mem_yellow_pct}% / Sys {self._sys_mem_yellow_pct}%; "
             f"橙线降级水位: GPU {self._gpu_mem_orange_pct}% / Sys {self._sys_mem_orange_pct}%, 降级缩放比: {self._degradation_ratio}"
         )
+
+    def _float_config(self, key: str, default: float) -> float:
+        try:
+            value = self.config.get(key, default)
+        except Exception:
+            return float(default)
+        if not isinstance(value, (int, float, str)):
+            return float(default)
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float(default)
 
     def check_memory_breaker(self) -> float:
         """

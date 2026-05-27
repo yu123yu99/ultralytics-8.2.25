@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QMessageBox, QWidget
 
+from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.calibration_page_helpers import _CalibThread, _CaptureThread
 from yolov8.gui.widgets.calibration_page_sections import (
     install_calibration_page_sections,
@@ -187,27 +188,17 @@ class CalibrationPage(QWidget):
         dist = self._calib_result_dist
 
         try:
-            import yaml
-
-            cfg_path = "yolov8/config.yaml"
-            with open(cfg_path, "r", encoding="utf-8") as file:
-                cfg = yaml.safe_load(file) or {}
-
-            if "vision" not in cfg:
-                cfg["vision"] = {}
-            if "camera" not in cfg["vision"]:
-                cfg["vision"]["camera"] = {}
-
-            cfg["vision"]["camera"]["fx"] = float(round(matrix[0, 0], 4))
-            cfg["vision"]["camera"]["fy"] = float(round(matrix[1, 1], 4))
-            cfg["vision"]["camera"]["cx"] = float(round(matrix[0, 2], 4))
-            cfg["vision"]["camera"]["cy"] = float(round(matrix[1, 2], 4))
-            cfg["vision"]["camera"]["dist"] = [
+            config = GUIConfigManager()
+            dist_values = [] if dist is None else [
                 float(round(value, 6)) for value in dist.flatten().tolist()
             ]
-
-            with open(cfg_path, "w", encoding="utf-8") as file:
-                yaml.dump(cfg, file, allow_unicode=True, sort_keys=False)
+            config.set("vision.camera.fx", float(round(matrix[0, 0], 4)))
+            config.set("vision.camera.fy", float(round(matrix[1, 1], 4)))
+            config.set("vision.camera.cx", float(round(matrix[0, 2], 4)))
+            config.set("vision.camera.cy", float(round(matrix[1, 2], 4)))
+            config.set("vision.camera.dist", dist_values)
+            config.save()
+            cfg_path = str(config.config_path)
 
             QMessageBox.information(
                 self,

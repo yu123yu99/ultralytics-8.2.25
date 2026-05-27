@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import importlib
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from PySide6.QtWidgets import (
     QGridLayout, QWidget, QSizePolicy, QStackedWidget, QGraphicsOpacityEffect
@@ -27,7 +27,13 @@ from yolov8.gui.widgets import (
 )
 from yolov8.gui.widgets.class_filter_card import ClassFilterCard
 from yolov8.gui.widgets.model_info_card   import ModelInfoCard
+from yolov8.gui.widgets.quick_action_panel import QuickActionPanel
 from yolov8.gui.widgets.ui_components import apply_accessibility_basics
+
+if TYPE_CHECKING:
+    from yolov8.gui.widgets.settings_page import SettingsPage
+    from yolov8.gui.widgets.train_page import TrainPage
+    from yolov8.gui.widgets.vlm_page import VLMPage
 
 
 LOGGER = logging.getLogger(__name__)
@@ -64,7 +70,17 @@ class LayoutManager:
 
         # Dashboard 页面（启动必需，窳途展展唡始化）
         self._dashboard_page = QWidget()
-        self._grid = QGridLayout(self._dashboard_page)
+        from PySide6.QtWidgets import QVBoxLayout
+
+        dashboard_layout = QVBoxLayout(self._dashboard_page)
+        dashboard_layout.setContentsMargins(8, 8, 8, 8)
+        dashboard_layout.setSpacing(8)
+        self.quick_action_panel = QuickActionPanel(self._dashboard_page)
+        dashboard_layout.addWidget(self.quick_action_panel)
+
+        grid_host = QWidget(self._dashboard_page)
+        dashboard_layout.addWidget(grid_host, 1)
+        self._grid = QGridLayout(grid_host)
         self._grid.setContentsMargins(8, 8, 8, 8)
         self._grid.setSpacing(8)
         self._create_widgets()
@@ -75,7 +91,6 @@ class LayoutManager:
         self._register_lazy_pages()
 
         # 容器布局
-        from PySide6.QtWidgets import QVBoxLayout
         outer = QVBoxLayout(container)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self._stacked)
@@ -508,4 +523,3 @@ class LayoutManager:
         hint.setStyleSheet("color: #374151; font-size: 12px;")
         layout.addWidget(hint)
         return w
-

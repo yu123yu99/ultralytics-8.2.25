@@ -14,6 +14,7 @@ class ClaudeBackend:
     
     def __init__(self, cfg=None, api_key=None, logger=None, **kwargs):
         from yolov8.utils.config import ConfigManager
+        self.logger = logger or logging.getLogger(__name__)
         if cfg is not None and hasattr(cfg, 'get'):
             self.cfg = cfg
         else:
@@ -26,7 +27,24 @@ class ClaudeBackend:
             self.api_key = os.getenv(self.api_key[2:-1], "")
             
         if not self.api_key:
-            logging.getLogger(__name__).warning("未配置 CLAUDE_API_KEY。")
+            self.logger.warning("未配置 CLAUDE_API_KEY。")
+
+    def load_model(self, *args, **kwargs):
+        self._init_client()
+        return True
+
+    def analyze_image(self, image_path: str, prompt: str) -> str:
+        request = VLMRequest(prompt=prompt)
+        setattr(request, "image_path", image_path)
+        response = self.query(request)
+        if response.success:
+            return response.raw_text
+        return f"Error: {response.error_message}"
+
+    def generate_report(self, images, context) -> str:
+        prompt = str(context.get("prompt") or context.get("summary_prompt") or "请分析这些图像并生成报告。")
+        parts = [self.analyze_image(image_path, prompt) for image_path in images]
+        return "\n\n".join(parts)
 
     def _init_client(self):
         try:

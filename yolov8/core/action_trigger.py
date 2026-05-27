@@ -19,8 +19,15 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+
+from yolov8.core.protocol_runtime_config import (
+    int_or_default as _int_or_default,
+    load_runtime_config as _load_config,
+    modbus_defaults,
+    mqtt_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,20 +40,22 @@ class ModbusAction:
     Modbus-TCP 写线圈/寄存器动作。
     host / port 可覆盖全局默认值（来自 config.yaml）。
     """
-    host: str           = "127.0.0.1"
-    port: int           = 502
-    function_code: int  = 5     # 5=写单线圈, 6=写单寄存器, 15=写多线圈, 16=写多寄存器
-    address: int        = 0     # 目标线圈/寄存器地址
+    host: str           = ""
+    port: int           = 0
+    function_code: int  = 5
+    address: int        = 0
     value: Any          = True  # 线圈: True/False；寄存器: int；多值: list
 
     @classmethod
-    def from_dict(cls, d: dict) -> "ModbusAction":
+    def from_dict(cls, d: dict, defaults: dict | None = None) -> "ModbusAction":
+        merged = dict(defaults or {})
+        merged.update({k: v for k, v in (d or {}).items() if v not in ("", None)})
         return cls(
-            host=d.get("host", "127.0.0.1"),
-            port=int(d.get("port", 502)),
-            function_code=int(d.get("function_code", 5)),
-            address=int(d.get("address", 0)),
-            value=d.get("value", True),
+            host=str(merged.get("host", "") or ""),
+            port=_int_or_default(merged.get("port"), 0),
+            function_code=_int_or_default(merged.get("function_code"), 5),
+            address=_int_or_default(merged.get("address"), 0),
+            value=merged.get("value", True),
         )
 
     def to_dict(self) -> dict:
@@ -62,20 +71,22 @@ class ModbusAction:
 @dataclass
 class MQTTAction:
     """MQTT 发布动作。"""
-    broker: str  = "127.0.0.1"
-    port: int    = 1883
-    topic: str   = "alert/trigger"
-    payload: str = "{}"
-    qos: int     = 1
+    broker: str  = ""
+    port: int    = 0
+    topic: str   = ""
+    payload: str = ""
+    qos: int     = 0
 
     @classmethod
-    def from_dict(cls, d: dict) -> "MQTTAction":
+    def from_dict(cls, d: dict, defaults: dict | None = None) -> "MQTTAction":
+        merged = dict(defaults or {})
+        merged.update({k: v for k, v in (d or {}).items() if v not in ("", None)})
         return cls(
-            broker=d.get("broker", "127.0.0.1"),
-            port=int(d.get("port", 1883)),
-            topic=d.get("topic", "alert/trigger"),
-            payload=d.get("payload", "{}"),
-            qos=int(d.get("qos", 1)),
+            broker=str(merged.get("broker", "") or ""),
+            port=_int_or_default(merged.get("port"), 0),
+            topic=str(merged.get("topic", "") or ""),
+            payload=str(merged.get("payload", "") or ""),
+            qos=_int_or_default(merged.get("qos"), 0),
         )
 
     def to_dict(self) -> dict:
@@ -104,10 +115,37 @@ class ActionTrigger:
     """
 
     def __init__(self, cfg: Any = None) -> None:
-        self._cfg = cfg
+        self._cfg = _load_config(cfg)
+        self._modbus_defaults = self._build_modbus_defaults()
+        self._mqtt_defaults = self._build_mqtt_defaults()
         # Modbus 连接池：key = "host:port" → ModbusTCPClient
         self._modbus_pool: Dict[str, Any] = {}
         self._pool_lock = threading.Lock()
+
+    def _build_modbus_defaults(self) -> dict:
+        return modbus_defaults(self._cfg)
+
+    def _build_mqtt_defaults(self) -> dict:
+        defaults = mqtt_defaults(self._cfg)
+        defaults["payload"] = ""
+        return defaults
+
+    def _normalize_modbus_action(self, action: ModbusAction) -> ModbusAction:
+        data = action.to_dict()
+        if not data.get("host"):
+            data.pop("host", None)
+        if not data.get("port"):
+            data.pop("port", None)
+        return ModbusAction.from_dict(data, self._modbus_defaults)
+
+    def _normalize_mqtt_action(self, action: MQTTAction) -> MQTTAction:
+        data = action.to_dict()
+        for key in ("broker", "topic"):
+            if not data.get(key):
+                data.pop(key, None)
+        if not data.get("port"):
+            data.pop("port", None)
+        return MQTTAction.from_dict(data, self._mqtt_defaults)
 
     def on_alert_event(self, event: Any) -> None:
         """
@@ -127,11 +165,11 @@ class ActionTrigger:
 
     def dispatch_modbus(self, action: ModbusAction) -> bool:
         """手动触发一次 Modbus 写指令（供 GUI 联动测试按钮调用）。"""
-        return self._exec_modbus(action)
+        return self._exec_modbus(self._normalize_modbus_action(action))
 
     def dispatch_mqtt(self, action: MQTTAction, extra: dict | None = None) -> bool:
         """手动触发一次 MQTT 发布（供 GUI 联动测试按钮调用）。"""
-        return self._exec_mqtt(action, extra or {})
+        return self._exec_mqtt(self._normalize_mqtt_action(action), extra or {})
 
     # ------------------------------------------------------------------
     # 内部分发
@@ -147,7 +185,7 @@ class ActionTrigger:
 
         if modbus_cfg:
             try:
-                action = ModbusAction.from_dict(modbus_cfg)
+                action = ModbusAction.from_dict(modbus_cfg, self._modbus_defaults)
                 ok = self._exec_modbus(action)
                 self._audit_protocol(
                     "modbus",
@@ -167,7 +205,7 @@ class ActionTrigger:
 
         if mqtt_cfg:
             try:
-                action = MQTTAction.from_dict(mqtt_cfg)
+                action = MQTTAction.from_dict(mqtt_cfg, self._mqtt_defaults)
                 extra = {
                     "rule_id":   getattr(event, "rule_id", ""),
                     "rule_name": rule_name,
@@ -204,7 +242,7 @@ class ActionTrigger:
             client = self._modbus_pool.get(key)
             if client is None or not client.is_connected:
                 client = ModbusTCPClient(host=action.host, port=action.port)
-                ok, _ = client.connect()
+                ok = bool(client.connect())
                 if not ok:
                     logger.warning(f"[ActionTrigger] Modbus 连接失败: {key}")
                     return False
@@ -215,13 +253,13 @@ class ActionTrigger:
         val  = action.value
         try:
             if fc == 5:
-                ok, _ = client.write_single_coil(addr, bool(val))
+                ok = bool(client.write_single_coil(addr, bool(val)))
             elif fc == 6:
-                ok, _ = client.write_single_register(addr, int(val))
+                ok = bool(client.write_single_register(addr, int(val)))
             elif fc == 15:
-                ok, _ = client.write_multiple_coils(addr, list(val))
+                ok = bool(client.write_multiple_coils(addr, list(val)))
             elif fc == 16:
-                ok, _ = client.write_multiple_registers(addr, list(val))
+                ok = bool(client.write_multiple_registers(addr, list(val)))
             else:
                 logger.warning(f"[ActionTrigger] 不支持的功能码: FC{fc}")
                 return False
@@ -235,13 +273,20 @@ class ActionTrigger:
     def _exec_mqtt(self, action: MQTTAction, extra: dict) -> bool:
         """执行 MQTT 发布，每次短连接（绑定 paho 时）或原生 socket。"""
         try:
-            from yolov8.core.protocols.mqtt_client import MQTTClient
+            from yolov8.core.protocols.mqtt_client import MQTTClient, MQTTConfig
         except ImportError:
             logger.warning("[ActionTrigger] MQTTClient 不可用")
             return False
 
-        client = MQTTClient(broker=action.broker, port=action.port)
-        ok, _ = client.connect()
+        client = MQTTClient(
+            MQTTConfig(
+                host=action.broker,
+                port=action.port,
+                client_id=str(self._mqtt_defaults.get("client_id") or "yolov8_action_trigger"),
+                qos_default=action.qos,
+            )
+        )
+        ok = bool(client.connect())
         if not ok:
             return False
 
@@ -250,8 +295,7 @@ class ActionTrigger:
             # 如果 payload 是模板 "{}"，用 extra 填充
             if payload_str.strip() in ("{}", ""):
                 payload_str = json.dumps(extra, ensure_ascii=False)
-            ok2, _ = client.publish(action.topic, payload_str, qos=action.qos)
-            return ok2
+            return bool(client.publish(action.topic, payload_str, qos=action.qos))
         finally:
             try:
                 client.disconnect()

@@ -131,6 +131,8 @@ class ClusterConfig(BaseModel):
     enabled: bool = Field(default=False, description="是否启用集群模式")
     node_name: str = Field(default="node-auto", description="节点名称")
     port: int = Field(default=50051, ge=1024, le=65535, description="集群通信端口")
+    task_bind_host: str = Field(default="0.0.0.0", description="TCP 任务分发监听地址")
+    task_port: int = Field(default=57422, ge=1024, le=65535, description="TCP 任务分发端口")
     discovery_enabled: bool = Field(default=True, description="是否启用自动发现")
     offload_threshold: float = Field(default=0.95, ge=0.5, le=1.0, description="触发任务卸载的负载阈值")
 

@@ -234,7 +234,9 @@ class _ValidateThread(QThread):
             metrics = model.val(
                 data=self.data_config,
                 imgsz=self.imgsz,
+                batch=self.batch,
                 device=device,
+                workers=self.workers,
                 conf=self.conf,
                 iou=self.iou,
                 plots=self.plots,
@@ -354,7 +356,9 @@ def _validate_thread_run(self: "_ValidateThread") -> None:
         metrics = model.val(
             data=self.data_config,
             imgsz=self.imgsz,
+            batch=self.batch,
             device=device,
+            workers=self.workers,
             conf=self.conf,
             iou=self.iou,
             plots=self.plots,

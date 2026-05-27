@@ -2,7 +2,37 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    AlertTicketRecord,
+    Any,
+    ModelReleaseRecord,
+    ModelReleaseObservationRecord,
+    ModelReleaseObservationScheduleState,
+    Path,
+    StabilitySampleRecord,
+    _OBSERVATION_WINDOWS,
+    _average_values,
+    _get_project_root,
+    _list_records_from_index,
+    _model_release_observation_path,
+    _model_release_observation_schedule_path,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _read_json,
+    _read_list_payload,
+    _to_float,
+    _upsert_model_rollback_approval,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    create_alert_ticket,
+    datetime,
+    list_alert_tickets,
+    list_model_release_records,
+    list_stability_samples,
+    timedelta,
+)
 
 __all__ = [
     "list_model_release_observations",
@@ -13,8 +43,12 @@ __all__ = [
 
 _COMPAT_NAMES = (
     "AlertTicketRecord",
+    "Any",
+    "ModelReleaseRecord",
     "ModelReleaseObservationRecord",
     "ModelReleaseObservationScheduleState",
+    "Path",
+    "StabilitySampleRecord",
     "_OBSERVATION_WINDOWS",
     "_average_values",
     "_get_project_root",
@@ -38,10 +72,6 @@ _COMPAT_NAMES = (
     "list_stability_samples",
     "timedelta",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def list_model_release_observations(
     *,

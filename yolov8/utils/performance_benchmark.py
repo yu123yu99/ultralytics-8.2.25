@@ -200,7 +200,7 @@ def create_standard_benchmark() -> PerformanceBenchmark:
     def test_model_loading():
         if torch.cuda.is_available():
             from ultralytics import YOLO
-    model = YOLO('yolov8/weights/yolov8n.pt')
+            YOLO('yolov8/weights/yolov8n.pt')
     
     return benchmark
 

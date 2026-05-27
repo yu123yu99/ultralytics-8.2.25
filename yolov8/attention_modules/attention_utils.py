@@ -72,12 +72,8 @@ def register_attention_to_layers(
     # 使用自定义层索引或默认值
     candidate_indices = layer_indices if layer_indices is not None else default_indices
 
-    # 用于保存 hook，避免被垃圾回收
-    if not hasattr(model, "_attention_hooks"):
-        model._attention_hooks = []  # type: ignore[attr-defined]
-
     for idx in candidate_indices:
-        if idx >= len(layers):
+        if idx < 0 or idx >= len(layers):
             logger.debug(f"{attention_name} 注意力：层索引 {idx} 超出范围（总层数: {len(layers)}），已跳过")
             continue
 
@@ -108,12 +104,14 @@ def register_attention_to_layers(
                 return att(output)
             return output
 
+        if not hasattr(model, "_attention_hooks"):
+            model._attention_hooks = []  # type: ignore[attr-defined]
         handle = block.register_forward_hook(_hook_fn)
         model._attention_hooks.append(handle)  # type: ignore[attr-defined]
 
         logger.debug(f"{attention_name} 注意力：已在 backbone 层索引 {idx} 挂载（channels={channels}）")
 
-    used_indices = [idx for idx in candidate_indices if idx < len(layers)]
+    used_indices = [idx for idx in candidate_indices if 0 <= idx < len(layers)]
     if used_indices:
         logger.info(f"{attention_name} 注意力机制已注册（层位置: {used_indices}）")
     else:

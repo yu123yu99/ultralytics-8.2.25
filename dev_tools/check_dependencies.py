@@ -248,7 +248,7 @@ class DependencyChecker:
         # 检查 ultralytics
         if any('ultralytics' in msg for msg in self.results['critical']):
             print("\n# 安装 ultralytics 基础包")
-            print("pip install ultralytics>=8.0.0")
+            print("pip install ultralytics==8.4.19")
 
 def main():
     """主函数"""

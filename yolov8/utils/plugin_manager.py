@@ -179,7 +179,11 @@ class PluginManager:
         if name not in self.plugins:
             return False
 
-        self.plugins[name].enabled = True
+        plugin = self.plugins[name]
+        if plugin.enabled:
+            return True
+
+        plugin.enabled = True
         self._total_plugins_enabled += 1
         self.logger.info(f"插件已启用: {name}")
         return True
@@ -197,7 +201,11 @@ class PluginManager:
         if name not in self.plugins:
             return False
 
-        self.plugins[name].enabled = False
+        plugin = self.plugins[name]
+        if not plugin.enabled:
+            return True
+
+        plugin.enabled = False
         self._total_plugins_disabled += 1
         self.logger.info(f"插件已禁用: {name}")
         return True

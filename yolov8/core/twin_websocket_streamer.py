@@ -50,6 +50,8 @@ from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 
+from yolov8.core.protocol_runtime_config import twin_streamer_defaults
+
 logger = logging.getLogger(__name__)
 
 # WebSocket 库可选导入
@@ -120,27 +122,21 @@ class CameraCalibration:
 
 @dataclass
 class StreamerConfig:
-    host          : str   = "0.0.0.0"
-    port          : int   = 8765
-    max_fps       : float = 10.0    # 推流最大帧率（3D引擎一般 10Hz 足够）
-    max_clients   : int   = 16      # 最大同时订阅方数
+    host          : str   = ""
+    port          : int   = 0
+    max_fps       : float = 0.0    # 推流最大帧率（3D引擎一般 10Hz 足够）
+    max_clients   : int   = 0      # 最大同时订阅方数
     compress      : bool  = False   # 是否启用 JSON 压缩（gzip）
 
     @classmethod
     def from_config(cls, cfg=None) -> "StreamerConfig":
-        if cfg is None:
-            return cls()
-        def g(key, default):
-            try:
-                return cfg.get(key, default=default)
-            except Exception:
-                return default
+        defaults = twin_streamer_defaults(cfg)
         return cls(
-            host        = str(  g("twin_streamer.host",       "0.0.0.0")),
-            port        = int(  g("twin_streamer.port",       8765)),
-            max_fps     = float(g("twin_streamer.max_fps",    10.0)),
-            max_clients = int(  g("twin_streamer.max_clients",16)),
-            compress    = bool( g("twin_streamer.compress",   False)),
+            host        = str(defaults.get("host") or ""),
+            port        = int(defaults.get("port") or 0),
+            max_fps     = float(defaults.get("max_fps") or 0.0),
+            max_clients = int(defaults.get("max_clients") or 0),
+            compress    = bool(defaults.get("compress")),
         )
 
 

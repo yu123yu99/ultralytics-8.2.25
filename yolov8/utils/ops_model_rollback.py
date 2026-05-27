@@ -2,7 +2,30 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    ModelReleaseObservationRecord,
+    ModelReleaseRecord,
+    ModelRollbackApprovalRecord,
+    ModelRollbackAuditBundle,
+    Path,
+    _get_project_root,
+    _list_records_from_index,
+    _model_rollback_approval_path,
+    _model_rollback_audit_path,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _read_list_payload,
+    _release_history_path,
+    _safe_config_set_prediction_model,
+    _sha1_text,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    datetime,
+    timedelta,
+)
 
 __all__ = [
     "rollback_latest_gray_release",
@@ -16,6 +39,7 @@ __all__ = [
 
 _COMPAT_NAMES = (
     "Any",
+    "ModelReleaseObservationRecord",
     "ModelReleaseRecord",
     "ModelRollbackApprovalRecord",
     "ModelRollbackAuditBundle",
@@ -37,10 +61,6 @@ _COMPAT_NAMES = (
     "datetime",
     "timedelta",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _write_model_rollback_approval_report(
     root: Path,

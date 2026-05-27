@@ -63,9 +63,10 @@ class RealtimeStreamProcessor:
         self.active_connections: Dict[str, WebSocket] = {}
         self._total_frames_processed = 0
 
-    async def connect(self, websocket: WebSocket, client_id: str):
+    async def connect(self, websocket: WebSocket, client_id: str, *, accept: bool = True):
         """接受WebSocket连接"""
-        await websocket.accept()
+        if accept:
+            await websocket.accept()
         self.active_connections[client_id] = websocket
         self.logger.info(f"客户端已连接: {client_id}")
 

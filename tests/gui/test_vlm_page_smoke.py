@@ -57,3 +57,28 @@ def test_vlm_page_send_warns_without_valid_image(qtbot, monkeypatch):
     page._on_send()
 
     assert notifications[-1] == ("请先选择有效图片", "WARN")
+
+
+def test_vlm_thread_mock_backend_runs_to_result(qtbot, tmp_path):
+    image_path = tmp_path / "vlm_input.png"
+    pixmap = QPixmap(32, 32)
+    pixmap.fill()
+    assert pixmap.save(str(image_path))
+
+    thread = vlm_helpers_module._VLMThread(
+        image_path=str(image_path),
+        prompt="count visible objects",
+        backend="mock",
+        api_key="",
+    )
+    results = []
+    errors = []
+    thread.result_ready.connect(results.append)
+    thread.error_occurred.connect(errors.append)
+
+    thread.start()
+    with qtbot.waitSignal(thread.finished, timeout=10000):
+        pass
+
+    assert not errors
+    assert results and "[Mock]" in results[-1]

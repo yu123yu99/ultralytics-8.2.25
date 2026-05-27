@@ -1,4 +1,4 @@
-ultralytics>=8.0.0
+ultralytics==8.4.19
 opencv-python>=4.6.0
 numpy>=1.21.0
 pyyaml>=5.4.0
@@ -14,7 +14,7 @@ aiofiles>=23.0.0  # For async file operations (VLM module)
 
 # Optional: enable if you need specific runtimes/accelerators
 # onnxruntime>=1.10.0
-# openvino-dev>=2022.1.0
+# openvino>=2024.0.0
 # tensorrt>=8.0.0
 
 # Optional: Text-to-Speech (TTS) for voice announcement

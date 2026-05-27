@@ -8,6 +8,17 @@ from yolov8.api.response_models import AlertHistoryResponse, StreamStatusRespons
 from yolov8.api.route_utils import build_error_responses, log_and_raise_http_error, success_response
 
 
+_DEFAULT_ALERT_HISTORY_MAX_LIMIT = 2000
+
+
+def _alert_history_max_limit(deps) -> int:
+    try:
+        config = deps.get_config()
+        return max(1, int(config.get("api.alert_history_max_limit", default=_DEFAULT_ALERT_HISTORY_MAX_LIMIT)))
+    except Exception:
+        return _DEFAULT_ALERT_HISTORY_MAX_LIMIT
+
+
 def register_industrial_routes(app, deps) -> None:
     from fastapi import HTTPException
 
@@ -28,10 +39,19 @@ def register_industrial_routes(app, deps) -> None:
         start = start or (now - 86400)
         end = end or now
         try:
+            if limit <= 0:
+                raise HTTPException(status_code=400, detail="limit 必须大于 0")
+            if start > end:
+                raise HTTPException(status_code=400, detail="start 不能晚于 end")
+
+            limit = min(limit, _alert_history_max_limit(deps))
+
             from yolov8.core.audit_logger import AuditLogger
 
             rows = AuditLogger.instance().query_alerts(start, end, rule_id=rule_id)
             return success_response(count=len(rows[:limit]), alerts=rows[:limit])
+        except HTTPException:
+            raise
         except Exception as exc:
             log_and_raise_http_error(deps.logger, "[API] 报警历史查询失败", exc)
 

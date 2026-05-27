@@ -2,7 +2,46 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    FieldInspectionTaskRecord,
+    LogAnomalyReport,
+    ModelReleaseRecord,
+    Path,
+    RuntimeGuardAlertEvent,
+    StabilitySampleRecord,
+    _FIELD_INSPECTION_TASK_FILE,
+    _LOG_ANOMALY_FILE,
+    _RUNTIME_GUARD_EVENT_FILE,
+    _average_values,
+    _get_project_root,
+    _list_records_from_index,
+    _normalize_path_text,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _read_list_payload,
+    _sha1_text,
+    _sort_time_key,
+    _to_float,
+    _to_int,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    create_alert_ticket,
+    datetime,
+    json,
+    list_camera_inference_policies,
+    list_field_acceptance_reports,
+    list_model_release_records,
+    list_site_backup_records,
+    list_stability_samples,
+    list_unified_models,
+    list_validation_report_records,
+    run_operation_gate_check,
+    to_unified_relative_path,
+    verify_site_backup_package,
+)
 
 __all__ = [
     "list_runtime_guard_alert_events",
@@ -53,11 +92,6 @@ _COMPAT_NAMES = (
     "to_unified_relative_path",
     "verify_site_backup_package",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
-
 
 def _runtime_guard_event_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _RUNTIME_GUARD_EVENT_FILE

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from yolov8.core.protocol_runtime_config import twin_streamer_defaults
 from yolov8.gui.widgets.industrial_safety_common import *  # noqa: F403
 
 class _TwinStreamerTab(QWidget):
@@ -45,13 +46,17 @@ class _TwinStreamerTab(QWidget):
         cf = QFormLayout(cfg_box)
         cf.setSpacing(8)
 
-        self._ws_host   = QLineEdit("0.0.0.0"); _apply_input(self._ws_host)
-        self._ws_port   = QSpinBox(); self._ws_port.setRange(1024, 65535); self._ws_port.setValue(8765)
+        stream_defaults = twin_streamer_defaults()
+        self._ws_host   = QLineEdit(str(stream_defaults.get("host") or "")); _apply_input(self._ws_host)
+        self._ws_port   = QSpinBox(); self._ws_port.setRange(1024, 65535)
+        self._ws_port.setValue(int(stream_defaults.get("port") or self._ws_port.minimum()))
         _apply_input(self._ws_port)
-        self._ws_fps    = _dspin(1, 60, 10, " fps（推流最大帧率）")
-        self._ws_maxcli = QSpinBox(); self._ws_maxcli.setRange(1, 64); self._ws_maxcli.setValue(16)
+        self._ws_fps    = _dspin(1, 60, float(stream_defaults.get("max_fps") or 1), " fps（推流最大帧率）")
+        self._ws_maxcli = QSpinBox(); self._ws_maxcli.setRange(1, 64)
+        self._ws_maxcli.setValue(int(stream_defaults.get("max_clients") or self._ws_maxcli.minimum()))
         _apply_input(self._ws_maxcli)
         self._ws_compress_cb = QCheckBox("启用 JSON 压缩（多路大屏节省带宽）")
+        self._ws_compress_cb.setChecked(bool(stream_defaults.get("compress")))
         self._ws_compress_cb.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 11px;")
 
         cf.addRow("监听地址:", self._ws_host)

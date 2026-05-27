@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
@@ -15,6 +16,10 @@ from yolov8.gui.widgets.export_page_helpers import _ExportThread
 from yolov8.gui.widgets.export_page_sections import install_export_page_sections
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.yolo_support_panel import populate_yolo_support_panel
+from yolov8.utils.openvino_availability import (
+    build_openvino_unavailable_hint,
+    is_openvino_available,
+)
 from yolov8.utils.yolo_legacy_runtime import (
     build_legacy_export_reason,
     discover_legacy_runtime,
@@ -96,6 +101,8 @@ class ExportPage(QWidget):
                     export_format=export_format,
                 )
             )
+        if export_format == "openvino" and can_export and not is_openvino_available():
+            return False, build_openvino_unavailable_hint()
         return can_export, hint
 
     def _preferred_export_format_for_model(self, profile, model_path: str) -> Optional[str]:
@@ -135,6 +142,20 @@ class ExportPage(QWidget):
         self._fmt_combo.setCurrentText(preferred_format)
         self._fmt_combo.blockSignals(False)
 
+    def _refresh_format_option_states(self, profile, model_path: str) -> None:
+        if not hasattr(self, "_fmt_combo"):
+            return
+        model = self._fmt_combo.model()
+        for index in range(self._fmt_combo.count()):
+            item = model.item(index)
+            if item is None:
+                continue
+            export_format = self._fmt_combo.itemText(index).strip().lower()
+            can_export, hint = self._format_support_state(profile, model_path, export_format)
+            item.setEnabled(can_export)
+            item.setToolTip("" if can_export else hint)
+            item.setData("" if can_export else hint, Qt.ItemDataRole.ToolTipRole)
+
     def _resolve_export_capability_state(
         self,
         model_path: str,
@@ -142,6 +163,7 @@ class ExportPage(QWidget):
         profile = build_model_profile(model_path, config=self._config)
         self._refresh_support_panel(profile)
         self._sync_preferred_export_format(profile, model_path)
+        self._refresh_format_option_states(profile, model_path)
         export_format = self._fmt_combo.currentText().strip().lower() if hasattr(self, "_fmt_combo") else "onnx"
         can_export, hint = self._format_support_state(profile, model_path, export_format)
         return profile, can_export, hint

@@ -41,9 +41,9 @@ def get_dct_weights(height: int, width: int, channels: int, freq_sel_method: str
     
     dct_weights = torch.zeros(channels, height, width)
     indices = get_freq_indices(freq_sel_method)
-    for idx, (h, w) in enumerate(indices):
-        h_idx = h // width
-        w_idx = w % width
+    for flat_idx in indices:
+        h_idx = flat_idx // width
+        w_idx = flat_idx % width
         for c in range(channels):
             dct_weights[c, h_idx, w_idx] = math.cos(math.pi * h_idx * (2 * h_idx + 1) / (2 * height)) * \
                                             math.cos(math.pi * w_idx * (2 * w_idx + 1) / (2 * width))

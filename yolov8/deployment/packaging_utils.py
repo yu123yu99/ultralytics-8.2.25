@@ -142,16 +142,30 @@ class DeploymentPackager:
         # Try to copy project requirements
         if not safe_copy_file("requirements.txt", requirements_path, overwrite=True):
              # 🔴 优化：根据部署目标精简依赖
-             all_deps = [
-                "ultralytics>=8.2.0",
-                "opencv-python",
-                "numpy",
-                "PySide6",
-                "psutil"
-            ]
+             all_deps = self._build_fallback_dependencies()
              # 如果是边缘推理部署，可以省略大型 LLM 相关的库
              with open(requirements_path, "w", encoding="utf-8") as f:
                 f.write("\n".join(all_deps))
+
+    def _build_fallback_dependencies(self) -> List[str]:
+        """Build fallback requirements from the unified project config."""
+        expected_version = str(
+            self.config.get(
+                "project_health.expected_ultralytics_version",
+                self.config.get("version", ""),
+            )
+            or ""
+        ).strip()
+        ultralytics_requirement = (
+            f"ultralytics=={expected_version}" if expected_version else "ultralytics"
+        )
+        return [
+            ultralytics_requirement,
+            "opencv-python",
+            "numpy",
+            "PySide6",
+            "psutil",
+        ]
 
     def _create_deployment_script(self, script_dir: str, model_filename: str, model_ext: str):
         """Create run_deployment.py script."""
@@ -325,34 +339,85 @@ if __name__ == "__main__":
         # 1. Linux/Jetson/RaspberryPi Shell Script
         sh_content = r'''#!/bin/bash
 # YOLOv8 Edge Deployment Installer
-echo "=== Starting YOLOv8 Edge Environment Installer ==="
+
+# 颜色控制
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+NC='\033[0m' # No Color
+
+echo -e "${GREEN}=== Starting YOLOv8 Edge Environment Installer ===${NC}"
 
 # 检测 OS
 OS_TYPE=$(uname -s)
-echo "✓ OS Detected: $OS_TYPE"
+echo -e "✓ OS Detected: ${GREEN}$OS_TYPE${NC}"
+
+# 寻找可用的 Python 命令 (>=3.8)
+PYTHON_CMD=""
+for cmd in python3 python python3.10 python3.9 python3.8; do
+    if command -v $cmd &> /dev/null; then
+        VERSION=$($cmd -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+        MAJOR=$(echo $VERSION | cut -d. -f1)
+        MINOR=$(echo $VERSION | cut -d. -f2)
+        if [ "$MAJOR" -eq 3 ] && [ "$MINOR" -ge 8 ]; then
+            PYTHON_CMD=$cmd
+            break
+        fi
+    fi
+done
+
+if [ -z "$PYTHON_CMD" ]; then
+    echo -e "${RED}❌ Error: Python >= 3.8 is required but not found in PATH.${NC}"
+    exit 1
+fi
+echo -e "✓ Python Command Selected: ${GREEN}$PYTHON_CMD${NC} (Version: $VERSION)"
 
 # 检查虚拟环境
 if [ ! -d "venv" ]; then
-    echo "Creating virtual environment..."
-    python3 -m venv venv
+    echo "Creating virtual environment 'venv'..."
+    $PYTHON_CMD -m venv venv
+    if [ $? -ne 0 ]; then
+        echo -e "${RED}❌ Error: Failed to create virtual environment.${NC}"
+        exit 1
+    fi
 fi
 source venv/bin/activate
+echo -e "✓ Virtual environment activated."
 
-# 安装基础依赖
-echo "Installing base requirements..."
-pip install --upgrade pip
-pip install -r requirements.txt
+# 提供国内清华源镜像选择以加速下载
+PIP_INDEX_OPT=""
+read -t 10 -p "Whether to use Tsinghua Mirror to speed up dependency installation? (y/n, default n): " USE_MIRROR
+if [ "$USE_MIRROR" = "y" ] || [ "$USE_MIRROR" = "Y" ]; then
+    echo "✓ Tsinghua Mirror selected."
+    PIP_INDEX_OPT="-i https://pypi.tuna.tsinghua.edu.cn/simple"
+fi
 
-# 🔴 关键：自动探测并安装特定的加速库
+# 先检测并安装特定版 PyTorch (避免被 requirements.txt 里的默认源二次拉取覆盖)
+echo "Installing PyTorch & Torchvision..."
 if command -v nvidia-smi &> /dev/null; then
-    echo "✓ NVIDIA GPU Detected. Installing torch with CUDA support..."
+    echo -e "${GREEN}✓ NVIDIA GPU Detected. Installing torch with CUDA 11.8 support...${NC}"
     pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
 else
-    echo "i No NVIDIA GPU found. Installing CPU-only torch..."
+    echo -e "${YELLOW}i No NVIDIA GPU found. Installing CPU-only torch...${NC}"
     pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 fi
 
-echo "=== Installation Completed ==="
+if [ $? -ne 0 ]; then
+    echo -e "${RED}❌ Error: Failed to install PyTorch.${NC}"
+    exit 1
+fi
+
+# 安装基础依赖
+echo "Installing base requirements..."
+pip install --upgrade pip $PIP_INDEX_OPT
+pip install -r requirements.txt $PIP_INDEX_OPT
+
+if [ $? -ne 0 ]; then
+    echo -e "${RED}❌ Error: Failed to install requirements.${NC}"
+    exit 1
+fi
+
+echo -e "${GREEN}=== Installation Completed ===${NC}"
 echo "To run, use: source venv/bin/activate && python scripts/run_deployment.py"
 '''
         with open((Path(package_path) / "install_env.sh"), "w", encoding="utf-8") as f:
@@ -360,12 +425,70 @@ echo "To run, use: source venv/bin/activate && python scripts/run_deployment.py"
         
         # 2. Windows Batch Script
         bat_content = r'''@echo off
-echo === Starting YOLOv8 Edge Environment Installer (Windows) ===
-python -m venv venv
+echo ===================================================
+echo === Starting YOLOv8 Edge Environment Installer ===
+echo ===================================================
+
+:: 寻找可用的 Python 命令
+where python >nul 2>nul
+if %errorlevel% neq 0 (
+    echo [ERROR] Python not found in PATH! Please install Python >= 3.8.
+    pause
+    exit /b 1
+)
+
+:: 检查并创建虚拟环境
+if not exist venv (
+    echo Creating virtual environment 'venv'...
+    python -m venv venv
+    if %errorlevel% neq 0 (
+        echo [ERROR] Failed to create virtual environment.
+        pause
+        exit /b 1
+    )
+)
 call venv\Scripts\activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-echo === Installation Completed ===
+echo [OK] Virtual environment activated.
+
+:: 提供国内清华源镜像选择
+set /p USE_MIRROR="Whether to use Tsinghua Mirror to speed up dependency installation? (y/n, default n): "
+set PIP_INDEX_OPT=
+if /i "%USE_MIRROR%"=="y" (
+    echo Tsinghua Mirror selected.
+    set PIP_INDEX_OPT=-i https://pypi.tuna.tsinghua.edu.cn/simple
+)
+
+:: 自动检测 NVIDIA GPU 并选择性下载 CUDA 11.8 Whl
+where nvidia-smi >nul 2>nul
+if %errorlevel% equ 0 (
+    echo [OK] NVIDIA GPU detected. Installing torch with CUDA 11.8 support...
+    pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+) else (
+    echo [INFO] No NVIDIA GPU found. Installing CPU-only torch...
+    pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+)
+
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to install PyTorch!
+    pause
+    exit /b 1
+)
+
+:: 安装基础依赖
+echo Installing base requirements...
+python -m pip install --upgrade pip %PIP_INDEX_OPT%
+pip install -r requirements.txt %PIP_INDEX_OPT%
+
+if %errorlevel% neq 0 (
+    echo [ERROR] Failed to install requirements!
+    pause
+    exit /b 1
+)
+
+echo ===================================================
+echo === Installation Completed successfully! ===
+echo ===================================================
+echo To run, use: venv\Scripts\activate && python scripts\run_deployment.py
 pause
 '''
         with open((Path(package_path) / "install_env.bat"), "w", encoding="utf-8") as f:

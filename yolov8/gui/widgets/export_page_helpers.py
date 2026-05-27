@@ -19,6 +19,10 @@ from yolov8.utils.yolo_family_adapter import (
     is_external_yolo_family,
     load_yolo_family_model,
 )
+from yolov8.utils.openvino_availability import (
+    build_openvino_unavailable_hint,
+    is_openvino_available,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +65,8 @@ class _ExportThread(QThread):
     def run(self) -> None:
         try:
             self.progress_changed.emit(10, f"正在加载模型: {Path(self.model_path).name}")
+            if self.fmt.strip().lower() == "openvino" and not is_openvino_available():
+                raise RuntimeError(build_openvino_unavailable_hint())
             import torch
 
             device = "cuda:0" if torch.cuda.is_available() else "cpu"

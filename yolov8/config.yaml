@@ -96,6 +96,26 @@ prediction:
 api:
   host: 0.0.0.0
   port: 8000
+  alert_history_max_limit: 2000
+  max_detection_upload_bytes: 52428800
+  allowed_model_extensions:
+  - .pt
+  - .onnx
+  - .engine
+  - .torchscript
+  - .tflite
+  - .pb
+  - .xml
+  - .bin
+  allowed_result_export_formats:
+  - json
+  - csv
+  - excel
+  - xml
+  - yolo
+  system_status_cpu_interval_sec: 0.0
+  system_status_disk_path: .
+  stream_client_id_prefix: client
   inference_proxy:
     url: http://127.0.0.1:8080/inference
     timeout_sec: 2.0
@@ -108,6 +128,18 @@ api:
     max_workers: 10
     max_batch_size: 8
     device: auto
+web_mirror:
+  host: 0.0.0.0
+  port: 5000
+cluster:
+  task_bind_host: 0.0.0.0
+  task_port: 57422
+twin_streamer:
+  host: 0.0.0.0
+  port: 8765
+  max_fps: 10.0
+  max_clients: 16
+  compress: false
 test:
   key: value
 training:
@@ -138,6 +170,22 @@ training:
     generations: 5
     population_size: 3
     trial_epochs: 5
+hardware_validation:
+  camera_sources: []
+  rtsp_urls: []
+  timeout_sec: 8.0
+  min_frames: 3
+  fps_target: 15.0
+  mediamtx_path: ''
+  ffmpeg_path: ''
+  rtsp_fixture_image: data/samples/bus.jpg
+  rtsp_fixture_port: 18554
+  rtsp_fixture_work_dir: tests/pytest_tmp/local_rtsp_fixture
+inference:
+  rtsp_open_timeout_ms: 5000
+  rtsp_read_timeout_ms: 5000
+  rtsp_capture_options: rtsp_transport;tcp
+  rtsp_buffer_size: 2
 validation:
   imgsz: 640
   batch: 16
@@ -152,6 +200,10 @@ validation:
     conf_threshold: 0.25
     max_export: 0
 gui:
+  batch_processing:
+    recursive_input: true
+    output_suffix: _pred
+    preserve_input_tree: true
   defaults:
     alert_rules:
       enabled: true

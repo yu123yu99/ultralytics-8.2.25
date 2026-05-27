@@ -2,7 +2,21 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    AlertTicketRecord,
+    Any,
+    Path,
+    _ALERT_TICKET_FILE,
+    _normalize_path_text,
+    _now_text,
+    _ops_center_dir,
+    _read_list_payload,
+    _sha1_text,
+    _write_list_payload,
+    asdict,
+    datetime,
+    json,
+)
 
 __all__ = [
     "create_alert_ticket",
@@ -13,6 +27,7 @@ __all__ = [
 
 _COMPAT_NAMES = (
     "AlertTicketRecord",
+    "Any",
     "Path",
     "_ALERT_TICKET_FILE",
     "_normalize_path_text",
@@ -25,10 +40,6 @@ _COMPAT_NAMES = (
     "datetime",
     "json",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _ticket_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _ALERT_TICKET_FILE

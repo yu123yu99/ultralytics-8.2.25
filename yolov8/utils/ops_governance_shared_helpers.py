@@ -2,7 +2,36 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    OpsAssetLifecycleRecord,
+    OpsCenterStoragePolicy,
+    OpsConfigChangeApprovalRecord,
+    OpsLedgerAutoSyncState,
+    OpsLedgerSQLiteSnapshot,
+    OpsQuickFixActionRecord,
+    Path,
+    _list_records_from_index,
+    _now_text,
+    _ops_center_dir,
+    _ops_governance_path,
+    _ops_storage_active_manifest_path,
+    _parse_time,
+    _read_json,
+    _read_list_payload,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    datetime,
+    export_ops_governance_report,
+    get_ops_ledger_auto_sync_state,
+    list_field_acceptance_score_reports,
+    list_multi_site_batch_report_summaries,
+    list_ops_governance_inspection_runs,
+    list_ops_periodic_digest_reports,
+    run_ops_governance_inspection_once,
+    timedelta,
+)
 
 __all__ = [
     "_format_bytes",
@@ -50,10 +79,6 @@ _COMPAT_NAMES = (
     "run_ops_governance_inspection_once",
     "timedelta",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _format_bytes(size: int | float) -> str:
     value = float(size or 0.0)

@@ -71,9 +71,13 @@ class SystemConfig:
         logging: Optional[dict[str, Any] | LoggingConfig] = None,
         **_: Any,
     ) -> None:
-        self.training = training if isinstance(training, TrainingConfig) else TrainingConfig(**(training or {}))
-        self.detection = detection if isinstance(detection, DetectionConfig) else DetectionConfig(**(detection or {}))
-        self.logging = logging if isinstance(logging, LoggingConfig) else LoggingConfig(**(logging or {}))
+        training_kwargs = {k: v for k, v in training.items() if k in TrainingConfig.__dataclass_fields__} if isinstance(training, dict) else training
+        detection_kwargs = {k: v for k, v in detection.items() if k in DetectionConfig.__dataclass_fields__} if isinstance(detection, dict) else detection
+        logging_kwargs = {k: v for k, v in logging.items() if k in LoggingConfig.__dataclass_fields__} if isinstance(logging, dict) else logging
+
+        self.training = training if isinstance(training, TrainingConfig) else TrainingConfig(**(training_kwargs or {}))
+        self.detection = detection if isinstance(detection, DetectionConfig) else DetectionConfig(**(detection_kwargs or {}))
+        self.logging = logging if isinstance(logging, LoggingConfig) else LoggingConfig(**(logging_kwargs or {}))
 
 
 class ConfigValidator:

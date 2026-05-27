@@ -2,7 +2,40 @@
 
 from __future__ import annotations
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    AlertTicketRecord,
+    Any,
+    Path,
+    ProductionDutyDailyReport,
+    RemoteAdviceSLAEventRecord,
+    RemoteAssistanceAdviceRecord,
+    _get_project_root,
+    _list_records_from_index,
+    _now_text,
+    _ops_center_dir,
+    _parse_time,
+    _production_duty_report_path,
+    _read_json,
+    _read_list_payload,
+    _remote_assistance_path,
+    _remote_assistance_sla_path,
+    _sha1_text,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    create_alert_ticket,
+    datetime,
+    list_alert_tickets,
+    list_camera_inference_policies,
+    list_dataset_governance_tasks,
+    list_model_release_records,
+    list_runtime_guard_alert_events,
+    list_stability_inspections,
+    shutil,
+    timedelta,
+    update_alert_ticket,
+    zipfile,
+)
 
 __all__ = [
     "import_remote_assistance_advice",
@@ -49,10 +82,6 @@ _COMPAT_NAMES = (
     "update_alert_ticket",
     "zipfile",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
 
 def _extract_remote_advice_source(source: Path, extract_dir: Path) -> Path:
     if source.is_dir():

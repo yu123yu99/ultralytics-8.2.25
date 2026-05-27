@@ -12,6 +12,13 @@ import queue
 import time
 import base64
 import logging
+from typing import Any
+
+from yolov8.core.protocol_runtime_config import (
+    int_or_default,
+    load_runtime_config,
+    web_mirror_defaults,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +36,12 @@ except ImportError:
 class WebMirrorServer(threading.Thread):
     """跨端实时镜像服务器 (具备依赖感知的自适应版)"""
 
-    def __init__(self, port: int = 5000):
+    def __init__(self, port: int | None = None, host: str | None = None, cfg: Any = None):
         super().__init__()
-        self.port = port
+        self._cfg = load_runtime_config(cfg)
+        defaults = web_mirror_defaults(self._cfg)
+        self.host = str(host or defaults.get("host") or "")
+        self.port = int_or_default(port if port is not None else defaults.get("port"), 0)
         self.app = Flask(__name__)
         self.frame_queue = queue.Queue(maxsize=1)
         self.daemon = True
@@ -43,7 +53,7 @@ class WebMirrorServer(threading.Thread):
             self.socketio = SocketIO(self.app, cors_allowed_origins="*", async_mode="eventlet")
             self.socketio.on_event("connect", self._on_connect)
             self.socketio.on_event("control_signal", self._on_control_signal)
-            logger.info("[WebMirror] Turbo link active: http://localhost:%s", port)
+            logger.info("[WebMirror] Turbo link active: http://%s:%s", self.host, self.port)
         else:
             logger.warning("[WebMirror] flask-socketio or eventlet missing. Web UI partially disabled.")
             logger.info("[WebMirror] Install optional dependencies with: pip install flask-socketio eventlet")
@@ -148,18 +158,18 @@ class WebMirrorServer(threading.Thread):
                 logger.debug("Web mirror websocket frame emit failed: %s", _e, exc_info=True)
     def run(self):
         if HAS_SOCKETIO and self.socketio:
-            self.socketio.run(self.app, host="0.0.0.0", port=self.port, debug=False, use_reloader=False)
+            self.socketio.run(self.app, host=self.host, port=self.port, debug=False, use_reloader=False)
         else:
-            self.app.run(host="0.0.0.0", port=self.port, debug=False, use_reloader=False)
+            self.app.run(host=self.host, port=self.port, debug=False, use_reloader=False)
 
 
 # 全局单例
 _server = None
 
 
-def get_web_mirror():
+def get_web_mirror(port: int | None = None, host: str | None = None, cfg: Any = None):
     global _server
     if _server is None:
-        _server = WebMirrorServer()
+        _server = WebMirrorServer(port=port, host=host, cfg=cfg)
         _server.start()
     return _server

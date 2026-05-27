@@ -38,6 +38,7 @@ from yolov8.gui.core.video_thread            import VideoThread
 from yolov8.gui.core.inference_exporter      import InferenceExporter
 from yolov8.gui.core.video_recorder          import VideoRecorder
 from yolov8.gui.core.alert_overlay           import AlertOverlay
+from yolov8.gui.utils.font_manager           import configure_application_fonts
 from yolov8.gui.utils.qss_loader             import load_stylesheet
 from yolov8.gui.utils.dialog_factory         import DialogFactory
 from yolov8.gui.utils.tray_manager           import TrayManager
@@ -55,6 +56,7 @@ from yolov8.gui.main_window.window_command_palette import (
     EXTRA_COMMAND_TARGETS,
     build_command_palette_entries,
 )
+from yolov8.gui.main_window.quick_actions import QUICK_ACTIONS, get_quick_action
 from yolov8.gui.main_window.window_background_tasks import (
     _OpsPolicyScheduleThread,
     _StartupHealthCheckThread,
@@ -70,6 +72,14 @@ from yolov8.utils.common.path                import get_path_helper
 from yolov8.utils.ops_feature_hub           import run_due_ops_policy_digest_schedules, run_due_ops_policy_schedules
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_application_fonts() -> None:
+    app = QApplication.instance()
+    if app is None or app.property("yolov8_fonts_configured"):
+        return
+    configure_application_fonts(app)
+    app.setProperty("yolov8_fonts_configured", True)
 
 
 
@@ -89,6 +99,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        _ensure_application_fonts()
         self._config               = GUIConfigManager()
         self._video_thread: VideoThread | None = None
         self._exporter             = InferenceExporter()
@@ -130,7 +141,9 @@ class MainWindow(QMainWindow):
         self.resize(width, height)
 
     def _apply_stylesheet(self) -> None:
-        qss = load_stylesheet("command_center")
+        theme = self._config.get("gui.theme", "dark")
+        style_name = "command_center_light" if theme == "light" else "command_center"
+        qss = load_stylesheet(style_name)
         if qss:
             self.setStyleSheet(qss)
 
@@ -163,6 +176,7 @@ class MainWindow(QMainWindow):
         grid_container = QWidget()
         grid_container.setObjectName("CentralWidget")
         self._layout_manager = LayoutManager(grid_container)
+        self._layout_manager.quick_action_panel.action_requested.connect(self.open_quick_action)
         work_layout.addWidget(grid_container, 1)
 
         self.main_layout.addWidget(work_area, 1)
@@ -251,6 +265,9 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _open_command_target(self, page_id: str) -> None:
+        if self.open_quick_action(page_id):
+            return
+
         target_page_id, _context = self._layout_manager._resolve_page_alias(page_id)
         signals_were_blocked = self.nav_bar.blockSignals(True)
         try:
@@ -270,6 +287,30 @@ class MainWindow(QMainWindow):
         elif page_id == "validate" or target_page_id == "model_evaluation_center":
             self._refresh_validate_page_preferred_model()
 
+    def open_quick_action(self, action_id: str) -> bool:
+        """Open one of the first-screen quick actions through the real main window."""
+        action = get_quick_action(action_id)
+        if action is None:
+            return False
+
+        if action.target_kind == "media_file":
+            self._open_command_target(action.target)
+            open_media_file = getattr(self.control_bar, "open_media_file", None)
+            if callable(open_media_file):
+                open_media_file()
+            return True
+
+        if action.target_kind == "page":
+            self._open_command_target(action.target)
+            return True
+
+        if action.target_kind == "dialog":
+            self.open_dialog_by_name(action.target)
+            return True
+
+        logger.warning("未知快速入口类型: %s", action.target_kind)
+        return True
+
     def _setup_shortcuts(self) -> None:
         """注册全局键盘快捷键。"""
         QShortcut(QKeySequence(Qt.Key.Key_Space), self).activated.connect(
@@ -278,12 +319,21 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_F),   self).activated.connect(self._on_fullscreen_requested)
         QShortcut(QKeySequence(Qt.Key.Key_F11), self).activated.connect(self._on_fullscreen_requested)
         QShortcut(QKeySequence(Qt.Key.Key_S),   self).activated.connect(self._on_screenshot)
-        QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self._on_export_results)
+        QShortcut(QKeySequence("Ctrl+Shift+E"), self).activated.connect(self._on_export_results)
         QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(
             self._layout_manager.log_card.clear
         )
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._on_record_toggle)
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self._open_command_palette)
+        self._quick_action_shortcuts: dict[str, QShortcut] = {}
+        for action in QUICK_ACTIONS:
+            shortcut = QShortcut(QKeySequence(action.shortcut), self)
+            shortcut.setObjectName(f"QuickActionShortcut_{action.action_id}")
+            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            shortcut.activated.connect(
+                lambda action_id=action.action_id: self.open_quick_action(action_id)
+            )
+            self._quick_action_shortcuts[action.action_id] = shortcut
         # ? 键 — 快捷键面板
         QShortcut(QKeySequence(Qt.Key.Key_Question), self).activated.connect(
             self._shortcut_panel.toggle
@@ -316,6 +366,7 @@ class MainWindow(QMainWindow):
 
     def _on_settings_saved(self) -> None:
         """设置保存后联动刷新各组件（ControlBar 模型列表、VideoThread 参数、TrainPage 超参）。"""
+        self._apply_stylesheet()
         lm = self._layout_manager
 
         # 1. 刷新训练参数显示（若已初始化）

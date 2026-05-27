@@ -148,7 +148,7 @@ class DetectMultiBackend_YOLOv5(nn.Module):
                 stride, names = int(meta["stride"]), ast.literal_eval(meta["names"])
         elif xml:  # OpenVINO
             LOGGER.info(f"Loading {w} for OpenVINO inference...")
-            check_requirements("openvino>=2023.0")  # requires openvino-dev: https://pypi.org/project/openvino-dev/
+            check_requirements("openvino>=2024.0.0")
             from openvino.runtime import Core, Layout, get_batch
 
             core = Core()

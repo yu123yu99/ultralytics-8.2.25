@@ -98,6 +98,53 @@ def test_calibration_page_result_text_is_stable_chinese(qtbot):
     _assert_no_known_mojibake(text)
 
 
+def test_calibration_page_save_uses_gui_config_manager(qtbot, monkeypatch, tmp_path):
+    instances = []
+    messages = []
+
+    class _DummyConfig:
+        def __init__(self):
+            self.values = {}
+            self.saved = False
+            self.config_path = tmp_path / "config.yaml"
+            instances.append(self)
+
+        def set(self, key, value):
+            self.values[key] = value
+
+        def save(self):
+            self.saved = True
+
+    monkeypatch.setattr(calibration_page_module, "GUIConfigManager", _DummyConfig)
+    monkeypatch.setattr(
+        calibration_page_module.QMessageBox,
+        "information",
+        lambda *args, **kwargs: messages.append(args),
+    )
+
+    page = calibration_page_module.CalibrationPage()
+    qtbot.addWidget(page)
+    page._calib_result_K = np.array(
+        [
+            [600.12346, 0.0, 320.12346],
+            [0.0, 610.12346, 240.12346],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    page._calib_result_dist = np.array([[0.1234567, -0.2222222]])
+
+    page._on_save()
+
+    config = instances[-1]
+    assert config.saved is True
+    assert config.values["vision.camera.fx"] == 600.1235
+    assert config.values["vision.camera.fy"] == 610.1235
+    assert config.values["vision.camera.cx"] == 320.1235
+    assert config.values["vision.camera.cy"] == 240.1235
+    assert config.values["vision.camera.dist"] == [0.123457, -0.222222]
+    assert str(tmp_path / "config.yaml") in messages[-1][2]
+
+
 def test_calibration_page_sources_have_no_known_mojibake():
     paths = (
         Path(calibration_page_module.__file__),

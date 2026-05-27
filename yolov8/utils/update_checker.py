@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # GitHub API 配置
 GITHUB_API_URL = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
 GITHUB_REPO_OWNER = "ultralytics"  # 替换为实际仓库所有者
-GITHUB_REPO_NAME = "ultralytics-8.2.25"  # 替换为实际仓库名
+GITHUB_REPO_NAME = "ultralytics"  # 替换为实际仓库名
 
 # 缓存配置
 CACHE_DIR = Path.home() / ".cache" / "yolov8"

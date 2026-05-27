@@ -3,7 +3,42 @@ from __future__ import annotations
 
 import sys
 
-import yolov8.utils.ops_feature_hub_compat as _compat
+from yolov8.utils.ops_feature_hub_compat import (
+    Any,
+    CameraInferencePolicy,
+    MultiSiteOpsSnapshot,
+    MultiSiteRegistrySite,
+    MultiSiteSyncExportBundle,
+    MultiSiteSyncPreview,
+    MultiSiteSyncRecord,
+    Path,
+    _OPS_POLICY_SYNC_PAUSE_MARKER,
+    _camera_policy_path,
+    _get_project_root,
+    _list_records_from_index,
+    _multi_site_overview_path,
+    _multi_site_registry_path,
+    _multi_site_sync_path,
+    _normalize_path_text,
+    _now_text,
+    _ops_center_dir,
+    _read_json,
+    _read_list_payload,
+    _risk_level,
+    _sha1_text,
+    _slug,
+    _to_float,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    build_production_dashboard_snapshot,
+    csv,
+    datetime,
+    hashlib,
+    json,
+    list_camera_inference_policies,
+    yaml,
+)
 
 _COMPAT_NAMES = (
     "Any",
@@ -41,11 +76,6 @@ _COMPAT_NAMES = (
     "list_camera_inference_policies",
     "yaml",
 )
-
-for _name in _COMPAT_NAMES:
-    if hasattr(_compat, _name):
-        globals()[_name] = getattr(_compat, _name)
-
 
 def _facade():
     return sys.modules["yolov8.utils.ops_multi_site_registry"]

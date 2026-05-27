@@ -138,12 +138,12 @@ class ControlBar(QFrame):
         layout.addWidget(self._btn_refresh_cam)
 
         # 打开文件按钮
-        btn_file = QPushButton("打开文件")
-        btn_file.setObjectName("BtnSecondary")
-        btn_file.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_file.setToolTip("打开视频、图片文件用于推理 (支持 mp4/avi/mov/jpg/png 等)")
-        btn_file.clicked.connect(self._on_open_file)
-        layout.addWidget(btn_file)
+        self._btn_open_file = QPushButton("打开文件")
+        self._btn_open_file.setObjectName("BtnSecondary")
+        self._btn_open_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_open_file.setToolTip("打开视频、图片文件用于推理 (支持 mp4/avi/mov/jpg/png 等)")
+        self._btn_open_file.clicked.connect(self.open_media_file)
+        layout.addWidget(self._btn_open_file)
 
         # 置信度滑块
         conf_val = int(float(self._config.get_prediction_params()["conf"]) * 100)
@@ -286,6 +286,10 @@ class ControlBar(QFrame):
         )
         if path:
             self._source = path
+
+    def open_media_file(self) -> None:
+        """Public entry used by the main-window quick action registry."""
+        self._on_open_file()
 
     def _on_conf_changed(self, value: int) -> None:
         self._conf_label.setText(f"置信度: {value}%")

@@ -45,13 +45,83 @@ QFrame#Card:hover {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                     stop:0 rgba(23, 33, 56, 0.95), stop:1 rgba(15, 23, 40, 0.95));
     border: 1px solid rgba(0, 229, 255, 0.35);
-    border-top: 2px solid rgba(0, 229, 255, 0.7);
+    border-top: 2px solid #00E5FF;
 }
 
 QFrame#CardGlow {
     background-color: #111827;
     border: 1px solid #00E5FF;
     border-radius: 8px;
+}
+
+QFrame#QuickActionPanel {
+    background-color: rgba(13, 19, 33, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+}
+
+QLabel#QuickActionPanelTitle {
+    color: #E5E7EB;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#QuickActionPanelSubtitle {
+    color: #8B949E;
+    font-size: 11px;
+}
+
+QPushButton#QuickActionButton {
+    background-color: rgba(17, 24, 39, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    text-align: left;
+}
+
+QPushButton#QuickActionButton:hover {
+    background-color: rgba(23, 33, 56, 0.96);
+    border: 1px solid rgba(0, 229, 255, 0.45);
+}
+
+QPushButton#QuickActionButton:pressed {
+    background-color: rgba(10, 18, 32, 0.96);
+    border: 1px solid rgba(57, 255, 20, 0.45);
+}
+
+QPushButton#QuickActionButton:focus {
+    outline: 2px solid rgba(0, 229, 255, 0.55);
+}
+
+QLabel#QuickActionIndex {
+    color: #00E5FF;
+    background-color: rgba(0, 229, 255, 0.08);
+    border: 1px solid rgba(0, 229, 255, 0.25);
+    border-radius: 6px;
+    font-weight: 700;
+    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", "Courier New",
+                 "Microsoft YaHei UI", "Microsoft YaHei";
+}
+
+QLabel#QuickActionTitle {
+    color: #E5E7EB;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#QuickActionDescription {
+    color: #9CA3AF;
+    font-size: 11px;
+}
+
+QLabel#QuickActionShortcut {
+    color: #A7F3D0;
+    background-color: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.2);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 10px;
+    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", "Courier New",
+                 "Microsoft YaHei UI", "Microsoft YaHei";
 }
 
 /* ==============================
@@ -126,8 +196,9 @@ QPushButton#NavBtn {
 }
 
 QPushButton#NavBtn:hover {
-    background-color: #1F2937;
+    background-color: rgba(0, 229, 255, 0.08);
     color: #00E5FF;
+    border-left: 2px solid rgba(0, 229, 255, 0.4);
 }
 
 QPushButton#NavBtn:checked {

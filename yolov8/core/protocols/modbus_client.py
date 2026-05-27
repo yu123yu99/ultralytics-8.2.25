@@ -23,6 +23,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from yolov8.core.protocol_runtime_config import modbus_defaults
+
 logger = logging.getLogger(__name__)
 
 # Modbus 异常码到错误信息映射
@@ -61,17 +63,18 @@ class ModbusTCPClient:
 
     def __init__(
         self,
-        host: str = "127.0.0.1",
-        port: int = 502,
-        unit_id: int = 1,
-        timeout: float = 3.0,
+        host: str = "",
+        port: int = 0,
+        unit_id: int = 0,
+        timeout: float = 0.0,
         auto_reconnect: bool = True,
         cfg: Any = None,
     ) -> None:
-        self.host = host
-        self.port = port
-        self.unit_id = unit_id
-        self.timeout = timeout
+        defaults = modbus_defaults(cfg)
+        self.host = host or defaults.get("host", "")
+        self.port = int(port or defaults.get("port", 0))
+        self.unit_id = int(unit_id or defaults.get("unit_id", 1))
+        self.timeout = float(timeout or defaults.get("timeout_sec", 0.0))
         self.auto_reconnect = auto_reconnect
         self._cfg = cfg
 
@@ -138,6 +141,12 @@ class ModbusTCPClient:
         if self._backend == "pymodbus" and self._pm_client:
             return self._pm_write_multi(address, values)
         return self._raw_write_multi(address, values)
+
+    def write_multiple_coils(self, address: int, values: List[bool]) -> bool:
+        """FC15：写多个线圈。"""
+        if self._backend == "pymodbus" and self._pm_client:
+            return self._pm_write_multi_coils(address, values)
+        return self._raw_write_multi_coils(address, values)
 
     # ------------------------------------------------------------------
     # 内部连接逻辑
@@ -241,6 +250,15 @@ class ModbusTCPClient:
             self._connected = False
             return False
 
+    def _pm_write_multi_coils(self, address: int, values: List[bool]) -> bool:
+        try:
+            resp = self._pm_client.write_coils(address, [bool(v) for v in values], slave=self.unit_id)
+            return not resp.isError()
+        except Exception as exc:
+            logger.error(f"[ModbusTCP] pymodbus 写多线圈失败: {exc}")
+            self._connected = False
+            return False
+
     # ------------------------------------------------------------------
     # 内部读写实现（原生 socket + MBAP 帧手动构造）
     # ------------------------------------------------------------------
@@ -339,6 +357,28 @@ class ModbusTCPClient:
                 return True
             except Exception as exc:
                 logger.error(f"[ModbusTCP] socket 多写失败: {exc}")
+                self._connected = False
+                return False
+
+    def _raw_write_multi_coils(self, address: int, values: List[bool]) -> bool:
+        with self._lock:
+            if not self._ensure_connected():
+                return False
+            try:
+                bool_values = [bool(value) for value in values]
+                count = len(bool_values)
+                byte_count = (count + 7) // 8
+                encoded = bytearray(byte_count)
+                for index, value in enumerate(bool_values):
+                    if value:
+                        encoded[index // 8] |= 1 << (index % 8)
+                tid = self._next_tid()
+                pdu = struct.pack(">BHHB", 0x0F, address, count, byte_count) + bytes(encoded)
+                mbap = struct.pack(">HHHB", tid, 0, len(pdu) + 1, self.unit_id)
+                self._send_recv(mbap + pdu)
+                return True
+            except Exception as exc:
+                logger.error(f"[ModbusTCP] socket 多线圈写入失败: {exc}")
                 self._connected = False
                 return False
 

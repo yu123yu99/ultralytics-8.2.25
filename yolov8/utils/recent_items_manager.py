@@ -19,6 +19,29 @@ try:
 except Exception:
     logger = logging.getLogger(__name__)
     config = None
+    path_helper = None
+
+
+_DEFAULT_STORAGE_KEY = "paths.recent_items.file"
+_DEFAULT_STORAGE_FILE = "config/recent_items.json"
+
+
+def _resolve_default_storage_file() -> Path:
+    helper = globals().get("path_helper")
+    if helper is not None and hasattr(helper, "get_path"):
+        try:
+            return Path(helper.get_path(_DEFAULT_STORAGE_KEY, default=_DEFAULT_STORAGE_FILE, create=False))
+        except Exception:
+            logger.debug("Failed to resolve recent items path from path helper", exc_info=True)
+
+    cfg = globals().get("config")
+    if cfg is not None and hasattr(cfg, "get"):
+        try:
+            return Path(cfg.get(_DEFAULT_STORAGE_KEY, default=_DEFAULT_STORAGE_FILE))
+        except Exception:
+            logger.debug("Failed to resolve recent items path from config", exc_info=True)
+
+    return Path(_DEFAULT_STORAGE_FILE)
 
 
 class RecentItemsManager:
@@ -39,7 +62,7 @@ class RecentItemsManager:
         self.max_items = max_items
 
         if storage_file is None:
-            storage_file = "config/recent_items.json"
+            storage_file = _resolve_default_storage_file()
 
         self.storage_file = Path(storage_file)
         self.storage_file.parent.mkdir(parents=True, exist_ok=True)
