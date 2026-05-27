@@ -92,7 +92,6 @@ def get_training_statistics() -> Dict[str, Any]:
 
 
 def reset_training_statistics():
-    global _training_stats
     _training_stats.update(
         {
             "total_trainings": 0,

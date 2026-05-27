@@ -8,7 +8,12 @@ import logging
 from datetime import datetime
 from importlib import import_module
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from yolov8.utils.media_sources import is_image_source
+
+if TYPE_CHECKING:
+    from yolov8.gui.core.video_thread import VideoThread
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +134,11 @@ def _on_thread_error(self, msg: str) -> None:
 
 
 def _on_thread_finished(self) -> None:
-        self._layout_manager.video_card.clear()
+        source = getattr(self._video_thread, "source", "")
+        if is_image_source(source):
+            self._layout_manager.log_card.append(f"图像推理完成: {source}", "OK")
+        else:
+            self._layout_manager.video_card.clear()
         self.control_bar.force_stop_ui()
         self.control_bar.force_stop_record_ui()
         if self._recorder.is_recording:

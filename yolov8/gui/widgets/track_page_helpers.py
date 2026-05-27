@@ -10,6 +10,8 @@ import cv2
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage, QPixmap
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.utils.inference_config import build_inference_params
 from yolov8.utils.yolo_family_adapter import load_yolo_family_model
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,7 @@ class _TrackThread(QThread):
         self.conf = conf
         self.iou = iou
         self._running = False
+        self._config = GUIConfigManager()
 
     def stop(self) -> None:
         self._running = False
@@ -46,9 +49,12 @@ class _TrackThread(QThread):
         self._running = True
         self.status_changed.emit("跟踪中")
         try:
-            import torch
+            params = build_inference_params(self._config)
+            device = params["device"]
+            if device == "auto" or device is None:
+                import torch
 
-            device = "cuda:0" if torch.cuda.is_available() else "cpu"
+                device = "cuda:0" if torch.cuda.is_available() else "cpu"
             model, _profile = load_yolo_family_model(self.model_path)
 
             capture = cv2.VideoCapture(self.source)
