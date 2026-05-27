@@ -18,52 +18,71 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 
+def _load_main_window(monkeypatch):
+    try:
+        from yolov8.gui.main_window import window as window_module
+    except Exception as e:
+        pytest.skip(f"无法导入 MainWindow: {e}")
+
+    monkeypatch.setattr(
+        window_module.MainWindow,
+        "_setup_startup_health_check",
+        lambda self: None,
+    )
+    monkeypatch.setattr(
+        window_module.MainWindow,
+        "_setup_ops_policy_schedule_runner",
+        lambda self: None,
+    )
+    return window_module.MainWindow
+
+
 @pytest.mark.gui
-def test_main_window_basic_init(qapp, skip_if_no_display):
+def test_main_window_basic_init(qapp, skip_if_no_display, qtbot, monkeypatch):
     """基础初始化测试: 能够创建并显示主窗口"""
-    try:
-        from yolov8.gui.main_window.window import MainWindow
-    except Exception as e:
-        pytest.skip(f"无法导入 MainWindow: {e}")
-
+    MainWindow = _load_main_window(monkeypatch)
     window = MainWindow()
-    # 只做轻量级断言，避免依赖外部资源
-    assert window.windowTitle() != ""
-    assert window.minimumWidth() > 0
-    assert window.minimumHeight() > 0
+    qtbot.addWidget(window)
+    try:
+        # 只做轻量级断言，避免依赖外部资源
+        assert window.windowTitle() != ""
+        assert window.minimumWidth() > 0
+        assert window.minimumHeight() > 0
+        assert qapp.property("yolov8_fonts_configured") is True
+    finally:
+        window.close()
 
 
 @pytest.mark.gui
-def test_main_window_core_widgets(qapp, skip_if_no_display):
+def test_main_window_core_widgets(qapp, skip_if_no_display, qtbot, monkeypatch):
     """核心组件是否创建: 导航栏、控制条、视频区域、状态栏等"""
-    try:
-        from yolov8.gui.main_window.window import MainWindow
-    except Exception as e:
-        pytest.skip(f"无法导入 MainWindow: {e}")
-
+    MainWindow = _load_main_window(monkeypatch)
     window = MainWindow()
+    qtbot.addWidget(window)
+    try:
+        # 中央部件与主布局
+        assert window.centralWidget() is not None
+        assert hasattr(window, "main_layout")
 
-    # 中央部件与主布局
-    assert window.centralWidget() is not None
-    assert hasattr(window, "main_layout")
-
-    # 关键 UI 组件
-    for attr in ["nav_bar", "control_bar", "video_display", "status_bar"]:
-        assert hasattr(window, attr), f"MainWindow 应该包含属性 {attr}"
+        # 关键 UI 组件
+        for attr in ["nav_bar", "control_bar", "video_display", "status_bar"]:
+            assert hasattr(window, attr), f"MainWindow 应该包含属性 {attr}"
+    finally:
+        window.close()
 
 
 @pytest.mark.gui
-def test_main_window_dialog_factory_integration(qapp, skip_if_no_display, monkeypatch):
+def test_main_window_dialog_factory_integration(qapp, skip_if_no_display, qtbot, monkeypatch):
     """
     DialogFactory 集成测试:
     - 验证 open_dialog_by_name 不会崩溃
     - 使用 monkeypatch 注入一个假的对话框类
     """
     try:
-        from yolov8.gui.main_window.window import MainWindow
         from yolov8.gui.utils import dialog_factory
     except Exception as e:
-        pytest.skip(f"无法导入 MainWindow 或 dialog_factory: {e}")
+        pytest.skip(f"无法导入 dialog_factory: {e}")
+    MainWindow = _load_main_window(monkeypatch)
 
     class _FakeDialog:
         def __init__(self, *_, **__):
@@ -85,7 +104,10 @@ def test_main_window_dialog_factory_integration(qapp, skip_if_no_display, monkey
     monkeypatch.setattr(window_module, "DialogFactory", type("DF", (), {"create_dialog": staticmethod(_fake_create_dialog)}))
 
     window = MainWindow()
-    # 调用不会抛异常即可
-    window.open_dialog_by_name("test_fake_dialog")
-    assert hasattr(window, "_last_fake_dialog")
-
+    qtbot.addWidget(window)
+    try:
+        # 调用不会抛异常即可
+        window.open_dialog_by_name("test_fake_dialog")
+        assert hasattr(window, "_last_fake_dialog")
+    finally:
+        window.close()
