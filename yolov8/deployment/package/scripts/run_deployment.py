@@ -1,4 +1,3 @@
-from pathlib import Path
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
@@ -14,11 +13,21 @@ import os
 import sys
 import subprocess
 import platform
+from pathlib import Path
 
 # 添加当前目录到Python路径
 script_dir = os.path.dirname(os.path.abspath(__file__))
 package_dir = os.path.dirname(script_dir)
-sys.path.insert(0, package_dir)
+
+YOLO = None
+cv2 = None
+np = None
+device_info = None
+
+
+def ensure_package_path():
+    if package_dir not in sys.path:
+        sys.path.insert(0, package_dir)
 
 
 def check_and_install_dependencies():
@@ -114,28 +123,48 @@ def detect_device_type():
     return device_info
 
 
-# 检查依赖
-print("=" * 60)
-print("YOLOv8 边缘部署工具 - 依赖检查")
-print("=" * 60)
-if not check_and_install_dependencies():
-    print("\n❌ 依赖检查失败，请手动安装依赖后重试")
-    print("   安装命令: pip install -r requirements.txt")
-    sys.exit(1)
+def get_device_info():
+    """延迟检测设备类型，避免模块导入阶段产生副作用。"""
+    global device_info
+    if device_info is None:
+        device_info = detect_device_type()
+    return device_info
 
-# 检测设备类型
-device_info = detect_device_type()
-print(f"\n检测到设备: {device_info['description']}")
-print(f"推荐参数: 图像尺寸={device_info['recommended_imgsz']}, 置信度={device_info['recommended_conf']}")
 
-try:
-    from ultralytics import YOLO
-    import cv2
-    import numpy as np
-except ImportError as e:
-    print(f"\n❌ 错误: 导入模块失败: {e}")
-    print("   请确保已安装所有依赖: pip install -r requirements.txt")
-    sys.exit(1)
+def _ensure_runtime_imports():
+    """延迟导入运行时依赖，供 main() 或直接调用 run_inference() 使用。"""
+    global YOLO, cv2, np
+    if YOLO is not None and cv2 is not None and np is not None:
+        return
+    ensure_package_path()
+    try:
+        from ultralytics import YOLO as _YOLO
+        import cv2 as _cv2
+        import numpy as _np
+    except ImportError as e:
+        print(f"\n❌ 错误: 导入模块失败: {e}")
+        print("   请确保已安装所有依赖: pip install -r requirements.txt")
+        sys.exit(1)
+    YOLO = _YOLO
+    cv2 = _cv2
+    np = _np
+
+
+def prepare_runtime():
+    """执行部署脚本运行前的显式准备工作。"""
+    print("=" * 60)
+    print("YOLOv8 边缘部署工具 - 依赖检查")
+    print("=" * 60)
+    if not check_and_install_dependencies():
+        print("\n❌ 依赖检查失败，请手动安装依赖后重试")
+        print("   安装命令: pip install -r requirements.txt")
+        sys.exit(1)
+
+    info = get_device_info()
+    print(f"\n检测到设备: {info['description']}")
+    print(f"推荐参数: 图像尺寸={info['recommended_imgsz']}, 置信度={info['recommended_conf']}")
+    _ensure_runtime_imports()
+    return info
 
 
 def run_inference(model_path, video_source='0'):
@@ -149,6 +178,8 @@ def run_inference(model_path, video_source='0'):
     print("\n" + "=" * 60)
     print("开始推理")
     print("=" * 60)
+    _ensure_runtime_imports()
+    info = get_device_info()
     
     # 加载ONNX模型
     try:
@@ -188,11 +219,11 @@ def run_inference(model_path, video_source='0'):
     # 使用设备检测的默认参数（已在detect_device_type()中设置）
     
     # 从配置读取推理参数（优先使用设备推荐参数）
-    conf_threshold = device_info.get('recommended_conf', 0.25)
-    imgsz = device_info.get('recommended_imgsz', 640)
+    conf_threshold = info.get('recommended_conf', 0.25)
+    imgsz = info.get('recommended_imgsz', 640)
     
-    config_path = (Path(package_dir) / 'configs', 'config.yaml')
-    if os.path.exists(config_path):
+    config_path = Path(package_dir) / 'configs' / 'config.yaml'
+    if config_path.exists():
         try:
             import yaml
             with open(config_path, 'r', encoding='utf-8') as f:
@@ -209,7 +240,8 @@ def run_inference(model_path, video_source='0'):
     
     # 打开视频源
     print(f"\n打开视频源: {video_source}")
-    cap = cv2.VideoCapture(video_source)
+    capture_source = int(video_source) if str(video_source).isdigit() else video_source
+    cap = cv2.VideoCapture(capture_source)
     
     if not cap.isOpened():
         print(f"❌ 无法打开视频源: {video_source}")
@@ -304,24 +336,25 @@ def run_inference(model_path, video_source='0'):
 
 def main():
     """主函数（增强版：包含设备检测和参数优化）"""
+    info = prepare_runtime()
     # 根据实际模型文件名加载
     model_filename = "model.onnx"
-    model_path = (Path(package_dir) / "models", model_filename)
+    model_path = Path(package_dir) / "models" / model_filename
 
     if not os.path.exists(model_path):
         print(f"\n❌ 模型文件不存在: {model_path}")
         print("\n故障排查指南:")
         print("  1. 检查部署包中的 models 目录")
         print("  2. 确认模型文件名是否正确")
-        print("  3. 检查文件权限: ls -l " + model_path)
+        print(f"  3. 检查文件权限: ls -l {model_path}")
         return
     
     print("\n" + "=" * 60)
     print("YOLOv8 边缘部署工具")
     print("=" * 60)
-    print(f"设备类型: {device_info['description']}")
+    print(f"设备类型: {info['description']}")
     print(f"模型文件: {model_filename}")
-    print(f"推荐参数: 图像尺寸={device_info['recommended_imgsz']}, 置信度={device_info['recommended_conf']}")
+    print(f"推荐参数: 图像尺寸={info['recommended_imgsz']}, 置信度={info['recommended_conf']}")
     print("=" * 60)
     print("\n请选择操作:")
     print("  1. 启动摄像头推理")
@@ -351,8 +384,8 @@ def main():
         print("\n处理图像文件...")
         try:
             model = YOLO(model_path)
-            results = model(image_path, conf=device_info['recommended_conf'], 
-                          imgsz=device_info['recommended_imgsz'])
+            results = model(image_path, conf=info['recommended_conf'],
+                          imgsz=info['recommended_imgsz'])
             output_path = (Path(package_dir) / f"result_{os.path.basename(image_path)}")
             results[0].save(output_path)
             print(f"✓ 结果已保存: {output_path}")
@@ -370,8 +403,8 @@ def main():
             times = []
             for i in range(10):
                 start = time.time()
-                _ = model(test_image, conf=device_info['recommended_conf'], 
-                         imgsz=device_info['recommended_imgsz'], verbose=False)
+                _ = model(test_image, conf=info['recommended_conf'],
+                         imgsz=info['recommended_imgsz'], verbose=False)
                 times.append(time.time() - start)
                 print(f"  测试 {i+1}/10: {times[-1]*1000:.2f}ms")
             

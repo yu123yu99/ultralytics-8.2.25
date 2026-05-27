@@ -66,7 +66,7 @@ def validate_deployment_environment(logger: logging.Logger) -> None:
     # Check optional dependencies
     optional_packages = {
         'tensorrt': ('TensorRT', '8.0.0'),
-        'openvino': ('OpenVINO', '2022.1.0'),
+        'openvino': ('OpenVINO', '2024.0.0'),
     }
 
     for module_name, (package_name, min_version) in optional_packages.items():

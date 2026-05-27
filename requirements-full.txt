@@ -40,7 +40,10 @@ onnxsim>=0.4.0
 # nvidia-tensorrt>=8.6.0
 
 # OpenVINO
-# openvino>=2023.0.0
+openvino>=2024.0.0
+
+# Local stream self-test fixture
+imageio-ffmpeg>=0.6.0
 
 # ==================== 数据处理和增强 ====================
 # 数据增强

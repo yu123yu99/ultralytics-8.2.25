@@ -7,6 +7,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
+from yolov8.config.config_utils import GUIConfigManager
+
 
 class AboutDialog(QDialog):
     """显示项目版本和简要说明。"""
@@ -33,7 +35,7 @@ class AboutDialog(QDialog):
         description.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(description)
 
-        version = QLabel("版本：8.2.25", self)
+        version = QLabel(f"版本：{self._resolve_display_version()}", self)
         version.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(version)
 
@@ -41,3 +43,10 @@ class AboutDialog(QDialog):
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
+
+    @staticmethod
+    def _resolve_display_version() -> str:
+        try:
+            return str(GUIConfigManager().get("version", "8.4.19"))
+        except Exception:
+            return "8.4.19"

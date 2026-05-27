@@ -404,7 +404,7 @@ names:
         # 核心依赖：不区分平台，所有功能都需要
         # 注意：torch>=1.13.0 是最低要求，实际推荐使用 torch>=2.0.0 以获得更好的性能
         dependencies = {
-            "ultralytics": "ultralytics>=8.0.0",
+            "ultralytics": "ultralytics==8.4.19",
             "opencv-python": "opencv-python>=4.5.0",
             "numpy": "numpy>=1.21.0",
             "pyyaml": "pyyaml>=5.4.0",
@@ -530,7 +530,7 @@ names:
             edge_deps = {
                 # import 名 -> pip 安装说明（注意某些库实际安装方式可能因平台而异）
                 "onnxruntime": "onnxruntime>=1.10.0",
-                "openvino": "openvino-dev>=2022.1.0",
+                "openvino": "openvino>=2024.0.0",
                 # TensorRT 通常需要官方安装包，这里仅作占位提示
                 "tensorrt": "nvidia-tensorrt (请参考NVIDIA官方文档手动安装)",
             }
@@ -562,7 +562,7 @@ names:
             elif missing_edge:
                 self.logger.info("提示: 如需在边缘设备上获得最佳性能，建议安装以下可选依赖：")
                 self.logger.info("  - onnxruntime>=1.10.0")
-                self.logger.info("  - openvino-dev>=2022.1.0")
+                self.logger.info("  - openvino>=2024.0.0")
                 self.logger.info("  - nvidia-tensorrt（请参考NVIDIA官方文档）")
 
         return results

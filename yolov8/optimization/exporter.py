@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Optional, Any
 
 from .base import BaseOptimizer, load_yolo_model, get_config_value
+from yolov8.utils.openvino_availability import (
+    build_openvino_unavailable_hint,
+    is_openvino_available,
+)
 
 
 class ModelExporter(BaseOptimizer):
@@ -178,6 +182,9 @@ class ModelExporter(BaseOptimizer):
             half = get_config_value(self.config, 'optimization.openvino_half', False)
         
         self.logger.info(f"导出为OpenVINO格式 (图像尺寸: {imgsz}, 动态: {dynamic}, FP16: {half})...")
+        if not is_openvino_available():
+            self.logger.warning(build_openvino_unavailable_hint())
+            return self.model_path
         
         try:
             openvino_dir = Path(self.model_path).parent / 'openvino'
@@ -193,7 +200,7 @@ class ModelExporter(BaseOptimizer):
         
         except Exception as e:
             self.logger.warning(f"OpenVINO导出失败: {e}")
-            self.logger.warning("提示: 需要安装openvino-dev包")
+            self.logger.warning("提示: 需要安装openvino>=2024.0.0")
             return self.model_path
     
     def export_torchscript(
