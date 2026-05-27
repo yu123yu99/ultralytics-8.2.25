@@ -49,7 +49,7 @@ class MiDaSDepthEstimator:
         
     def _import_torch(self):
         """延迟导入PyTorch"""
-        global torch, midas
+        global torch
         if torch is None:
             try:
                 import torch as _torch

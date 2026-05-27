@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 # ── 工业级隔离：强制 PyTorch Hub 缓存落在项目内部 ─────────────────────────────
 # 计算项目根目录（本文件在 yolov8/vision/depth_learning/ 下）
 _THIS_FILE  = pathlib.Path(__file__).resolve()
-_PROJECT_ROOT = _THIS_FILE.parents[3]          # ultralytics-8.2.25/
+_PROJECT_ROOT = _THIS_FILE.parents[3]          # project root
 _HUB_DIR = _PROJECT_ROOT / "yolov8" / "weights" / "hub"
 
 

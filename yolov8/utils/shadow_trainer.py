@@ -14,6 +14,8 @@ import logging
 from pathlib import Path
 from typing import List, Dict, Any
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 class HardExampleMiner:

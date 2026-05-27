@@ -12,13 +12,34 @@ Simple Object Tracker
 
 import numpy as np
 from typing import List, Dict, Optional, Tuple
-from collections import defaultdict
+
+
+_DEFAULT_IOU_THRESHOLD = 0.3
+_DEFAULT_MAX_AGE = 30
+_DEFAULT_FRAME_RATE = 30.0
+
+
+def _config_value(key: str, default):
+    try:
+        from yolov8.utils.config import get_config
+
+        cfg = get_config()
+        if hasattr(cfg, "get"):
+            return cfg.get(key, default=default)
+    except Exception:
+        return default
+    return default
 
 
 class SimpleTracker:
     """简单的目标跟踪器 (基于IoU匹配)"""
     
-    def __init__(self, iou_threshold: float = 0.3, max_age: int = 30):
+    def __init__(
+        self,
+        iou_threshold: Optional[float] = None,
+        max_age: Optional[int] = None,
+        frame_rate: Optional[float] = None,
+    ):
         """
         初始化跟踪器
         
@@ -26,8 +47,25 @@ class SimpleTracker:
             iou_threshold: IoU匹配阈值
             max_age: 目标最大消失帧数
         """
-        self.iou_threshold = iou_threshold
-        self.max_age = max_age
+        self.iou_threshold = float(
+            iou_threshold
+            if iou_threshold is not None
+            else _config_value("tracking.simple_tracker.iou_threshold", _DEFAULT_IOU_THRESHOLD)
+        )
+        self.max_age = int(
+            max_age if max_age is not None else _config_value("tracking.simple_tracker.max_age", _DEFAULT_MAX_AGE)
+        )
+        self.frame_rate = float(
+            frame_rate
+            if frame_rate is not None
+            else _config_value("tracking.simple_tracker.frame_rate", _DEFAULT_FRAME_RATE)
+        )
+        if not 0 <= self.iou_threshold <= 1:
+            raise ValueError("iou_threshold must be between 0 and 1")
+        if self.max_age < 0:
+            raise ValueError("max_age must be greater than or equal to 0")
+        if self.frame_rate <= 0:
+            raise ValueError("frame_rate must be greater than 0")
         
         # 跟踪状态
         self.tracks: Dict[int, Dict] = {}  # {track_id: track_info}
@@ -44,6 +82,7 @@ class SimpleTracker:
         Returns:
             添加了track_id的检测结果
         """
+        self._validate_detections(detections)
         self.frame_count += 1
         
         # 如果没有现有轨迹,直接初始化
@@ -65,14 +104,16 @@ class SimpleTracker:
             self.tracks[track_id]['age'] += 1
             
             # 计算速度 (简化)
-            if 'position_3d' in detection and 'position_3d' in self.tracks[track_id]:
-                dt = 1.0 / 30.0  # 假设30fps
-                velocity = (detection['position_3d'] - self.tracks[track_id]['position_3d']) / dt
+            current_position = self._position_array(detection.get('position_3d'))
+            previous_position = self.tracks[track_id].get('position_3d')
+            if current_position is not None and previous_position is not None:
+                dt = 1.0 / self.frame_rate
+                velocity = (current_position - previous_position) / dt
                 detection['velocity'] = velocity
                 self.tracks[track_id]['velocity'] = velocity
                 
-            if 'position_3d' in detection:
-                self.tracks[track_id]['position_3d'] = detection['position_3d']
+            if current_position is not None:
+                self.tracks[track_id]['position_3d'] = current_position
                 
             updated_detections.append(detection)
             
@@ -85,11 +126,12 @@ class SimpleTracker:
             detection['track_id'] = track_id
             
             # 创建新轨迹
+            position = self._position_array(detection.get('position_3d'))
             self.tracks[track_id] = {
                 'bbox': detection['bbox'],
                 'last_seen': self.frame_count,
                 'age': 1,
-                'position_3d': detection.get('position_3d'),
+                'position_3d': position,
                 'velocity': np.zeros(3)
             }
             
@@ -111,12 +153,13 @@ class SimpleTracker:
             
             detection['track_id'] = track_id
             detection['velocity'] = np.zeros(3)
+            position = self._position_array(detection.get('position_3d'))
             
             self.tracks[track_id] = {
                 'bbox': detection['bbox'],
                 'last_seen': self.frame_count,
                 'age': 1,
-                'position_3d': detection.get('position_3d'),
+                'position_3d': position,
                 'velocity': np.zeros(3)
             }
             
@@ -185,8 +228,8 @@ class SimpleTracker:
         Returns:
             IoU值
         """
-        x1_1, y1_1, x2_1, y2_1 = bbox1
-        x1_2, y1_2, x2_2, y2_2 = bbox2
+        x1_1, y1_1, x2_1, y2_1 = self._validate_bbox(bbox1)
+        x1_2, y1_2, x2_2, y2_2 = self._validate_bbox(bbox2)
         
         # 计算交集
         x1_i = max(x1_1, x1_2)
@@ -208,6 +251,39 @@ class SimpleTracker:
             return 0.0
             
         return intersection / union
+
+    @classmethod
+    def _validate_detections(cls, detections: List[Dict]) -> None:
+        for detection in detections:
+            if "bbox" not in detection:
+                raise ValueError("bbox is required for every detection")
+            detection["bbox"] = cls._validate_bbox(detection["bbox"])
+            if "position_3d" in detection:
+                cls._position_array(detection.get("position_3d"))
+
+    @staticmethod
+    def _validate_bbox(bbox: Tuple) -> Tuple[float, float, float, float]:
+        try:
+            values = tuple(float(value) for value in bbox)
+        except (TypeError, ValueError):
+            raise ValueError("bbox must contain four numeric coordinates") from None
+
+        if len(values) != 4:
+            raise ValueError("bbox must contain four numeric coordinates")
+
+        x1, y1, x2, y2 = values
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError("bbox must satisfy x2 > x1 and y2 > y1")
+        return x1, y1, x2, y2
+
+    @staticmethod
+    def _position_array(position) -> Optional[np.ndarray]:
+        if position is None:
+            return None
+        array = np.asarray(position, dtype=float)
+        if array.shape != (3,):
+            raise ValueError("position_3d must contain three numeric values")
+        return array
         
     def _remove_old_tracks(self, unmatched_tracks: List[int]):
         """删除过期的轨迹"""
