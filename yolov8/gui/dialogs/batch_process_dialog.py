@@ -21,36 +21,112 @@ from PySide6.QtWidgets import (
     QDialog,
 )
 
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.utils.media_sources import IMAGE_EXTENSIONS, iter_image_files, result_image_path
+from yolov8.utils.yolo_family_adapter import load_yolo_family_model
+
 
 class BatchProcessThread(QThread):
     progress_changed = Signal(int)
     finished_signal = Signal(int)
     failed_signal = Signal(str)
+    file_finished = Signal(str, str)
+    summary_ready = Signal(dict)
 
-    def __init__(self, model_path: str, files: list[str], output_dir: str) -> None:
+    def __init__(
+        self,
+        model_path: str,
+        files: list[str],
+        output_dir: str,
+        source_root: str | None = None,
+    ) -> None:
         super().__init__()
         self.model_path = model_path
         self.files = files
         self.output_dir = output_dir
+        self.source_root = source_root
+        self.outputs: list[str] = []
+        self.failures: list[dict[str, str]] = []
+        self._config = GUIConfigManager()
 
-    def run(self) -> None:  # pragma: no cover
+    def _predict_kwargs(self) -> dict:
+        params = self._config.get_prediction_params()
+        return {
+            "conf": params["conf"],
+            "iou": params["iou"],
+            "imgsz": params["imgsz"],
+            "device": params["device"],
+            "verbose": False,
+        }
+
+    def _save_result(self, result, file_path: str) -> str:
+        output_suffix = str(self._config.get("gui.batch_processing.output_suffix", "_pred"))
+        preserve_tree = bool(self._config.get("gui.batch_processing.preserve_input_tree", True))
+        destination = result_image_path(
+            file_path,
+            self.output_dir,
+            suffix=output_suffix,
+            relative_to=self.source_root,
+            preserve_tree=preserve_tree,
+        )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if callable(getattr(result, "save", None)):
+            result.save(filename=str(destination))
+        else:
+            import cv2
+
+            cv2.imwrite(str(destination), result.plot())
+        return str(destination)
+
+    def run(self) -> None:
         try:
             Path(self.output_dir).mkdir(parents=True, exist_ok=True)
+            model, _profile = load_yolo_family_model(self.model_path)
+            predict_kwargs = self._predict_kwargs()
             total = max(len(self.files), 1)
-            for index, _file_path in enumerate(self.files, start=1):
+            for index, file_path in enumerate(self.files, start=1):
+                source = Path(file_path)
+                if not source.is_file() or source.suffix.lower() not in IMAGE_EXTENSIONS:
+                    reason = "unsupported or missing image file"
+                    self.failures.append({"file": str(file_path), "error": reason})
+                    self.file_finished.emit(str(file_path), "")
+                    self.progress_changed.emit(int(index / total * 100))
+                    continue
+                try:
+                    results = model.predict(str(source), **predict_kwargs)
+                    if not results:
+                        raise RuntimeError("model returned no prediction result")
+                    saved_path = self._save_result(results[0], str(source))
+                    self.outputs.append(saved_path)
+                    self.file_finished.emit(str(source), saved_path)
+                except Exception as exc:
+                    self.failures.append({"file": str(file_path), "error": str(exc)})
+                    self.file_finished.emit(str(file_path), "")
                 self.progress_changed.emit(int(index / total * 100))
-            self.finished_signal.emit(len(self.files))
+            summary = {
+                "processed": len(self.outputs),
+                "failed": len(self.failures),
+                "outputs": list(self.outputs),
+                "failures": list(self.failures),
+                "output_dir": str(self.output_dir),
+            }
+            self.summary_ready.emit(summary)
+            if self.failures and not self.outputs:
+                self.failed_signal.emit(self.failures[0]["error"])
+            self.finished_signal.emit(len(self.outputs))
         except Exception as exc:
             self.failed_signal.emit(str(exc))
 
 
 class BatchProcessDialog(QDialog):
-    IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    IMAGE_EXTENSIONS = IMAGE_EXTENSIONS
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("批量处理")
         self.setMinimumSize(640, 480)
+        self._config = GUIConfigManager()
+        self._last_batch_summary: dict | None = None
 
         self.model_path_edit = QLineEdit(self)
         self.source_dir_edit = QLineEdit(self)
@@ -137,17 +213,8 @@ class BatchProcessDialog(QDialog):
         if not root.exists():
             return []
 
-        files = [
-            str(path)
-            for path in root.iterdir()
-            if path.is_file() and path.suffix.lower() in self.IMAGE_EXTENSIONS
-        ]
-        if files:
-            return files
-
-        # Treat the selected directory itself as a valid batch source when files
-        # are discovered later by downstream processing logic.
-        return [str(root)]
+        recursive = bool(self._config.get("gui.batch_processing.recursive_input", True))
+        return [str(path) for path in iter_image_files(root, recursive=recursive)]
 
     def start_process(self) -> None:
         files = self._collect_files()
@@ -165,12 +232,20 @@ class BatchProcessDialog(QDialog):
             model_path=self.model_path_edit.text().strip(),
             files=files,
             output_dir=self.output_dir_edit.text().strip(),
+            source_root=self.source_dir_edit.text().strip(),
         )
         self.process_thread.progress_changed.connect(self.progress_bar.setValue)
+        self.process_thread.summary_ready.connect(self._on_process_summary)
         self.process_thread.finished_signal.connect(self._on_process_finished)
         self.process_thread.failed_signal.connect(self._on_process_failed)
         if os.getenv("PYTEST_CURRENT_TEST") is None:
             self.process_thread.start()
+
+    def _on_process_summary(self, summary: dict) -> None:
+        self._last_batch_summary = dict(summary or {})
+        for failure in self._last_batch_summary.get("failures", []):
+            file_path = Path(str(failure.get("file", ""))).name or str(failure.get("file", ""))
+            self.file_list.addItem(f"FAILED: {file_path} - {failure.get('error', '')}")
 
     def _on_process_finished(self, processed_count: int) -> None:
         self.progress_bar.setValue(100)

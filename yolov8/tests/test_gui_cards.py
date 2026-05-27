@@ -7,13 +7,15 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 
+from yolov8.gui.main_window.quick_actions import QUICK_ACTIONS
+
 # 为了测试能够直接运行，我们将部分涉及 svg 的逻辑抽离，直接用基于 Emoji/文本的占位符+精致样式
 # 我们重点展示毛玻璃效果和色彩搭配
 
 class QuickStartPreview(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Quick Start - Aurora Redesign Preview")
+        self.setWindowTitle("YOLOv8 快速入口视觉预览 - 非正式主界面")
         self.resize(1000, 600)
         
         # 模拟主窗口 Aurora 渐变背景
@@ -49,7 +51,7 @@ class QuickStartPreview(QWidget):
         header_layout = QVBoxLayout()
         header_layout.setSpacing(8)
         
-        title = QLabel("YOLOv8 控制中心")
+        title = QLabel("YOLOv8 快速入口视觉预览")
         title.setStyleSheet("""
             QLabel {
                 color: #FFFFFF;
@@ -61,7 +63,7 @@ class QuickStartPreview(QWidget):
         """)
         header_layout.addWidget(title, alignment=Qt.AlignCenter)
         
-        subtitle = QLabel("系统核心就绪 ｜ GPU 加速已启用 ｜ 模块安全防护生效")
+        subtitle = QLabel("设计预览页面 ｜ 正式主界面请运行 python main.py ｜ 入口逻辑以 MainWindow 为准")
         subtitle.setStyleSheet("""
             QLabel {
                 color: #00E5A0; /* Aurora Teal */
@@ -81,13 +83,10 @@ class QuickStartPreview(QWidget):
         grid.setSpacing(30)
         grid.setContentsMargins(0, 0, 0, 0)
 
+        icons = ("📸", "🎬", "📡", "⚡", "🧠", "📊")
         cards = [
-            ("📸", "图像检测", "加载本地图片或目录进行目标分析", "Ctrl+I"),
-            ("🎬", "视频分析", "对本地视频文件逐帧检测与追踪", "Ctrl+V"),
-            ("📡", "实时推流", "连接本地摄像头或网络 RTSP 流", "Ctrl+S"),
-            ("⚡", "批量推理", "高性能并发处理大规模媒体文件", "Ctrl+B"),
-            ("🧠", "模型训练", "使用自定义数据集微调 YOLOv8", "Ctrl+T"),
-            ("📊", "效能评估", "在验证集上计算 mAP、Recall", "Ctrl+E"),
+            (icons[index], action.label, action.description, action.shortcut)
+            for index, action in enumerate(QUICK_ACTIONS)
         ]
 
         for i, (icon, title, desc, shortcut) in enumerate(cards):

@@ -596,6 +596,13 @@ def _apply_external_ecosystem_bridge_capabilities(
 
 
 
+def load_yolo_family_model(model_path: str | Path) -> tuple[Any, YoloModelProfile]:
+    _, registry = _load_ultralytics_registry()
+    loader, loader_name = _select_loader(model_path, registry)
+    model = loader(str(model_path))
+    return model, describe_loaded_model(model_path, model, loader_name=loader_name)
+
+
 __all__ = [
     "YoloCapability",
     "YoloModelProfile",

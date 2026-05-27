@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from yolov8.gui.main_window.quick_actions import iter_quick_action_command_targets
 from yolov8.gui.widgets.nav_bar import NavBar
 
 EXTRA_COMMAND_TARGETS: tuple[tuple[str, str, str, str], ...] = (
@@ -69,6 +70,9 @@ def build_command_palette_entries(
     for group, _expanded, items in NavBar._SECTIONS:
         for page_id, label, _icon in items:
             add(page_id, label, group, group)
+
+    for page_id, label, group, keywords in iter_quick_action_command_targets():
+        add(page_id, label, group, keywords)
 
     for page_id, label, group, keywords in extra_targets:
         add(page_id, label, group, keywords)

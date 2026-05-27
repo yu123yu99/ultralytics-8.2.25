@@ -54,6 +54,76 @@ QFrame#CardGlow {
     border-radius: 8px;
 }
 
+QFrame#QuickActionPanel {
+    background-color: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 8px;
+}
+
+QLabel#QuickActionPanelTitle {
+    color: #1F2937;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#QuickActionPanelSubtitle {
+    color: #6B7280;
+    font-size: 11px;
+}
+
+QPushButton#QuickActionButton {
+    background-color: rgba(249, 250, 251, 0.96);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 8px;
+    text-align: left;
+}
+
+QPushButton#QuickActionButton:hover {
+    background-color: #FFFFFF;
+    border: 1px solid rgba(0, 102, 204, 0.42);
+}
+
+QPushButton#QuickActionButton:pressed {
+    background-color: rgba(239, 246, 255, 0.95);
+    border: 1px solid rgba(46, 125, 50, 0.42);
+}
+
+QPushButton#QuickActionButton:focus {
+    outline: 2px solid rgba(0, 102, 204, 0.5);
+}
+
+QLabel#QuickActionIndex {
+    color: #0066CC;
+    background-color: rgba(0, 102, 204, 0.08);
+    border: 1px solid rgba(0, 102, 204, 0.22);
+    border-radius: 6px;
+    font-weight: 700;
+    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", "Courier New",
+                 "Microsoft YaHei UI", "Microsoft YaHei";
+}
+
+QLabel#QuickActionTitle {
+    color: #1F2937;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#QuickActionDescription {
+    color: #4B5563;
+    font-size: 11px;
+}
+
+QLabel#QuickActionShortcut {
+    color: #166534;
+    background-color: rgba(22, 101, 52, 0.08);
+    border: 1px solid rgba(22, 101, 52, 0.18);
+    border-radius: 6px;
+    padding: 3px 7px;
+    font-size: 10px;
+    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", "Courier New",
+                 "Microsoft YaHei UI", "Microsoft YaHei";
+}
+
 /* ==============================
    卡片标题栏
    ============================== */

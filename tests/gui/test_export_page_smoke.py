@@ -1,3 +1,5 @@
+from PySide6.QtCore import Qt
+
 from yolov8.gui.widgets import export_page as export_page_module
 
 
@@ -311,3 +313,36 @@ def test_export_page_auto_switches_legacy_export_format_back_to_onnx(qtbot, monk
 
     assert page._fmt_combo.currentText().lower() == "onnx"
     assert page._btn_export.isEnabled() is True
+
+
+def test_export_page_disables_openvino_when_runtime_missing(qtbot, monkeypatch):
+    class _DummyConfig:
+        def get_model_path(self, default="yolov8/weights/yolov8n.pt"):
+            return "yolov8/weights/yolov8n.pt"
+
+        def get(self, key: str, default=None):
+            return default
+
+    monkeypatch.setattr(export_page_module, "GUIConfigManager", lambda: _DummyConfig())
+    monkeypatch.setattr(export_page_module, "is_openvino_available", lambda: False)
+    monkeypatch.setattr(
+        export_page_module,
+        "build_openvino_unavailable_hint",
+        lambda: "当前环境未安装 OpenVINO",
+    )
+
+    page = export_page_module.ExportPage()
+    qtbot.addWidget(page)
+
+    page._fmt_combo.setCurrentText("openvino")
+    page._refresh_model_capability_state()
+
+    assert page._fmt_combo.currentText().lower() == "openvino"
+    assert page._btn_export.isEnabled() is False
+    assert "OpenVINO" in page._btn_export.toolTip()
+
+    openvino_index = page._fmt_combo.findText("openvino")
+    openvino_item = page._fmt_combo.model().item(openvino_index)
+    assert openvino_item.isEnabled() is False
+    assert "OpenVINO" in openvino_item.toolTip()
+    assert "OpenVINO" in openvino_item.data(Qt.ItemDataRole.ToolTipRole)

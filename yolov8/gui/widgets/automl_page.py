@@ -156,7 +156,7 @@ class AutoMLPage(QWidget):
 
             tuner = AutoMLTuner(cfg=None, model_path="", data_config="")
             tuner.best_params = self._best_params
-            config_path = str(Path(__file__).parents[4] / "yolov8" / "config.yaml")
+            config_path = str(self._config.config_path)
             if tuner.apply_best_params_to_config(config_path):
                 ToastNotification.show_message(
                     "最优参数已写回 config.yaml。",

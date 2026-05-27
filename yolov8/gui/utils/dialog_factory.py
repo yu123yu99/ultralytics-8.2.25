@@ -28,6 +28,7 @@ class DialogFactory:
     _REGISTRY: dict[str, tuple[str, str]] = {
         "train":             ("yolov8.gui.dialogs.train_dialog",            "TrainDialog"),
         "dataset":           ("yolov8.gui.dialogs.dataset_dialog",          "DatasetDialog"),
+        "batch_process":     ("yolov8.gui.dialogs.batch_process_dialog",    "BatchProcessDialog"),
         "model_marketplace": ("yolov8.gui.dialogs.model_marketplace_dialog","ModelMarketplaceDialog"),
     }
 
