@@ -8,6 +8,9 @@
 import time
 from typing import List, Tuple, Dict, Any, Set
 from yolov8.utils.common.event_bus import event_bus
+from yolov8.utils.common.standardized_logger import get_logger
+
+logger = get_logger(__name__)
 
 class KnowledgeGraph:
     """场景级时空知识图谱"""
@@ -18,6 +21,12 @@ class KnowledgeGraph:
         self.history_limit = history_size
         self.logic_rules: List[Dict[str, Any]] = []
         self.decay_rate = 0.05 # 每秒衰减率
+
+    def _publish_event(self, topic: str, payload: Dict[str, Any]) -> None:
+        try:
+            event_bus.publish(topic, payload, sender="KnowledgeGraph")
+        except Exception as exc:
+            logger.debug("Knowledge graph event publish failed: %s", exc, exc_info=True)
 
     def add_triplet(self, subj: str, pred: str, obj: str):
         """注入一个新的语义三元组"""
@@ -49,22 +58,22 @@ class KnowledgeGraph:
         dst = new_edge["dst"].lower()
         
         if "unauthorized" in src and "danger" in dst:
-            event_bus.publish("SYS_ALARM", {
+            self._publish_event("SYS_ALARM", {
                 "level": "critical",
                 "msg": f"🚨 [Logic Audit] Violation: {src} -> {rel} -> {dst}"
-            }, sender="KnowledgeGraph")
+            })
             
         # 发布图谱更新至 UI
-        event_bus.publish("KNOWLEDGE_GRAPH_SYNC", {
+        self._publish_event("KNOWLEDGE_GRAPH_SYNC", {
             "nodes": list(self.nodes),
             "edges": self.edges[-10:] # 仅发送最近关系以降低带宽
-        }, sender="KnowledgeGraph")
+        })
 
     def _apply_time_decay(self):
         """🔴 深化：应用时序衰减算子与幽灵节点内存回收"""
         now = time.time()
         for edge in self.edges:
-            dt = now - edge["timestamp"]
+            dt = max(0.0, now - edge["timestamp"])
             edge["weight"] = max(0.0, 1.0 - (dt * self.decay_rate))
             
         # 清理权重接近 0 的废弃边

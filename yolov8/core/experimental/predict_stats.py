@@ -31,6 +31,9 @@ _prediction_stats: Dict[str, float] = {
 def update_prediction_stat(key: str, delta: float = 1.0) -> None:
     """线程安全地更新预测统计值"""
     with _prediction_stats_lock:
+        if key not in _prediction_stats:
+            logger.debug("[predict_stats] ignored unknown stat key: %s", key)
+            return
         _prediction_stats[key] += delta
 
 
