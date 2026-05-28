@@ -280,8 +280,14 @@ class UnifiedEdgeDeployer:
                         with open(meta_path, 'r') as f:
                             cached_meta = json.load(f)
                             if set(export_formats).issubset(set(cached_meta.get('formats', []))):
-                                self.logger.info(f"⚡ 检测到一致的导出记录，跳过重复导出。元数据路径: {meta_path}")
-                                return cached_meta.get('optimized_model', model_path)
+                                cached_model = str(cached_meta.get('optimized_model') or model_path)
+                                if os.path.exists(cached_model):
+                                    self.logger.info(f"⚡ 检测到一致的导出记录，跳过重复导出。元数据路径: {meta_path}")
+                                    return cached_model
+                                self.logger.warning(
+                                    "Cached export metadata points to a missing artifact: %s",
+                                    cached_model,
+                                )
 
                     results = {}
                     for fmt in export_formats:
