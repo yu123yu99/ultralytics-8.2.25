@@ -331,6 +331,10 @@ if __name__ == "__main__":
         for script_name in ("run_deployment.py", "verify_deployment.py"):
             if scripts_dir.exists() and not (scripts_dir / script_name).exists():
                 critical.append(f"Missing script: {script_name}")
+
+        configs_dir = Path(package_path) / "configs"
+        if configs_dir.exists() and not (configs_dir / "config.yaml").exists():
+            critical.append("Missing config: config.yaml")
                 
         return {'valid': len(critical) == 0, 'issues': issues, 'critical_issues': critical}
 
