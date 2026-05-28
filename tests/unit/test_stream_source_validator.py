@@ -4,6 +4,7 @@ import cv2
 import pytest
 
 from yolov8.core import rtsp_stream_manager as manager_module
+from yolov8.core import stream_source_validator as validator_module
 from yolov8.core.stream_source_validator import (
     classify_stream_source,
     collect_configured_stream_targets,
@@ -72,6 +73,44 @@ def test_validate_stream_source_reads_frames_and_releases_thread(tmp_path):
     assert result.ok is True
     assert result.frames_seen >= 2
     assert result.error == ""
+
+
+def test_validate_stream_source_observes_configured_soak_duration(monkeypatch):
+    now = {"value": 0.0}
+
+    class FakeManager:
+        stopped = False
+
+        def add_stream(self, *_args, **_kwargs):
+            pass
+
+        def start_stream(self, _channel_id):
+            return True
+
+        def get_status(self):
+            return [{"frame_count": 5, "reconnect_count": 0, "error_msg": ""}]
+
+        def stop_stream(self, _channel_id):
+            self.stopped = True
+
+    manager = FakeManager()
+    monkeypatch.setattr(validator_module.time, "monotonic", lambda: now["value"])
+    monkeypatch.setattr(validator_module.time, "sleep", lambda seconds: now.__setitem__("value", now["value"] + seconds))
+
+    result = validate_stream_source(
+        "0",
+        label="soak",
+        timeout_sec=1.0,
+        min_frames=1,
+        fps_target=30.0,
+        soak_sec=0.2,
+        manager_factory=lambda: manager,
+    )
+
+    assert result.ok is True
+    assert result.frames_seen == 5
+    assert result.duration_sec >= 0.2
+    assert manager.stopped is True
 
 
 def test_validate_stream_source_reports_broken_source(monkeypatch, tmp_path):

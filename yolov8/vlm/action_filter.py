@@ -38,7 +38,7 @@ class VLMActionFilter:
             
             # 徘徊检测 (基于 BBox 抖动与停留时长)
             obj_id = det.get("id", "unknown")
-            box = det.get("box", [0, 0, 0, 0])
+            box = det.get("box") or [0, 0, 0, 0]
             if self._update_and_check_loitering(obj_id, box):
                 potential_loitering = True
 
@@ -47,7 +47,7 @@ class VLMActionFilter:
             return True
         
         # 聚集度检测 (如 5 个人在小范围内)
-        if len([d for d in detections if d["name"] == "person"]) >= 5:
+        if len([d for d in detections if d.get("name") == "person"]) >= 5:
             return True
 
         return False

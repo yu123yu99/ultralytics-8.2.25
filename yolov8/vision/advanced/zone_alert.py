@@ -55,6 +55,7 @@ class ZoneAlertSystem:
         self.zones: Dict[str, Zone] = {}
         self.alerts: List[Alert] = []
         self.target_zone_history: Dict[str, List[Tuple[str, float]]] = {}  # {target_id: [(zone_id, timestamp)]}
+        self.target_zone_state: Dict[str, Dict[str, Tuple[bool, Optional[float]]]] = {}
         self.max_alerts = 100
         
     def add_zone(self, zone: Zone):
@@ -77,6 +78,9 @@ class ZoneAlertSystem:
         Returns:
             是否在多边形内
         """
+        if len(polygon) < 3:
+            return False
+
         x, y = point
         n = len(polygon)
         inside = False
@@ -124,10 +128,10 @@ class ZoneAlertSystem:
             if target_id not in self.target_zone_history:
                 self.target_zone_history[target_id] = []
             history = self.target_zone_history[target_id]
+            zone_states = self.target_zone_state.setdefault(target_id, {})
+            was_inside, entry_timestamp = zone_states.get(zone_id, (False, None))
             
             # 检查进入/离开
-            was_inside = any(h[0] == zone_id for h in history[-5:]) if history else False
-            
             if is_inside and not was_inside and AlertType.ENTRY in zone.alert_types:
                 # 进入区域
                 alert = Alert(
@@ -140,6 +144,7 @@ class ZoneAlertSystem:
                     message=f"目标 {target_id} 进入区域 {zone.name}"
                 )
                 new_alerts.append(alert)
+                entry_timestamp = timestamp
                 
             elif not is_inside and was_inside and AlertType.EXIT in zone.alert_types:
                 # 离开区域
@@ -172,9 +177,8 @@ class ZoneAlertSystem:
             # 检查徘徊
             if is_inside and AlertType.LOITERING in zone.alert_types:
                 # 计算在区域内的时间
-                zone_entries = [h for h in history if h[0] == zone_id]
-                if zone_entries:
-                    time_in_zone = timestamp - zone_entries[0][1]
+                if entry_timestamp is not None:
+                    time_in_zone = timestamp - entry_timestamp
                     if time_in_zone > zone.loitering_time:
                         alert = Alert(
                             alert_id=f"{target_id}_{zone_id}_{timestamp}_loiter",
@@ -189,10 +193,15 @@ class ZoneAlertSystem:
                         
             # 更新历史
             if is_inside:
+                if entry_timestamp is None:
+                    entry_timestamp = timestamp
                 history.append((zone_id, timestamp))
                 # 限制历史长度
                 if len(history) > 100:
                     history.pop(0)
+                zone_states[zone_id] = (True, entry_timestamp)
+            else:
+                zone_states[zone_id] = (False, None)
                     
         # 添加到告警列表
         self.alerts.extend(new_alerts)

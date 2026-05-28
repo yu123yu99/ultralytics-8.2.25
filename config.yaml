@@ -237,6 +237,7 @@ hardware_validation:
   timeout_sec: 8.0
   min_frames: 3
   fps_target: 15.0
+  soak_sec: 0.0
   mediamtx_path: ''
   ffmpeg_path: ''
   rtsp_fixture_image: data/samples/bus.jpg

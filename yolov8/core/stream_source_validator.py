@@ -67,6 +67,7 @@ def validate_stream_source(
     timeout_sec: float,
     min_frames: int,
     fps_target: float,
+    soak_sec: float = 0.0,
     manager_factory: Callable[[], RTSPStreamManager] = RTSPStreamManager,
 ) -> StreamValidationResult:
     start = time.monotonic()
@@ -88,14 +89,16 @@ def validate_stream_source(
     error = ""
     reconnect_count = 0
     try:
-        deadline = start + max(float(timeout_sec), 0.0)
+        observation_sec = max(float(soak_sec), 0.0)
+        deadline = start + max(float(timeout_sec), observation_sec, 0.0)
         while time.monotonic() < deadline:
             statuses = manager.get_status()
             status = statuses[0] if statuses else {}
             frames_seen = max(frames_seen, int(status.get("frame_count", 0) or 0))
             reconnect_count = max(reconnect_count, int(status.get("reconnect_count", 0) or 0))
             error = str(status.get("error_msg", "") or error)
-            if frames_seen >= max(int(min_frames), 1):
+            observed_for = time.monotonic() - start
+            if frames_seen >= max(int(min_frames), 1) and observed_for >= observation_sec:
                 break
             time.sleep(0.05)
     finally:
@@ -132,6 +135,7 @@ def validate_configured_stream_sources(
     timeout_sec = float(config.get("hardware_validation.timeout_sec", 8.0))
     min_frames = int(config.get("hardware_validation.min_frames", 3))
     fps_target = float(config.get("hardware_validation.fps_target", 15.0))
+    soak_sec = float(config.get("hardware_validation.soak_sec", 0.0))
     factory = manager_factory or (lambda: RTSPStreamManager(config))
     return [
         validate_stream_source(
@@ -140,6 +144,7 @@ def validate_configured_stream_sources(
             timeout_sec=timeout_sec,
             min_frames=min_frames,
             fps_target=fps_target,
+            soak_sec=soak_sec,
             manager_factory=factory,
         )
         for target in targets

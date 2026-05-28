@@ -27,6 +27,7 @@ class StreamCheckCommand(BaseCommand):
         parser.add_argument("--timeout", type=float, default=None, help="每路源等待帧的最长秒数")
         parser.add_argument("--min-frames", type=int, default=None, help="判定成功所需最少帧数")
         parser.add_argument("--fps", type=float, default=None, help="采集帧率上限")
+        parser.add_argument("--soak-sec", type=float, default=None, help="Minimum observation seconds before success")
         parser.add_argument("--json", action="store_true", help="以 JSON 输出验证结果")
         parser.add_argument("--self-test-rtsp", action="store_true", help="启动本地 RTSP 夹具并执行协议级自检")
         parser.add_argument("--mediamtx-bin", default="", help="MediaMTX 可执行文件路径，用于 --self-test-rtsp")
@@ -56,6 +57,7 @@ class StreamCheckCommand(BaseCommand):
         timeout_sec = float(args.timeout or config.get("hardware_validation.timeout_sec", 8.0))
         min_frames = int(args.min_frames or config.get("hardware_validation.min_frames", 3))
         fps_target = float(args.fps or config.get("hardware_validation.fps_target", 15.0))
+        soak_sec = float(args.soak_sec if args.soak_sec is not None else config.get("hardware_validation.soak_sec", 0.0))
         results = [
             validate_stream_source(
                 target.source,
@@ -63,6 +65,7 @@ class StreamCheckCommand(BaseCommand):
                 timeout_sec=timeout_sec,
                 min_frames=min_frames,
                 fps_target=fps_target,
+                soak_sec=soak_sec,
                 manager_factory=lambda: RTSPStreamManager(config),
             )
             for target in targets
@@ -81,6 +84,7 @@ class StreamCheckCommand(BaseCommand):
                         timeout_sec=timeout_sec,
                         min_frames=min_frames,
                         fps_target=fps_target,
+                        soak_sec=soak_sec,
                     )
                 )
             )

@@ -8,6 +8,17 @@
 from typing import List, Dict, Any, Tuple
 import numpy as np
 
+
+def _coerce_box(box: Any) -> Tuple[float, float, float, float] | None:
+    try:
+        values = [float(v) for v in box]
+    except (TypeError, ValueError):
+        return None
+    if len(values) != 4 or not all(np.isfinite(values)):
+        return None
+    return values[0], values[1], values[2], values[3]
+
+
 class SceneGraphExtractor:
     """视觉实体-语义关系提取器"""
     
@@ -23,15 +34,23 @@ class SceneGraphExtractor:
         
         for i, d1 in enumerate(detections):
             name1 = d1.get("name", "unknown")
-            box1 = d1.get("box", [0, 0, 0, 0]) # [x1, y1, x2, y2]
+            box1 = _coerce_box(d1.get("box", [0, 0, 0, 0])) # [x1, y1, x2, y2]
+            if "attributes" in d1:
+                for attr in d1["attributes"]:
+                    triplets.append((name1, "has_status", attr))
             
             # 1. 提取空间位置关系 (Spatial Relations)
             # 例如：A 在 B 的上方，A 靠近 B
+            if box1 is None:
+                continue
+
             for j, d2 in enumerate(detections):
                 if i == j: continue
                 
                 name2 = d2.get("name", "unknown")
-                box2 = d2.get("box", [0, 0, 0, 0])
+                box2 = _coerce_box(d2.get("box", [0, 0, 0, 0]))
+                if box2 is None:
+                    continue
                 
                 # 计算中心点距离
                 c1 = ((box1[0] + box1[2])/2, (box1[1] + box1[3])/2)
@@ -44,13 +63,6 @@ class SceneGraphExtractor:
                 
                 if box1[3] < box2[1]: # A 在 B 上方
                     triplets.append((name1, "is_above", name2))
-                    
-            # 2. 状态映射 (Attribute Mapping)
-            # 结合 VLM 的分类结果 (假设已由检测器透传)
-            if "attributes" in d1:
-                for attr in d1["attributes"]:
-                    triplets.append((name1, "has_status", attr))
-                    
         return list(set(triplets)) # 去重
 
     def update_entity_tracking(self, detections: List[Dict[str, Any]]):

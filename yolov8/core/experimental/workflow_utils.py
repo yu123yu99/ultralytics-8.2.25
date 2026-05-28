@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Sequence, Union
 
 from yolov8.utils.common_init import init_common_modules
 
@@ -26,11 +26,16 @@ def _get_ctx():
     return _CTX  # (config, logger, path_helper)
 
 
-def run_command(command: str, shell: bool = True, timeout: Optional[int] = None) -> bool:
+def run_command(command: Union[str, Sequence[str]], shell: bool = True, timeout: Optional[int] = None) -> bool:
     """
     运行命令并返回结果（支持超时）
     """
     _, logger, _ = _get_ctx()
+    if not command:
+        if logger:
+            logger.error("命令为空")
+        return False
+
     if logger:
         logger.info(f"执行命令: {command}")
 
@@ -42,6 +47,7 @@ def run_command(command: str, shell: bool = True, timeout: Optional[int] = None)
             text=True,
             timeout=timeout,
             encoding="utf-8",
+            errors="replace",
         )
 
         if result.returncode == 0:

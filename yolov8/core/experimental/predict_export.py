@@ -381,6 +381,9 @@ def export_to_yolo(results_list: List[Any], output_dir: Path, model_path: str, s
                 # 如果没有原始形状信息，则跳过
                 logger.warning(f"结果中缺少 orig_shape 信息，跳过: {image_path}")
                 continue
+            if img_width <= 0 or img_height <= 0:
+                logger.warning(f"结果中的 orig_shape 无效，跳过: {image_path}")
+                continue
 
             lines = []
 
@@ -412,7 +415,7 @@ def export_to_yolo(results_list: List[Any], output_dir: Path, model_path: str, s
             exported_count += 1
 
         logger.info(f"✓ 已导出 {exported_count} 个YOLO格式标签文件到: {output_dir}")
-        return True
+        return exported_count > 0
 
     except Exception as e:
         logger.error(f"导出YOLO格式失败: {e}")
