@@ -202,7 +202,7 @@ print(f"Device recommended: imgsz={{recommended_imgsz}}, batch={{recommended_bat
             model_ext=model_ext,
             model_filename=model_filename,
             model_load_code=load_code,
-            device_specific_params=device_specific_params if device_specific_params else '    pass'
+            device_specific_params=device_specific_params if device_specific_params else '# No device-specific params configured'
         )
 
         with open((Path(script_dir) / "run_deployment.py"), "w", encoding="utf-8") as f:
@@ -322,6 +322,15 @@ if __name__ == "__main__":
         for d in ['models', 'scripts', 'configs']:
             if not os.path.exists((Path(package_path) / d)):
                 critical.append(f"Missing directory: {d}")
+
+        models_dir = Path(package_path) / "models"
+        if models_dir.exists() and not any(models_dir.iterdir()):
+            critical.append("No model artifacts found")
+
+        scripts_dir = Path(package_path) / "scripts"
+        for script_name in ("run_deployment.py", "verify_deployment.py"):
+            if scripts_dir.exists() and not (scripts_dir / script_name).exists():
+                critical.append(f"Missing script: {script_name}")
                 
         return {'valid': len(critical) == 0, 'issues': issues, 'critical_issues': critical}
 
