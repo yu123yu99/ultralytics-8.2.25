@@ -8,19 +8,53 @@
 
 import cv2
 import logging
+import math
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
 class DataAnonymizer:
     """提供高斯模糊脱敏功能"""
     
-    def __init__(self, target_classes: List[int] = None):
+    def __init__(self, target_classes: Optional[List[int]] = None):
         """
         :param target_classes: 哪些类别的框需要脱敏（默认为 [0] 代表人）
         """
-        self.target_classes = target_classes or [0] 
+        self.target_classes = [0] if target_classes is None else list(target_classes)
+
+    def _parse_detection_box(self, det: dict, width: int, height: int):
+        try:
+            cls_id = int(det.get("cls"))
+        except (TypeError, ValueError):
+            logger.debug("[Anonymizer] Skip detection with invalid class: %s", det)
+            return None
+
+        if cls_id not in self.target_classes:
+            return None
+
+        raw_box = det.get("box")
+        if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+            logger.debug("[Anonymizer] Skip detection with invalid box: %s", det)
+            return None
+
+        try:
+            coords = [float(v) for v in raw_box]
+        except (TypeError, ValueError):
+            logger.debug("[Anonymizer] Skip detection with non-numeric box: %s", det)
+            return None
+
+        if not all(math.isfinite(v) for v in coords):
+            logger.debug("[Anonymizer] Skip detection with non-finite box: %s", det)
+            return None
+
+        x1, y1, x2, y2 = map(int, coords)
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width, x2), min(height, y2)
+        if x2 <= x1 or y2 <= y1:
+            return None
+
+        return x1, y1, x2, y2
 
     def anonymize_image(self, img_path: str, detections: List[dict], output_path: str = None):
         """
@@ -34,16 +68,12 @@ class DataAnonymizer:
         count = 0
         
         for det in detections:
-            if det['cls'] not in self.target_classes:
+            parsed_box = self._parse_detection_box(det, w, h)
+            if parsed_box is None:
                 continue
-            
-            x1, y1, x2, y2 = map(int, det['box'])
-            # 边界保护
-            x1, y1 = max(0, x1), max(0, y1)
-            x2, y2 = min(w, x2), min(h, y2)
-            
-            if x2 <= x1 or y2 <= y1: continue
-            
+
+            x1, y1, x2, y2 = parsed_box
+
             # 提取 ROI 
             roi = img[y1:y2, x1:x2]
             

@@ -8,6 +8,7 @@
 import os
 import json
 import logging
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from tqdm import tqdm
@@ -31,27 +32,53 @@ class FormatIngester:
             self._next_id += 1
         return self.class_map[n]
 
+    @staticmethod
+    def _normalize_yolo_box(box: list, img_w: int, img_h: int):
+        if img_w <= 0 or img_h <= 0:
+            return None
+
+        try:
+            cls_id, xmin, ymin, xmax, ymax = box
+            cls_id = int(cls_id)
+            xmin, ymin, xmax, ymax = (float(xmin), float(ymin), float(xmax), float(ymax))
+        except (TypeError, ValueError):
+            return None
+
+        coords = (xmin, ymin, xmax, ymax)
+        if not all(math.isfinite(v) for v in coords):
+            return None
+
+        xmin = max(0.0, min(float(img_w), xmin))
+        xmax = max(0.0, min(float(img_w), xmax))
+        ymin = max(0.0, min(float(img_h), ymin))
+        ymax = max(0.0, min(float(img_h), ymax))
+
+        if xmax <= xmin or ymax <= ymin:
+            return None
+
+        box_w = (xmax - xmin) / img_w
+        box_h = (ymax - ymin) / img_h
+        cx = (xmin + xmax) / 2.0 / img_w
+        cy = (ymin + ymax) / 2.0 / img_h
+
+        return cls_id, cx, cy, box_w, box_h
+
     def _save_yolo_txt(self, bboxes: list, img_w: int, img_h: int, out_txt_path: Path):
         lines = []
         for box in bboxes:
-            cls_id, xmin, ymin, xmax, ymax = box
-            
-            # 绝对转相对 (YOLO cx, cy, w, h)
-            w = (xmax - xmin) / img_w
-            h = (ymax - ymin) / img_h
-            cx = (xmin + xmax) / 2.0 / img_w
-            cy = (ymin + ymax) / 2.0 / img_h
-            
-            # 拦截越界
-            cx = max(0.00001, min(0.99999, cx))
-            cy = max(0.00001, min(0.99999, cy))
-            w = max(0.00001, min(1.0, w))
-            h = max(0.00001, min(1.0, h))
-            
+            normalized = self._normalize_yolo_box(box, img_w, img_h)
+            if normalized is None:
+                continue
+
+            cls_id, cx, cy, w, h = normalized
             lines.append(f"{cls_id} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
             
+        if not lines:
+            return 0
+
         with open(out_txt_path, 'w', encoding='utf-8') as f:
             f.write("\n".join(lines))
+        return len(lines)
 
     def convert_voc_to_yolo(self, xml_dir: str, out_label_dir: str):
         """解析 VOC XML 集合并批量导出格式"""
@@ -93,8 +120,8 @@ class FormatIngester:
                     
                 if bboxes:
                     txt_path = p_out / (xf.stem + ".txt")
-                    self._save_yolo_txt(bboxes, img_w, img_h, txt_path)
-                    success += 1
+                    if self._save_yolo_txt(bboxes, img_w, img_h, txt_path):
+                        success += 1
             except Exception as e:
                 logger.warning(f"跳过污损文件 {xf.name}: {e}")
                 
@@ -118,7 +145,9 @@ class FormatIngester:
         # 构建 COCO category ID 的映射
         coco_cat_to_name = {}
         for cat in data.get('categories', []):
-            coco_cat_to_name[cat['id']] = cat['name']
+            if "id" not in cat or "name" not in cat:
+                continue
+            coco_cat_to_name[cat["id"]] = cat["name"]
             
         # 预先登记 class_map 保留顺序
         for cname in coco_cat_to_name.values():
@@ -127,24 +156,41 @@ class FormatIngester:
         # 构建 image 缓存
         img_dict = {}
         for img in data.get('images', []):
+            if not all(key in img for key in ("id", "file_name", "width", "height")):
+                continue
+            try:
+                img_width = int(img["width"])
+                img_height = int(img["height"])
+            except (TypeError, ValueError):
+                continue
+            if img_width <= 0 or img_height <= 0:
+                continue
             img_dict[img['id']] = {
                 'file_name': img['file_name'],
-                'width': img['width'],
-                'height': img['height'],
+                'width': img_width,
+                'height': img_height,
                 'boxes': []  # 装填 [(cid, xmin, ymin, xmax, ymax)]
             }
             
         # 解析 annotations (COCO box 是 [x, y, w, h])
         for ann in data.get('annotations', []):
-            img_id = ann['image_id']
+            img_id = ann.get('image_id')
             if img_id not in img_dict:
                 continue
                 
-            cat_id = ann['category_id']
+            cat_id = ann.get('category_id')
             name = coco_cat_to_name.get(cat_id, "unknown")
             cid = self._get_class_id(name)
             
-            x, y, w, h = ann['bbox']
+            bbox = ann.get('bbox')
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                continue
+            try:
+                x, y, w, h = (float(v) for v in bbox)
+            except (TypeError, ValueError):
+                continue
+            if w <= 0 or h <= 0:
+                continue
             xmin, ymin, xmax, ymax = x, y, x + w, y + h
             
             img_dict[img_id]['boxes'].append((cid, xmin, ymin, xmax, ymax))
@@ -154,8 +200,8 @@ class FormatIngester:
             if info['boxes']:
                 stem = Path(info['file_name']).stem
                 txt_path = p_out / f"{stem}.txt"
-                self._save_yolo_txt(info['boxes'], info['width'], info['height'], txt_path)
-                success += 1
+                if self._save_yolo_txt(info['boxes'], info['width'], info['height'], txt_path):
+                    success += 1
                 
         return {
             "success": success,
