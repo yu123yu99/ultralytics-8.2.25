@@ -52,6 +52,15 @@ class RemoteSyncEngine:
     def _is_key_file(self) -> bool:
         return os.path.isfile(self.credential)
 
+    @staticmethod
+    def _notify_progress(progress_callback, transferred: int, total: int) -> None:
+        if not progress_callback:
+            return
+        try:
+            progress_callback(transferred, total)
+        except Exception as exc:
+            logger.warning("[RemoteSync] Progress callback failed: %s", exc)
+
     def pull_dataset(self, remote_path: str, local_dir: str, progress_callback=None):
         """Pull a remote file into ``local_dir`` or simulate progress if Paramiko is unavailable."""
         try:
@@ -72,8 +81,7 @@ class RemoteSyncEngine:
                 if self.mock_sleep_sec:
                     time.sleep(self.mock_sleep_sec)
                 current = min(self.mock_total_size, current + self.mock_chunk_size)
-                if progress_callback:
-                    progress_callback(current, self.mock_total_size)
+                self._notify_progress(progress_callback, current, self.mock_total_size)
 
             return {
                 "status": "success",
@@ -110,8 +118,7 @@ class RemoteSyncEngine:
             local_save = local_p / os.path.basename(remote_path)
 
             def sftp_progress(transferred, total):
-                if progress_callback:
-                    progress_callback(transferred, total)
+                self._notify_progress(progress_callback, transferred, total)
 
             logger.info("[RemoteSync] Downloading %.2f MB from SFTP.", total_size / 1e6)
             sftp.get(remote_path, str(local_save), callback=sftp_progress)

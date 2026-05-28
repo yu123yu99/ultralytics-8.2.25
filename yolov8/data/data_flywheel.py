@@ -183,8 +183,7 @@ class DataFlywheel:
         )
         if not hard_samples:
             self._logger.info("[DataFlywheel] 未找到难样本，本轮结束")
-            report.finish()
-            return report
+            return self._finish_report(report)
 
         # ── 步骤 2：伪标注 + VLM 验证 ────────────────────────────────────────
         verified_samples = self._step2_label_and_verify(hard_samples, report)
@@ -195,15 +194,19 @@ class DataFlywheel:
         # ── 步骤 4：判断是否触发重训 ────────────────────────────────────────
         self._step4_trigger_finetune(output_dataset_dir, report)
 
-        report.finish()
-        report_path = self._report_dir / f"report_{int(report.started_at)}.json"
-        report.save(report_path)
+        report = self._finish_report(report)
 
         self._logger.info(
             f"[DataFlywheel] ✅ 本轮完成! "
             f"挖掘={report.sampled_hard} 标注={report.pseudo_labeled} "
             f"入库={report.passed_validation} 触发重训={report.finetune_triggered}"
         )
+        return report
+
+    def _finish_report(self, report: FlywheelReport) -> FlywheelReport:
+        report.finish()
+        report_path = self._report_dir / f"report_{int(report.started_at)}.json"
+        report.save(report_path)
         return report
 
     # ------------------------------------------------------------------
