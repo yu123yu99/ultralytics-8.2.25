@@ -26,11 +26,31 @@ class BEVAligner:
         if camera_id not in self.camera_matrices:
             return None
             
+        if len(local_coords) < 2:
+            return None
+
         m = self.camera_matrices[camera_id]
         # local_coords: [x, y]
-        p = np.array([local_coords[0], local_coords[1], 1.0])
+        try:
+            p = np.array([float(local_coords[0]), float(local_coords[1]), 1.0])
+        except (TypeError, ValueError):
+            return None
         projected = m @ p
+        if projected[2] == 0 or not np.isfinite(projected).all():
+            return None
         return projected[:2] / projected[2]
+
+    @staticmethod
+    def _coerce_box(box: Any) -> Optional[List[float]]:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            return None
+        try:
+            values = [float(v) for v in box]
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(values).all() or values[2] <= values[0] or values[3] <= values[1]:
+            return None
+        return values
 
     def update_global_scene(self, scene_data: Dict[str, List[Dict[str, Any]]]):
         """
@@ -40,7 +60,9 @@ class BEVAligner:
         output = []
         for cam_id, detections in scene_data.items():
             for det in detections:
-                box = det.get("box")
+                box = self._coerce_box(det.get("box"))
+                if box is None:
+                    continue
                 # 使用框底部中点作为足迹坐标进行映射
                 foot_x = (box[0] + box[2]) / 2
                 foot_y = box[3]
