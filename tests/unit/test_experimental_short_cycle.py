@@ -57,6 +57,15 @@ def test_scene_graph_extractor_skips_invalid_boxes_and_keeps_attributes() -> Non
     assert ("person", "is_near", "machine") in triplets
     assert all("bad" not in item and "nan" not in item for triplet in triplets for item in triplet)
 
+    string_box_triplets = extractor.extract_triplets(
+        [
+            {"name": "crate", "box": ["0", "0", "10", "10"]},
+            {"name": "wall", "box": ["5", "0", "15", "10"]},
+        ],
+        frame_size=(100, 100),
+    )
+    assert ("crate", "is_near", "wall") in string_box_triplets
+
 
 def test_knowledge_graph_event_failures_decay_and_trace_are_isolated(monkeypatch) -> None:
     from yolov8.core.experimental import knowledge_graph

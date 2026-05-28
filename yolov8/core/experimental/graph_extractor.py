@@ -9,12 +9,14 @@ from typing import List, Dict, Any, Tuple
 import numpy as np
 
 
-def _valid_box(box: Any) -> bool:
+def _coerce_box(box: Any) -> Tuple[float, float, float, float] | None:
     try:
         values = [float(v) for v in box]
     except (TypeError, ValueError):
-        return False
-    return len(values) == 4 and all(np.isfinite(values))
+        return None
+    if len(values) != 4 or not all(np.isfinite(values)):
+        return None
+    return values[0], values[1], values[2], values[3]
 
 
 class SceneGraphExtractor:
@@ -32,22 +34,22 @@ class SceneGraphExtractor:
         
         for i, d1 in enumerate(detections):
             name1 = d1.get("name", "unknown")
-            box1 = d1.get("box", [0, 0, 0, 0]) # [x1, y1, x2, y2]
+            box1 = _coerce_box(d1.get("box", [0, 0, 0, 0])) # [x1, y1, x2, y2]
             if "attributes" in d1:
                 for attr in d1["attributes"]:
                     triplets.append((name1, "has_status", attr))
             
             # 1. 提取空间位置关系 (Spatial Relations)
             # 例如：A 在 B 的上方，A 靠近 B
-            if not _valid_box(box1):
+            if box1 is None:
                 continue
 
             for j, d2 in enumerate(detections):
                 if i == j: continue
                 
                 name2 = d2.get("name", "unknown")
-                box2 = d2.get("box", [0, 0, 0, 0])
-                if not _valid_box(box2):
+                box2 = _coerce_box(d2.get("box", [0, 0, 0, 0]))
+                if box2 is None:
                     continue
                 
                 # 计算中心点距离
