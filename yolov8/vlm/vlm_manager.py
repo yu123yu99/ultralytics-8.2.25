@@ -83,6 +83,8 @@ class VLMBackend(ABC):
         """
         批量分析图像的默认实现（如果后端未重写，则退回到串行执行）
         """
+        if len(images) != len(prompts):
+            raise ValueError("images and prompts must have the same length")
         return [self.analyze_image(img, pt) for img, pt in zip(images, prompts)]
 
 
@@ -511,6 +513,8 @@ class VLMManager:
             return GeminiBackend(api_key=api_key, logger=self.logger)
         elif backend in ['openai']:
             return APIBackend(api_type=backend, api_key=api_key, logger=self.logger)
+        elif backend == 'mock':
+            return MockBackend(logger=self.logger)
         
         # 自动选择
         elif backend == 'auto':
@@ -651,12 +655,25 @@ class VLMManager:
 
     def analyze_batch(self, images: List[str], prompts: List[str]) -> List[str]:
         """批量分析接口"""
+        if len(images) != len(prompts):
+            raise ValueError("images and prompts must have the same length")
         return self.backend.analyze_batch(images, prompts)
 
     def _get_image_hash(self, path: str) -> str:
         """获取图像语义签名"""
         # 在实时流中，通常基于时间窗口或特征指纹。这里以路径作为占位
-        return hashlib.md5(path.encode()).hexdigest()
+        path_obj = Path(path)
+        if path != "shm_buffer" and path_obj.is_file():
+            try:
+                hasher = hashlib.sha256()
+                hasher.update(str(path_obj.resolve()).encode("utf-8", errors="ignore"))
+                with path_obj.open("rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+                return hasher.hexdigest()
+            except Exception as exc:
+                self.logger.debug("VLM image content hashing failed: %s", exc, exc_info=True)
+        return hashlib.md5(path.encode("utf-8", errors="ignore")).hexdigest()
     
     def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
         """生成报告"""
@@ -706,6 +723,10 @@ class OptimizedVLMManager(VLMManager):
                 
                 self.logger.info(f"[VLM Batch] Processing {len(batch_reqs)} requests...")
                 responses = self.backend.analyze_batch(images, prompts)
+                if len(responses) != len(batch_reqs):
+                    raise RuntimeError(
+                        f"VLM batch returned {len(responses)} responses for {len(batch_reqs)} requests"
+                    )
 
                 for req, resp in zip(batch_reqs, responses):
                     req['future'].set_result(resp)

@@ -8,6 +8,7 @@
 import numpy as np
 import time
 import logging
+import threading
 from multiprocessing import shared_memory
 from typing import Dict, Any, Optional, Tuple
 
@@ -23,6 +24,7 @@ class SharedImageBuffer:
         self.size = int(np.prod(shape) * np.dtype(dtype).itemsize)
         self.shm: Optional[shared_memory.SharedMemory] = None
         self.buffer: Optional[np.ndarray] = None
+        self.lock = threading.RLock()
 
     def create(self):
         """创建共享内存块"""
@@ -51,11 +53,13 @@ class SharedImageBuffer:
         """写入数据 (零拷贝内部视图赋值)"""
         if self.buffer is not None:
             # 这里虽然是比较，但如果是同一内存布局，可以极大减少序列化开销
-            np.copyto(self.buffer, data)
+            with self.lock:
+                np.copyto(self.buffer, data)
 
     def read(self) -> Optional[np.ndarray]:
         """读取数据 (返回共享内存视图)"""
-        return self.buffer
+        with self.lock:
+            return self.buffer
 
     def close(self):
         """关闭句柄"""

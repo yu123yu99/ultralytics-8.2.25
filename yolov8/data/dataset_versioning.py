@@ -131,6 +131,21 @@ class DatasetVersionManager:
                 hasher.update(str(label_file.name).encode())
                 hasher.update(str(label_file.stat().st_size).encode())
         
+        for root_dir, patterns in (
+            (Path(images_dir), ("*.jpg", "*.jpeg", "*.png")),
+            (Path(labels_dir), ("*.txt",)),
+        ):
+            if not root_dir.exists():
+                continue
+            files = []
+            for pattern in patterns:
+                files.extend(root_dir.rglob(pattern))
+            for file_path in sorted(files, key=lambda p: p.relative_to(root_dir).as_posix()):
+                hasher.update(file_path.relative_to(root_dir).as_posix().encode("utf-8", errors="ignore"))
+                with open(file_path, "rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+
         return hasher.hexdigest()
     
     def _count_files(self, directory: str, extension: str = '*') -> int:
@@ -155,6 +170,16 @@ class DatasetVersionManager:
                 self.logger.warning(f"加载类别文件失败: {e}")
         
         return []
+
+    def _new_version_id(self) -> str:
+        base_id = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        if base_id not in self.versions:
+            return base_id
+
+        suffix = 1
+        while f"{base_id}_{suffix}" in self.versions:
+            suffix += 1
+        return f"{base_id}_{suffix}"
     
     def create_version(
         self,
@@ -194,7 +219,7 @@ class DatasetVersionManager:
                 return version
         
         # 创建版本ID
-        version_id = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        version_id = self._new_version_id()
         
         # 统计信息
         images_count = self._count_files(images_dir, 'jpg') + self._count_files(images_dir, 'png')
