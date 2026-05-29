@@ -75,6 +75,8 @@ class HealthInspector:
         # 检查 3：ModelService 模型槽位
         model_info = self._check_model_service()
         checks["model_service"] = model_info
+        if model_info.get("ready_slots", 0) <= 0:
+            all_pass = False
 
         return {
             "status": "ready" if all_pass else "degraded",

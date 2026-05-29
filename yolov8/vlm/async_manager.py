@@ -6,7 +6,6 @@
 """
 
 import asyncio
-import aiofiles
 import logging
 from typing import List, Union, Optional
 from pathlib import Path
@@ -18,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 class AsyncVLMManager(VLMManager):
     """异步 VLM 管理器"""
-    
+
     def __init__(self, *args, **kwargs):
         """
         初始化异步 VLM 管理器
@@ -28,9 +27,15 @@ class AsyncVLMManager(VLMManager):
         """
         super().__init__(*args, **kwargs)
         self._semaphore = None
-        self._max_concurrent = 2  # 默认并发降至 2，防止 VRAM 溢出
         self.cache = ResultCache()
-    
+        self._max_concurrent = self._read_max_concurrent()
+
+    def _read_max_concurrent(self) -> int:
+        try:
+            return max(1, int(self.config.get("max_concurrent", 2)))
+        except Exception:
+            return 2
+
     async def analyze_async(
         self,
         image_path: Union[str, Path],
@@ -59,7 +64,7 @@ class AsyncVLMManager(VLMManager):
         
         async with self._semaphore:
             # 在线程池中执行同步分析
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             result = await loop.run_in_executor(
                 None,
                 self.analyze,
@@ -93,6 +98,8 @@ class AsyncVLMManager(VLMManager):
         # 统一提示词格式
         if isinstance(prompts, str):
             prompts = [prompts] * len(images)
+        elif len(prompts) != len(images):
+            raise ValueError("images and prompts must have the same length")
         
         # 创建异步任务
         tasks = [
@@ -105,9 +112,12 @@ class AsyncVLMManager(VLMManager):
         
         # P3: 批处理后强制回收显存
         # 🔴 增强：使用 MemoryOrchestrator 执行更彻底的回收
-        from yolov8.utils.resource_context import MemoryOrchestrator
-        MemoryOrchestrator().force_collect()
-        logger.info("已完成批处理，已强制回收 GPU 显存并整理内存碎片")
+        try:
+            from yolov8.utils.resource_context import MemoryOrchestrator
+            MemoryOrchestrator().force_collect()
+            logger.info("VLM batch memory cleanup completed")
+        except Exception as exc:
+            logger.debug("VLM batch memory cleanup skipped: %s", exc, exc_info=True)
 
         # 处理异常
         processed_results = []
@@ -177,7 +187,7 @@ class AsyncVLMManager(VLMManager):
         Returns:
             生成的报告
         """
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         report = await loop.run_in_executor(
             None,
             self.generate_report,
@@ -193,6 +203,8 @@ class AsyncVLMManager(VLMManager):
         Args:
             max_concurrent: 最大并发数
         """
+        if max_concurrent <= 0:
+            raise ValueError("max_concurrent must be greater than zero")
         self._max_concurrent = max_concurrent
         self._semaphore = asyncio.Semaphore(max_concurrent)
 
@@ -242,6 +254,8 @@ class AsyncBatchProcessor:
         # 统一提示词格式
         if isinstance(prompts, str):
             prompts = [prompts] * total
+        elif len(prompts) != total:
+            raise ValueError("images and prompts must have the same length")
         
         # 分批处理
         for i in range(0, total, self.batch_size):
