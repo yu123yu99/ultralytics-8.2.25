@@ -3,6 +3,7 @@ COCO格式转换为YOLO格式
 将COCO格式的JSON标注文件转换为YOLO格式（TXT）
 """
 import json
+import math
 import os
 from pathlib import Path
 from typing import List, Dict, Tuple, Any
@@ -79,7 +80,28 @@ class COCOToYOLOConverter:
         Returns:
             YOLO格式边界框 (归一化)
         """
-        x_min, y_min, width, height = bbox
+        try:
+            bbox_values = list(bbox)
+        except TypeError as exc:
+            raise ValueError("COCO bbox must be an iterable of four values") from exc
+
+        if len(bbox_values) != 4:
+            raise ValueError("COCO bbox must contain exactly four values")
+
+        try:
+            x_min, y_min, width, height = [float(value) for value in bbox_values]
+            img_width = float(img_width)
+            img_height = float(img_height)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("COCO bbox and image dimensions must be numeric") from exc
+
+        values = [x_min, y_min, width, height, img_width, img_height]
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("COCO bbox and image dimensions must be finite")
+        if img_width <= 0 or img_height <= 0:
+            raise ValueError("image dimensions must be positive")
+        if width <= 0 or height <= 0:
+            raise ValueError("COCO bbox width and height must be positive")
 
         # 计算中心点
         x_center = (x_min + width / 2.0) / img_width
@@ -121,8 +143,12 @@ class COCOToYOLOConverter:
         # 转换每个标注
         yolo_annotations = []
         for ann in annotations:
+            if not isinstance(ann, dict):
+                self.logger.warning(f"跳过无效 COCO annotation: image_id={img_id}")
+                continue
+
             # 跳过无效标注
-            if ann['iscrowd'] == 1:
+            if ann.get('iscrowd', 0) == 1:
                 continue
 
             # 跳过非矩形标注
@@ -133,7 +159,7 @@ class COCOToYOLOConverter:
             if 'bbox' not in ann:
                 continue
 
-            cat_id = ann['category_id']
+            cat_id = ann.get('category_id')
             if cat_id not in self.cat_id_to_idx:
                 self.logger.warning(f"未知的类别ID {cat_id}")
                 continue
@@ -142,7 +168,11 @@ class COCOToYOLOConverter:
             bbox = ann['bbox']
 
             # 转换边界框
-            x_center, y_center, width, height = self.convert_bbox(bbox, img_width, img_height)
+            try:
+                x_center, y_center, width, height = self.convert_bbox(bbox, img_width, img_height)
+            except ValueError as exc:
+                self.logger.warning(f"跳过无效 COCO bbox: image_id={img_id}, error={exc}")
+                continue
 
             yolo_annotations.append(f"{class_id} {x_center:.6f} {y_center:.6f} {width:.6f} {height:.6f}")
 

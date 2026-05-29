@@ -552,6 +552,13 @@ class VLMManager:
     
     def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
         """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""
+        if isinstance(image_path, os.PathLike):
+            image_path = os.fspath(image_path)
+        if not isinstance(image_path, str) or not image_path.strip():
+            raise ValueError("image_path must be a non-empty string")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be a non-empty string")
+
         # 1. 缓存查询 (双级校验)
         img_hash = self._get_image_hash(image_path if not use_shm else "shm_buffer")
         cache_key = f"{img_hash}_{hashlib.md5(prompt.encode()).hexdigest()}"

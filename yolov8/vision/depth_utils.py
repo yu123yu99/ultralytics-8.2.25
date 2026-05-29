@@ -124,11 +124,14 @@ def enrich_detections_with_3d(
             continue
             
         depth_info = estimator.get_depth_at_bbox(depth_map, det["bbox"])
+        if not isinstance(depth_info, dict):
+            depth_info = {"mean_depth": 0.0}
+        mean_depth = _finite_float(depth_info.get("mean_depth"), 0.0)
         center = _bbox_center(det["bbox"])
         pos_3d = (
             _safe_position()
             if center is None
-            else pixel_to_3d(center[0], center[1], depth_info["mean_depth"], cfg)
+            else pixel_to_3d(center[0], center[1], mean_depth, cfg)
         )
         
         enriched_det = det.copy()

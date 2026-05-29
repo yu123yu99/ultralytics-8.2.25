@@ -151,11 +151,19 @@ class HealthInspector:
             import psutil
             vm = psutil.virtual_memory()
             used_pct = vm.percent
-            ok = used_pct < 90.0
+            threshold_pct = 90.0
+            if self._cfg:
+                try:
+                    threshold_pct = float(self._cfg.get("api.memory_usage_threshold_pct", 90.0))
+                except Exception:
+                    pass
+            threshold_pct = max(0.0, min(100.0, threshold_pct))
+            ok = used_pct < threshold_pct
             return {
                 "ok": ok,
                 "used_pct": round(used_pct, 1),
                 "available_gb": round(vm.available / (1024 ** 3), 2),
+                "threshold_pct": round(threshold_pct, 1),
                 "warning": None if ok else f"系统内存使用率 {used_pct:.0f}% 过高",
             }
         except ImportError:
