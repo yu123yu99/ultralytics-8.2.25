@@ -22,15 +22,35 @@ class FormatIngester:
         初始化格式转换引擎。
         :param class_map: 将字符串类别名映射为整数 ID。如果不传，引擎内部动态生成。
         """
-        self.class_map = class_map or {}
-        self._next_id = len(self.class_map)
+        self.class_map = dict(class_map or {})
+        self._next_id = self._next_available_class_id()
+
+    def _next_available_class_id(self) -> int:
+        used_ids = set()
+        for value in self.class_map.values():
+            try:
+                used_ids.add(int(value))
+            except (TypeError, ValueError):
+                continue
+        next_id = 0
+        while next_id in used_ids:
+            next_id += 1
+        return next_id
         
     def _get_class_id(self, name: str) -> int:
         n = name.strip()
         if n not in self.class_map:
+            used_ids = set()
+            for value in self.class_map.values():
+                try:
+                    used_ids.add(int(value))
+                except (TypeError, ValueError):
+                    continue
+            while self._next_id in used_ids:
+                self._next_id += 1
             self.class_map[n] = self._next_id
             self._next_id += 1
-        return self.class_map[n]
+        return int(self.class_map[n])
 
     @staticmethod
     def _normalize_yolo_box(box: list, img_w: int, img_h: int):
