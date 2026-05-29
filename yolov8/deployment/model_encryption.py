@@ -335,13 +335,13 @@ class ModelEncryption:
 
     def _decrypt_to_bytes(self, enc_path: Path) -> bytes:
         """从 .enc 文件读取并解密，返回明文 bytes。"""
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        from cryptography.exceptions import InvalidTag
-
         if not enc_path.exists():
             raise FileNotFoundError(f"加密模型文件不存在: {enc_path}")
 
         data = enc_path.read_bytes()
+        min_header_len = len(_MAGIC) + len(_VERSION) + _NONCE_LEN + _TAG_LEN + 4
+        if len(data) < min_header_len:
+            raise ModelEncryptionError(f"Encrypted file header is truncated: {enc_path}")
 
         # ── 解析 Header ─────────────────────────────────
         offset = 0
@@ -357,10 +357,17 @@ class ModelEncryption:
         nonce     = data[offset: offset + _NONCE_LEN];   offset += _NONCE_LEN
         tag       = data[offset: offset + _TAG_LEN];     offset += _TAG_LEN
         salt_len  = struct.unpack(">I", data[offset: offset + 4])[0]; offset += 4
+        if salt_len <= 0 or len(data) < offset + salt_len:
+            raise ModelEncryptionError(f"Encrypted file salt section is incomplete: {enc_path}")
         salt      = data[offset: offset + salt_len];     offset += salt_len
         ciphertext= data[offset:]
+        if not ciphertext:
+            raise ModelEncryptionError(f"Encrypted file ciphertext is empty: {enc_path}")
 
         # ── 解密 ─────────────────────────────────────────
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.exceptions import InvalidTag
+
         key    = self._derive_key(salt)
         aesgcm = AESGCM(key)
         ct_with_tag = ciphertext + tag

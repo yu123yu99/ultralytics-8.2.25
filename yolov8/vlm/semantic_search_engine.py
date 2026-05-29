@@ -233,6 +233,9 @@ class SemanticSearchEngine:
             成功索引的数量
         """
         images_dir = Path(images_dir)
+        if not images_dir.exists() or not images_dir.is_dir():
+            logger.warning("[SemanticSearch] Image directory is missing or not a directory: %s", images_dir)
+            return 0
         valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
         image_files = sorted([p for p in images_dir.iterdir() if p.suffix.lower() in valid_exts])
 
@@ -269,6 +272,8 @@ class SemanticSearchEngine:
         Returns:
             结果列表，每条含 id / image_id / score / logic_description / source_path / timestamp
         """
+        if top_k <= 0:
+            return []
         if len(self._meta) == 0:
             return []
 
@@ -288,6 +293,8 @@ class SemanticSearchEngine:
         """
         以图搜图：输入一张参考图，返回索引库中最相似的历史帧。
         """
+        if top_k <= 0:
+            return []
         if len(self._meta) == 0:
             return []
 
