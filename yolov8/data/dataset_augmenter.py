@@ -81,6 +81,9 @@ class DatasetAugmenter:
         """
         self.logger.info(f"开始数据集增强: {num_augmentations_per_image} 次/图像")
         
+        if num_augmentations_per_image < 0:
+            raise ValueError("num_augmentations_per_image must be non-negative")
+
         image_files = list(self.images_dir.glob('*.jpg')) + list(self.images_dir.glob('*.png'))
         total_images = len(image_files)
         
