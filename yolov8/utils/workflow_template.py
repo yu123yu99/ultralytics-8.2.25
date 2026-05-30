@@ -58,6 +58,55 @@ class WorkflowTemplateManager:
         self._total_templates_loaded = 0
         self._total_templates_saved = 0
 
+    @staticmethod
+    def _safe_template_name(name: Any) -> str:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("template name must be a non-empty string")
+        return name.strip()
+
+    @staticmethod
+    def _safe_filename(filename: str) -> str:
+        if not isinstance(filename, str) or not filename.strip():
+            raise ValueError("filename must be a non-empty string")
+        candidate = Path(filename.strip())
+        if candidate.is_absolute() or candidate.name != filename.strip():
+            raise ValueError("filename must be a simple file name")
+        return candidate.name
+
+    def _normalize_step(self, step: Any, index: int) -> Optional[WorkflowStep]:
+        if not isinstance(step, dict):
+            self.logger.warning(f"跳过无效工作流步骤 #{index}: step must be an object")
+            return None
+
+        name = str(step.get("name", "") or "").strip()
+        if not name:
+            self.logger.warning(f"跳过无效工作流步骤 #{index}: missing name")
+            return None
+
+        config = step.get("config", {})
+        if not isinstance(config, dict):
+            self.logger.warning(f"工作流步骤 {name} 的 config 不是对象，已使用空配置")
+            config = {}
+
+        depends_on = step.get("depends_on", [])
+        if isinstance(depends_on, str):
+            depends_on = [depends_on]
+        elif not isinstance(depends_on, list):
+            depends_on = []
+        depends_on = [
+            str(item).strip()
+            for item in depends_on
+            if str(item).strip()
+        ]
+
+        return WorkflowStep(
+            name=name,
+            type=str(step.get("type", "command") or "command").strip() or "command",
+            config=config,
+            enabled=bool(step.get("enabled", True)),
+            depends_on=depends_on,
+        )
+
     def create_template(
         self, name: str, description: str, steps: List[Dict[str, Any]], version: str = "1.0"
     ) -> WorkflowTemplate:
@@ -73,16 +122,15 @@ class WorkflowTemplateManager:
         Returns:
             工作流模板
         """
-        workflow_steps = [
-            WorkflowStep(
-                name=step["name"],
-                type=step.get("type", "command"),
-                config=step.get("config", {}),
-                enabled=step.get("enabled", True),
-                depends_on=step.get("depends_on", []),
-            )
-            for step in steps
-        ]
+        name = self._safe_template_name(name)
+        if not isinstance(steps, list):
+            raise ValueError("steps must be a list")
+
+        workflow_steps = []
+        for index, step in enumerate(steps, start=1):
+            normalized = self._normalize_step(step, index)
+            if normalized is not None:
+                workflow_steps.append(normalized)
 
         template = WorkflowTemplate(name=name, description=description, steps=workflow_steps, version=version)
 
@@ -106,6 +154,7 @@ class WorkflowTemplateManager:
         try:
             if filename is None:
                 filename = f"{template.name}.json"
+            filename = self._safe_filename(filename)
 
             file_path = self.templates_dir / filename
 
@@ -147,7 +196,7 @@ class WorkflowTemplateManager:
             工作流模板（失败则返回None）
         """
         try:
-            file_path = self.templates_dir / filename
+            file_path = self.templates_dir / self._safe_filename(filename)
 
             if not file_path.exists():
                 self.logger.error(f"模板文件不存在: {file_path}")
@@ -156,19 +205,20 @@ class WorkflowTemplateManager:
             with open(file_path, "r", encoding="utf-8") as f:
                 template_dict = json.load(f)
 
-            steps = [
-                WorkflowStep(
-                    name=step["name"],
-                    type=step.get("type", "command"),
-                    config=step.get("config", {}),
-                    enabled=step.get("enabled", True),
-                    depends_on=step.get("depends_on", []),
-                )
-                for step in template_dict.get("steps", [])
-            ]
+            if not isinstance(template_dict, dict):
+                raise ValueError("template root must be an object")
+
+            raw_steps = template_dict.get("steps", [])
+            if not isinstance(raw_steps, list):
+                raw_steps = []
+            steps = []
+            for index, step in enumerate(raw_steps, start=1):
+                normalized = self._normalize_step(step, index)
+                if normalized is not None:
+                    steps.append(normalized)
 
             template = WorkflowTemplate(
-                name=template_dict["name"],
+                name=self._safe_template_name(template_dict.get("name")),
                 description=template_dict.get("description", ""),
                 steps=steps,
                 version=template_dict.get("version", "1.0"),

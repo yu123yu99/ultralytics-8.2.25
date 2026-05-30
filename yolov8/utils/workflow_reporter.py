@@ -9,7 +9,7 @@ import datetime
 import json
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from yolov8.utils.common.standardized_logger import get_logger
 
@@ -23,6 +23,42 @@ class WorkflowReporter:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _normalize_payload(event: Dict[str, Any]) -> Dict[str, Any]:
+        payload = event.get("payload", {})
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _event_timestamp(event: Dict[str, Any]) -> str:
+        return str(event.get("timestamp", "") or "")
+
+    def _load_events_for_day(self, audit_log_path: str, day: str) -> List[Dict[str, Any]]:
+        events: List[Dict[str, Any]] = []
+        with open(audit_log_path, "r", encoding="utf-8") as f:
+            for line_no, line in enumerate(f, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    logger.warning(
+                        f"Skipping malformed audit log line {line_no}: {exc}"
+                    )
+                    continue
+                if not isinstance(event, dict):
+                    logger.warning(
+                        f"Skipping malformed audit log line {line_no}: event is not an object"
+                    )
+                    continue
+                if self._event_timestamp(event).startswith(day):
+                    events.append(event)
+        return events
+
+    @staticmethod
+    def _markdown_cell(value: Any) -> str:
+        return str(value).replace("|", "/").replace("\r", " ").replace("\n", " ")
+
     def generate_daily_report(self, audit_log_path: str = "audit.jsonl") -> Optional[str]:
         """
         根据审计日志生成每日总结报告 (Markdown 格式)
@@ -34,13 +70,8 @@ class WorkflowReporter:
         today = datetime.date.today().isoformat()
         report_path = self.output_dir / f"Daily_Insight_{today}.md"
 
-        events = []
         try:
-            with open(audit_log_path, "r", encoding="utf-8") as f:
-                for line in f:
-                    event = json.loads(line)
-                    if event.get("timestamp", "").startswith(today):
-                        events.append(event)
+            events = self._load_events_for_day(audit_log_path, today)
         except Exception as e:
             logger.error(f"Error reading audit log: {e}")
             return None
@@ -52,7 +83,12 @@ class WorkflowReporter:
         # 统计分析
         total_events = len(events)
         vlm_invocations = len([e for e in events if e.get("topic") == "VLM_ANALYSIS"])
-        critical_alerts = len([e for e in events if e.get("payload", {}).get("severity") == "CRITICAL"])
+        critical_alerts = len(
+            [
+                e for e in events
+                if self._normalize_payload(e).get("severity") == "CRITICAL"
+            ]
+        )
 
         # 构件 Markdown 内容
         md_content = f"""# 📊 YOLOv8 系统全量运营洞察报告 ({today})
@@ -67,9 +103,11 @@ class WorkflowReporter:
 |:---:|:---:|:---:|:---:|
 """
         for e in events[:10]:
-            ts = e.get("timestamp", "").split("T")[-1][:8]
-            topic = e.get("topic", "N/A")
-            detail = str(e.get("payload", {}).get("message", "N/A"))
+            ts = self._event_timestamp(e).split("T")[-1][:8]
+            topic = self._markdown_cell(e.get("topic", "N/A"))
+            detail = self._markdown_cell(
+                self._normalize_payload(e).get("message", "N/A")
+            )
             md_content += f"| {ts} | {topic} | {detail} | ✅ 正常 |\n"
 
         md_content += f"""
