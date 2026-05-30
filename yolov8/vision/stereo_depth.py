@@ -55,7 +55,97 @@ class StereoDepthEstimator:
         
         # 创建立体匹配器
         self._create_stereo_matcher()
-        
+
+    def _config_value(self, keys, default=None):
+        for key in keys:
+            if isinstance(self.config, dict) and key in self.config:
+                return self.config[key]
+            if hasattr(self.config, "get"):
+                try:
+                    value = self.config.get(key)
+                except TypeError:
+                    value = self.config.get(key, None)
+                except Exception:
+                    continue
+                if value is not None:
+                    return value
+        return default
+
+    def _config_float(self, keys, default: float, positive: bool = False) -> float:
+        value = self._config_value(keys, default)
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not np.isfinite(number):
+            return default
+        if positive and number <= 0.0:
+            return default
+        return number
+
+    def _projection_params(self, width: int, height: int):
+        if self.camera_matrix_left is not None:
+            try:
+                fx = float(self.camera_matrix_left[0, 0])
+                fy = float(self.camera_matrix_left[1, 1])
+                cx = float(self.camera_matrix_left[0, 2])
+                cy = float(self.camera_matrix_left[1, 2])
+                valid_intrinsics = (
+                    np.all(np.isfinite([fx, fy, cx, cy]))
+                    and fx > 0.0
+                    and fy > 0.0
+                )
+                if valid_intrinsics:
+                    return fx, fy, cx, cy
+            except (TypeError, ValueError, IndexError):
+                pass
+
+        fx = self._config_float(
+            ("fx", "vision.stereo.fx", "vision.camera.fx"),
+            500.0,
+            positive=True,
+        )
+        fy = self._config_float(
+            ("fy", "vision.stereo.fy", "vision.camera.fy"),
+            500.0,
+            positive=True,
+        )
+        cx = self._config_float(
+            ("cx", "vision.stereo.cx", "vision.camera.cx"),
+            width / 2.0,
+        )
+        cy = self._config_float(
+            ("cy", "vision.stereo.cy", "vision.camera.cy"),
+            height / 2.0,
+        )
+        return fx, fy, cx, cy
+
+    def _depth_projection_params(self):
+        baseline = self._config_float(
+            ("baseline_m", "vision.stereo.baseline_m"),
+            0.1,
+            positive=True,
+        )
+        focal_length = self._config_float(
+            (
+                "focal_length_px",
+                "vision.stereo.focal_length_px",
+                "fx",
+                "vision.stereo.fx",
+                "vision.camera.fx",
+            ),
+            500.0,
+            positive=True,
+        )
+        return baseline, focal_length
+
+    def _max_depth_m(self) -> float:
+        return self._config_float(
+            ("max_depth_m", "vision.stereo.max_depth_m"),
+            10.0,
+            positive=True,
+        )
+
     def _create_stereo_matcher(self):
         """创建立体匹配器"""
         min_disp = self.config.get('min_disparity', 0)
@@ -235,9 +325,7 @@ class StereoDepthEstimator:
 
         if self.Q is None:
             # 如果没有Q矩阵,使用简单公式: depth = baseline * focal / disparity
-            # 假设基线距离为0.1米,焦距为500像素
-            baseline = 0.1
-            focal_length = 500
+            baseline, focal_length = self._depth_projection_params()
             depth = np.zeros_like(disparity)
             mask = disparity > 0
             depth[mask] = (baseline * focal_length) / disparity[mask]
@@ -273,13 +361,7 @@ class StereoDepthEstimator:
         
         # 生成像素坐标网格
         u, v = np.meshgrid(np.arange(w), np.arange(h))
-        # 从标定参数中提取真实内参
-        fx, fy, cx, cy = 500.0, 500.0, w / 2, h / 2
-        if self.camera_matrix_left is not None:
-            fx = self.camera_matrix_left[0, 0]
-            fy = self.camera_matrix_left[1, 1]
-            cx = self.camera_matrix_left[0, 2]
-            cy = self.camera_matrix_left[1, 2]
+        fx, fy, cx, cy = self._projection_params(w, h)
         
         # 计算3D坐标
         z = depth
@@ -288,7 +370,7 @@ class StereoDepthEstimator:
             y = (v - cy) * z / fy
         
         # 过滤无效点
-        valid_mask = np.isfinite(z) & (z > 0) & (z < 10)  # 深度范围0-10米
+        valid_mask = np.isfinite(z) & (z > 0) & (z < self._max_depth_m())
         if not np.any(valid_mask):
             return np.empty((0, 6), dtype=np.float32)
         
@@ -318,8 +400,20 @@ class StereoDepthEstimator:
         Returns:
             距离 (单位: 米)
         """
-        if 0 <= pixel_y < depth_map.shape[0] and 0 <= pixel_x < depth_map.shape[1]:
-            return float(depth_map[pixel_y, pixel_x])
+        try:
+            depth_values = np.asarray(depth_map, dtype=np.float32)
+        except (TypeError, ValueError):
+            return 0.0
+        if depth_values.ndim != 2 or depth_values.size == 0:
+            return 0.0
+        try:
+            x = int(pixel_x)
+            y = int(pixel_y)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        if 0 <= y < depth_values.shape[0] and 0 <= x < depth_values.shape[1]:
+            distance = float(depth_values[y, x])
+            return distance if np.isfinite(distance) else 0.0
         return 0.0
         
     def process_stereo_pair(self, left_img: np.ndarray, right_img: np.ndarray) -> Dict:

@@ -607,6 +607,48 @@ class VLMManager:
             raise RuntimeError(f"{field_name} returned an empty result")
         return value
 
+    def _normalize_batch_inputs(
+        self,
+        images: List[str],
+        prompts: List[str],
+    ) -> tuple[List[str], List[str]]:
+        if not isinstance(images, (list, tuple)):
+            raise ValueError("images must be a list")
+        if not isinstance(prompts, (list, tuple)):
+            raise ValueError("prompts must be a list")
+        if len(images) != len(prompts):
+            raise ValueError("images and prompts must have the same length")
+
+        normalized_images = [
+            self._normalize_image_path_input(image, field_name=f"images[{idx}]")
+            for idx, image in enumerate(images)
+        ]
+        normalized_prompts = [
+            self._validate_prompt_input(prompt)
+            for prompt in prompts
+        ]
+        return normalized_images, normalized_prompts
+
+    def _coerce_batch_results(
+        self,
+        responses: Any,
+        expected_count: int,
+    ) -> List[str]:
+        if not isinstance(responses, (list, tuple)):
+            raise RuntimeError("VLM batch returned a non-list result")
+        if len(responses) != expected_count:
+            raise RuntimeError(
+                "VLM batch returned "
+                f"{len(responses)} responses for {expected_count} requests"
+            )
+        return [
+            self._coerce_backend_text(
+                response,
+                field_name=f"VLM batch result[{idx}]",
+            )
+            for idx, response in enumerate(responses)
+        ]
+
     @staticmethod
     def _is_error_response(value: Any) -> bool:
         if value is None:
@@ -765,9 +807,15 @@ class VLMManager:
 
     def analyze_batch(self, images: List[str], prompts: List[str]) -> List[str]:
         """批量分析接口"""
-        if len(images) != len(prompts):
-            raise ValueError("images and prompts must have the same length")
-        return self.backend.analyze_batch(images, prompts)
+        normalized_images, normalized_prompts = self._normalize_batch_inputs(
+            images,
+            prompts,
+        )
+        responses = self.backend.analyze_batch(
+            normalized_images,
+            normalized_prompts,
+        )
+        return self._coerce_batch_results(responses, len(normalized_images))
 
     def _get_image_hash(self, path: str) -> str:
         """获取图像语义签名"""
