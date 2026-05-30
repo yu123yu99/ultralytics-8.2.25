@@ -10,12 +10,39 @@ progress without hanging.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, number)
+
+
+def _non_negative_int(value: Any, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0, number)
+
+
+def _bounded_float(value: Any, default: float, minimum: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(minimum, number)
 
 
 class RemoteSyncEngine:
@@ -29,15 +56,21 @@ class RemoteSyncEngine:
         password_or_key: str,
         cfg: Optional[Any] = None,
     ) -> None:
-        self.host = host
-        self.port = port
-        self.username = username
+        self.host = str(host or "").strip()
+        self.port = _positive_int(port, 22)
+        self.username = str(username or "").strip()
         self.credential = password_or_key
         self.cfg = cfg
-        self.timeout_sec = float(self._cfg_get("remote_sync.timeout_sec", 10))
-        self.mock_total_size = int(self._cfg_get("remote_sync.mock_total_size_bytes", 50 * 1024 * 1024))
-        self.mock_chunk_size = max(1, int(self._cfg_get("remote_sync.mock_chunk_size_bytes", 1024 * 1024)))
-        self.mock_sleep_sec = max(0.0, float(self._cfg_get("remote_sync.mock_sleep_sec", 0.1)))
+        self.timeout_sec = _bounded_float(self._cfg_get("remote_sync.timeout_sec", 10), 10.0, 0.001)
+        self.mock_total_size = _non_negative_int(
+            self._cfg_get("remote_sync.mock_total_size_bytes", 50 * 1024 * 1024),
+            50 * 1024 * 1024,
+        )
+        self.mock_chunk_size = _positive_int(
+            self._cfg_get("remote_sync.mock_chunk_size_bytes", 1024 * 1024),
+            1024 * 1024,
+        )
+        self.mock_sleep_sec = _bounded_float(self._cfg_get("remote_sync.mock_sleep_sec", 0.1), 0.1, 0.0)
 
     def _cfg_get(self, key: str, default):
         if self.cfg is None:
@@ -50,7 +83,7 @@ class RemoteSyncEngine:
             return default
 
     def _is_key_file(self) -> bool:
-        return os.path.isfile(self.credential)
+        return bool(self.credential) and os.path.isfile(str(self.credential))
 
     @staticmethod
     def _notify_progress(progress_callback, transferred: int, total: int) -> None:
@@ -63,6 +96,16 @@ class RemoteSyncEngine:
 
     def pull_dataset(self, remote_path: str, local_dir: str, progress_callback=None):
         """Pull a remote file into ``local_dir`` or simulate progress if Paramiko is unavailable."""
+        remote_path = str(remote_path or "").strip()
+        local_dir = str(local_dir or "").strip()
+        if not remote_path:
+            raise ValueError("remote_path must be a non-empty path")
+        if not local_dir:
+            raise ValueError("local_dir must be a non-empty path")
+        remote_name = os.path.basename(remote_path.rstrip("/\\"))
+        if not remote_name:
+            raise ValueError("remote_path must reference a file name")
+
         try:
             import paramiko
 
@@ -115,7 +158,7 @@ class RemoteSyncEngine:
             sftp = ssh.open_sftp()
             target_stat = sftp.stat(remote_path)
             total_size = target_stat.st_size
-            local_save = local_p / os.path.basename(remote_path)
+            local_save = local_p / remote_name
 
             def sftp_progress(transferred, total):
                 self._notify_progress(progress_callback, transferred, total)
