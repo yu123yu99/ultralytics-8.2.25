@@ -148,17 +148,24 @@ class VOCToYOLOConverter:
         # 创建输出目录
         output_path.mkdir(parents=True, exist_ok=True)
 
+        if not xml_path.exists() or not xml_path.is_dir():
+            self.logger.error(f"VOC XML目录不存在或不是目录: {xml_dir}")
+            self._failed_conversions += 1
+            return
+
         # 获取所有XML文件
         xml_files = list(xml_path.glob('*.xml'))
 
         if not xml_files:
             self.logger.warning(f"在目录 {xml_dir} 中未找到XML文件")
+            self._failed_conversions += 1
             return
 
         self.logger.info(f"找到 {len(xml_files)} 个XML文件")
 
         # 转换每个文件
         converted_count = 0
+        failed_before = self._failed_conversions
         for xml_file in xml_files:
             try:
                 txt_file = output_path / f"{xml_file.stem}.txt"
@@ -172,7 +179,10 @@ class VOCToYOLOConverter:
         conversion_time = time.time() - conversion_start
         self._total_conversion_time += conversion_time
         self._total_files_converted += converted_count
-        self._successful_conversions += 1
+        if converted_count > 0:
+            self._successful_conversions += 1
+        elif self._failed_conversions == failed_before:
+            self._failed_conversions += 1
 
         self.logger.info(f"转换完成！输出目录: {output_dir}")
 
@@ -243,10 +253,21 @@ def load_classes_from_yaml(yaml_path: str) -> List[str]:
     with open(yaml_path, 'r', encoding='utf-8') as f:
         data = yaml.safe_load(f)
 
-    if 'names' in data:
-        return data['names']
-    else:
+    if not isinstance(data, dict) or 'names' not in data:
         raise ValueError("YAML文件中未找到 'names' 字段")
+
+    names = data['names']
+    if isinstance(names, dict):
+        names = [
+            name for _, name in sorted(names.items(), key=lambda item: int(item[0]))
+        ]
+    if not isinstance(names, list):
+        raise ValueError("YAML文件中的 'names' 必须是列表或字典")
+
+    classes = [str(name).strip() for name in names if str(name).strip()]
+    if not classes:
+        raise ValueError("YAML文件中的 'names' 不能为空")
+    return classes
 
 
 def load_classes_from_txt(txt_path: str) -> List[str]:
@@ -260,7 +281,11 @@ def load_classes_from_txt(txt_path: str) -> List[str]:
         类别列表
     """
     with open(txt_path, 'r', encoding='utf-8') as f:
-        classes = [line.strip() for line in f if line.strip()]
+        classes = [
+            line.strip()
+            for line in f
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
 
     return classes
 

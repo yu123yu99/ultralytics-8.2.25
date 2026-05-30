@@ -154,6 +154,7 @@ class UnifiedEdgeDeployer:
         self.pruning = self.config.get("deployment.optimization.pruning", default=False)
         self.tensorrt = self.config.get("deployment.optimization.tensorrt", default=False)
         self.onnx = self.config.get("deployment.optimization.onnx", default=False)
+        self.openvino = self.config.get("deployment.optimization.openvino", default=False)
         self.fp16 = self.config.get("deployment.optimization.fp16", default=False)
 
         # 部署包配置
@@ -179,7 +180,8 @@ class UnifiedEdgeDeployer:
             
             export_formats = device_config.get('export_formats', ['onnx'])
             self.tensorrt = 'tensorrt' in export_formats
-            self.onnx = 'onnx' in export_formats or (not self.tensorrt and 'openvino' not in export_formats)
+            self.openvino = 'openvino' in export_formats
+            self.onnx = 'onnx' in export_formats or (not self.tensorrt and not self.openvino)
             
             self.config_manager.set('optimization.target_device', device_type)
             self.config_manager.set('optimization.quantization', self.quantization)
@@ -268,6 +270,7 @@ class UnifiedEdgeDeployer:
                 export_formats = []
                 if self.onnx: export_formats.append('onnx')
                 if self.tensorrt: export_formats.append('tensorrt')
+                if getattr(self, 'openvino', False): export_formats.append('openvino')
                 
                 if export_formats:
                     self.logger.info(f"正在并行启动多平台导出流程: {export_formats}")

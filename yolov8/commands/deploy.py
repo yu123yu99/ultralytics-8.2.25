@@ -6,6 +6,24 @@ from yolov8.commands.base import BaseCommand
 class DeployCommand(BaseCommand):
     """自动完成 ONNX/TensorRT 的框架转换与模型封装"""
 
+    @staticmethod
+    def _apply_export_format(
+        deployer,
+        export_format: str,
+        half: bool,
+        dynamic: bool = False,
+    ) -> None:
+        deployer.onnx = export_format == "onnx"
+        deployer.tensorrt = export_format == "engine"
+        deployer.openvino = export_format == "openvino"
+        deployer.fp16 = bool(half)
+        config_manager = getattr(deployer, "config_manager", None)
+        if config_manager is not None and hasattr(config_manager, "set"):
+            config_manager.set("optimization.onnx_dynamic", bool(dynamic))
+            config_manager.set("optimization.openvino_dynamic", bool(dynamic))
+            config_manager.set("optimization.fp16", bool(half))
+            config_manager.set("optimization.openvino_half", bool(half))
+
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--config", default="config.yaml", help="全局网络结构描述与基础参数控制路径")
         parser.add_argument(
@@ -34,18 +52,19 @@ class DeployCommand(BaseCommand):
         try:
              # 遵循架构隔离，调用统一边缘部署器
              from yolov8.deployment.deployer import UnifiedEdgeDeployer
-             deployer = UnifiedEdgeDeployer(cfg)
+             deployer = UnifiedEdgeDeployer(config_path=args.config)
+             self._apply_export_format(
+                  deployer,
+                  args.format,
+                  args.half,
+                  args.dynamic,
+             )
              print(f"模型当前正导出至 [{args.format.upper()}] ...")
-             
-             export_args = {
-                  "format": args.format,
-                  "half": args.half,
-                  "dynamic": args.dynamic,
-                  "simplify": True if args.format == "onnx" else False 
-             }
-             
-             # 获取统一代理层的底层句柄，进行安全导出
-             result_path = deployer.export_model(weights_path, **export_args)
+
+             result_path = deployer.create_deployment_package(
+                  model_path=weights_path,
+                  run_benchmark=False,
+             )
              
              print(f"\n✓ 成功导出优化包！输出资源地址在: {result_path}")
              return 0
