@@ -4,9 +4,8 @@ COCO格式转换为YOLO格式
 """
 import json
 import math
-import os
 from pathlib import Path
-from typing import List, Dict, Tuple, Any
+from typing import List, Dict, Tuple, Any, Optional
 import argparse
 import shutil
 
@@ -45,21 +44,121 @@ class COCOToYOLOConverter:
         with open(self.coco_path, 'r', encoding='utf-8') as f:
             self.coco_data = json.load(f)
 
-        # 构建类别映射
-        self.categories = self.coco_data.get('categories', [])
+        if not isinstance(self.coco_data, dict):
+            raise ValueError("COCO JSON root must be an object")
+
+        # 构建类别映射，坏记录跳过，避免整批转换失败。
+        self.categories = []
+        seen_cat_ids = set()
+        for cat in self._coerce_list(self.coco_data.get('categories', [])):
+            if not isinstance(cat, dict):
+                self.logger.warning("跳过无效 COCO category: not an object")
+                continue
+            try:
+                cat_id = self._coerce_coco_id(cat.get('id'), "category id")
+                name = str(cat.get('name', '')).strip()
+                if not name:
+                    raise ValueError("category name is empty")
+            except ValueError as exc:
+                self.logger.warning(f"跳过无效 COCO category: {exc}")
+                continue
+            if cat_id in seen_cat_ids:
+                self.logger.warning(f"跳过重复 COCO category id: {cat_id}")
+                continue
+            seen_cat_ids.add(cat_id)
+            self.categories.append({'id': cat_id, 'name': name})
+
         self.cat_id_to_name = {cat['id']: cat['name'] for cat in self.categories}
         self.cat_id_to_idx = {cat['id']: idx for idx, cat in enumerate(self.categories)}
 
-        # 构建图像ID到文件名的映射
-        self.images = {img['id']: img for img in self.coco_data.get('images', [])}
+        # 构建图像ID到文件名的映射，过滤缺字段、坏尺寸、危险路径。
+        self.images = {}
+        for img in self._coerce_list(self.coco_data.get('images', [])):
+            if not isinstance(img, dict):
+                self.logger.warning("跳过无效 COCO image: not an object")
+                continue
+            try:
+                img_id = self._coerce_coco_id(img.get('id'), "image id")
+                rel_path = self._safe_coco_relative_path(img.get('file_name'))
+                if rel_path is None:
+                    raise ValueError("image file_name is empty")
+                width = self._coerce_positive_dimension(img.get('width'), "image width")
+                height = self._coerce_positive_dimension(img.get('height'), "image height")
+            except ValueError as exc:
+                self.logger.warning(f"跳过无效 COCO image: {exc}")
+                continue
+            if img_id in self.images:
+                self.logger.warning(f"跳过重复 COCO image id: {img_id}")
+                continue
+            image_info = dict(img)
+            image_info.update(
+                {
+                    'id': img_id,
+                    'file_name': str(rel_path),
+                    'width': width,
+                    'height': height,
+                }
+            )
+            self.images[img_id] = image_info
 
-        # 构建图像ID到标注的映射
+        # 构建图像ID到标注的映射，跳过坏 annotation 结构。
         self.annotations = {}
-        for ann in self.coco_data.get('annotations', []):
-            img_id = ann['image_id']
+        for ann in self._coerce_list(self.coco_data.get('annotations', [])):
+            if not isinstance(ann, dict):
+                self.logger.warning("跳过无效 COCO annotation: not an object")
+                continue
+            try:
+                img_id = self._coerce_coco_id(ann.get('image_id'), "annotation image_id")
+            except ValueError as exc:
+                self.logger.warning(f"跳过无效 COCO annotation: {exc}")
+                continue
+            ann = dict(ann)
+            ann['image_id'] = img_id
+            if 'category_id' in ann:
+                try:
+                    ann['category_id'] = self._coerce_coco_id(
+                        ann.get('category_id'),
+                        "annotation category_id",
+                    )
+                except ValueError:
+                    pass
             if img_id not in self.annotations:
                 self.annotations[img_id] = []
             self.annotations[img_id].append(ann)
+
+    @staticmethod
+    def _coerce_list(value: Any) -> List[Any]:
+        return value if isinstance(value, list) else []
+
+    @staticmethod
+    def _coerce_coco_id(value: Any, field_name: str) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field_name} must be an integer") from exc
+
+    @staticmethod
+    def _coerce_positive_dimension(value: Any, field_name: str) -> int:
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field_name} must be numeric") from exc
+        if not math.isfinite(number) or number <= 0:
+            raise ValueError(f"{field_name} must be positive")
+        return int(number)
+
+    @staticmethod
+    def _safe_coco_relative_path(file_name: Any) -> Optional[Path]:
+        try:
+            raw = str(file_name).strip()
+        except Exception:
+            return None
+        if not raw:
+            return None
+        candidate = Path(raw)
+        if candidate.is_absolute() or any(part == ".." for part in candidate.parts):
+            return Path(candidate.name) if candidate.name else None
+        return candidate
 
     def get_classes(self) -> List[str]:
         """获取类别列表"""
@@ -136,8 +235,12 @@ class COCOToYOLOConverter:
             return
 
         image_info = self.images[img_id]
-        img_width = image_info['width']
-        img_height = image_info['height']
+        try:
+            img_width = self._coerce_positive_dimension(image_info.get('width'), "image width")
+            img_height = self._coerce_positive_dimension(image_info.get('height'), "image height")
+        except ValueError as exc:
+            self.logger.warning(f"跳过无效 COCO image: image_id={img_id}, error={exc}")
+            return
         annotations = self.annotations[img_id]
 
         # 转换每个标注
@@ -159,7 +262,10 @@ class COCOToYOLOConverter:
             if 'bbox' not in ann:
                 continue
 
-            cat_id = ann.get('category_id')
+            try:
+                cat_id = self._coerce_coco_id(ann.get('category_id'), "annotation category_id")
+            except ValueError:
+                cat_id = ann.get('category_id')
             if cat_id not in self.cat_id_to_idx:
                 self.logger.warning(f"未知的类别ID {cat_id}")
                 continue
@@ -208,7 +314,11 @@ class COCOToYOLOConverter:
         converted_count = 0
         for img_id, image_info in self.images.items():
             # 生成输出文件名
-            file_name = Path(image_info['file_name']).stem
+            rel_file = self._safe_coco_relative_path(image_info.get('file_name'))
+            if rel_file is None or not rel_file.stem:
+                self.logger.warning(f"跳过无效 COCO image file_name: image_id={img_id}")
+                continue
+            file_name = rel_file.stem
 
             # 转换标注
             txt_path = labels_dir / f"{file_name}.txt"
@@ -217,9 +327,10 @@ class COCOToYOLOConverter:
 
             # 复制图像（如果提供了图像目录）
             if image_dir:
-                src_image_path = Path(image_dir) / image_info['file_name']
+                src_image_path = Path(image_dir) / rel_file
                 if src_image_path.exists():
-                    dst_image_path = images_dir / image_info['file_name']
+                    dst_image_path = images_dir / rel_file
+                    dst_image_path.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src_image_path, dst_image_path)
 
         # ✅ 新增：更新统计

@@ -27,6 +27,30 @@ logger = logging.getLogger(__name__)
 
 # 校验结果项类型
 _IssueItem = Dict[str, str]  # {"file": str, "issue": str}
+_DEFAULT_IMG_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"]
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def _normalize_extensions(value: Any) -> set:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple, set)):
+        value = _DEFAULT_IMG_EXTS
+
+    normalized = set()
+    for ext in value:
+        ext = str(ext).strip().lower()
+        if not ext:
+            continue
+        normalized.add(ext if ext.startswith(".") else f".{ext}")
+    return normalized or set(_DEFAULT_IMG_EXTS)
 
 
 class DatasetValidator:
@@ -61,15 +85,16 @@ class DatasetValidator:
         self._check_orphans: bool = cfg.get(
             "data_pipeline.dataset_validation.check_orphan_files", default=True
         )
-        self._max_workers: int = cfg.get(
-            "data_pipeline.dataset_validation.max_workers", default=4
+        self._max_workers: int = _positive_int(
+            cfg.get("data_pipeline.dataset_validation.max_workers", default=4),
+            4,
         )
-        self._img_exts: set = {
-            ext.lower() for ext in cfg.get(
+        self._img_exts: set = _normalize_extensions(
+            cfg.get(
                 "data_pipeline.dataset_validation.image_extensions",
-                default=[".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"]
+                default=_DEFAULT_IMG_EXTS,
             )
-        }
+        )
         # 最小图片文件大小（字节），小于此视为异常
         self._min_image_size_bytes: int = 1024  # 1 KB
 
@@ -114,9 +139,10 @@ class DatasetValidator:
         root = Path(
             dataset_path or self.cfg.get("data.dataset_path", default="data/datasets")
         )
-        n_classes = int(
+        n_classes = _positive_int(
             num_classes if num_classes is not None
-            else self.cfg.get("data.num_classes", default=80)
+            else self.cfg.get("data.num_classes", default=80),
+            80,
         )
 
         errors:   List[_IssueItem] = []
