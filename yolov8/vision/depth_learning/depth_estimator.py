@@ -136,17 +136,21 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
         自动根据 _global_backend 选择 PyTorch / ONNX Runtime 推理路径。
         返回：与原图同分辨率的深度图（float32，相对深度值）
         """
+        image_array = self._coerce_input_image(image)
+        if image_array is None:
+            return self._empty_depth_for_image(image)
+
         if DepthEstimator._global_model_name is None:
             self.load()
 
         if DepthEstimator._global_transform is None:
-            return np.zeros((image.shape[0], image.shape[1]), dtype=np.float32)
+            return self._empty_depth_for_image(image_array)
 
         import cv2
         import torch
 
         try:
-            img_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            img_rgb = cv2.cvtColor(image_array, cv2.COLOR_BGR2RGB)
             input_batch = DepthEstimator._global_transform(img_rgb)  # Tensor
 
             if DepthEstimator._global_backend == "onnx" and DepthEstimator._global_ort_sess is not None:
@@ -157,7 +161,7 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
             else:
                 # PyTorch 推理路径
                 if DepthEstimator._global_model is None:
-                    return np.zeros((image.shape[0], image.shape[1]), dtype=np.float32)
+                    return self._empty_depth_for_image(image_array)
                 input_batch = input_batch.to(self.device)
                 with torch.no_grad():
                     prediction = DepthEstimator._global_model(input_batch)
@@ -173,7 +177,31 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
             return prediction.cpu().numpy().astype(np.float32)
         except Exception as e:
             logger.error(f"[DepthEstimator] 深度估计失败: {e}", exc_info=True)
-            return np.zeros((image.shape[0], image.shape[1]), dtype=np.float32)
+            return self._empty_depth_for_image(image_array)
+
+    @staticmethod
+    def _coerce_input_image(image: np.ndarray):
+        try:
+            image_array = np.asarray(image)
+        except (TypeError, ValueError):
+            return None
+        if image_array.ndim < 2 or image_array.shape[0] <= 0 or image_array.shape[1] <= 0:
+            return None
+        if image_array.ndim == 2:
+            return np.repeat(image_array[:, :, None], 3, axis=2)
+        if image_array.ndim == 3 and image_array.shape[2] >= 3:
+            return image_array[:, :, :3]
+        return None
+
+    @staticmethod
+    def _empty_depth_for_image(image: np.ndarray) -> np.ndarray:
+        try:
+            image_array = np.asarray(image)
+        except (TypeError, ValueError):
+            return np.zeros((0, 0), dtype=np.float32)
+        if image_array.ndim < 2 or image_array.shape[0] <= 0 or image_array.shape[1] <= 0:
+            return np.zeros((0, 0), dtype=np.float32)
+        return np.zeros((image_array.shape[0], image_array.shape[1]), dtype=np.float32)
 
     @staticmethod
     def _empty_depth_stats() -> Dict:

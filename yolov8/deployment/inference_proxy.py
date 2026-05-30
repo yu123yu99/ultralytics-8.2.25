@@ -9,6 +9,7 @@ import time
 import requests
 import logging
 from typing import Any, Dict, Iterable, Optional
+from urllib.parse import urlparse
 import numpy as np
 
 
@@ -27,8 +28,32 @@ def _normalize_redirect_levels(levels: Iterable[str] | str) -> set[str]:
     if isinstance(levels, str):
         values = levels.replace(";", ",").split(",")
     else:
-        values = levels
-    return {str(level).strip() for level in values if str(level).strip()}
+        try:
+            values = list(levels)
+        except TypeError:
+            values = [levels]
+    return {_normalize_redirect_level(level) for level in values if _normalize_redirect_level(level)}
+
+
+def _normalize_redirect_level(level: Any) -> str:
+    return str(level).strip().lower()
+
+
+def _validate_remote_url(remote_url: str) -> str:
+    parsed = urlparse(str(remote_url).strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("remote_url must be a valid HTTP(S) URL")
+    return parsed.geturl()
+
+
+def _validate_timeout(timeout_sec: Any) -> float:
+    try:
+        timeout_value = float(timeout_sec)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("timeout_sec must be a positive number") from exc
+    if not np.isfinite(timeout_value) or timeout_value <= 0.0:
+        raise ValueError("timeout_sec must be a positive number")
+    return timeout_value
 
 
 class InferenceProxy:
@@ -66,9 +91,11 @@ class InferenceProxy:
         if configured_url in (None, "") or configured_timeout in (None, "") or not configured_redirect_levels:
             raise ValueError("Missing inference proxy configuration")
 
-        self.remote_url = str(configured_url)
-        self.timeout_sec = float(configured_timeout)
+        self.remote_url = _validate_remote_url(str(configured_url))
+        self.timeout_sec = _validate_timeout(configured_timeout)
         self.redirect_levels = _normalize_redirect_levels(configured_redirect_levels)
+        if not self.redirect_levels:
+            raise ValueError("redirect_levels must contain at least one risk level")
         self.is_active = True
 
     def forward_request(self, frame: np.ndarray, meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -102,4 +129,4 @@ class InferenceProxy:
 
     def should_redirect(self, local_risk_level: str) -> bool:
         """根据本地风险等级判定是否需要重定向驱动"""
-        return local_risk_level in self.redirect_levels
+        return _normalize_redirect_level(local_risk_level) in self.redirect_levels

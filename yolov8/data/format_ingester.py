@@ -38,7 +38,9 @@ class FormatIngester:
         return next_id
         
     def _get_class_id(self, name: str) -> int:
-        n = name.strip()
+        n = self._normalize_class_name(name)
+        if n is None:
+            raise ValueError("class name must be a non-empty string")
         if n not in self.class_map:
             used_ids = set()
             for value in self.class_map.values():
@@ -53,6 +55,23 @@ class FormatIngester:
         return int(self.class_map[n])
 
     @staticmethod
+    def _normalize_class_name(name: str):
+        if name is None:
+            return None
+        normalized = str(name).strip()
+        return normalized or None
+
+    @staticmethod
+    def _safe_label_relative_path(file_name: str) -> Path:
+        try:
+            candidate = Path(str(file_name).strip()).with_suffix(".txt")
+        except (TypeError, ValueError):
+            return Path("unknown.txt")
+        if not str(candidate) or candidate.is_absolute() or any(part == ".." for part in candidate.parts):
+            return Path(candidate.name or "unknown.txt")
+        return candidate
+
+    @staticmethod
     def _normalize_yolo_box(box: list, img_w: int, img_h: int):
         if img_w <= 0 or img_h <= 0:
             return None
@@ -63,9 +82,14 @@ class FormatIngester:
             xmin, ymin, xmax, ymax = (float(xmin), float(ymin), float(xmax), float(ymax))
         except (TypeError, ValueError):
             return None
+        if cls_id < 0:
+            return None
 
         coords = (xmin, ymin, xmax, ymax)
         if not all(math.isfinite(v) for v in coords):
+            return None
+
+        if xmin >= float(img_w) or ymin >= float(img_h) or xmax <= 0.0 or ymax <= 0.0:
             return None
 
         xmin = max(0.0, min(float(img_w), xmin))
@@ -100,6 +124,28 @@ class FormatIngester:
             f.write("\n".join(lines))
         return len(lines)
 
+    def _parse_voc_object(self, obj):
+        name_node = obj.find('name')
+        name = self._normalize_class_name(name_node.text if name_node is not None else None)
+        if name is None:
+            return None
+
+        bndbox = obj.find('bndbox')
+        if bndbox is None:
+            return None
+
+        try:
+            xmin = float(bndbox.find('xmin').text)
+            ymin = float(bndbox.find('ymin').text)
+            xmax = float(bndbox.find('xmax').text)
+            ymax = float(bndbox.find('ymax').text)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not all(math.isfinite(v) for v in (xmin, ymin, xmax, ymax)):
+            return None
+        cid = self._get_class_id(name)
+        return cid, xmin, ymin, xmax, ymax
+
     def convert_voc_to_yolo(self, xml_dir: str, out_label_dir: str):
         """解析 VOC XML 集合并批量导出格式"""
         p_xml = Path(xml_dir)
@@ -127,16 +173,9 @@ class FormatIngester:
                     
                 bboxes = []
                 for obj in root.findall('object'):
-                    name = obj.find('name').text
-                    cid = self._get_class_id(name)
-                    
-                    bndbox = obj.find('bndbox')
-                    xmin = float(bndbox.find('xmin').text)
-                    ymin = float(bndbox.find('ymin').text)
-                    xmax = float(bndbox.find('xmax').text)
-                    ymax = float(bndbox.find('ymax').text)
-                    
-                    bboxes.append((cid, xmin, ymin, xmax, ymax))
+                    parsed = self._parse_voc_object(obj)
+                    if parsed is not None:
+                        bboxes.append(parsed)
                     
                 if bboxes:
                     txt_path = p_out / (xf.stem + ".txt")
@@ -167,7 +206,10 @@ class FormatIngester:
         for cat in data.get('categories', []):
             if "id" not in cat or "name" not in cat:
                 continue
-            coco_cat_to_name[cat["id"]] = cat["name"]
+            name = self._normalize_class_name(cat["name"])
+            if name is None:
+                continue
+            coco_cat_to_name[cat["id"]] = name
             
         # 预先登记 class_map 保留顺序
         for cname in coco_cat_to_name.values():
@@ -177,6 +219,8 @@ class FormatIngester:
         img_dict = {}
         for img in data.get('images', []):
             if not all(key in img for key in ("id", "file_name", "width", "height")):
+                continue
+            if not str(img.get("file_name", "")).strip():
                 continue
             try:
                 img_width = int(img["width"])
@@ -199,7 +243,9 @@ class FormatIngester:
                 continue
                 
             cat_id = ann.get('category_id')
-            name = coco_cat_to_name.get(cat_id, "unknown")
+            name = coco_cat_to_name.get(cat_id)
+            if name is None:
+                continue
             cid = self._get_class_id(name)
             
             bbox = ann.get('bbox')
@@ -209,18 +255,23 @@ class FormatIngester:
                 x, y, w, h = (float(v) for v in bbox)
             except (TypeError, ValueError):
                 continue
-            if w <= 0 or h <= 0:
+            if not all(math.isfinite(v) for v in (x, y, w, h)) or w <= 0 or h <= 0:
                 continue
             xmin, ymin, xmax, ymax = x, y, x + w, y + h
             
             img_dict[img_id]['boxes'].append((cid, xmin, ymin, xmax, ymax))
             
         success = 0
+        used_paths = set()
         for img_id, info in img_dict.items():
             if info['boxes']:
-                stem = Path(info['file_name']).stem
-                txt_path = p_out / f"{stem}.txt"
+                rel_path = self._safe_label_relative_path(info['file_name'])
+                txt_path = p_out / rel_path
+                if txt_path in used_paths:
+                    txt_path = txt_path.with_name(f"{txt_path.stem}_{img_id}{txt_path.suffix}")
+                txt_path.parent.mkdir(parents=True, exist_ok=True)
                 if self._save_yolo_txt(info['boxes'], info['width'], info['height'], txt_path):
+                    used_paths.add(txt_path)
                     success += 1
                 
         return {
