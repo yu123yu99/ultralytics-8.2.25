@@ -97,6 +97,15 @@ class Position3DEstimator:
         """
         self.camera_intrinsics = camera_intrinsics or CameraIntrinsics.default()
 
+    @staticmethod
+    def _empty_bbox_result(center_pixel: Tuple[int, int] = (0, 0)) -> Dict:
+        return {
+            'position_3d': np.zeros(3, dtype=np.float32),
+            'depth': 0.0,
+            'size_3d': (0.0, 0.0),
+            'center_pixel': center_pixel,
+        }
+
     def pixel_to_3d(self, pixel_x: int, pixel_y: int, depth: float) -> np.ndarray:
         """
         像素坐标+深度 → 3D坐标
@@ -131,14 +140,31 @@ class Position3DEstimator:
         Returns:
             包含3D信息的字典
         """
-        x1, y1, x2, y2 = bbox
+        try:
+            x1, y1, x2, y2 = [float(value) for value in bbox[:4]]
+        except (TypeError, ValueError):
+            return self._empty_bbox_result()
+        if not np.all(np.isfinite([x1, y1, x2, y2])):
+            return self._empty_bbox_result()
+
+        try:
+            depth_values = np.asarray(depth_map, dtype=np.float32)
+        except (TypeError, ValueError):
+            return self._empty_bbox_result()
+        if depth_values.ndim != 2 or depth_values.size == 0:
+            return self._empty_bbox_result()
+
+        x1, x2 = sorted((x1, x2))
+        y1, y2 = sorted((y1, y2))
+        if x2 <= x1 or y2 <= y1:
+            return self._empty_bbox_result()
 
         # 计算中心点
         cx = int((x1 + x2) / 2)
         cy = int((y1 + y2) / 2)
 
         # 获取深度 (使用中心区域的中位数深度,更鲁棒)
-        h, w = depth_map.shape
+        h, w = depth_values.shape
         cx = np.clip(cx, 0, w - 1)
         cy = np.clip(cy, 0, h - 1)
 
@@ -149,7 +175,7 @@ class Position3DEstimator:
         x_start = max(0, cx - region_size)
         x_end = min(w, cx + region_size)
 
-        depth_region = depth_map[y_start:y_end, x_start:x_end]
+        depth_region = depth_values[y_start:y_end, x_start:x_end]
 
         # 使用中位数深度
         valid_depths = depth_region[depth_region > 0]

@@ -3,6 +3,7 @@ VOC格式转换为YOLO格式
 将VOC格式的标注文件（XML）转换为YOLO格式（TXT）
 """
 import xml.etree.ElementTree as ET
+import math
 import os
 from pathlib import Path
 from typing import List, Tuple, Dict, Any
@@ -52,14 +53,25 @@ class VOCToYOLOConverter:
 
         # 获取图像尺寸
         size = root.find('size')
-        img_width = int(size.find('width').text)
-        img_height = int(size.find('height').text)
+        if size is None or size.find('width') is None or size.find('height') is None:
+            raise ValueError(f"VOC XML missing image size: {xml_path}")
+        try:
+            img_width = int(float(size.find('width').text))
+            img_height = int(float(size.find('height').text))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"VOC XML has invalid image size: {xml_path}") from exc
+        if img_width <= 0 or img_height <= 0:
+            raise ValueError(f"VOC XML image size must be positive: {xml_path}")
 
         # 解析所有目标
         annotations = []
         for obj in root.findall('object'):
             # 获取类别
-            class_name = obj.find('name').text
+            name_node = obj.find('name')
+            class_name = name_node.text.strip() if name_node is not None and name_node.text else ""
+            if not class_name:
+                self.logger.warning(f"跳过缺失类别名的VOC目标: {xml_path}")
+                continue
 
             if class_name not in self.class_to_id:
                 self.logger.warning(f"未知类别 '{class_name}' 在文件 {xml_path} 中")
@@ -69,10 +81,29 @@ class VOCToYOLOConverter:
 
             # 获取边界框
             bbox = obj.find('bndbox')
-            xmin = float(bbox.find('xmin').text)
-            ymin = float(bbox.find('ymin').text)
-            xmax = float(bbox.find('xmax').text)
-            ymax = float(bbox.find('ymax').text)
+            if bbox is None:
+                self.logger.warning(f"跳过缺失bndbox的VOC目标: {xml_path}")
+                continue
+            try:
+                xmin = float(bbox.find('xmin').text)
+                ymin = float(bbox.find('ymin').text)
+                xmax = float(bbox.find('xmax').text)
+                ymax = float(bbox.find('ymax').text)
+            except (AttributeError, TypeError, ValueError) as exc:
+                self.logger.warning(f"跳过无效VOC bndbox: {xml_path}, error={exc}")
+                continue
+            if not all(math.isfinite(value) for value in [xmin, ymin, xmax, ymax]):
+                self.logger.warning(f"跳过非有限VOC bndbox: {xml_path}")
+                continue
+            xmin, xmax = sorted((xmin, xmax))
+            ymin, ymax = sorted((ymin, ymax))
+            xmin = max(0.0, min(xmin, float(img_width)))
+            xmax = max(0.0, min(xmax, float(img_width)))
+            ymin = max(0.0, min(ymin, float(img_height)))
+            ymax = max(0.0, min(ymax, float(img_height)))
+            if xmax <= xmin or ymax <= ymin:
+                self.logger.warning(f"跳过退化VOC bndbox: {xml_path}")
+                continue
 
             # 转换为YOLO格式（归一化坐标）
             x_center = (xmin + xmax) / 2.0 / img_width

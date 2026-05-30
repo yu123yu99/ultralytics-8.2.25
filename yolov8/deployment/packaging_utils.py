@@ -26,6 +26,16 @@ class DeploymentPackager:
         self.logger = logger
         self.device_detector = device_detector
 
+    @staticmethod
+    def _validate_package_name(package_name: str) -> str:
+        if not isinstance(package_name, str) or not package_name.strip():
+            raise ValueError("package_name must be a non-empty string")
+        name = package_name.strip()
+        path = Path(name)
+        if path.is_absolute() or path.name != name or "/" in name or "\\" in name or name in {".", ".."}:
+            raise ValueError("package_name must be a simple directory name")
+        return name
+
     def create_package(
         self, 
         optimized_model: str,
@@ -45,6 +55,7 @@ class DeploymentPackager:
         Returns:
             Path to the created package (or zip file)
         """
+        package_name = self._validate_package_name(package_name)
         self.logger.info("Starting deployment package creation...")
 
         # Get package root
