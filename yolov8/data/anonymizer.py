@@ -21,7 +21,19 @@ class DataAnonymizer:
         """
         :param target_classes: 哪些类别的框需要脱敏（默认为 [0] 代表人）
         """
-        self.target_classes = [0] if target_classes is None else list(target_classes)
+        self.target_classes = self._normalize_target_classes(target_classes)
+
+    @staticmethod
+    def _normalize_target_classes(target_classes: Optional[List[int]]) -> List[int]:
+        if target_classes is None:
+            return [0]
+        normalized = []
+        for cls_id in target_classes:
+            try:
+                normalized.append(int(cls_id))
+            except (TypeError, ValueError):
+                logger.debug("[Anonymizer] Skip invalid target class: %s", cls_id)
+        return normalized
 
     def _parse_detection_box(self, det: dict, width: int, height: int):
         try:
@@ -33,7 +45,7 @@ class DataAnonymizer:
         if cls_id not in self.target_classes:
             return None
 
-        raw_box = det.get("box")
+        raw_box = det.get("box", det.get("bbox"))
         if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
             logger.debug("[Anonymizer] Skip detection with invalid box: %s", det)
             return None
@@ -48,9 +60,11 @@ class DataAnonymizer:
             logger.debug("[Anonymizer] Skip detection with non-finite box: %s", det)
             return None
 
-        x1, y1, x2, y2 = map(int, coords)
-        x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(width, x2), min(height, y2)
+        x1, y1, x2, y2 = coords
+        x1, x2 = sorted((x1, x2))
+        y1, y2 = sorted((y1, y2))
+        x1, y1 = max(0, int(math.floor(x1))), max(0, int(math.floor(y1)))
+        x2, y2 = min(width, int(math.ceil(x2))), min(height, int(math.ceil(y2)))
         if x2 <= x1 or y2 <= y1:
             return None
 
@@ -62,7 +76,9 @@ class DataAnonymizer:
         :param detections: [{'box': [x1,y1,x2,y2], 'cls': 0, ...}, ...]
         """
         img = cv2.imread(img_path)
-        if img is None: return False
+        if img is None:
+            logger.warning("[Anonymizer] Image read failed: %s", img_path)
+            return False
         
         h, w, _ = img.shape
         count = 0
@@ -89,8 +105,11 @@ class DataAnonymizer:
             count += 1
             
         if count > 0:
-            final_path = output_path or img_path
-            cv2.imwrite(final_path, img)
+            final_path = Path(output_path or img_path)
+            final_path.parent.mkdir(parents=True, exist_ok=True)
+            if not cv2.imwrite(str(final_path), img):
+                logger.warning("[Anonymizer] Image write failed: %s", final_path)
+                return False
             logger.info(f"[Anonymizer] 已完成脱敏抹除: {count} 个目标 ({Path(img_path).name})")
             return True
         return False
@@ -99,20 +118,42 @@ class DataAnonymizer:
         """批量对目录下的所有图片进行敏感信息审计并脱敏"""
         p = Path(dir_path)
         exts = {'.jpg', '.jpeg', '.png', '.bmp'}
+        if not p.exists() or not p.is_dir():
+            logger.warning("[Anonymizer] Directory not found: %s", dir_path)
+            return {"processed": 0, "failed": 0, "total": 0}
         files = [f for f in p.glob("**/*") if f.suffix.lower() in exts]
         
         logger.info(f"[Anonymizer] 启动大规模脱敏扫描: {dir_path}")
         
+        processed = 0
+        failed = 0
+
         for f in files:
-            results = model(str(f), conf=conf, verbose=False)
-            if not results: continue
+            try:
+                results = model(str(f), conf=conf, verbose=False)
+            except Exception as exc:
+                failed += 1
+                logger.warning("[Anonymizer] Model inference failed for %s: %s", f, exc)
+                continue
+            if not results:
+                continue
             
             dets = []
-            for box in results[0].boxes:
-                dets.append({
-                    'box': box.xyxy[0].cpu().numpy().tolist(),
-                    'cls': int(box.cls.item())
-                })
+            boxes = getattr(results[0], "boxes", None)
+            if boxes is None:
+                continue
+            for box in boxes:
+                try:
+                    dets.append({
+                        'box': box.xyxy[0].cpu().numpy().tolist(),
+                        'cls': int(box.cls.item())
+                    })
+                except Exception as exc:
+                    failed += 1
+                    logger.debug("[Anonymizer] Skip malformed model box for %s: %s", f, exc)
             
             if dets:
-                self.anonymize_image(str(f), dets)
+                if self.anonymize_image(str(f), dets):
+                    processed += 1
+
+        return {"processed": processed, "failed": failed, "total": len(files)}

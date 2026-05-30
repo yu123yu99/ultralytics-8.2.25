@@ -20,6 +20,7 @@ yolov8/deployment/canary_deployer.py — 灰度发布与 A/B 测试调度器
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -29,6 +30,59 @@ from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional, Any
 
 logger = logging.getLogger(__name__)
+
+
+def _config_get(cfg, key: str, default: Any) -> Any:
+    try:
+        return cfg.get(key, default=default)
+    except TypeError:
+        try:
+            return cfg.get(key, default)
+        except Exception:
+            return default
+    except Exception:
+        return default
+
+
+def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, number)
+
+
+def _bool_value(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+        return default
+    if value is None:
+        return default
+    return bool(value)
+
+
+def _finite_confidence(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 # ── 枚举 ─────────────────────────────────────────────────────────────────────
@@ -62,18 +116,38 @@ class CanaryConfig:
         """从 ConfigManager 读取，回退到默认值。"""
         if cfg is None:
             return cls()
-        def g(key, default):
-            try:
-                return cfg.get(key, default=default)
-            except Exception:
-                return default
+        defaults = cls()
         return cls(
-            canary_traffic_pct   = float(g("canary.traffic_pct",        10.0)),
-            eval_window_frames   = int(  g("canary.eval_window_frames",  500)),
-            eval_window_sec      = float(g("canary.eval_window_sec",     300.0)),
-            min_conf_delta       = float(g("canary.min_conf_delta",      -2.0)),
-            auto_promote_on_pass = bool( g("canary.auto_promote",        True)),
-            auto_rollback_on_fail= bool( g("canary.auto_rollback",       True)),
+            canary_traffic_pct=_bounded_float(
+                _config_get(cfg, "canary.traffic_pct", defaults.canary_traffic_pct),
+                defaults.canary_traffic_pct,
+                0.0,
+                100.0,
+            ),
+            eval_window_frames=_positive_int(
+                _config_get(cfg, "canary.eval_window_frames", defaults.eval_window_frames),
+                defaults.eval_window_frames,
+            ),
+            eval_window_sec=_bounded_float(
+                _config_get(cfg, "canary.eval_window_sec", defaults.eval_window_sec),
+                defaults.eval_window_sec,
+                0.0,
+                float("inf"),
+            ),
+            min_conf_delta=_bounded_float(
+                _config_get(cfg, "canary.min_conf_delta", defaults.min_conf_delta),
+                defaults.min_conf_delta,
+                -100.0,
+                100.0,
+            ),
+            auto_promote_on_pass=_bool_value(
+                _config_get(cfg, "canary.auto_promote", defaults.auto_promote_on_pass),
+                defaults.auto_promote_on_pass,
+            ),
+            auto_rollback_on_fail=_bool_value(
+                _config_get(cfg, "canary.auto_rollback", defaults.auto_rollback_on_fail),
+                defaults.auto_rollback_on_fail,
+            ),
         )
 
 
@@ -86,7 +160,10 @@ class _ConfTracker:
         self._total = 0
 
     def record(self, conf: float) -> None:
-        self._q.append(conf)
+        conf_value = _finite_confidence(conf)
+        if conf_value is None:
+            return
+        self._q.append(conf_value)
         self._total += 1
 
     @property
