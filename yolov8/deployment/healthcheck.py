@@ -35,6 +35,14 @@ def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -
         return default
     return max(minimum, min(maximum, number))
 
+
+def _non_negative_int(value: Any, default: int = 0) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0, number)
+
 # ---------------------------------------------------------------------------
 # 核心健康检查逻辑（与框架解耦，可独立测试）
 # ---------------------------------------------------------------------------
@@ -188,18 +196,32 @@ class HealthInspector:
             }
         except ImportError:
             return {"ok": True, "note": "psutil 未安装，跳过内存检查"}
+        except Exception as exc:
+            return {"ok": True, "note": f"Memory 检查跳过: {exc}"}
 
     def _check_model_service(self) -> Dict[str, Any]:
         try:
             from yolov8.utils.model.model_service import ModelService
             svc = ModelService.get_instance()
             status = svc.status()
+            if not isinstance(status, dict):
+                return {
+                    "total_slots": 0,
+                    "ready_slots": 0,
+                    "note": "ModelService status is not a dictionary",
+                }
+            slots = status.get("slots", {})
+            if not isinstance(slots, dict):
+                slots = {}
             ready = sum(
-                1 for s in status.get("slots", {}).values()
-                if s.get("state") == "ready"
+                1 for s in slots.values()
+                if isinstance(s, dict) and s.get("state") == "ready"
             )
             return {
-                "total_slots": status.get("registered_slots", 0),
+                "total_slots": _non_negative_int(
+                    status.get("registered_slots"),
+                    len(slots),
+                ),
                 "ready_slots": ready,
             }
         except Exception:

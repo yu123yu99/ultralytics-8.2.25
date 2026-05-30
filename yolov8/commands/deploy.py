@@ -41,9 +41,13 @@ class DeployCommand(BaseCommand):
         # 通过统一代理拦截的 Export 管理层进行执行
         # 若系统中不存在完整的 deployment 导出专用抽象这里做一个简单的指代（按 pipeline 此时一定完成了 YOLO 阶段）
         print(">> 载入模型导出优化模块...")
-        
-        cfg = get_config(args.config)
-        weights_path = cfg.get("model.weights_path")
+
+        try:
+            cfg = get_config(args.config)
+            weights_path = cfg.get("model.weights_path")
+        except Exception as e:
+            print(f"E: 读取部署配置失败: {e}")
+            return 1
         
         if not weights_path:
              print("E: 获取底层 weights_path 失败，请检查你的全局文件。")
@@ -69,7 +73,5 @@ class DeployCommand(BaseCommand):
              print(f"\n✓ 成功导出优化包！输出资源地址在: {result_path}")
              return 0
         except Exception as e:
-             import traceback
-             print(f"X 模型优化期间发生灾难性故障: {e}")
-             traceback.print_exc()
+             print(f"X 模型优化期间发生故障: {e}")
              return 1

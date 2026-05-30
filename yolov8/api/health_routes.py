@@ -7,6 +7,43 @@ from datetime import datetime
 from yolov8.api.response_models import HealthResponse, RootResponse
 
 
+def _log_debug(deps, message: str, *args) -> None:
+    logger = getattr(deps, "logger", None)
+    if logger is None or not hasattr(logger, "debug"):
+        return
+    try:
+        logger.debug(message, *args)
+    except Exception:
+        pass
+
+
+def _safe_api_middleware(deps):
+    try:
+        return deps.get_api_middleware()
+    except Exception as exc:
+        _log_debug(deps, "API middleware unavailable during health check: %s", exc)
+        return None
+
+
+def _safe_cached_models(deps) -> list[str]:
+    try:
+        runtime = getattr(deps, "runtime", None)
+        cached = runtime.cached_model_paths() if runtime is not None else []
+    except Exception as exc:
+        _log_debug(deps, "Model cache unavailable during health check: %s", exc)
+        return []
+    if isinstance(cached, (str, bytes)) or not isinstance(cached, (list, tuple, set)):
+        return []
+    return [str(item) for item in cached if str(item).strip()]
+
+
+def _safe_bool_attr(obj, attr_name: str) -> bool:
+    try:
+        return bool(getattr(obj, attr_name, False)) if obj is not None else False
+    except Exception:
+        return False
+
+
 def register_health_routes(app, deps) -> None:
     @app.get("/", response_model=RootResponse)
     async def root():
@@ -34,15 +71,18 @@ def register_health_routes(app, deps) -> None:
                 gpu_available = True
                 vram_free_gb = round(torch.cuda.mem_get_info()[0] / (1024**3), 2)
         except Exception as exc:
-            deps.logger.debug("GPU 信息获取失败（非致命）: %s", exc)
+            _log_debug(deps, "GPU 信息获取失败（非致命）: %s", exc)
 
-        api_middleware = deps.get_api_middleware()
+        api_middleware = _safe_api_middleware(deps)
         return {
             "status": "healthy",
             "timestamp": datetime.now().isoformat(),
-            "cached_models": deps.runtime.cached_model_paths(),
-            "auth_enabled": api_middleware.auth_enabled if api_middleware else False,
-            "rate_limit_enabled": api_middleware.rate_limit_enabled if api_middleware else False,
+            "cached_models": _safe_cached_models(deps),
+            "auth_enabled": _safe_bool_attr(api_middleware, "auth_enabled"),
+            "rate_limit_enabled": _safe_bool_attr(
+                api_middleware,
+                "rate_limit_enabled",
+            ),
             "gpu_available": gpu_available,
             "vram_free_gb": vram_free_gb,
         }
