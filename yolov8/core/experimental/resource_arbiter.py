@@ -24,6 +24,10 @@ def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -
         return default
     return max(minimum, min(maximum, number))
 
+
+def _normalized_load_value(value: Any) -> float:
+    return _bounded_float(value, 0.0, 0.0, 1.0)
+
 class ResourceArbiter:
     """动态算力仲裁引擎"""
     
@@ -78,10 +82,19 @@ class ResourceArbiter:
         except Exception:
             return {"vram": 0.0, "compute": 0.0}
 
+    @staticmethod
+    def _normalize_load_snapshot(load: Any) -> Dict[str, float]:
+        if not isinstance(load, dict):
+            return {"vram": 0.0, "compute": 0.0}
+        return {
+            "vram": _normalized_load_value(load.get("vram")),
+            "compute": _normalized_load_value(load.get("compute")),
+        }
+
     def _resource_monitor_loop(self):
         """核心仲裁循环"""
         while not self._stop_event.is_set():
-            load = self._get_hardware_load()
+            load = self._normalize_load_snapshot(self._get_hardware_load())
             
             # ✅ 巅峰级优化：如果负载极高，先尝试集群卸载
             if load["vram"] > self.mem_threshold * 1.05 and self.tasks:
