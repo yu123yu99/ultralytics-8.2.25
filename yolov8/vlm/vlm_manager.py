@@ -306,8 +306,26 @@ class APIBackend(VLMBackend):
         """API 后端无需加载模型"""
         self.logger.info(f"使用 {self.api_type} API 后端")
     
+    def _validate_api_request(self, image_path: str, prompt: str) -> Optional[str]:
+        if isinstance(image_path, os.PathLike):
+            image_path = os.fspath(image_path)
+        if not isinstance(image_path, str) or not image_path.strip():
+            return "image_path must be a non-empty path string"
+        if not isinstance(prompt, str) or not prompt.strip():
+            return "prompt must be a non-empty string"
+        if self.api_type in {"openai", "gemini", "claude"} and not self.api_key:
+            return f"{self.api_type} API key is not configured"
+        if self.api_type in {"openai", "gemini"} and not Path(image_path).is_file():
+            return f"image file not found: {image_path}"
+        return None
+
     def analyze_image(self, image_path: str, prompt: str) -> str:
         """使用 API 分析图像"""
+        validation_error = self._validate_api_request(image_path, prompt)
+        if validation_error:
+            self.logger.warning("API request rejected: %s", validation_error)
+            return f"API 调用失败: {validation_error}"
+
         if self.api_type == 'openai':
             return self._analyze_with_openai(image_path, prompt)
         elif self.api_type == 'gemini':
