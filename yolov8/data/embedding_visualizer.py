@@ -23,6 +23,9 @@ def _extract_features_batch(image_paths: List[str], img_size: int = 64) -> np.nd
     使用简易 CNN-like 特征（HOG 描述子）批量提取图像嵌入向量。
     若项目中已安装 torch，则升级为 ResNet18 主干提取更高质量嵌入。
     """
+    if not image_paths:
+        return np.zeros((0, 0), dtype=np.float32)
+
     features = []
     for p in image_paths:
         try:
@@ -46,7 +49,9 @@ def _extract_features_batch(image_paths: List[str], img_size: int = 64) -> np.nd
             features.append(np.zeros(512, dtype=np.float32))
 
     # 对齐维度
-    max_len = max(len(f) for f in features)
+    max_len = max((len(f) for f in features), default=0)
+    if max_len <= 0:
+        return np.zeros((len(image_paths), 0), dtype=np.float32)
     padded = [np.concatenate([f, np.zeros(max_len - len(f), dtype=np.float32)]) for f in features]
     return np.array(padded, dtype=np.float32)
 
@@ -74,7 +79,10 @@ def _try_torch_features(image_paths: List[str], cfg: Any) -> Optional[np.ndarray
         ])
 
         feats = []
-        bs = int(cfg.get("data.augmentation.multiplier", 8))
+        try:
+            bs = max(1, int(cfg.get("data.augmentation.multiplier", 8)))
+        except Exception:
+            bs = 8
         with torch.no_grad():
             for i in range(0, len(image_paths), bs):
                 batch_paths = image_paths[i:i+bs]
@@ -89,7 +97,7 @@ def _try_torch_features(image_paths: List[str], cfg: Any) -> Optional[np.ndarray
                 out = model(batch).cpu().numpy()
                 feats.append(out)
         return np.concatenate(feats, axis=0).astype(np.float32)
-    except ImportError:
+    except Exception:
         return None
 
 
@@ -98,6 +106,15 @@ def reduce_to_2d(features: np.ndarray, method: str = "umap") -> np.ndarray:
     将高维特征向量降至 2D。优先使用 UMAP（效果好），回退到 t-SNE，最后回退到 PCA。
     """
     # 标准化
+    features = np.asarray(features, dtype=np.float32)
+    if features.ndim == 1:
+        features = features.reshape(1, -1)
+    if features.size == 0:
+        return np.zeros((features.shape[0] if features.ndim else 0, 2), dtype=np.float32)
+    features = np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0)
+    if features.shape[0] <= 1 or features.shape[1] == 0:
+        return np.zeros((features.shape[0], 2), dtype=np.float32)
+
     mean = features.mean(axis=0, keepdims=True)
     std = features.std(axis=0, keepdims=True) + 1e-8
     features = (features - mean) / std
@@ -107,8 +124,8 @@ def reduce_to_2d(features: np.ndarray, method: str = "umap") -> np.ndarray:
             import umap
             reducer = umap.UMAP(n_components=2, random_state=42, verbose=False)
             return reducer.fit_transform(features)
-        except ImportError:
-            logger.info("umap-learn 未安装，改用 t-SNE")
+        except Exception as exc:
+            logger.info("umap-learn unavailable; falling back to t-SNE: %s", exc)
             method = "tsne"
 
     if method == "tsne":
@@ -116,32 +133,49 @@ def reduce_to_2d(features: np.ndarray, method: str = "umap") -> np.ndarray:
             from sklearn.manifold import TSNE
             n = min(len(features), 1000)
             perplexity = min(30, n - 1)
+            if perplexity <= 0:
+                return np.zeros((n, 2), dtype=np.float32)
             reducer = TSNE(n_components=2, perplexity=perplexity, random_state=42)
             return reducer.fit_transform(features[:n])
-        except ImportError:
-            logger.info("scikit-learn 未安装，改用 PCA")
+        except Exception as exc:
+            logger.info("t-SNE unavailable; falling back to PCA: %s", exc)
             method = "pca"
 
     # PCA fallback (always available via numpy)
-    cov = np.cov(features.T)
-    if cov.ndim == 0:
-        cov = np.array([[cov]])
-    _, _, vh = np.linalg.svd(cov)
-    proj = features @ vh[:2].T
-    return proj.astype(np.float32)
+    centered = features - features.mean(axis=0, keepdims=True)
+    _, _, vh = np.linalg.svd(centered, full_matrices=False)
+    proj = centered @ vh[:2].T
+    if proj.ndim == 1:
+        proj = proj.reshape(-1, 1)
+    if proj.shape[1] < 2:
+        proj = np.pad(proj, ((0, 0), (0, 2 - proj.shape[1])), mode="constant")
+    return proj[:, :2].astype(np.float32)
 
 
 def detect_outliers(embeddings_2d: np.ndarray, contamination: float = 0.05) -> np.ndarray:
     """
     基于 LocalOutlierFactor 或简单距离法检测离群点，返回布尔数组（True=离群）。
     """
+    embeddings_2d = np.asarray(embeddings_2d, dtype=np.float32)
+    if embeddings_2d.ndim == 1:
+        embeddings_2d = embeddings_2d.reshape(-1, 1)
+    if embeddings_2d.shape[0] < 3:
+        return np.zeros((embeddings_2d.shape[0],), dtype=bool)
+    try:
+        contamination = float(contamination)
+    except (TypeError, ValueError):
+        contamination = 0.05
+    if not np.isfinite(contamination):
+        contamination = 0.05
+    contamination = max(1e-6, min(0.5, contamination))
+
     try:
         from sklearn.neighbors import LocalOutlierFactor
         lof = LocalOutlierFactor(n_neighbors=min(20, len(embeddings_2d) - 1),
                                   contamination=contamination)
         preds = lof.fit_predict(embeddings_2d)
         return preds == -1
-    except ImportError:
+    except Exception:
         # 简版：欧氏距离超过均值+2σ
         center = embeddings_2d.mean(axis=0)
         dists = np.linalg.norm(embeddings_2d - center, axis=1)
@@ -172,13 +206,15 @@ class EmbeddingVisualizer:
               - outlier_mask: np.ndarray of bool
         """
         valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+        if not self.images_dir.exists() or not self.images_dir.is_dir():
+            return {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
         image_paths = sorted(
             [str(p) for p in self.images_dir.iterdir()
-             if p.suffix.lower() in valid_exts]
+             if p.is_file() and p.suffix.lower() in valid_exts]
         )
 
         if not image_paths:
-            return {"image_paths": [], "embeddings_2d": np.zeros((0, 2)), "outlier_mask": np.array([])}
+            return {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
 
         self.logger.info(f"开始提取 {len(image_paths)} 张图片的嵌入向量…")
 
