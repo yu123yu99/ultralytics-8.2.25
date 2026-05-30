@@ -19,6 +19,15 @@ def _safe_position(depth_m: float = 0.0) -> Dict[str, float]:
     return {"x_m": 0.0, "y_m": 0.0, "z_m": round(depth, 3)}
 
 
+def _cfg_get(cfg, key, default=None):
+    if cfg is None or not hasattr(cfg, "get"):
+        return default
+    try:
+        return cfg.get(key, default)
+    except Exception:
+        return default
+
+
 def _bbox_center(bbox):
     try:
         coords = [float(v) for v in bbox[:4]]
@@ -45,10 +54,10 @@ def pixel_to_3d(u: float, v: float, depth_m: float, cfg) -> Dict[str, float]:
     if u_value is None or v_value is None:
         return _safe_position(depth)
 
-    fx = _finite_float(cfg.get("vision.camera.fx"))
-    fy = _finite_float(cfg.get("vision.camera.fy"))
-    cx = _finite_float(cfg.get("vision.camera.cx"))
-    cy = _finite_float(cfg.get("vision.camera.cy"))
+    fx = _finite_float(_cfg_get(cfg, "vision.camera.fx"))
+    fy = _finite_float(_cfg_get(cfg, "vision.camera.fy"))
+    cx = _finite_float(_cfg_get(cfg, "vision.camera.cx"))
+    cy = _finite_float(_cfg_get(cfg, "vision.camera.cy"))
 
     if fx is None or fy is None or fx <= 0.0 or fy <= 0.0 or cx is None or cy is None:
         # 若内参缺失返回坐标原点作为降级方案
@@ -59,9 +68,9 @@ def pixel_to_3d(u: float, v: float, depth_m: float, cfg) -> Dict[str, float]:
     zc = depth
 
     # 获取相机外参（相对于地面的高度和角度，参数均从全局配置读取，绝无硬编码）
-    height_m = _finite_float(cfg.get("vision.camera.height_m", 0.0), 0.0)
-    pitch_deg = _finite_float(cfg.get("vision.camera.pitch_degrees", 0.0), 0.0)
-    yaw_deg = _finite_float(cfg.get("vision.camera.yaw_degrees", 0.0), 0.0)
+    height_m = _finite_float(_cfg_get(cfg, "vision.camera.height_m", 0.0), 0.0)
+    pitch_deg = _finite_float(_cfg_get(cfg, "vision.camera.pitch_degrees", 0.0), 0.0)
+    yaw_deg = _finite_float(_cfg_get(cfg, "vision.camera.yaw_degrees", 0.0), 0.0)
 
     # 只要有外参配置（高度或偏角不为 0），就执行相机坐标系到世界坐标系（以相机地面投影为原点）的转换
     if height_m > 0.0 or abs(pitch_deg) > 0.0 or abs(yaw_deg) > 0.0:

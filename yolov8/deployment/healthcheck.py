@@ -20,9 +20,20 @@ from __future__ import annotations
 
 import logging
 import time
+import math
 from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
+
+
+def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(minimum, min(maximum, number))
 
 # ---------------------------------------------------------------------------
 # 核心健康检查逻辑（与框架解耦，可独立测试）
@@ -130,9 +141,14 @@ class HealthInspector:
             oom_threshold = 1.0
             if self._cfg:
                 try:
-                    oom_threshold = float(self._cfg.get("api.oom_memory_threshold_gb", 1.0))
+                    oom_threshold = _bounded_float(
+                        self._cfg.get("api.oom_memory_threshold_gb", 1.0),
+                        1.0,
+                        0.0,
+                        float("inf"),
+                    )
                 except Exception:
-                    pass
+                    oom_threshold = 1.0
 
             ok = free_gb >= oom_threshold
             return {
@@ -154,10 +170,14 @@ class HealthInspector:
             threshold_pct = 90.0
             if self._cfg:
                 try:
-                    threshold_pct = float(self._cfg.get("api.memory_usage_threshold_pct", 90.0))
+                    threshold_pct = _bounded_float(
+                        self._cfg.get("api.memory_usage_threshold_pct", 90.0),
+                        90.0,
+                        0.0,
+                        100.0,
+                    )
                 except Exception:
-                    pass
-            threshold_pct = max(0.0, min(100.0, threshold_pct))
+                    threshold_pct = 90.0
             ok = used_pct < threshold_pct
             return {
                 "ok": ok,

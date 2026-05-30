@@ -10,13 +10,43 @@ import os
 import cv2
 import numpy as np
 import logging
+import math
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 class DriftTracker:
     def __init__(self, bins: int = 64):
-        self.bins = bins
+        self.bins = self._normalize_bins(bins)
+
+    @staticmethod
+    def _normalize_bins(bins: int) -> int:
+        try:
+            value = int(bins)
+        except (TypeError, ValueError):
+            return 64
+        return max(1, min(value, 512))
+
+    @staticmethod
+    def _normalize_max_samples(max_samples: int) -> int:
+        try:
+            value = int(max_samples)
+        except (TypeError, ValueError):
+            return 2000
+        return max(1, value)
+
+    @staticmethod
+    def _as_probability_distribution(values):
+        arr = np.asarray(values, dtype=np.float64).reshape(-1)
+        if arr.size == 0:
+            raise ValueError("distribution must not be empty")
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("distribution contains non-finite values")
+        arr = np.maximum(arr, 0.0)
+        total = float(arr.sum())
+        if not math.isfinite(total) or total <= 0.0:
+            raise ValueError("distribution sum must be positive")
+        return arr / total
         
     def _calc_hist_features(self, img_path: str):
         """读取单张图并计算其 HSV 色彩空间的归一化一维直方图特征连接"""
@@ -41,6 +71,7 @@ class DriftTracker:
     def analyze_distribution(self, dir_path: str, max_samples: int = 2000):
         """对指定目录下的图片进行抽样并提取整体分布特征"""
         p = Path(dir_path)
+        max_samples = self._normalize_max_samples(max_samples)
         valid_exts = {".jpg", ".png", ".jpeg", ".bmp"}
         files = [f for f in p.glob("**/*") if f.is_file() and f.suffix.lower() in valid_exts]
         
@@ -74,7 +105,14 @@ class DriftTracker:
         
     def calculate_kl_divergence(self, p, q):
         """计算 KL 散度 D_KL(P || Q)"""
-        return np.sum(np.where(p != 0, p * np.log(p / q), 0))
+        p_dist = self._as_probability_distribution(p)
+        q_dist = self._as_probability_distribution(q)
+        if p_dist.shape != q_dist.shape:
+            raise ValueError("distributions must have the same shape")
+        eps = np.finfo(np.float64).eps
+        p_safe = np.maximum(p_dist, eps)
+        q_safe = np.maximum(q_dist, eps)
+        return float(np.sum(p_safe * np.log(p_safe / q_safe)))
 
     def compare_directories(self, source_dir: str, target_dir: str):
         """比较目标域较之源域的漂移程度"""
