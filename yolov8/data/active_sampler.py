@@ -9,6 +9,7 @@
 
 import logging
 import os
+import math
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 
@@ -38,6 +39,35 @@ class ActiveSampler:
         self.cfg = cfg or ConfigManager()
         self.logger = logging.getLogger(self.__class__.__name__)
 
+    @staticmethod
+    def _normalize_budget(budget: int) -> int:
+        try:
+            value = int(budget)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, value)
+
+    @staticmethod
+    def _finite_conf(value: Any, default: float) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return default
+        return number if math.isfinite(number) else default
+
+    def _candidate_image_paths(self) -> List[Path]:
+        valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+        if not self.images_dir.exists() or not self.images_dir.is_dir():
+            return []
+        return sorted([
+            p for p in self.images_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in valid_exts
+        ])
+
+    @staticmethod
+    def _empty_result(strategy: str, score_key: str = "scores") -> Dict[str, Any]:
+        return {"sampled_paths": [], score_key: [], "strategy": strategy}
+
     def uncertainty_sampling(
         self,
         budget: int = 50,
@@ -56,20 +86,25 @@ class ActiveSampler:
         Returns:
             dict 包含 sampled_paths: List[str], scores: List[float]
         """
-        conf_low = conf_low if conf_low is not None else float(self.cfg.get("prediction.conf", 0.35)) * 0.6
-        conf_high = conf_high if conf_high is not None else float(self.cfg.get("prediction.conf", 0.35)) * 1.8
+        budget = self._normalize_budget(budget)
+        if budget <= 0:
+            return self._empty_result("uncertainty")
+
+        base_conf = self._finite_conf(self.cfg.get("prediction.conf", 0.35), 0.35)
+        conf_low = self._finite_conf(conf_low, base_conf * 0.6) if conf_low is not None else base_conf * 0.6
+        conf_high = self._finite_conf(conf_high, base_conf * 1.8) if conf_high is not None else base_conf * 1.8
         conf_high = min(conf_high, 0.85)
+        conf_low = max(0.0, min(conf_low, 1.0))
+        conf_high = max(0.0, min(conf_high, 1.0))
+        if conf_low > conf_high:
+            conf_low, conf_high = conf_high, conf_low
 
         model_path = self.cfg.get("model.path", "yolov8/weights/yolov8n.pt")
 
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-        candidate_paths = sorted([
-            p for p in self.images_dir.iterdir()
-            if p.suffix.lower() in valid_exts
-        ])
+        candidate_paths = self._candidate_image_paths()
 
         if not candidate_paths:
-            return {"sampled_paths": [], "scores": []}
+            return self._empty_result("uncertainty")
 
         try:
             from ultralytics import YOLO
@@ -138,6 +173,10 @@ class ActiveSampler:
         Returns:
             dict 包含 sampled_paths: List[str], diversity_scores: List[float]
         """
+        budget = self._normalize_budget(budget)
+        if budget <= 0:
+            return self._empty_result("diversity", score_key="diversity_scores")
+
         valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
         def _get_features(paths: List[Path]) -> np.ndarray:
@@ -152,10 +191,10 @@ class ActiveSampler:
                 feats.append(resized)
             return np.array(feats, dtype=np.float32) if feats else np.zeros((0, 32 * 32 * 3))
 
-        candidates = sorted([p for p in self.images_dir.iterdir() if p.suffix.lower() in valid_exts])
+        candidates = self._candidate_image_paths()
 
         if not candidates:
-            return {"sampled_paths": [], "diversity_scores": []}
+            return self._empty_result("diversity", score_key="diversity_scores")
 
         cand_feats = _get_features(candidates)
 
