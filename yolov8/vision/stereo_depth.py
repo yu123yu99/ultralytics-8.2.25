@@ -186,6 +186,15 @@ class StereoDepthEstimator:
             视差图 (float32)
         """
         # 转换为灰度图
+        left_img = np.asarray(left_img)
+        right_img = np.asarray(right_img)
+        if left_img.size == 0 or right_img.size == 0:
+            return np.zeros((0, 0), dtype=np.float32)
+        if left_img.ndim < 2 or right_img.ndim < 2:
+            return np.zeros((0, 0), dtype=np.float32)
+        if left_img.shape[:2] != right_img.shape[:2]:
+            return np.zeros(left_img.shape[:2], dtype=np.float32)
+
         if len(left_img.shape) == 3:
             left_gray = cv2.cvtColor(left_img, cv2.COLOR_BGR2GRAY)
         else:
@@ -217,6 +226,13 @@ class StereoDepthEstimator:
         Returns:
             深度图 (单位: 米)
         """
+        try:
+            disparity = np.asarray(disparity, dtype=np.float32)
+        except (TypeError, ValueError):
+            return np.zeros((0, 0), dtype=np.float32)
+        if disparity.ndim != 2 or disparity.size == 0:
+            return np.zeros((0, 0), dtype=np.float32)
+
         if self.Q is None:
             # 如果没有Q矩阵,使用简单公式: depth = baseline * focal / disparity
             # 假设基线距离为0.1米,焦距为500像素
@@ -243,6 +259,16 @@ class StereoDepthEstimator:
         Returns:
             点云数组 (N, 6) - [x, y, z, r, g, b]
         """
+        try:
+            depth = np.asarray(depth, dtype=np.float32)
+        except (TypeError, ValueError):
+            return np.empty((0, 6), dtype=np.float32)
+        color_img = np.asarray(color_img)
+        if depth.ndim != 2 or depth.size == 0:
+            return np.empty((0, 6), dtype=np.float32)
+        if color_img.shape[:2] != depth.shape:
+            return np.empty((0, 6), dtype=np.float32)
+
         h, w = depth.shape
         
         # 生成像素坐标网格
@@ -257,11 +283,14 @@ class StereoDepthEstimator:
         
         # 计算3D坐标
         z = depth
-        x = (u - cx) * z / fx
-        y = (v - cy) * z / fy
+        with np.errstate(divide="ignore", invalid="ignore"):
+            x = (u - cx) * z / fx
+            y = (v - cy) * z / fy
         
         # 过滤无效点
-        valid_mask = (z > 0) & (z < 10)  # 深度范围0-10米
+        valid_mask = np.isfinite(z) & (z > 0) & (z < 10)  # 深度范围0-10米
+        if not np.any(valid_mask):
+            return np.empty((0, 6), dtype=np.float32)
         
         # 提取有效点
         points = np.stack([x[valid_mask], y[valid_mask], z[valid_mask]], axis=1)
@@ -273,7 +302,7 @@ class StereoDepthEstimator:
             colors = np.stack([color_img[valid_mask]] * 3, axis=1) / 255.0
             
         # 合并点云和颜色
-        point_cloud = np.hstack([points, colors])
+        point_cloud = np.hstack([points, colors]).astype(np.float32, copy=False)
         
         return point_cloud
         

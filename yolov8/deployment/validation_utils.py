@@ -48,7 +48,11 @@ def validate_deployment_environment(logger: logging.Logger) -> None:
     ]
 
     for module_name, package_name, min_version in required_packages:
-        module = safe_import(module_name, package_name, logger)
+        try:
+            module = safe_import(module_name, package_name, logger)
+        except Exception as exc:
+            logger.debug(f"{package_name} import check failed: {exc}")
+            module = None
         if module is None:
             missing_deps.append(f"{package_name} (Requires >={min_version})")
             continue
@@ -70,7 +74,11 @@ def validate_deployment_environment(logger: logging.Logger) -> None:
     }
 
     for module_name, (package_name, min_version) in optional_packages.items():
-        module = safe_import(module_name, package_name, logger)
+        try:
+            module = safe_import(module_name, package_name, logger)
+        except Exception as exc:
+            logger.debug(f"{package_name} optional import check failed: {exc}")
+            module = None
         if module is None:
             warnings.append(f"Optional dependency {package_name} (Recommend >={min_version}) not installed, optimizations unavailable")
             continue

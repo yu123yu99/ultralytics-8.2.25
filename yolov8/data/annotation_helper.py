@@ -154,10 +154,25 @@ class AnnotationHelper:
                     y_center = float(parts[2])
                     width = float(parts[3])
                     height = float(parts[4])
+
+                    values = [x_center, y_center, width, height]
+                    if not np.all(np.isfinite(values)):
+                        errors.append(f"{label_file.name}:{line_num} 坐标包含非有限数值")
+                        continue
+                    if width <= 0 or height <= 0:
+                        errors.append(f"{label_file.name}:{line_num} 边界框宽高必须为正")
+                        continue
+                    if class_id < 0:
+                        if fix_errors and self.classes:
+                            class_id = 0
+                            fixed.append(f"{label_file.name}:{line_num} 类别ID已修复")
+                        else:
+                            errors.append(f"{label_file.name}:{line_num} 类别ID不能为负数")
+                            continue
                     
                     # 验证值范围
                     if not (0 <= x_center <= 1 and 0 <= y_center <= 1 and 
-                           0 <= width <= 1 and 0 <= height <= 1):
+                           0 < width <= 1 and 0 < height <= 1):
                         if fix_errors:
                             # 修复超出范围的值
                             x_center = max(0, min(1, x_center))
@@ -235,8 +250,17 @@ class AnnotationHelper:
                         parts = line.strip().split()
                         if len(parts) == 5:
                             class_id = int(parts[0])
+                            x_center = float(parts[1])
+                            y_center = float(parts[2])
                             width = float(parts[3])
                             height = float(parts[4])
+                            if (
+                                class_id < 0
+                                or not np.all(np.isfinite([x_center, y_center, width, height]))
+                                or width <= 0
+                                or height <= 0
+                            ):
+                                continue
                             
                             total_annotations += 1
                             class_counts[class_id] += 1
