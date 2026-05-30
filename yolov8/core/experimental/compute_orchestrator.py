@@ -7,6 +7,7 @@
 
 import time
 import threading
+import math
 from typing import Dict, List, Any, Optional
 from yolov8.utils.performance_monitor import PerformanceMonitor
 from yolov8.utils.common.event_bus import event_bus
@@ -19,6 +20,16 @@ class ComputeOrchestrator:
         self.node_loads: Dict[str, Dict[str, Any]] = {} # node_id -> load_stats
         self.running = False
         self._monitor_thread: Optional[threading.Thread] = None
+
+    @staticmethod
+    def _coerce_load_score(value: Any) -> Optional[float]:
+        try:
+            score = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(score):
+            return None
+        return max(0.0, min(1.0, score))
 
     def start(self):
         """启动算力监测逻辑"""
@@ -53,8 +64,13 @@ class ComputeOrchestrator:
         best_node = None
         min_load = 1.0
         for nid, stats in self.node_loads.items():
-            if stats['load_score'] < min_load:
-                min_load = stats['load_score']
+            if not isinstance(stats, dict):
+                continue
+            load_score = self._coerce_load_score(stats.get('load_score'))
+            if load_score is None:
+                continue
+            if load_score < min_load:
+                min_load = load_score
                 best_node = nid
         
         if best_node and min_load < 0.6:
@@ -63,11 +79,24 @@ class ComputeOrchestrator:
                 "task_type": "vlm_inference",
                 "reason": "local_overload"
             }, sender="ComputeOrchestrator")
+            return True
+        return False
 
     def handle_remote_load(self, payload: Dict[str, Any]):
         """处理来自远程节点的负载同步信号"""
-        nid = payload["node_id"]
-        self.node_loads[nid] = payload
+        if not isinstance(payload, dict):
+            return False
+        nid = str(payload.get("node_id", "") or "").strip()
+        if not nid:
+            return False
+        load_score = self._coerce_load_score(payload.get("load_score"))
+        if load_score is None:
+            return False
+        normalized = dict(payload)
+        normalized["node_id"] = nid
+        normalized["load_score"] = load_score
+        self.node_loads[nid] = normalized
+        return True
 
 _compute_orchestrator: ComputeOrchestrator | None = None
 
