@@ -8,6 +8,7 @@ VLM (Vision Language Model) 集成框架
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Union
 from pathlib import Path
+import json
 import logging
 import os
 import hashlib
@@ -582,6 +583,64 @@ class VLMManager:
             raise ValueError("prompt must be a non-empty string")
         return prompt
 
+    @staticmethod
+    def _coerce_cached_result(value: Any) -> Optional[str]:
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value or None
+
+    @staticmethod
+    def _coerce_backend_text(value: Any, field_name: str = "result") -> str:
+        if value is None:
+            raise RuntimeError(f"{field_name} returned an empty result")
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        elif isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False)
+        elif not isinstance(value, str):
+            value = str(value)
+
+        if not value.strip():
+            raise RuntimeError(f"{field_name} returned an empty result")
+        return value
+
+    @staticmethod
+    def _is_error_response(value: Any) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, bytes):
+            value = value.decode("utf-8", errors="replace")
+        text = str(value).strip().lower()
+        if not text:
+            return True
+        return (
+            text.startswith("error")
+            or text.startswith("failed")
+            or "unavailable" in text
+            or "调用失败" in text
+            or "未安装" in text
+        )
+
+    def _get_semantic_cache_limit(self) -> int:
+        try:
+            config = getattr(self, "config", {})
+            limit = int(config.get("semantic_cache_max_entries", 200))
+        except (TypeError, ValueError):
+            limit = 200
+        return max(1, limit)
+
+    def _trim_semantic_cache(self) -> None:
+        limit = self._get_semantic_cache_limit()
+        while len(self.semantic_cache) > limit:
+            try:
+                first_key = next(iter(self.semantic_cache))
+            except StopIteration:
+                break
+            self.semantic_cache.pop(first_key, None)
+
     def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
         """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""
         image_path = self._normalize_image_path_input(image_path)
@@ -593,15 +652,19 @@ class VLMManager:
         
         # L1: 内存命中
         if cache_key in self.semantic_cache:
-            return f"[L1-Memory-Cached] {self.semantic_cache[cache_key]}"
+            cached = self._coerce_cached_result(self.semantic_cache[cache_key])
+            if cached is not None:
+                return f"[L1-Memory-Cached] {cached}"
+            self.semantic_cache.pop(cache_key, None)
             
         # L2: 数据库持久化命中 (解决冷启动)
         try:
             from yolov8.utils.database import db_manager
             db_res = db_manager.query_semantic_cache(cache_key)
-            if db_res:
-                self.semantic_cache[cache_key] = db_res # 填回 L1
-                return f"[L2-DB-Cached] {db_res}"
+            cached = self._coerce_cached_result(db_res)
+            if cached is not None:
+                self.semantic_cache[cache_key] = cached  # 填回 L1
+                return f"[L2-DB-Cached] {cached}"
         except Exception as exc:
             self.logger.debug("VLM semantic cache lookup skipped: %s", exc, exc_info=True)
         # 2. 推理执行 (🔴 修复：确保所有路径都有返回值)
@@ -610,9 +673,15 @@ class VLMManager:
             if use_shm and self.shm_buffer.buffer is not None:
                 # 🔴 关键修复：从共享内存读取时使用 context manager 确保线程安全
                 with self.shm_buffer.lock:
-                    result = self.backend.analyze_image(image_path, prompt)
+                    result = self._coerce_backend_text(
+                        self.backend.analyze_image(image_path, prompt),
+                        "VLM analysis",
+                    )
             else:
-                result = self.backend.analyze_image(image_path, prompt)
+                result = self._coerce_backend_text(
+                    self.backend.analyze_image(image_path, prompt),
+                    "VLM analysis",
+                )
         except Exception as e:
             self.logger.error(f"VLM 推理执行时发生严重崩溃: {str(e)}", exc_info=True)
             raise RuntimeError(f"VLM 端点分析中断: {str(e)}") from e
@@ -624,13 +693,7 @@ class VLMManager:
             db_manager.upsert_semantic_cache(cache_key, result)
         except Exception as exc:
             self.logger.debug("VLM semantic cache persistence skipped: %s", exc, exc_info=True)
-        if len(self.semantic_cache) > 200: # 内存淘汰策略 (数据库是持久的，内存限制更宽松)
-            try:
-                # 🔴 修复：更健壮的淘汰逻辑
-                first_key = next(iter(self.semantic_cache))
-                self.semantic_cache.pop(first_key)
-            except (StopIteration, KeyError):
-                pass
+        self._trim_semantic_cache()
         
         return result
             
@@ -649,7 +712,6 @@ class VLMManager:
         full_prompt = f"{prompt}\n\n{instruction}"
         
         # 2. 推理执行 (带多级故障转移)
-        raw_response = ""
         backends_to_try = [
             ("Main", self.backend),
             ("Gemini", lambda: self._get_backend_instance('gemini')),
@@ -668,23 +730,31 @@ class VLMManager:
                 else:
                     raw_response = backend_obj.analyze_image(image_path, full_prompt)
                 
-                if raw_response and "Error" not in raw_response:
+                if self._is_error_response(raw_response):
+                    self.logger.warning(f"VLM [{name}] 返回错误结果，尝试下一级")
+                    continue
+
+                raw_text = self._coerce_backend_text(
+                    raw_response,
+                    f"VLM [{name}] response",
+                )
+                structured_obj = VLMSchemaManager.parse_response(
+                    model_class,
+                    raw_text,
+                )
+                if structured_obj is not None:
                     self.logger.info(f"VLM [{name}] 推理成功")
-                    break
+                    return structured_obj
+
+                self.logger.warning(
+                    f"VLM [{name}] 返回成功但无法解析为 Schema，尝试下一级"
+                )
             except Exception as e:
                 self.logger.warning(f"VLM [{name}] 失败，尝试下一级: {e}")
                 continue
         else:
             self.logger.error("所有 VLM 后端（包括 Mock）均无法提供服务")
             return None
-
-        # 3. 结构化解析
-        structured_obj = VLMSchemaManager.parse_response(model_class, raw_response)
-        if structured_obj is None:
-            self.logger.warning("VLM 返回成功但无法解析为 Schema，尝试返回原始文本包装类")
-            # 可以在这里做一些模糊匹配或降级处理
-        
-        return structured_obj
 
     def _get_backend_instance(self, backend_type: str) -> Optional[VLMBackend]:
         """按需获取后端实例（避免提前初始化产生开销）"""
@@ -725,7 +795,10 @@ class VLMManager:
         ]
         if not isinstance(context, dict):
             raise ValueError("context must be a dictionary")
-        return self.backend.generate_report(normalized_images, context)
+        return self._coerce_backend_text(
+            self.backend.generate_report(normalized_images, context),
+            "VLM report",
+        )
 
 
 class OptimizedVLMManager(VLMManager):
