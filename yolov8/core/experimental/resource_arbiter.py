@@ -8,17 +8,28 @@
 import time
 import threading
 import logging
+import math
 from typing import Dict, List, Any, Optional
 from yolov8.utils.common.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
 
+
+def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(minimum, min(maximum, number))
+
 class ResourceArbiter:
     """动态算力仲裁引擎"""
     
     def __init__(self, mem_threshold: float = 0.90, compute_threshold: float = 0.85):
-        self.mem_threshold = mem_threshold
-        self.compute_threshold = compute_threshold
+        self.mem_threshold = _bounded_float(mem_threshold, 0.90, 0.0, 1.0)
+        self.compute_threshold = _bounded_float(compute_threshold, 0.85, 0.0, 1.0)
         self.tasks: Dict[str, Any] = {} # task_id -> {priority, current_fps, target_fps}
         self._stop_event = threading.Event()
         self._monitor_thread = threading.Thread(target=self._resource_monitor_loop, daemon=True)
@@ -26,6 +37,16 @@ class ResourceArbiter:
 
     def register_task(self, task_id: str, priority: int = 1, target_fps: float = 30.0):
         """注册受控任务（如视频流）"""
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("task_id must be a non-empty string")
+        try:
+            priority = int(priority)
+            target_fps = float(target_fps)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("priority and target_fps must be numeric") from exc
+        if priority < 1 or not math.isfinite(target_fps) or target_fps <= 0.0:
+            raise ValueError("priority must be >= 1 and target_fps must be positive")
+
         with self._lock:
             self.tasks[task_id] = {
                 "priority": priority, # 1: Low, 5: Critical

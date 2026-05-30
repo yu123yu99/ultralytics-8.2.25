@@ -550,14 +550,24 @@ class VLMManager:
         else:
             raise ValueError(f"不支持的后端类型: {backend}")
     
-    def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
-        """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""
+    @staticmethod
+    def _normalize_image_path_input(image_path: Union[str, os.PathLike], field_name: str = "image_path") -> str:
         if isinstance(image_path, os.PathLike):
             image_path = os.fspath(image_path)
         if not isinstance(image_path, str) or not image_path.strip():
-            raise ValueError("image_path must be a non-empty string")
+            raise ValueError(f"{field_name} must be a non-empty path string")
+        return image_path
+
+    @staticmethod
+    def _validate_prompt_input(prompt: str) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must be a non-empty string")
+        return prompt
+
+    def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
+        """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""
+        image_path = self._normalize_image_path_input(image_path)
+        prompt = self._validate_prompt_input(prompt)
 
         # 1. 缓存查询 (双级校验)
         img_hash = self._get_image_hash(image_path if not use_shm else "shm_buffer")
@@ -612,6 +622,11 @@ class VLMManager:
         支持：Prompt 自动增强、结果解析、主备后端故障转移。
         """
         # 1. 增强 Prompt 以获取 JSON
+        image_path = self._normalize_image_path_input(image_path)
+        prompt = self._validate_prompt_input(prompt)
+        if model_class is None:
+            raise ValueError("model_class must not be None")
+
         instruction = VLMSchemaManager.get_json_instruction(model_class)
         full_prompt = f"{prompt}\n\n{instruction}"
         
@@ -684,7 +699,15 @@ class VLMManager:
     
     def generate_report(self, images: List[str], context: Dict[str, Any]) -> str:
         """生成报告"""
-        return self.backend.generate_report(images, context)
+        if not isinstance(images, (list, tuple)) or not images:
+            raise ValueError("images must be a non-empty list")
+        normalized_images = [
+            self._normalize_image_path_input(image, field_name=f"images[{idx}]")
+            for idx, image in enumerate(images)
+        ]
+        if not isinstance(context, dict):
+            raise ValueError("context must be a dictionary")
+        return self.backend.generate_report(normalized_images, context)
 
 
 class OptimizedVLMManager(VLMManager):
