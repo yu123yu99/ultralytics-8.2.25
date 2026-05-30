@@ -5,7 +5,6 @@ Handles creation of deployment packages, scripts, and validation.
 """
 import os
 import shutil
-import sys
 import logging
 from typing import Optional, Dict, Any, List
 from pathlib import Path
@@ -36,6 +35,20 @@ class DeploymentPackager:
             raise ValueError("package_name must be a simple directory name")
         return name
 
+    @staticmethod
+    def _validate_model_path(optimized_model: Any) -> Path:
+        if isinstance(optimized_model, os.PathLike):
+            optimized_model = os.fspath(optimized_model)
+        if not isinstance(optimized_model, str) or not optimized_model.strip():
+            raise ValueError("optimized_model must be a non-empty path")
+
+        model_path = Path(optimized_model).expanduser()
+        if not model_path.exists():
+            raise FileNotFoundError(f"Model artifact not found: {model_path}")
+        if not model_path.is_file() and not model_path.is_dir():
+            raise ValueError("optimized_model must point to a file or directory")
+        return model_path
+
     def create_package(
         self, 
         optimized_model: str,
@@ -56,6 +69,7 @@ class DeploymentPackager:
             Path to the created package (or zip file)
         """
         package_name = self._validate_package_name(package_name)
+        optimized_model_path = self._validate_model_path(optimized_model)
         self.logger.info("Starting deployment package creation...")
 
         # Get package root
@@ -71,7 +85,7 @@ class DeploymentPackager:
             os.makedirs(dir_path, exist_ok=True)
 
         # Copy model
-        model_filename, model_ext = self._copy_model(optimized_model, model_dest)
+        model_filename, model_ext = self._copy_model(optimized_model_path, model_dest)
 
         # Copy config
         self._copy_config(config_dest)
@@ -99,7 +113,7 @@ class DeploymentPackager:
         self.logger.info(f"Deployment package created: {package_path}")
         return package_path
 
-    def _copy_model(self, optimized_model: str, dest_dir: str) -> tuple:
+    def _copy_model(self, optimized_model: Any, dest_dir: str) -> tuple:
         """Copy model file(s) to destination."""
         model_ext = '.pt'
         model_filename = "model.pt"
@@ -133,7 +147,7 @@ class DeploymentPackager:
                 shutil.copytree(str(path_obj), dest_path)
                 self.logger.info(f"Copied model directory: {optimized_model}")
         else:
-            self.logger.warning(f"Model file not found: {optimized_model}")
+            raise FileNotFoundError(f"Model artifact not found: {optimized_model}")
             
         return model_filename, model_ext
 
@@ -531,26 +545,51 @@ Format: {model_ext}
 """
 import os
 import sys
-import subprocess
 from pathlib import Path
-from ultralytics import YOLO
 
 # Add package root to path
 script_dir = os.path.dirname(os.path.abspath(__file__))
 package_dir = os.path.dirname(script_dir)
-sys.path.insert(0, package_dir)
+
+
+def ensure_package_path():
+    if package_dir not in sys.path:
+        sys.path.insert(0, package_dir)
+
+
+def load_yolo():
+    ensure_package_path()
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:
+        print("Failed to import ultralytics: %s" % exc)
+        print("Install dependencies with: pip install -r requirements.txt")
+        return None
+    return YOLO
+
+
+def resolve_model_path():
+    return Path(package_dir) / "models" / "{model_filename}"
 
 {device_specific_params}
 
 def main():
     print("Starting YOLOv8 Deployment...")
-    model_path = str(Path(package_dir) / "models" / "{model_filename}")
+    model_path = str(resolve_model_path())
+    if not Path(model_path).is_file():
+        print("Model file not found: %s" % model_path)
+        return 1
+
+    YOLO = load_yolo()
+    if YOLO is None:
+        return 1
     
 {model_load_code}
 
     # Inference loop placeholder
     print("Model loaded. Ready for inference.")
+    return 0
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
 '''
