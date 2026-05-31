@@ -8,6 +8,7 @@
 """
 import os
 import shutil
+import math
 from typing import Optional, Dict, Any, Tuple
 from pathlib import Path
 import json
@@ -54,9 +55,12 @@ def _config_bool(value: Any, default: bool = False) -> bool:
 
 def _positive_int(value: Any, default: int) -> int:
     try:
-        number = int(float(value))
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return number if number > 0 else default
 
 
