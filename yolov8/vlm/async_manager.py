@@ -7,12 +7,23 @@
 
 import asyncio
 import logging
+import math
 from typing import List, Union, Optional
 from pathlib import Path
 from .vlm_manager import VLMManager
 from .optimizations import ResultCache
 
 logger = logging.getLogger(__name__)
+
+
+def _coerce_max_concurrent(value, default: int = 2) -> int:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(1, int(number))
 
 
 class AsyncVLMManager(VLMManager):
@@ -32,9 +43,10 @@ class AsyncVLMManager(VLMManager):
 
     def _read_max_concurrent(self) -> int:
         try:
-            return max(1, int(self.config.get("max_concurrent", 2)))
+            value = self.config.get("max_concurrent", 2)
         except Exception:
-            return 2
+            value = 2
+        return _coerce_max_concurrent(value, 2)
 
     async def analyze_async(
         self,
@@ -53,6 +65,9 @@ class AsyncVLMManager(VLMManager):
         Returns:
             分析结果
         """
+        image_path = self._normalize_image_path_input(image_path)
+        prompt = self._validate_prompt_input(prompt)
+
         # 1. 异步检查缓存
         cached_result = self.cache.get(str(image_path), prompt)
         if cached_result:
@@ -71,6 +86,7 @@ class AsyncVLMManager(VLMManager):
                 image_path,
                 prompt
             )
+            result = self._coerce_backend_text(result, "VLM async analysis")
             
             # 3. 异步存入缓存
             if result and "Error" not in result:
@@ -95,11 +111,19 @@ class AsyncVLMManager(VLMManager):
         Returns:
             分析结果列表
         """
+        if not isinstance(images, (list, tuple)):
+            raise ValueError("images must be a list")
+
         # 统一提示词格式
         if isinstance(prompts, str):
             prompts = [prompts] * len(images)
-        elif len(prompts) != len(images):
-            raise ValueError("images and prompts must have the same length")
+        elif not isinstance(prompts, (list, tuple)):
+            raise ValueError("prompts must be a string or list")
+
+        images, prompts = self._normalize_batch_inputs(
+            list(images),
+            list(prompts),
+        )
         
         # 创建异步任务
         tasks = [
@@ -203,6 +227,10 @@ class AsyncVLMManager(VLMManager):
         Args:
             max_concurrent: 最大并发数
         """
+        try:
+            max_concurrent = int(float(max_concurrent))
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError("max_concurrent must be numeric") from exc
         if max_concurrent <= 0:
             raise ValueError("max_concurrent must be greater than zero")
         self._max_concurrent = max_concurrent
@@ -227,9 +255,9 @@ class AsyncBatchProcessor:
             max_concurrent: 最大并发数
         """
         self.vlm = vlm_manager
-        self.batch_size = batch_size
-        self.max_concurrent = max_concurrent
-        self.vlm.set_max_concurrent(max_concurrent)
+        self.batch_size = _coerce_max_concurrent(batch_size, 10)
+        self.max_concurrent = _coerce_max_concurrent(max_concurrent, 5)
+        self.vlm.set_max_concurrent(self.max_concurrent)
     
     async def process_large_batch(
         self,
