@@ -112,6 +112,11 @@ class COCOToYOLOConverter:
             except ValueError as exc:
                 self.logger.warning(f"跳过无效 COCO annotation: {exc}")
                 continue
+            if img_id not in self.images:
+                self.logger.warning(
+                    f"Skip invalid COCO annotation: unknown image_id={img_id}"
+                )
+                continue
             ann = dict(ann)
             ann['image_id'] = img_id
             if 'category_id' in ann:
@@ -318,10 +323,9 @@ class COCOToYOLOConverter:
             if rel_file is None or not rel_file.stem:
                 self.logger.warning(f"跳过无效 COCO image file_name: image_id={img_id}")
                 continue
-            file_name = rel_file.stem
-
             # 转换标注
-            txt_path = labels_dir / f"{file_name}.txt"
+            txt_path = labels_dir / rel_file.with_suffix(".txt")
+            txt_path.parent.mkdir(parents=True, exist_ok=True)
             self.convert_image(img_id, str(txt_path))
             converted_count += 1
 
