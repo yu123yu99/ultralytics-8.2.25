@@ -5,7 +5,7 @@ VLM 结构化输出模型定义 (Pydantic Schemas)
 """
 
 import logging
-from typing import List, Optional, Literal
+from typing import Any, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -33,8 +33,17 @@ class VLMSchemaManager:
     """VLM Schema 管理器：负责生成 Prompt 增强指令"""
     
     @staticmethod
+    def _has_pydantic_schema_api(model_class: Any) -> bool:
+        return (
+            hasattr(model_class, "model_json_schema")
+            and hasattr(model_class, "model_validate_json")
+        )
+
+    @staticmethod
     def get_json_instruction(model_class: type[BaseModel]) -> str:
         """生成基于 JSON 的 Prompt 指令"""
+        if not VLMSchemaManager._has_pydantic_schema_api(model_class):
+            raise ValueError("model_class must be a Pydantic BaseModel class")
         schema_json = model_class.model_json_schema()
         return f"""
 请严格按照以下 JSON 模式返回结果。不要输出任何解释性文字或 Markdown 标签，只输出纯 JSON 字符串。
@@ -43,13 +52,37 @@ JSON Schema:
 """
 
     @staticmethod
-    def parse_response(model_class: type[BaseModel], response: str) -> Optional[BaseModel]:
+    def _coerce_response_text(response: Any) -> Optional[str]:
+        if response is None:
+            return None
+        if isinstance(response, bytes):
+            return response.decode("utf-8", errors="replace")
+        if isinstance(response, (dict, list)):
+            import json
+            return json.dumps(response, ensure_ascii=False)
+        if not isinstance(response, str):
+            return str(response)
+        return response
+
+    @staticmethod
+    def parse_response(model_class: type[BaseModel], response: Any) -> Optional[BaseModel]:
         """解析 VLM 返回的字符串为模型对象"""
-        import json
         import re
+        if not VLMSchemaManager._has_pydantic_schema_api(model_class):
+            logger.debug("Structured VLM model_class is not a Pydantic schema")
+            return None
+
+        response_text = VLMSchemaManager._coerce_response_text(response)
+        if response_text is None or not response_text.strip():
+            return None
         
         # 尝试清理文本（处理模型可能带有的 ```json 代码块）
-        clean_response = re.sub(r'```json\s*(.*?)\s*```', r'\1', response, flags=re.DOTALL).strip()
+        clean_response = re.sub(
+            r'```json\s*(.*?)\s*```',
+            r'\1',
+            response_text,
+            flags=re.DOTALL | re.IGNORECASE,
+        ).strip()
         
         try:
             return model_class.model_validate_json(clean_response)
