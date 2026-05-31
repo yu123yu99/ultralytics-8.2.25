@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 # --------------------------------------------------------------------------
 # 向后兼容：保留原始 DatasetValidator 的代理导出
@@ -52,6 +52,48 @@ def _cfg_get(cfg: Any, key: str, default=None):
         return cfg.get(key, default=default)
     except Exception:
         return default
+
+
+def _cfg_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", ""}:
+        return False
+    return default
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def _normalize_extensions(value: Any) -> frozenset:
+    if isinstance(value, str):
+        for separator in [";", "\n", "\t", " "]:
+            value = value.replace(separator, ",")
+        values = value.split(",")
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        values = value
+    else:
+        values = DatasetPurityValidator._IMG_EXTS
+
+    normalized = set()
+    for item in values:
+        text = str(item).strip().lower()
+        if not text:
+            continue
+        normalized.add(text if text.startswith(".") else f".{text}")
+    return frozenset(normalized or DatasetPurityValidator._IMG_EXTS)
 
 
 # ---------------------------------------------------------------------------
@@ -108,21 +150,32 @@ class DatasetPurityValidator:
         self._raise = raise_on_critical
 
         # 从配置读取阈值
-        self._check_bounds: bool = _cfg_get(
-            self._cfg, "data_pipeline.dataset_validation.check_label_bounds", default=True
+        self._check_bounds: bool = _cfg_bool(
+            _cfg_get(
+                self._cfg,
+                "data_pipeline.dataset_validation.check_label_bounds",
+                default=True,
+            ),
+            True,
         )
-        self._check_orphans: bool = _cfg_get(
-            self._cfg, "data_pipeline.dataset_validation.check_orphan_files", default=True
+        self._check_orphans: bool = _cfg_bool(
+            _cfg_get(
+                self._cfg,
+                "data_pipeline.dataset_validation.check_orphan_files",
+                default=True,
+            ),
+            True,
         )
-        self._num_classes: int = int(
-            _cfg_get(self._cfg, "data.num_classes", default=80)
+        self._num_classes: int = _positive_int(
+            _cfg_get(self._cfg, "data.num_classes", default=80),
+            80,
         )
         img_exts = _cfg_get(
             self._cfg,
             "data_pipeline.dataset_validation.image_extensions",
             default=list(self._IMG_EXTS),
         )
-        self._img_exts: frozenset = frozenset(e.lower() for e in img_exts)
+        self._img_exts: frozenset = _normalize_extensions(img_exts)
 
         logger.info(
             f"[DatasetPurityValidator] 初始化: "
@@ -169,7 +222,11 @@ class DatasetPurityValidator:
             dataset_path
             or _cfg_get(self._cfg, "data.dataset_path", default="data/datasets")
         )
-        n_classes = num_classes if num_classes is not None else self._num_classes
+        n_classes = (
+            _positive_int(num_classes, self._num_classes)
+            if num_classes is not None
+            else self._num_classes
+        )
 
         if not root.exists():
             return self._build_report(
@@ -220,9 +277,13 @@ class DatasetPurityValidator:
         else:
             orphan_label_count = 0
 
-        orphan_img_count = sum(
-            1 for img in image_files
-            if img.stem not in label_stems and labels_dir.exists()
+        orphan_img_count = (
+            sum(
+                1 for img in image_files
+                if img.stem not in label_stems and labels_dir.exists()
+            )
+            if self._check_orphans
+            else 0
         )
 
         # ---- 3. 严重错误阻断 ----
