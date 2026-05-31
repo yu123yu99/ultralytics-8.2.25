@@ -9,6 +9,7 @@ VLM 多后端路由器 — 由VLM智能体维护
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import TYPE_CHECKING, Dict, Optional
 
@@ -18,6 +19,29 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from yolov8.vlm.vlm_schema import VLMRequest, VLMResponse, VLMBackend
+
+
+def _coerce_retry_count(value, default: int = 3) -> int:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(0, int(number))
+
+
+def _coerce_backend(value) -> Optional["VLMBackend"]:
+    from yolov8.vlm.vlm_schema import VLMBackend
+
+    if isinstance(value, VLMBackend):
+        return value
+    if value is None:
+        return None
+    try:
+        return VLMBackend(str(value).strip().lower())
+    except ValueError:
+        return None
 
 
 class VLMRouter:
@@ -34,11 +58,11 @@ class VLMRouter:
         """从配置读取默认后端枚举值。"""
         from yolov8.vlm.vlm_schema import VLMBackend
         backend_name = self.cfg.get("vlm.default_backend", "llava")
-        try:
-            return VLMBackend(backend_name)
-        except ValueError:
+        backend = _coerce_backend(backend_name)
+        if backend is None:
             logger.warning(f"未知 VLM 后端: {backend_name}，回退至 llava")
             return VLMBackend.LLAVA
+        return backend
 
     def _get_backend(self, backend: "VLMBackend"):
         """懒加载后端实例，避免启动时全量初始化。"""
@@ -68,9 +92,15 @@ class VLMRouter:
             VLMResponse: 包含 success/detections/latency_ms 等字段的标准响应
         """
         from yolov8.vlm.vlm_schema import VLMBackend, VLMResponse
-        backend = request.backend if hasattr(request, "backend") and request.backend else self._resolve_backend_enum()
+        backend = (
+            _coerce_backend(getattr(request, "backend", None))
+            or self._resolve_backend_enum()
+        )
 
-        max_retries = self.cfg.get("vlm.max_retries", 3)
+        max_retries = _coerce_retry_count(
+            self.cfg.get("vlm.max_retries", 3),
+            3,
+        )
         t0 = time.perf_counter()
 
         last_err = None

@@ -7,8 +7,9 @@
 
 import sys
 import logging
+import math
 from pathlib import Path
-from typing import List, Union, Optional
+from typing import Any, List, Union, Optional
 
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
@@ -19,6 +20,18 @@ from .batch_optimizer import GPUBatchOptimizer
 from .warmup import ModelWarmer, AutoWarmer
 
 logger = logging.getLogger(__name__)
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
+    return number if number > 0 else default
+
 
 class OptimizedVLMManager(VLMManager):
     """
@@ -41,13 +54,14 @@ class OptimizedVLMManager(VLMManager):
     ):
         # 1. 设置优化参数 (父类初始化前需缓存，以便父类 load_model 时可能用到)
         self.use_quantization = use_quantization
-        self.quantization_bits = quantization_bits
+        self.quantization_bits = _positive_int(quantization_bits, 8)
         self.use_cache = use_cache
-        self.batch_size = batch_size
+        self.batch_size = _positive_int(batch_size, 8)
+        self.backend_type = str(backend or "auto").strip().lower() or "auto"
         
         # 2. 初始化核心组件
         self.cache = ResultCache(cache_dir=cache_dir) if use_cache else None
-        self.batch_optimizer = BatchOptimizer(batch_size=batch_size)
+        self.batch_optimizer = BatchOptimizer(batch_size=self.batch_size)
         self.gpu_optimizer = GPUBatchOptimizer()
         self.warmer = AutoWarmer(warmup_on_init=warmup_on_init)
         
@@ -79,12 +93,20 @@ class OptimizedVLMManager(VLMManager):
             return ModelQuantizer.load_8bit_model(self.model_path)
         return None
 
+    def _cache_model_key(self) -> str:
+        backend_name = getattr(self.backend, "api_type", None)
+        if backend_name is None:
+            backend_name = getattr(self, "backend_type", "local")
+        backend_name = str(backend_name).strip().lower()
+        return backend_name or "local"
+
     def analyze(self, image_path: str, prompt: str, use_cache: bool = None) -> str:
         """带缓存感知的图像分析接口"""
         should_use_cache = use_cache if use_cache is not None else self.use_cache
+        cache_model = self._cache_model_key()
         
         if should_use_cache and self.cache:
-            cached = self.cache.get(image_path, prompt, self.backend_type)
+            cached = self.cache.get(image_path, prompt, cache_model)
             if cached:
                 return cached
         
@@ -92,7 +114,7 @@ class OptimizedVLMManager(VLMManager):
         result = super().analyze(image_path, prompt)
         
         if should_use_cache and self.cache:
-            self.cache.set(image_path, prompt, result, self.backend_type)
+            self.cache.set(image_path, prompt, result, cache_model)
         
         return result
 
@@ -111,6 +133,8 @@ class OptimizedVLMManager(VLMManager):
         3. 尝试调用后端的原生 _inference_batch 以利用 GPU 并行性。
         """
         should_use_cache = use_cache if use_cache is not None else self.use_cache
+        images, prompts = self._normalize_batch_inputs(images, prompts)
+        cache_model = self._cache_model_key()
         
         final_results = [None] * len(images)
         uncached_indices = []
@@ -118,7 +142,7 @@ class OptimizedVLMManager(VLMManager):
         # 提取有效项
         for i, (img, prompt) in enumerate(zip(images, prompts)):
             if should_use_cache and self.cache:
-                cached = self.cache.get(img, prompt, self.backend_type)
+                cached = self.cache.get(img, prompt, cache_model)
                 if cached:
                     final_results[i] = cached
                     continue
@@ -132,12 +156,12 @@ class OptimizedVLMManager(VLMManager):
             batch_size=self.batch_size, 
             image_size=(640, 640) # 假设默认大小
         )
+        optimized_batch_size = _positive_int(optimized_batch_size, self.batch_size)
         if optimized_batch_size != self.batch_size:
             logger.info(f"VLM: 显存资源受限，动态调整 Batch 大小 {self.batch_size} -> {optimized_batch_size}")
         
         # 🚀 异步并行图像预处理 (优化 CPU 瓶颈)
         from concurrent.futures import ThreadPoolExecutor
-        import numpy as np
         
         def preprocess_image(img_path):
             # 模拟后端预处理逻辑
@@ -158,12 +182,17 @@ class OptimizedVLMManager(VLMManager):
             
             # 使用后端的原生高性能接口
             batch_res = self.backend.analyze_batch(processed_imgs, batch_pts)
+            if len(batch_res) != len(current_indices):
+                raise RuntimeError(
+                    "VLM optimized batch returned "
+                    f"{len(batch_res)} responses for {len(current_indices)} requests"
+                )
             
             # 回填缓存与结果
             for idx, res in zip(current_indices, batch_res):
                 final_results[idx] = res
                 if should_use_cache and self.cache:
-                    self.cache.set(images[idx], prompts[idx], res, self.backend.api_type if hasattr(self.backend, 'api_type') else 'local')
+                    self.cache.set(images[idx], prompts[idx], res, cache_model)
 
         # ✅ 资源回收：提示 GPU 释放缓存
         import torch
