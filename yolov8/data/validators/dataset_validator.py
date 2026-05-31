@@ -53,6 +53,24 @@ def _normalize_extensions(value: Any) -> set:
     return normalized or set(_DEFAULT_IMG_EXTS)
 
 
+def _iter_issue_items(report: Dict[str, Any], section: str) -> List[_IssueItem]:
+    items = report.get(section, [])
+    if not isinstance(items, (list, tuple)):
+        return []
+
+    normalized: List[_IssueItem] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        normalized.append(
+            {
+                "file": str(item.get("file") or "<unknown>"),
+                "issue": str(item.get("issue") or ""),
+            }
+        )
+    return normalized
+
+
 class DatasetValidator:
     """
     YOLO 格式数据集校验器。
@@ -235,9 +253,12 @@ class DatasetValidator:
         """
         suggestions: List[str] = []
 
-        for err in report.get("errors", []):
-            issue = err["issue"]
-            f = err["file"]
+        if not isinstance(report, dict):
+            return ["[WARN] Invalid validation report format; run validate() again."]
+
+        for err in _iter_issue_items(report, "errors"):
+            issue = err.get("issue", "")
+            f = err.get("file", "<unknown>")
             if "无法读取" in issue or "cv2.imread" in issue:
                 suggestions.append(f"[建议] 删除或替换损坏图片: {f}")
             elif "标签文件缺失" in issue:
@@ -257,9 +278,9 @@ class DatasetValidator:
                     f"[建议] 重新导出标注或手动修复标签文件（每行格式: class_id cx cy w h）: {f}"
                 )
 
-        for warn in report.get("warnings", []):
-            issue = warn["issue"]
-            f = warn["file"]
+        for warn in _iter_issue_items(report, "warnings"):
+            issue = warn.get("issue", "")
+            f = warn.get("file", "<unknown>")
             if "文件过小" in issue:
                 suggestions.append(f"[建议] 检查图片完整性（可能截断）: {f}")
             elif "空标签" in issue:
