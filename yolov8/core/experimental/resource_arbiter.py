@@ -148,11 +148,18 @@ class ResourceArbiter:
             logger.debug("Resource offload request failed: %s", _e, exc_info=True)
     def _emit_adjustment(self, task_id: str, new_fps: float):
         """通过事件总线发布频率调整指令"""
-        event_bus.publish("RESOURCE_FPS_ADJUST", {
-            "task_id": task_id,
-            "fps": new_fps,
-            "reason": "Hardware Load Arbitration"
-        }, sender="ResourceArbiter")
+        try:
+            event_bus.publish("RESOURCE_FPS_ADJUST", {
+                "task_id": task_id,
+                "fps": new_fps,
+                "reason": "Hardware Load Arbitration"
+            }, sender="ResourceArbiter")
+        except Exception as exc:
+            logger.debug(
+                "Resource adjustment event publish failed: %s",
+                exc,
+                exc_info=True,
+            )
 
 # 单例
 resource_arbiter = ResourceArbiter()

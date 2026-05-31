@@ -9,6 +9,7 @@
 import os
 import shutil
 import random
+import math
 from pathlib import Path
 from typing import Tuple, List, Dict, Any
 
@@ -18,6 +19,33 @@ from yolov8.utils.common.error_management import error_handler, ErrorHandler
 
 # ✅ 统一初始化（避免重复初始化）
 config, logger, path_helper = init_common_modules()
+
+
+def _positive_int(value: Any, default: int = 1) -> int:
+    try:
+        number = int(value)
+    except (OverflowError, TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def _coerce_split_rates(
+    train_rate: float,
+    val_rate: float,
+    test_rate: float,
+) -> Tuple[float, float, float]:
+    try:
+        rates = (float(train_rate), float(val_rate), float(test_rate))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("split rates must be numeric") from exc
+    if not all(math.isfinite(rate) for rate in rates):
+        raise ValueError("split rates must be finite")
+    if any(rate < 0.0 for rate in rates):
+        raise ValueError("split rates must be non-negative")
+    total = sum(rates)
+    if not abs(total - 1.0) < 1e-6:
+        raise ValueError(f"比例总和应为1.0, 当前为: {total}")
+    return rates
 
 
 class DatasetSplitter:
@@ -61,9 +89,15 @@ class DatasetSplitter:
             (匹配的文件列表, 未匹配的图片, 未匹配的标签)
         """
         self.logger.info(f"正在加载图片: {self.file_path}")
+        if not self.file_path.is_dir():
+            self.logger.error(f"图片目录不存在或不是目录: {self.file_path}")
+            return [], [], []
         images = os.listdir(self.file_path)
 
         self.logger.info(f"正在加载标签: {self.label_path}")
+        if not self.label_path.is_dir():
+            self.logger.error(f"标签目录不存在或不是目录: {self.label_path}")
+            return [], [], []
         labels = os.listdir(self.label_path)
 
         # 创建映射
@@ -107,9 +141,11 @@ class DatasetSplitter:
             (训练集, 验证集, 测试集)
         """
         # 验证比例
-        total = train_rate + val_rate + test_rate
-        if not abs(total - 1.0) < 1e-6:
-            raise ValueError(f"比例总和应为1.0, 当前为: {total}")
+        train_rate, val_rate, test_rate = _coerce_split_rates(
+            train_rate,
+            val_rate,
+            test_rate,
+        )
 
         # 设置随机种子
         if random_seed is not None:
@@ -117,16 +153,17 @@ class DatasetSplitter:
             self.logger.info(f"使用随机种子: {random_seed}")
 
         # 打乱数据
-        random.shuffle(matched_data)
-        total_count = len(matched_data)
+        shuffled_data = list(matched_data)
+        random.shuffle(shuffled_data)
+        total_count = len(shuffled_data)
 
         # 计算划分点
         train_end = int(train_rate * total_count)
         val_end = train_end + int(val_rate * total_count)
 
-        train_data = matched_data[:train_end]
-        val_data = matched_data[train_end:val_end]
-        test_data = matched_data[val_end:]
+        train_data = shuffled_data[:train_end]
+        val_data = shuffled_data[train_end:val_end]
+        test_data = shuffled_data[val_end:]
 
         self.logger.info(f"\n数据集划分完成:")
         self.logger.info(f"  训练集: {len(train_data)} ({train_rate*100:.1f}%)")
@@ -186,7 +223,7 @@ class DatasetSplitter:
                 except ImportError as exc:
                     self.logger.debug("data split progress config unavailable: %s", exc, exc_info=True)
                     progress_interval = None
-                progress_interval = int(progress_interval or 1)
+                progress_interval = _positive_int(progress_interval or 1)
                 if (i + 1) % progress_interval == 0:
                     self.logger.info(f"  进度: {i + 1}/{len(split_data)}")
 

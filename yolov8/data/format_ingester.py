@@ -72,6 +72,10 @@ class FormatIngester:
         return candidate
 
     @staticmethod
+    def _record_list(value):
+        return value if isinstance(value, list) else []
+
+    @staticmethod
     def _normalize_yolo_box(box: list, img_w: int, img_h: int):
         if img_w <= 0 or img_h <= 0:
             return None
@@ -200,10 +204,14 @@ class FormatIngester:
                 data = json.load(f)
         except Exception as e:
             return {"error": f"JSON解析失败: {e}"}
+        if not isinstance(data, dict):
+            return {"error": "COCO JSON root must be an object"}
             
         # 构建 COCO category ID 的映射
         coco_cat_to_name = {}
-        for cat in data.get('categories', []):
+        for cat in self._record_list(data.get('categories', [])):
+            if not isinstance(cat, dict):
+                continue
             if "id" not in cat or "name" not in cat:
                 continue
             name = self._normalize_class_name(cat["name"])
@@ -217,7 +225,9 @@ class FormatIngester:
             
         # 构建 image 缓存
         img_dict = {}
-        for img in data.get('images', []):
+        for img in self._record_list(data.get('images', [])):
+            if not isinstance(img, dict):
+                continue
             if not all(key in img for key in ("id", "file_name", "width", "height")):
                 continue
             if not str(img.get("file_name", "")).strip():
@@ -237,7 +247,9 @@ class FormatIngester:
             }
             
         # 解析 annotations (COCO box 是 [x, y, w, h])
-        for ann in data.get('annotations', []):
+        for ann in self._record_list(data.get('annotations', [])):
+            if not isinstance(ann, dict):
+                continue
             img_id = ann.get('image_id')
             if img_id not in img_dict:
                 continue
