@@ -681,7 +681,15 @@ class VLMManager:
                 first_key = next(iter(self.semantic_cache))
             except StopIteration:
                 break
-            self.semantic_cache.pop(first_key, None)
+            try:
+                self.semantic_cache.pop(first_key, None)
+            except Exception as exc:
+                self.logger.debug(
+                    "VLM semantic cache trim skipped: %s",
+                    exc,
+                    exc_info=True,
+                )
+                break
 
     def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
         """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""

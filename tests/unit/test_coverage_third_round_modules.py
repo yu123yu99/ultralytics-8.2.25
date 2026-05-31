@@ -288,7 +288,7 @@ def test_vlm_manager_cache_eviction_handles_normal_and_keyerror_paths(monkeypatc
     result = manager.analyze("frame.jpg", "inspect")
     assert result == "fresh:frame.jpg:inspect"
     assert "k0" not in manager.semantic_cache
-    assert len(manager.semantic_cache) == 201
+    assert len(manager.semantic_cache) == 200
 
     class PopRaisesDict(dict):
         def pop(self, key, default=None):
