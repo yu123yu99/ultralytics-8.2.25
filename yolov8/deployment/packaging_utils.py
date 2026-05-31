@@ -330,34 +330,55 @@ if __name__ == "__main__":
         try:
              archive = shutil.make_archive(package_path, 'zip', root_dir, base_name)
              self.logger.info(f"Compressed package to: {archive}")
-             return archive
+             return str(archive)
         except Exception as e:
              self.logger.warning(f"Compression failed: {e}")
-             return package_path
+             return str(package_path)
 
     def validate_package(self, package_path: str) -> dict:
         """Validate package integrity."""
         issues = []
         critical = []
-        
-        if not os.path.exists(package_path):
+
+        try:
+            package_path = Path(package_path)
+        except (TypeError, ValueError):
+            return {
+                'valid': False,
+                'issues': issues,
+                'critical_issues': ["Package path is invalid"],
+            }
+
+        if not package_path.exists():
             critical.append("Package path does not exist")
+            return {
+                'valid': False,
+                'issues': issues,
+                'critical_issues': critical,
+            }
+        if not package_path.is_dir():
+            critical.append("Package path is not a directory")
+            return {
+                'valid': False,
+                'issues': issues,
+                'critical_issues': critical,
+            }
             
         # Check subdirs
         for d in ['models', 'scripts', 'configs']:
-            if not os.path.exists((Path(package_path) / d)):
+            if not (package_path / d).exists():
                 critical.append(f"Missing directory: {d}")
 
-        models_dir = Path(package_path) / "models"
+        models_dir = package_path / "models"
         if models_dir.exists() and not any(models_dir.iterdir()):
             critical.append("No model artifacts found")
 
-        scripts_dir = Path(package_path) / "scripts"
+        scripts_dir = package_path / "scripts"
         for script_name in ("run_deployment.py", "verify_deployment.py"):
             if scripts_dir.exists() and not (scripts_dir / script_name).exists():
                 critical.append(f"Missing script: {script_name}")
 
-        configs_dir = Path(package_path) / "configs"
+        configs_dir = package_path / "configs"
         if configs_dir.exists() and not (configs_dir / "config.yaml").exists():
             critical.append("Missing config: config.yaml")
                 
@@ -365,9 +386,9 @@ if __name__ == "__main__":
 
     def _report_validation_issues(self, result: dict):
         self.logger.warning("Package validation issues found:")
-        for issue in result['issues']:
+        for issue in result.get('issues', []):
             self.logger.warning(f" - {issue}")
-        for issue in result['critical_issues']:
+        for issue in result.get('critical_issues', []):
             self.logger.error(f" - {issue}")
 
     def _create_install_script(self, package_path: str, script_dir: str):

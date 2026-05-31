@@ -17,6 +17,24 @@ from yolov8.utils.common.error_management import error_handler, ErrorHandler
 config, logger, path_helper = init_common_modules()
 
 
+def _normalize_class_names(classes: Any) -> List[str]:
+    if not isinstance(classes, (list, tuple)):
+        raise ValueError("classes must be a non-empty list")
+
+    normalized: List[str] = []
+    seen = set()
+    for name in classes:
+        class_name = str(name).strip()
+        if not class_name or class_name in seen:
+            continue
+        seen.add(class_name)
+        normalized.append(class_name)
+
+    if not normalized:
+        raise ValueError("classes must contain at least one valid class name")
+    return normalized
+
+
 class VOCToYOLOConverter:
     """VOC到YOLO格式转换器"""
 
@@ -27,8 +45,11 @@ class VOCToYOLOConverter:
         Args:
             classes: 类别名称列表
         """
-        self.classes = classes
-        self.class_to_id = {cls_name: idx for idx, cls_name in enumerate(classes)}
+        self.classes = _normalize_class_names(classes)
+        self.class_to_id = {
+            cls_name: idx
+            for idx, cls_name in enumerate(self.classes)
+        }
         self.logger = logger
         
         # ✅ 新增：转换统计
@@ -264,10 +285,7 @@ def load_classes_from_yaml(yaml_path: str) -> List[str]:
     if not isinstance(names, list):
         raise ValueError("YAML文件中的 'names' 必须是列表或字典")
 
-    classes = [str(name).strip() for name in names if str(name).strip()]
-    if not classes:
-        raise ValueError("YAML文件中的 'names' 不能为空")
-    return classes
+    return _normalize_class_names(names)
 
 
 def load_classes_from_txt(txt_path: str) -> List[str]:
@@ -287,7 +305,7 @@ def load_classes_from_txt(txt_path: str) -> List[str]:
             if line.strip() and not line.lstrip().startswith("#")
         ]
 
-    return classes
+    return _normalize_class_names(classes)
 
 
 def main():
