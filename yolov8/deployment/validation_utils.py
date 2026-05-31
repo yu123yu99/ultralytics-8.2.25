@@ -2,9 +2,28 @@
 """
 Deployment validation utilities.
 """
-from typing import List, Tuple, Optional
+from typing import Any
 import sys
 import logging
+
+
+def _coerce_version_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if isinstance(value, (list, tuple)):
+        value = ".".join(str(item).strip() for item in value)
+    return str(value).strip()
+
+
+def _version_is_below(current: Any, minimum: str) -> bool:
+    version_text = _coerce_version_text(current)
+    if not version_text:
+        return False
+    from packaging import version as pkg_version
+    return pkg_version.parse(version_text) < pkg_version.parse(minimum)
+
 
 def validate_deployment_environment(logger: logging.Logger) -> None:
     """
@@ -58,11 +77,10 @@ def validate_deployment_environment(logger: logging.Logger) -> None:
             continue
         
         # Try to get version
-        version = getattr(module, '__version__', None)
+        version = _coerce_version_text(getattr(module, '__version__', None))
         if version:
             try:
-                from packaging import version as pkg_version
-                if pkg_version.parse(version) < pkg_version.parse(min_version):
+                if _version_is_below(version, min_version):
                     version_issues.append(f"{package_name} version too low (Current: {version}, Recommended: >={min_version})")
             except (ImportError, Exception):
                 logger.debug(f"{package_name} version: {version}")
@@ -83,11 +101,10 @@ def validate_deployment_environment(logger: logging.Logger) -> None:
             warnings.append(f"Optional dependency {package_name} (Recommend >={min_version}) not installed, optimizations unavailable")
             continue
         
-        version = getattr(module, '__version__', None)
+        version = _coerce_version_text(getattr(module, '__version__', None))
         if version:
             try:
-                from packaging import version as pkg_version
-                if pkg_version.parse(version) < pkg_version.parse(min_version):
+                if _version_is_below(version, min_version):
                     warnings.append(f"{package_name} version might be low (Current: {version}, Recommend: >={min_version})")
             except (ImportError, Exception):
                 logger.debug(f"{package_name} version: {version}")
