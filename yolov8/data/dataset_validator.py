@@ -21,6 +21,7 @@ DatasetPurityValidator 设计目标：
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -71,9 +72,12 @@ def _cfg_bool(value: Any, default: bool = True) -> bool:
 
 def _positive_int(value: Any, default: int) -> int:
     try:
-        number = int(float(value))
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return number if number > 0 else default
 
 
@@ -169,6 +173,14 @@ class DatasetPurityValidator:
         self._num_classes: int = _positive_int(
             _cfg_get(self._cfg, "data.num_classes", default=80),
             80,
+        )
+        self._min_img_bytes: int = _positive_int(
+            _cfg_get(
+                self._cfg,
+                "data_pipeline.dataset_validation.min_image_size_bytes",
+                default=self._MIN_IMG_BYTES,
+            ),
+            self._MIN_IMG_BYTES,
         )
         img_exts = _cfg_get(
             self._cfg,
@@ -366,7 +378,7 @@ class DatasetPurityValidator:
             if file_size == 0:
                 issues.append(self._err(fname, "图片文件大小为 0 字节，文件为空"))
                 return issues
-            if file_size < self._MIN_IMG_BYTES:
+            if file_size < self._min_img_bytes:
                 issues.append(
                     self._warn(fname, f"图片文件过小 ({file_size} bytes)，可能已损坏")
                 )

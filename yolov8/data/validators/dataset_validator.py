@@ -14,6 +14,7 @@ DatasetValidator 对 YOLO 格式数据集执行系统性完整性校验，
 """
 
 import logging
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -32,15 +33,35 @@ _DEFAULT_IMG_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"]
 
 def _positive_int(value: Any, default: int) -> int:
     try:
-        number = int(value)
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return number if number > 0 else default
+
+
+def _cfg_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", ""}:
+        return False
+    return default
 
 
 def _normalize_extensions(value: Any) -> set:
     if isinstance(value, str):
-        value = [value]
+        for separator in [";", "\n", "\t", " "]:
+            value = value.replace(separator, ",")
+        value = value.split(",")
     if not isinstance(value, (list, tuple, set)):
         value = _DEFAULT_IMG_EXTS
 
@@ -94,14 +115,17 @@ class DatasetValidator:
             cfg: ConfigManager 实例。
         """
         self.cfg = cfg
-        self._check_label_bounds: bool = cfg.get(
-            "data_pipeline.dataset_validation.check_label_bounds", default=True
+        self._check_label_bounds: bool = _cfg_bool(
+            cfg.get("data_pipeline.dataset_validation.check_label_bounds", default=True),
+            True,
         )
-        self._check_empty_images: bool = cfg.get(
-            "data_pipeline.dataset_validation.check_empty_images", default=True
+        self._check_empty_images: bool = _cfg_bool(
+            cfg.get("data_pipeline.dataset_validation.check_empty_images", default=True),
+            True,
         )
-        self._check_orphans: bool = cfg.get(
-            "data_pipeline.dataset_validation.check_orphan_files", default=True
+        self._check_orphans: bool = _cfg_bool(
+            cfg.get("data_pipeline.dataset_validation.check_orphan_files", default=True),
+            True,
         )
         self._max_workers: int = _positive_int(
             cfg.get("data_pipeline.dataset_validation.max_workers", default=4),
@@ -113,9 +137,13 @@ class DatasetValidator:
                 default=_DEFAULT_IMG_EXTS,
             )
         )
-        # 最小图片文件大小（字节），小于此视为异常
-        self._min_image_size_bytes: int = 1024  # 1 KB
-
+        self._min_image_size_bytes: int = _positive_int(
+            cfg.get(
+                "data_pipeline.dataset_validation.min_image_size_bytes",
+                default=1024,
+            ),
+            1024,
+        )
         logger.info(
             f"[DatasetValidator] 初始化完成: "
             f"check_bounds={self._check_label_bounds}, "

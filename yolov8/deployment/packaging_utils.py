@@ -49,6 +49,14 @@ class DeploymentPackager:
             raise ValueError("optimized_model must point to a file or directory")
         return model_path
 
+    @staticmethod
+    def _resolve_package_root(package_dir: Any) -> Path:
+        if isinstance(package_dir, os.PathLike):
+            package_dir = os.fspath(package_dir)
+        if not isinstance(package_dir, str) or not package_dir.strip():
+            package_dir = "deploy_package"
+        return Path(package_dir).expanduser()
+
     def create_package(
         self, 
         optimized_model: str,
@@ -73,7 +81,9 @@ class DeploymentPackager:
         self.logger.info("Starting deployment package creation...")
 
         # Get package root
-        dep_root = self.config.get('deployment.package_dir', 'deploy_package')
+        dep_root = self._resolve_package_root(
+            self.config.get('deployment.package_dir', 'deploy_package')
+        )
         package_path = (Path(dep_root) / package_name)
 
         # Create directory structure
@@ -592,12 +602,19 @@ def load_yolo():
 def resolve_model_path():
     return Path(package_dir) / "models" / "{model_filename}"
 
+
+def model_path_exists(model_path):
+    path = Path(model_path)
+    if "{model_ext}" == "dir":
+        return path.is_dir()
+    return path.is_file()
+
 {device_specific_params}
 
 def main():
     print("Starting YOLOv8 Deployment...")
     model_path = str(resolve_model_path())
-    if not Path(model_path).is_file():
+    if not model_path_exists(model_path):
         print("Model file not found: %s" % model_path)
         return 1
 
