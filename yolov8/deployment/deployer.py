@@ -30,6 +30,36 @@ except ImportError:
     DEVICE_DETECTION_AVAILABLE = False
 
 
+def _non_empty_str(value: Any, default: str) -> str:
+    if isinstance(value, os.PathLike):
+        value = os.fspath(value)
+    text = str(value).strip() if value is not None else ""
+    return text or default
+
+
+def _config_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", ""}:
+        return False
+    return default
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
 class UnifiedEdgeDeployer:
     """
     统一边缘部署器类
@@ -146,26 +176,59 @@ class UnifiedEdgeDeployer:
             self.logger.warning(f"检查TensorRT配置时出错: {str(e)}", exc_info=True)
 
     def _load_deployment_config(self) -> None:
-        self.target_platform = self.config.get("deployment.target_platform", default="edge")
-        self.max_memory = self.config.get("deployment.max_memory", default=1024)
+        self.target_platform = _non_empty_str(
+            self.config.get("deployment.target_platform", default="edge"),
+            "edge",
+        )
+        self.max_memory = _positive_int(
+            self.config.get("deployment.max_memory", default=1024),
+            1024,
+        )
         
         # 优化配置
-        self.quantization = self.config.get("deployment.optimization.quantization", default="int8")
-        self.pruning = self.config.get("deployment.optimization.pruning", default=False)
-        self.tensorrt = self.config.get("deployment.optimization.tensorrt", default=False)
-        self.onnx = self.config.get("deployment.optimization.onnx", default=False)
-        self.openvino = self.config.get("deployment.optimization.openvino", default=False)
-        self.fp16 = self.config.get("deployment.optimization.fp16", default=False)
+        self.quantization = _non_empty_str(
+            self.config.get(
+                "deployment.optimization.quantization",
+                default="int8",
+            ),
+            "int8",
+        )
+        self.pruning = _config_bool(
+            self.config.get("deployment.optimization.pruning", default=False),
+        )
+        self.tensorrt = _config_bool(
+            self.config.get("deployment.optimization.tensorrt", default=False),
+        )
+        self.onnx = _config_bool(
+            self.config.get("deployment.optimization.onnx", default=False),
+        )
+        self.openvino = _config_bool(
+            self.config.get("deployment.optimization.openvino", default=False),
+        )
+        self.fp16 = _config_bool(
+            self.config.get("deployment.optimization.fp16", default=False),
+        )
 
         # 部署包配置
-        self.package_name = self.config.get("deployment.package_name", default="yolov8_deploy_package")
-        self.include_dependencies = self.config.get("deployment.include_dependencies", default=True)
-        self.compress = self.config.get("deployment.compress", default=False)
+        self.package_name = _non_empty_str(
+            self.config.get(
+                "deployment.package_name",
+                default="yolov8_deploy_package",
+            ),
+            "yolov8_deploy_package",
+        )
+        self.include_dependencies = _config_bool(
+            self.config.get("deployment.include_dependencies", default=True),
+            True,
+        )
+        self.compress = _config_bool(
+            self.config.get("deployment.compress", default=False),
+        )
 
         self.logger.info(f"部署配置: 平台={self.target_platform}, 量化={self.quantization}, TRT={self.tensorrt}, ONNX={self.onnx}")
 
     def _get_auto_detect_setting(self) -> bool:
-        return self.config.get('edge.auto_detect', default=False)
+        return _config_bool(self.config.get('edge.auto_detect', default=False))
 
     def _apply_manual_device_config(self, device_type: str) -> None:
         if not self.device_detector:
@@ -367,7 +430,9 @@ class UnifiedEdgeDeployer:
             include_dependencies=self.include_dependencies,
             compress=self.compress
         )
-        
+        package_path = _non_empty_str(package_path, "")
+        if not package_path:
+            raise RuntimeError("Deployment packager returned an empty path")
         return package_path
 
     def deploy(self, model_path: Optional[str] = None) -> dict:
