@@ -44,12 +44,18 @@ class ResourceArbiter:
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValueError("task_id must be a non-empty string")
         try:
-            priority = int(priority)
+            priority_value = float(priority)
             target_fps = float(target_fps)
-        except (TypeError, ValueError) as exc:
+        except (OverflowError, TypeError, ValueError) as exc:
             raise ValueError("priority and target_fps must be numeric") from exc
-        if priority < 1 or not math.isfinite(target_fps) or target_fps <= 0.0:
+        if (
+            not math.isfinite(priority_value)
+            or priority_value < 1.0
+            or not math.isfinite(target_fps)
+            or target_fps <= 0.0
+        ):
             raise ValueError("priority must be >= 1 and target_fps must be positive")
+        priority = int(priority_value)
 
         with self._lock:
             self.tasks[task_id] = {

@@ -1,55 +1,66 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-工作流步骤子模块
+Lightweight wrappers around AutoWorkflow steps.
 
-说明：
-- 将核心步骤以独立函数形式暴露，便于 CLI、GUI 或脚本按需调用单个步骤，
-  同时保持对现有 `AutoWorkflow` 实现的完全兼容。
-- 当前实现只是对 `AutoWorkflow` 方法的轻量封装，不改变原有逻辑。
+These functions expose individual workflow steps for CLI, GUI, and scripting
+callers without changing the underlying AutoWorkflow implementation.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from yolov8.core.workflow import AutoWorkflow
 
 
+def _resolve_workflow(workflow: Optional[AutoWorkflow] = None) -> Any:
+    return workflow if workflow is not None else AutoWorkflow()
+
+
+def _run_workflow_step(
+    method_name: str,
+    workflow: Optional[AutoWorkflow] = None,
+    *args: Any,
+    **kwargs: Any,
+) -> bool:
+    wf = _resolve_workflow(workflow)
+    method = getattr(wf, method_name, None)
+    if not callable(method):
+        raise AttributeError(f"workflow missing callable step: {method_name}")
+    return bool(method(*args, **kwargs))
+
+
 def run_data_preparation(workflow: Optional[AutoWorkflow] = None) -> bool:
-    """运行数据准备步骤。"""
-    wf = workflow or AutoWorkflow()
-    return wf.run_data_preparation()
+    """Run the data preparation step."""
+    return _run_workflow_step("run_data_preparation", workflow)
 
 
 def run_training(workflow: Optional[AutoWorkflow] = None) -> bool:
-    """运行训练步骤。"""
-    wf = workflow or AutoWorkflow()
-    return wf.run_training()
+    """Run the training step."""
+    return _run_workflow_step("run_training", workflow)
 
 
 def run_optimization(workflow: Optional[AutoWorkflow] = None) -> bool:
-    """运行模型优化步骤。"""
-    wf = workflow or AutoWorkflow()
-    return wf.run_optimization()
+    """Run the optimization step."""
+    return _run_workflow_step("run_optimization", workflow)
 
 
 def run_deployment(workflow: Optional[AutoWorkflow] = None) -> bool:
-    """运行部署步骤。"""
-    wf = workflow or AutoWorkflow()
-    return wf.run_deployment()
+    """Run the deployment step."""
+    return _run_workflow_step("run_deployment", workflow)
 
 
-def run_full_workflow(resume: bool = False, workflow: Optional[AutoWorkflow] = None) -> bool:
-    """
-    一键运行完整工作流（数据准备 → 训练 → 优化 → 部署）。
-
-    Args:
-        resume: 是否根据状态文件从中间步骤继续
-        workflow: 可选的已有 AutoWorkflow 实例
-    """
-    wf = workflow or AutoWorkflow()
-    return wf.run_full_workflow(resume=resume)
+def run_full_workflow(
+    resume: bool = False,
+    workflow: Optional[AutoWorkflow] = None,
+) -> bool:
+    """Run the complete workflow."""
+    return _run_workflow_step(
+        "run_full_workflow",
+        workflow,
+        resume=resume,
+    )
 
 
 __all__ = [
