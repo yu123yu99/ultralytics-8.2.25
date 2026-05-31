@@ -117,9 +117,27 @@ class Position3DEstimator:
         Returns:
             3D坐标 [x, y, z] (米)
         """
-        # 归一化坐标
-        x_norm = (pixel_x - self.camera_intrinsics.cx) / self.camera_intrinsics.fx
-        y_norm = (pixel_y - self.camera_intrinsics.cy) / self.camera_intrinsics.fy
+        # Normalize pixel coordinates with validated intrinsics.
+        try:
+            pixel_x = float(pixel_x)
+            pixel_y = float(pixel_y)
+            depth = float(depth)
+            fx = float(self.camera_intrinsics.fx)
+            fy = float(self.camera_intrinsics.fy)
+            cx = float(self.camera_intrinsics.cx)
+            cy = float(self.camera_intrinsics.cy)
+        except (TypeError, ValueError):
+            return np.zeros(3, dtype=np.float32)
+        if (
+            not np.all(np.isfinite([pixel_x, pixel_y, depth, fx, fy, cx, cy]))
+            or depth <= 0.0
+            or fx == 0.0
+            or fy == 0.0
+        ):
+            return np.zeros(3, dtype=np.float32)
+
+        x_norm = (pixel_x - cx) / fx
+        y_norm = (pixel_y - cy) / fy
 
         # 3D坐标
         x = x_norm * depth
@@ -179,6 +197,7 @@ class Position3DEstimator:
 
         # 使用中位数深度
         valid_depths = depth_region[depth_region > 0]
+        valid_depths = valid_depths[np.isfinite(valid_depths)]
         if len(valid_depths) > 0:
             depth = np.median(valid_depths)
         else:
@@ -212,7 +231,12 @@ class Position3DEstimator:
         Returns:
             添加了3D信息的检测结果
         """
+        if not isinstance(detections, list):
+            return []
+
         for det in detections:
+            if not isinstance(det, dict):
+                continue
             bbox = det.get('bbox')
             if bbox is not None:
                 info_3d = self.bbox_to_3d(bbox, depth_map)
