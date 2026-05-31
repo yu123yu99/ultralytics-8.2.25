@@ -691,6 +691,16 @@ class VLMManager:
                 )
                 break
 
+    def _discard_semantic_cache_key(self, cache_key: str) -> None:
+        try:
+            self.semantic_cache.pop(cache_key, None)
+        except Exception as exc:
+            self.logger.debug(
+                "VLM semantic cache discard skipped: %s",
+                exc,
+                exc_info=True,
+            )
+
     def analyze(self, image_path: str, prompt: str, use_shm: bool = False) -> str:
         """分析图像 (🔴 增强：支持语义缓存与零拷贝读取)"""
         image_path = self._normalize_image_path_input(image_path)
@@ -705,7 +715,7 @@ class VLMManager:
             cached = self._coerce_cached_result(self.semantic_cache[cache_key])
             if cached is not None:
                 return f"[L1-Memory-Cached] {cached}"
-            self.semantic_cache.pop(cache_key, None)
+            self._discard_semantic_cache_key(cache_key)
             
         # L2: 数据库持久化命中 (解决冷启动)
         try:
