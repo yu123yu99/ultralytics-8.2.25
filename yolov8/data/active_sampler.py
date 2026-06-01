@@ -42,9 +42,12 @@ class ActiveSampler:
     @staticmethod
     def _normalize_budget(budget: int) -> int:
         try:
-            value = int(budget)
-        except (TypeError, ValueError):
+            value = float(budget)
+        except (OverflowError, TypeError, ValueError):
             return 0
+        if not math.isfinite(value):
+            return 0
+        value = int(value)
         return max(0, value)
 
     @staticmethod

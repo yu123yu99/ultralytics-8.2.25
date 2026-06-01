@@ -56,9 +56,12 @@ def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -
 
 def _positive_int(value: Any, default: int) -> int:
     try:
-        number = int(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return max(1, number)
 
 
@@ -67,9 +70,9 @@ def _bool_value(value: Any, default: bool) -> bool:
         return value
     if isinstance(value, str):
         normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
+        if normalized in {"1", "true", "yes", "y", "on"}:
             return True
-        if normalized in {"0", "false", "no", "off"}:
+        if normalized in {"0", "false", "no", "n", "off"}:
             return False
         return default
     if value is None:
