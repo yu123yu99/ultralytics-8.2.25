@@ -85,6 +85,39 @@ def _camera_record_drop_count(record: object) -> int:
     return _non_negative_int(getattr(record, "drop_count", 0), 0)
 
 
+def _safe_bool(value: object, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on", "online", "是", "在线", "启用"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", "offline", "否", "离线", "禁用"}:
+        return False
+    return default
+
+
+def _camera_record_online(record: object) -> bool:
+    return _safe_bool(getattr(record, "online", True), True)
+
+
+def _camera_record_status(record: object) -> str:
+    value = getattr(record, "status", "")
+    return "" if value is None else str(value)
+
+
+def _camera_record_id(record: object) -> str:
+    value = getattr(record, "camera_id", "")
+    return "" if value is None else str(value).strip()
+
+
+def _camera_record_is_offline(record: object) -> bool:
+    return not _camera_record_online(record) or _camera_record_status(record) in {"离线", "未上报", "信号中断"}
+
+
 def _camera_degrade_action(record: object) -> str:
     value = getattr(record, "degrade_action", "")
     return "" if value is None else str(value)
@@ -388,13 +421,11 @@ def generate_camera_health_period_report(
     flattened = [record for item in snapshots for record in item.get("records", []) or []]
     average_fps = sum(_camera_record_fps(item) for item in flattened) / max(len(flattened), 1)
     total_drop_count = sum(_camera_record_drop_count(item) for item in flattened)
-    offline_event_count = sum(
-        1 for item in flattened if not item.online or item.status in {"离线", "未上报", "信号中断"}
-    )
+    offline_event_count = sum(1 for item in flattened if _camera_record_is_offline(item))
     degrade_action_count = sum(
         1 for item in flattened if _camera_needs_degrade_action(item)
     )
-    camera_count = len({item.camera_id for item in flattened})
+    camera_count = len({camera_id for item in flattened if (camera_id := _camera_record_id(item))})
 
     out_dir = Path(output_dir) if output_dir else _hub._ops_center_dir(root) / "camera_health_reports"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -407,9 +438,7 @@ def generate_camera_health_period_report(
         records = snapshot.get("records", []) or []
         avg_fps = sum(_camera_record_fps(item) for item in records) / max(len(records), 1)
         drop_count = sum(_camera_record_drop_count(item) for item in records)
-        offline_count = sum(
-            1 for item in records if not item.online or item.status in {"离线", "未上报", "信号中断"}
-        )
+        offline_count = sum(1 for item in records if _camera_record_is_offline(item))
         degrade_count = sum(
             1 for item in records if _camera_needs_degrade_action(item)
         )
@@ -507,9 +536,7 @@ def build_camera_health_history_preview(
         records = snapshot.get("records", []) or []
         avg_fps = sum(_camera_record_fps(item) for item in records) / max(len(records), 1)
         drop_count = sum(_camera_record_drop_count(item) for item in records)
-        offline_count = sum(
-            1 for item in records if not item.online or item.status in {"离线", "未上报", "信号中断"}
-        )
+        offline_count = sum(1 for item in records if _camera_record_is_offline(item))
         degrade_count = sum(
             1 for item in records if _camera_needs_degrade_action(item)
         )
