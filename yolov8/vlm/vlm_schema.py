@@ -37,6 +37,9 @@ class VLMSchemaManager:
         return (
             hasattr(model_class, "model_json_schema")
             and hasattr(model_class, "model_validate_json")
+        ) or (
+            hasattr(model_class, "schema")
+            and hasattr(model_class, "parse_raw")
         )
 
     @staticmethod
@@ -44,7 +47,10 @@ class VLMSchemaManager:
         """生成基于 JSON 的 Prompt 指令"""
         if not VLMSchemaManager._has_pydantic_schema_api(model_class):
             raise ValueError("model_class must be a Pydantic BaseModel class")
-        schema_json = model_class.model_json_schema()
+        if hasattr(model_class, "model_json_schema"):
+            schema_json = model_class.model_json_schema()
+        else:
+            schema_json = model_class.schema()
         return f"""
 请严格按照以下 JSON 模式返回结果。不要输出任何解释性文字或 Markdown 标签，只输出纯 JSON 字符串。
 JSON Schema:
@@ -65,9 +71,27 @@ JSON Schema:
         return response
 
     @staticmethod
+    def _validate_model_json(model_class: type[BaseModel], payload: str) -> BaseModel:
+        if hasattr(model_class, "model_validate_json"):
+            return model_class.model_validate_json(payload)
+        return model_class.parse_raw(payload)
+
+    @staticmethod
+    def _strip_markdown_fence(response_text: str) -> str:
+        import re
+
+        fence_match = re.fullmatch(
+            r"\s*```(?:json)?\s*(.*?)\s*```\s*",
+            response_text,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        if fence_match:
+            return fence_match.group(1).strip()
+        return response_text.strip()
+
+    @staticmethod
     def parse_response(model_class: type[BaseModel], response: Any) -> Optional[BaseModel]:
         """解析 VLM 返回的字符串为模型对象"""
-        import re
         if not VLMSchemaManager._has_pydantic_schema_api(model_class):
             logger.debug("Structured VLM model_class is not a Pydantic schema")
             return None
@@ -77,15 +101,13 @@ JSON Schema:
             return None
         
         # 尝试清理文本（处理模型可能带有的 ```json 代码块）
-        clean_response = re.sub(
-            r'```json\s*(.*?)\s*```',
-            r'\1',
-            response_text,
-            flags=re.DOTALL | re.IGNORECASE,
-        ).strip()
+        clean_response = VLMSchemaManager._strip_markdown_fence(response_text)
         
         try:
-            return model_class.model_validate_json(clean_response)
+            return VLMSchemaManager._validate_model_json(
+                model_class,
+                clean_response,
+            )
         except Exception:
             # 备选方案：尝试从字符串中寻找第一个 { 和 最后一个 }
             try:
@@ -93,7 +115,10 @@ JSON Schema:
                 end = clean_response.rfind('}') + 1
                 if start != -1 and end != 0:
                     json_str = clean_response[start:end]
-                    return model_class.model_validate_json(json_str)
+                    return VLMSchemaManager._validate_model_json(
+                        model_class,
+                        json_str,
+                    )
             except Exception as _e:
                 logger.debug("Structured VLM response parse failed: %s", _e, exc_info=True)
             return None

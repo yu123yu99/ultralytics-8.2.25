@@ -180,6 +180,14 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
             return self._empty_depth_for_image(image_array)
 
     @staticmethod
+    def _finite_float(value, default: float) -> float:
+        try:
+            number = float(value)
+        except (OverflowError, TypeError, ValueError):
+            return default
+        return number if np.isfinite(number) else default
+
+    @staticmethod
     def _coerce_input_image(image: np.ndarray):
         try:
             image_array = np.asarray(image)
@@ -217,7 +225,7 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
             return None
         try:
             x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             return None
         if not np.all(np.isfinite([x1, y1, x2, y2])):
             return None
@@ -258,7 +266,7 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
         if valid_roi.size == 0:
             return self._empty_depth_stats()
             
-        scale = self.output_scale
+        scale = self._finite_float(self.output_scale, 1.0)
         return {
             "min_depth":  float(valid_roi.min()  * scale),
             "max_depth":  float(valid_roi.max()  * scale),
