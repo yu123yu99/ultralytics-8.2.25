@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 from pathlib import Path
 import json
 import logging
+import math
 import os
 import hashlib
 from .vlm_router import VLMCloudRouter
@@ -669,8 +670,11 @@ class VLMManager:
     def _get_semantic_cache_limit(self) -> int:
         try:
             config = getattr(self, "config", {})
-            limit = int(config.get("semantic_cache_max_entries", 200))
-        except (TypeError, ValueError):
+            limit_value = float(config.get("semantic_cache_max_entries", 200))
+            if not math.isfinite(limit_value):
+                raise ValueError("semantic cache limit must be finite")
+            limit = int(limit_value)
+        except (OverflowError, TypeError, ValueError):
             limit = 200
         return max(1, limit)
 

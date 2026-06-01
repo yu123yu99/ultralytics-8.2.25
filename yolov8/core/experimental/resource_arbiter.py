@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
     if not math.isfinite(number):
         return default

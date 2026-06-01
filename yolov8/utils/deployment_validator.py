@@ -7,6 +7,7 @@
 """
 
 import logging
+import os
 from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -50,6 +51,23 @@ class DeploymentValidator:
         """
         self.logger = logger or logging.getLogger(__name__)
 
+    @staticmethod
+    def _not_ready_result(model_path: Any, message: str) -> DeploymentValidationResult:
+        check = ValidationCheck(
+            name="模型文件存在性",
+            status="fail",
+            message=message,
+            severity="critical",
+        )
+        return DeploymentValidationResult(
+            model_path=str(model_path),
+            checks=[check],
+            overall_status="not_ready",
+            critical_issues=[message],
+            warnings=[],
+            recommendations=[],
+        )
+
     def validate_for_deployment(
         self, model_path: str, target_platform: str = "auto", config: Optional[Dict[str, Any]] = None
     ) -> DeploymentValidationResult:
@@ -64,7 +82,17 @@ class DeploymentValidator:
         Returns:
             验证结果
         """
-        model_file = Path(model_path)
+        try:
+            if isinstance(model_path, os.PathLike):
+                model_path = os.fspath(model_path)
+            if not isinstance(model_path, str) or not model_path.strip():
+                raise ValueError("model_path must be a non-empty path")
+            model_file = Path(model_path)
+        except (TypeError, ValueError) as exc:
+            return self._not_ready_result(
+                model_path,
+                f"模型路径无效: {exc}",
+            )
         checks = []
 
         # 1. 检查模型文件是否存在
