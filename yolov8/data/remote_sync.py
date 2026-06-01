@@ -21,17 +21,23 @@ logger = logging.getLogger(__name__)
 
 def _positive_int(value: Any, default: int) -> int:
     try:
-        number = int(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return max(1, number)
 
 
 def _non_negative_int(value: Any, default: int) -> int:
     try:
-        number = int(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return max(0, number)
 
 

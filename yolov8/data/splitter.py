@@ -23,9 +23,12 @@ config, logger, path_helper = init_common_modules()
 
 def _positive_int(value: Any, default: int = 1) -> int:
     try:
-        number = int(value)
+        number = float(value)
     except (OverflowError, TypeError, ValueError):
         return default
+    if not math.isfinite(number):
+        return default
+    number = int(number)
     return number if number > 0 else default
 
 
