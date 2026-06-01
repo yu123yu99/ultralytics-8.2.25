@@ -51,6 +51,27 @@ def _coerce_split_rates(
     return rates
 
 
+def _build_stem_map(
+    filenames: List[str],
+    logger_obj: Any,
+    file_kind: str,
+) -> Tuple[Dict[str, str], List[str]]:
+    stem_map: Dict[str, str] = {}
+    duplicate_stems: List[str] = []
+    for filename in sorted(filenames):
+        stem = os.path.splitext(filename)[0]
+        if stem in stem_map:
+            duplicate_stems.append(stem)
+            if logger_obj:
+                logger_obj.warning(
+                    f"Duplicate {file_kind} stem ignored: "
+                    f"{stem} -> {filename}"
+                )
+            continue
+        stem_map[stem] = filename
+    return stem_map, duplicate_stems
+
+
 class DatasetSplitter:
     """数据集划分器"""
 
@@ -104,16 +125,24 @@ class DatasetSplitter:
         labels = os.listdir(self.label_path)
 
         # 创建映射
-        images_no_ext = {os.path.splitext(image)[0]: image for image in images}
-        labels_no_ext = {os.path.splitext(label)[0]: label for label in labels}
+        images_no_ext, duplicate_images = _build_stem_map(
+            images,
+            self.logger,
+            "image",
+        )
+        labels_no_ext, duplicate_labels = _build_stem_map(
+            labels,
+            self.logger,
+            "label",
+        )
 
         # 匹配文件
         matched_data = [(img, images_no_ext[img], labels_no_ext[img])
-                       for img in images_no_ext if img in labels_no_ext]
+                       for img in sorted(images_no_ext) if img in labels_no_ext]
 
         # 找出未匹配的文件
-        unmatched_images = [img for img in images_no_ext if img not in labels_no_ext]
-        unmatched_labels = [label for label in labels_no_ext if label not in images_no_ext]
+        unmatched_images = sorted(img for img in images_no_ext if img not in labels_no_ext)
+        unmatched_labels = sorted(label for label in labels_no_ext if label not in images_no_ext)
 
 
         self.logger.info(f"匹配的图片: {len(matched_data)}")
@@ -121,6 +150,11 @@ class DatasetSplitter:
             self.logger.warning(f"未匹配的图片: {len(unmatched_images)}")
         if unmatched_labels:
             self.logger.warning(f"未匹配的标签: {len(unmatched_labels)}")
+
+        if duplicate_images:
+            self.logger.warning(f"Duplicate image stems: {len(duplicate_images)}")
+        if duplicate_labels:
+            self.logger.warning(f"Duplicate label stems: {len(duplicate_labels)}")
 
         return matched_data, unmatched_images, unmatched_labels
 
