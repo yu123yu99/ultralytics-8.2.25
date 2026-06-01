@@ -44,7 +44,7 @@ def _dataset_governance_path(project_root: str | Path | None = None) -> Path:
 
 def _safe_record_text(value: object, default: str) -> str:
     try:
-        text = str(value or "").strip()
+        text = "" if value is None else str(value).strip()
     except Exception:
         text = ""
     return text or default
@@ -52,7 +52,7 @@ def _safe_record_text(value: object, default: str) -> str:
 
 def _safe_non_negative_int(value: object) -> int:
     try:
-        return max(int(value or 0), 0)
+        return max(int(value if value is not None else 0), 0)
     except (TypeError, ValueError, OverflowError):
         return 0
 
@@ -138,6 +138,7 @@ def list_dataset_governance_tasks(
     dataset_key: str | None = None,
 ) -> list[DatasetGovernanceTask]:
     records: list[DatasetGovernanceTask] = []
+    dataset_key_text = _safe_record_text(dataset_key, "") if dataset_key is not None else ""
     for row in _read_list_payload(_dataset_governance_path(project_root), "tasks"):
         if not isinstance(row, dict):
             continue
@@ -145,7 +146,7 @@ def list_dataset_governance_tasks(
             task = DatasetGovernanceTask(**row)
         except TypeError:
             continue
-        if dataset_key and task.dataset_key != dataset_key:
+        if dataset_key_text and _safe_record_text(task.dataset_key, "") != dataset_key_text:
             continue
         records.append(task)
     return sorted(records, key=lambda item: item.created_at, reverse=True)
@@ -162,7 +163,8 @@ def update_dataset_governance_task(
     if not task_id_text:
         raise ValueError("task_id must be a non-empty string")
     allowed = {"待处理", "处理中", "已完成", "已忽略"}
-    if status is not None and status not in allowed:
+    status_text = str(status).strip() if status is not None else None
+    if status_text is not None and status_text not in allowed:
         raise ValueError(f"不支持的治理任务状态: {status}")
     path = _dataset_governance_path(project_root)
     rows = _read_list_payload(path, "tasks")
@@ -170,8 +172,8 @@ def update_dataset_governance_task(
         if not isinstance(row, dict) or str(row.get("task_id", "")) != task_id_text:
             continue
         row["updated_at"] = _now_text()
-        if status is not None:
-            row["status"] = status
+        if status_text is not None:
+            row["status"] = status_text
         if suggestion is not None:
             row["suggestion"] = suggestion
         rows[index] = row
