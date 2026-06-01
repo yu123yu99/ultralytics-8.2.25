@@ -10,6 +10,17 @@ __all__ = [
     'list_camera_health_camera_options',
 ]
 
+
+def _optional_positive_limit(limit: object) -> int | None:
+    if limit is None:
+        return None
+    try:
+        value = int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if value > 0 else None
+
+
 def evaluate_camera_health_and_degrade(
     *,
     project_root: str | Path | None = None,
@@ -182,7 +193,8 @@ def list_camera_health_snapshots(
             }
         )
     snapshots.sort(key=lambda item: item.get("checked_at", ""), reverse=True)
-    return snapshots[:limit] if limit and limit > 0 else snapshots
+    normalized_limit = _optional_positive_limit(limit)
+    return snapshots[:normalized_limit] if normalized_limit else snapshots
 
 def list_camera_health_camera_options(
     *,

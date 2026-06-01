@@ -95,6 +95,27 @@ def _camera_needs_degrade_action(record: object) -> bool:
     return bool(action) and not action.startswith("无需")
 
 
+def _stability_sample_memory_mb(sample: object) -> float:
+    return max(_finite_float(getattr(sample, "memory_mb", 0.0), 0.0), 0.0)
+
+
+def _stability_sample_fps(sample: object) -> float:
+    return max(_finite_float(getattr(sample, "fps", 0.0), 0.0), 0.0)
+
+
+def _stability_sample_error_count(sample: object) -> int:
+    return _non_negative_int(getattr(sample, "error_count", 0), 0)
+
+
+def _stability_sample_warnings(sample: object) -> list[str]:
+    warnings = getattr(sample, "warnings", []) or []
+    if isinstance(warnings, str):
+        warnings = [warnings]
+    if not isinstance(warnings, (list, tuple)):
+        return []
+    return [str(item) for item in warnings if str(item or "").strip()]
+
+
 def _collect_stability_metrics(
     *,
     app_started_at: float | None = None,
@@ -217,9 +238,9 @@ def generate_stability_period_report(
     if not samples:
         samples = [record_stability_sample(project_root=root, sampled_at=now)]
 
-    avg_memory = sum(item.memory_mb for item in samples) / max(len(samples), 1)
-    avg_fps = sum(item.fps for item in samples) / max(len(samples), 1)
-    max_error = max((item.error_count for item in samples), default=0)
+    avg_memory = sum(_stability_sample_memory_mb(item) for item in samples) / max(len(samples), 1)
+    avg_fps = sum(_stability_sample_fps(item) for item in samples) / max(len(samples), 1)
+    max_error = max((_stability_sample_error_count(item) for item in samples), default=0)
     report_dir = _hub._ops_center_dir(root) / "stability_reports"
     report_dir.mkdir(parents=True, exist_ok=True)
     report_id = f"stability_{normalized}_{start.strftime('%Y%m%d')}"
@@ -227,8 +248,9 @@ def generate_stability_period_report(
 
     warning_lines = []
     for item in samples[:24]:
-        if item.warnings:
-            warning_lines.append(f"- {item.sampled_at}：{'；'.join(item.warnings[:3])}")
+        warnings = _stability_sample_warnings(item)
+        if warnings:
+            warning_lines.append(f"- {item.sampled_at}：{'；'.join(warnings[:3])}")
 
     lines = [
         f"# 稳定性{'周报' if normalized == 'weekly' else '日报'}",
@@ -243,7 +265,8 @@ def generate_stability_period_report(
     ]
     for item in sorted(samples, key=lambda sample: sample.sampled_at)[-48:]:
         lines.append(
-            f"- {item.sampled_at} | 内存 {item.memory_mb:.1f} MB | FPS {item.fps:.1f} | 风险 {item.error_count}"
+            f"- {item.sampled_at} | 内存 {_stability_sample_memory_mb(item):.1f} MB | "
+            f"FPS {_stability_sample_fps(item):.1f} | 风险 {_stability_sample_error_count(item)}"
         )
     lines.extend(["", "## 风险提醒"])
     lines.extend(warning_lines or ["- 暂未发现明显稳定性风险。"])

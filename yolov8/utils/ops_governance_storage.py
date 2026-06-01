@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shutil
 import zipfile
 from dataclasses import asdict
@@ -41,6 +42,26 @@ def _optional_positive_int(value: object) -> int | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return number if number > 0 else None
+
+
+def _finite_float(value: object, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _non_negative_int(value: object, default: int = 0) -> int:
+    try:
+        number = int(_finite_float(value, float(default)))
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    return max(number, 0)
+
+
+def _safe_filters(filters: object) -> dict[str, Any]:
+    return filters if isinstance(filters, dict) else {}
 
 
 def _default_ops_center_storage_policy_impl(now: datetime | None = None) -> OpsCenterStoragePolicy:
@@ -486,15 +507,18 @@ def _record_ops_ledger_slow_query_impl(
     threshold_ms: float = 0.0,
 ) -> OpsLedgerSlowQueryRecord:
     root = _hub._get_project_root(project_root)
+    duration_value = max(_finite_float(duration_ms, 0.0), 0.0)
+    threshold_value = max(_finite_float(threshold_ms, 0.0), 0.0)
+    result_count_value = _non_negative_int(result_count, 0)
     record = OpsLedgerSlowQueryRecord(
         query_id=f"ops_ledger_slow_query_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}",
         created_at=_hub._now_text(),
         query=str(query or ""),
-        filters=dict(filters or {}),
-        duration_ms=round(float(duration_ms), 2),
-        result_count=int(result_count or 0),
-        threshold_ms=round(float(threshold_ms), 2),
-        summary=f"查询耗时 {duration_ms:.2f} ms，结果 {result_count} 条。",
+        filters=_safe_filters(filters),
+        duration_ms=round(duration_value, 2),
+        result_count=result_count_value,
+        threshold_ms=round(threshold_value, 2),
+        summary=f"查询耗时 {duration_value:.2f} ms，结果 {result_count_value} 条。",
     )
     rows = _hub._read_list_payload(_hub._ops_governance_path(root), "ledger_slow_queries")
     rows.insert(0, asdict(record))
