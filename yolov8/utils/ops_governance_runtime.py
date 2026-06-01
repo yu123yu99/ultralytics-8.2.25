@@ -303,7 +303,7 @@ def list_stability_period_reports(
             records.append(StabilityPeriodReport(**row))
         except TypeError:
             continue
-    return sorted(records, key=lambda item: item.generated_at, reverse=True)
+    return sorted(records, key=lambda item: str(item.generated_at or ""), reverse=True)
 
 
 def run_stability_inspection(
@@ -367,7 +367,7 @@ def list_stability_inspections(
             records.append(StabilityInspectionRecord(**row))
         except TypeError:
             continue
-    return sorted(records, key=lambda item: item.checked_at, reverse=True)
+    return sorted(records, key=lambda item: str(item.checked_at or ""), reverse=True)
 
 
 def generate_camera_health_period_report(

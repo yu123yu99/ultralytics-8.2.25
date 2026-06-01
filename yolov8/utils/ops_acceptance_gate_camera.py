@@ -21,6 +21,26 @@ def _optional_positive_limit(limit: object) -> int | None:
     return value if value > 0 else None
 
 
+def _safe_float(value: object, default: float = 0.0) -> float:
+    try:
+        return _to_float(value, default)
+    except OverflowError:
+        return default
+
+
+def _non_negative_int(value: object) -> int:
+    return max(int(_safe_float(value, 0.0)), 0)
+
+
+def _camera_stats_by_id(stats_by_camera: object) -> dict[str, dict[str, Any]]:
+    if not isinstance(stats_by_camera, dict):
+        return {}
+    normalized: dict[str, dict[str, Any]] = {}
+    for camera_id, stats in stats_by_camera.items():
+        normalized[str(camera_id)] = stats if isinstance(stats, dict) else {}
+    return normalized
+
+
 def evaluate_camera_health_and_degrade(
     *,
     project_root: str | Path | None = None,
@@ -31,7 +51,8 @@ def evaluate_camera_health_and_degrade(
 ) -> list[CameraHealthRecord]:
     """评估摄像头健康评分，必要时自动降级摄像头级策略。"""
     root = _get_project_root(project_root)
-    stats_by_camera = stats_by_camera or {}
+    stats_by_camera = _camera_stats_by_id(stats_by_camera)
+    stale_after_s = max(_safe_float(stale_after_s, 15.0), 0.0)
     policies = list_camera_inference_policies(project_root=root)
     known_ids = {item.camera_id for item in policies}
     for camera_id in stats_by_camera:
@@ -48,11 +69,11 @@ def evaluate_camera_health_and_degrade(
     records: list[CameraHealthRecord] = []
     for policy in policies:
         stats = stats_by_camera.get(policy.camera_id, stats_by_camera.get(str(policy.camera_id), {})) or {}
-        fps = _to_float(stats.get("fps", 0.0), 0.0)
+        fps = max(_safe_float(stats.get("fps", 0.0), 0.0), 0.0)
         online = bool(stats.get("online", True))
-        last_seen = _to_float(stats.get("last_seen", 0.0), 0.0)
-        drop_count = int(_to_float(stats.get("drop_count", stats.get("drops", 0)), 0))
-        error_count = int(_to_float(stats.get("error_count", stats.get("errors", 0)), 0))
+        last_seen = max(_safe_float(stats.get("last_seen", 0.0), 0.0), 0.0)
+        drop_count = _non_negative_int(stats.get("drop_count", stats.get("drops", 0)))
+        error_count = _non_negative_int(stats.get("error_count", stats.get("errors", 0)))
         score = 100.0
         issues: list[str] = []
         suggestions: list[str] = []

@@ -492,7 +492,7 @@ def _list_ops_center_storage_restore_records_impl(
         "records",
         OpsCenterStorageRestoreRecord,
     )
-    records = sorted(records, key=lambda item: item.restored_at, reverse=True)
+    records = sorted(records, key=lambda item: str(item.restored_at or ""), reverse=True)
     normalized_limit = _optional_positive_int(limit)
     return records[:normalized_limit] if normalized_limit else records
 
@@ -536,6 +536,6 @@ def _list_ops_ledger_index_repairs_impl(
         "ledger_index_repairs",
         OpsLedgerIndexRepairRecord,
     )
-    records = sorted(records, key=lambda item: item.created_at, reverse=True)
+    records = sorted(records, key=lambda item: str(item.created_at or ""), reverse=True)
     normalized_limit = _optional_positive_int(limit)
     return records[:normalized_limit] if normalized_limit else records
