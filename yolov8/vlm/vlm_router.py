@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 def _coerce_retry_count(value, default: int = 3) -> int:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
     if not math.isfinite(number):
         return default

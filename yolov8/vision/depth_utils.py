@@ -7,7 +7,7 @@ def _finite_float(value, default=None):
     """Return a finite float or a caller-provided fallback."""
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
     return number if np.isfinite(number) else default
 
@@ -31,7 +31,7 @@ def _cfg_get(cfg, key, default=None):
 def _bbox_center(bbox):
     try:
         coords = [float(v) for v in bbox[:4]]
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
     if len(coords) < 4 or not np.all(np.isfinite(coords)):
         return None

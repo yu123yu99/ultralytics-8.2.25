@@ -223,7 +223,7 @@ class COCOToYOLOConverter:
 
         return x_center, y_center, width, height
 
-    def convert_image(self, img_id: int, output_txt_path: str):
+    def convert_image(self, img_id: int, output_txt_path: str) -> bool:
         """
         转换单张图像的标注
 
@@ -233,11 +233,11 @@ class COCOToYOLOConverter:
         """
         if img_id not in self.images:
             self.logger.warning(f"未找到图像ID {img_id}")
-            return
+            return False
 
         if img_id not in self.annotations:
             self.logger.warning(f"图像ID {img_id} 没有标注")
-            return
+            return False
 
         image_info = self.images[img_id]
         try:
@@ -245,7 +245,7 @@ class COCOToYOLOConverter:
             img_height = self._coerce_positive_dimension(image_info.get('height'), "image height")
         except ValueError as exc:
             self.logger.warning(f"跳过无效 COCO image: image_id={img_id}, error={exc}")
-            return
+            return False
         annotations = self.annotations[img_id]
 
         # 转换每个标注
@@ -290,6 +290,7 @@ class COCOToYOLOConverter:
         # 写入文件
         with open(output_txt_path, 'w', encoding='utf-8') as f:
             f.write('\n'.join(yolo_annotations))
+        return True
 
     @error_handler(context="COCO格式转换", exit_on_error=False)
     def convert_all(self, output_dir: str, image_dir: str = None):
@@ -326,8 +327,9 @@ class COCOToYOLOConverter:
             # 转换标注
             txt_path = labels_dir / rel_file.with_suffix(".txt")
             txt_path.parent.mkdir(parents=True, exist_ok=True)
-            self.convert_image(img_id, str(txt_path))
-            converted_count += 1
+            converted = self.convert_image(img_id, str(txt_path))
+            if converted:
+                converted_count += 1
 
             # 复制图像（如果提供了图像目录）
             if image_dir:
