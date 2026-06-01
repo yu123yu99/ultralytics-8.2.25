@@ -6,6 +6,7 @@
 """
 
 import logging
+import os
 from typing import Dict, List, Optional, Any
 from pathlib import Path
 import json
@@ -47,7 +48,7 @@ class WorkflowTemplateManager:
             templates_dir: 模板目录
             logger: 日志记录器
         """
-        self.templates_dir = Path(templates_dir)
+        self.templates_dir = self._resolve_templates_dir(templates_dir)
         self.templates_dir.mkdir(parents=True, exist_ok=True)
         self.logger = logger or logging.getLogger(__name__)
 
@@ -57,6 +58,20 @@ class WorkflowTemplateManager:
         self._total_templates_created = 0
         self._total_templates_loaded = 0
         self._total_templates_saved = 0
+
+    @staticmethod
+    def _resolve_templates_dir(templates_dir: Any) -> Path:
+        try:
+            if isinstance(templates_dir, os.PathLike):
+                templates_dir = os.fspath(templates_dir)
+        except (TypeError, ValueError):
+            templates_dir = "workflow_templates"
+        if not isinstance(templates_dir, str) or not templates_dir.strip():
+            templates_dir = "workflow_templates"
+        try:
+            return Path(templates_dir).expanduser()
+        except (TypeError, ValueError):
+            return Path("workflow_templates")
 
     @staticmethod
     def _safe_template_name(name: Any) -> str:

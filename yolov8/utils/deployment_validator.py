@@ -331,10 +331,17 @@ class DeploymentValidator:
         report_text = "\n".join(report_lines)
 
         if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            with open(output_path, "w", encoding="utf-8") as f:
-                f.write(report_text)
-            self.logger.info(f"验证报告已保存: {output_path}")
+            try:
+                Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+                with open(output_path, "w", encoding="utf-8") as f:
+                    f.write(report_text)
+                self.logger.info(f"验证报告已保存: {output_path}")
+            except Exception as exc:
+                self.logger.error(
+                    "Validation report write failed: %s",
+                    exc,
+                    exc_info=True,
+                )
 
         return report_text
 

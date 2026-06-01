@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 def _coerce_max_concurrent(value, default: int = 2) -> int:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
     if not math.isfinite(number):
         return default
@@ -173,7 +173,13 @@ class AsyncVLMManager(VLMManager):
         Returns:
             {图像路径: 分析结果} 字典
         """
-        directory = Path(directory)
+        try:
+            directory = Path(directory)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Invalid VLM directory input: %s", exc)
+            return {}
+        if not isinstance(pattern, str) or not pattern.strip():
+            pattern = "*.jpg"
         
         # 查找所有匹配的图像
         images = list(directory.glob(pattern))
