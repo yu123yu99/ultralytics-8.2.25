@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -50,12 +51,34 @@ def _camera_health_report_index_path(project_root: str | Path | None = None) -> 
     return _hub._ops_center_dir(project_root) / _hub._CAMERA_HEALTH_REPORT_FILE
 
 
+def _finite_float(value: object, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _normalized_limit(limit: object) -> int | None:
+    if limit is None:
+        return None
+    try:
+        number = int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number > 0 else None
+
+
 def _collect_stability_metrics(
     *,
     app_started_at: float | None = None,
     fps: float = 0.0,
 ) -> dict[str, Any]:
     warnings: list[str] = []
+    sampled_now = time.time()
+    started_at = _finite_float(app_started_at, sampled_now) if app_started_at else sampled_now
+    fps_value = max(_finite_float(fps, 0.0), 0.0)
+    fps = fps_value
     memory_mb = 0.0
     cpu_percent = 0.0
     thread_count = 0
@@ -92,7 +115,7 @@ def _collect_stability_metrics(
         warnings.append(f"当前 FPS 约 {fps:.1f}，建议检查摄像头、模型大小或推理设备。")
 
     return {
-        "uptime_s": max(time.time() - float(app_started_at or time.time()), 0.0),
+        "uptime_s": max(time.time() - started_at, 0.0),
         "memory_mb": round(memory_mb, 2),
         "cpu_percent": round(cpu_percent, 1),
         "gpu_summary": gpu_summary,
@@ -147,7 +170,8 @@ def list_stability_samples(
         except TypeError:
             continue
     records = sorted(records, key=lambda item: item.sampled_at, reverse=True)
-    return records[:limit] if limit else records
+    normalized_limit = _normalized_limit(limit)
+    return records[:normalized_limit] if normalized_limit else records
 
 
 def generate_stability_period_report(
