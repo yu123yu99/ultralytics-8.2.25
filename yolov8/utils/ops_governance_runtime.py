@@ -69,6 +69,32 @@ def _normalized_limit(limit: object) -> int | None:
     return number if number > 0 else None
 
 
+def _non_negative_int(value: object, default: int = 0) -> int:
+    try:
+        number = int(_finite_float(value, float(default)))
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    return max(number, 0)
+
+
+def _camera_record_fps(record: object) -> float:
+    return max(_finite_float(getattr(record, "fps", 0.0), 0.0), 0.0)
+
+
+def _camera_record_drop_count(record: object) -> int:
+    return _non_negative_int(getattr(record, "drop_count", 0), 0)
+
+
+def _camera_degrade_action(record: object) -> str:
+    value = getattr(record, "degrade_action", "")
+    return "" if value is None else str(value)
+
+
+def _camera_needs_degrade_action(record: object) -> bool:
+    action = _camera_degrade_action(record)
+    return bool(action) and not action.startswith("无需")
+
+
 def _collect_stability_metrics(
     *,
     app_started_at: float | None = None,
@@ -337,13 +363,13 @@ def generate_camera_health_period_report(
         if (parsed := _hub._parse_time(item.get("checked_at", ""))) is not None and start <= parsed < end
     ]
     flattened = [record for item in snapshots for record in item.get("records", []) or []]
-    average_fps = sum(item.fps for item in flattened) / max(len(flattened), 1)
-    total_drop_count = sum(int(item.drop_count or 0) for item in flattened)
+    average_fps = sum(_camera_record_fps(item) for item in flattened) / max(len(flattened), 1)
+    total_drop_count = sum(_camera_record_drop_count(item) for item in flattened)
     offline_event_count = sum(
         1 for item in flattened if not item.online or item.status in {"离线", "未上报", "信号中断"}
     )
     degrade_action_count = sum(
-        1 for item in flattened if item.degrade_action and not item.degrade_action.startswith("无需")
+        1 for item in flattened if _camera_needs_degrade_action(item)
     )
     camera_count = len({item.camera_id for item in flattened})
 
@@ -356,13 +382,13 @@ def generate_camera_health_period_report(
     trend_lines = []
     for snapshot in sorted(snapshots, key=lambda item: item.get("checked_at", ""))[-24:]:
         records = snapshot.get("records", []) or []
-        avg_fps = sum(item.fps for item in records) / max(len(records), 1)
-        drop_count = sum(int(item.drop_count or 0) for item in records)
+        avg_fps = sum(_camera_record_fps(item) for item in records) / max(len(records), 1)
+        drop_count = sum(_camera_record_drop_count(item) for item in records)
         offline_count = sum(
             1 for item in records if not item.online or item.status in {"离线", "未上报", "信号中断"}
         )
         degrade_count = sum(
-            1 for item in records if item.degrade_action and not item.degrade_action.startswith("无需")
+            1 for item in records if _camera_needs_degrade_action(item)
         )
         trend_lines.append(
             f"- {snapshot.get('checked_at', '-')} | 平均 FPS {avg_fps:.1f} | "
@@ -371,9 +397,9 @@ def generate_camera_health_period_report(
 
     action_lines = []
     for record in flattened[:24]:
-        if record.degrade_action and not record.degrade_action.startswith("无需"):
+        if _camera_needs_degrade_action(record):
             action_lines.append(
-                f"- {record.checked_at} | {record.camera_label} | {record.status} | {record.degrade_action}"
+                f"- {record.checked_at} | {record.camera_label} | {record.status} | {_camera_degrade_action(record)}"
             )
 
     lines = [
@@ -445,7 +471,7 @@ def build_camera_health_history_preview(
     project_root: str | Path | None = None,
     snapshot_limit: int = 6,
 ) -> str:
-    snapshots = _hub.list_camera_health_snapshots(project_root=project_root, limit=snapshot_limit)
+    snapshots = _hub.list_camera_health_snapshots(project_root=project_root, limit=_normalized_limit(snapshot_limit))
     reports = list_camera_health_period_reports(project_root=project_root)[:4]
     lines = [
         "摄像头健康历史中心",
@@ -456,13 +482,13 @@ def build_camera_health_history_preview(
         lines.append("- 暂无摄像头健康快照。")
     for snapshot in snapshots:
         records = snapshot.get("records", []) or []
-        avg_fps = sum(item.fps for item in records) / max(len(records), 1)
-        drop_count = sum(int(item.drop_count or 0) for item in records)
+        avg_fps = sum(_camera_record_fps(item) for item in records) / max(len(records), 1)
+        drop_count = sum(_camera_record_drop_count(item) for item in records)
         offline_count = sum(
             1 for item in records if not item.online or item.status in {"离线", "未上报", "信号中断"}
         )
         degrade_count = sum(
-            1 for item in records if item.degrade_action and not item.degrade_action.startswith("无需")
+            1 for item in records if _camera_needs_degrade_action(item)
         )
         lines.append(
             f"- {snapshot.get('checked_at', '-')} | 平均 FPS {avg_fps:.1f} | 掉帧 {drop_count} | "

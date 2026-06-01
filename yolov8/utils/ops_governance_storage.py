@@ -33,6 +33,16 @@ def _positive_int(value: object, default: int, minimum: int) -> int:
     return max(number, minimum)
 
 
+def _optional_positive_int(value: object) -> int | None:
+    if value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number > 0 else None
+
+
 def _default_ops_center_storage_policy_impl(now: datetime | None = None) -> OpsCenterStoragePolicy:
     current = now or datetime.now()
     return OpsCenterStoragePolicy(
@@ -293,7 +303,8 @@ def _list_ops_center_storage_tiering_records_impl(
         OpsCenterStorageTieringRecord,
     )
     records = sorted(records, key=lambda item: item.created_at, reverse=True)
-    return records[:limit] if limit else records
+    normalized_limit = _optional_positive_int(limit)
+    return records[:normalized_limit] if normalized_limit else records
 
 
 def _run_ops_center_history_cleanup_impl(
@@ -383,8 +394,11 @@ def _restore_ops_center_archive_bundle_impl(
     project_root: str | Path | None = None,
 ) -> OpsCenterStorageRestoreRecord:
     root = _hub._get_project_root(project_root)
+    tiering_id_text = str(tiering_id or "").strip()
+    if not tiering_id_text:
+        raise ValueError("tiering_id must be a non-empty string")
     records = _list_ops_center_storage_tiering_records_impl(project_root=root)
-    record = next((item for item in records if item.tiering_id == tiering_id), None)
+    record = next((item for item in records if item.tiering_id == tiering_id_text), None)
     if record is None:
         raise KeyError(f"未找到冷热分层记录：{tiering_id}")
 
@@ -413,7 +427,7 @@ def _restore_ops_center_archive_bundle_impl(
     restore_record = OpsCenterStorageRestoreRecord(
         restore_id=restore_id,
         restored_at=_hub._now_text(),
-        tiering_id=tiering_id,
+        tiering_id=tiering_id_text,
         restore_dir=str(restore_dir),
         restored_file_total=restored_file_total,
         source_archive_dir=record.archive_dir,
@@ -433,7 +447,7 @@ def _restore_ops_center_archive_bundle_impl(
     active_layers.insert(
         0,
         {
-            "tiering_id": tiering_id,
+            "tiering_id": tiering_id_text,
             "restore_id": restore_id,
             "archive_dir": record.archive_dir,
             "restore_dir": str(restore_dir),
@@ -458,7 +472,8 @@ def _list_ops_center_storage_restore_records_impl(
         OpsCenterStorageRestoreRecord,
     )
     records = sorted(records, key=lambda item: item.restored_at, reverse=True)
-    return records[:limit] if limit else records
+    normalized_limit = _optional_positive_int(limit)
+    return records[:normalized_limit] if normalized_limit else records
 
 
 def _record_ops_ledger_slow_query_impl(
@@ -498,4 +513,5 @@ def _list_ops_ledger_index_repairs_impl(
         OpsLedgerIndexRepairRecord,
     )
     records = sorted(records, key=lambda item: item.created_at, reverse=True)
-    return records[:limit] if limit else records
+    normalized_limit = _optional_positive_int(limit)
+    return records[:normalized_limit] if normalized_limit else records
