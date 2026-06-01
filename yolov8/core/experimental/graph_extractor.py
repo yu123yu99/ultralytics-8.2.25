@@ -15,7 +15,7 @@ import numpy as np
 def _coerce_box(box: Any) -> Tuple[float, float, float, float] | None:
     try:
         values = [float(v) for v in box]
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
     if len(values) != 4 or not all(np.isfinite(values)):
         return None
@@ -29,7 +29,7 @@ def _coerce_box(box: Any) -> Tuple[float, float, float, float] | None:
 def _coerce_frame_size(frame_size: Any) -> Tuple[float, float] | None:
     try:
         height, width = [float(v) for v in frame_size]
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return None
     if not np.isfinite(height) or not np.isfinite(width):
         return None
@@ -64,7 +64,7 @@ def _iter_detection_dicts(detections: Any) -> List[Dict[str, Any]]:
 def _coerce_track_id(value: Any, fallback: int) -> int:
     try:
         number = int(float(value))
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return fallback
     return number
 
