@@ -25,6 +25,14 @@ class _HubProxy:
 _hub = _HubProxy()
 
 
+def _positive_int(value: object, default: int, minimum: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    return max(number, minimum)
+
+
 def _default_ops_center_storage_policy_impl(now: datetime | None = None) -> OpsCenterStoragePolicy:
     current = now or datetime.now()
     return OpsCenterStoragePolicy(
@@ -78,12 +86,21 @@ def _set_ops_center_storage_policy_impl(
     updated = OpsCenterStoragePolicy(
         policy_id=current.policy_id,
         updated_at=_hub._now_text(),
-        retention_days=max(int(retention_days if retention_days is not None else current.retention_days), 1),
-        archive_retention_days=max(
-            int(archive_retention_days if archive_retention_days is not None else current.archive_retention_days),
+        retention_days=_positive_int(
+            retention_days if retention_days is not None else current.retention_days,
+            current.retention_days,
+            1,
+        ),
+        archive_retention_days=_positive_int(
+            archive_retention_days if archive_retention_days is not None else current.archive_retention_days,
+            current.archive_retention_days,
             7,
         ),
-        hot_index_limit=max(int(hot_index_limit if hot_index_limit is not None else current.hot_index_limit), 20),
+        hot_index_limit=_positive_int(
+            hot_index_limit if hot_index_limit is not None else current.hot_index_limit,
+            current.hot_index_limit,
+            20,
+        ),
         cleanup_enabled=current.cleanup_enabled if cleanup_enabled is None else bool(cleanup_enabled),
         compress=current.compress if compress is None else bool(compress),
         notes=notes[:8],
@@ -129,7 +146,11 @@ def _run_ops_center_storage_tiering_impl(
     compress: bool | None = None,
 ) -> OpsCenterStorageTieringRecord:
     policy = _get_ops_center_storage_policy_impl(project_root=project_root)
-    resolved_retention_days = max(int(retention_days if retention_days is not None else policy.retention_days), 1)
+    resolved_retention_days = _positive_int(
+        retention_days if retention_days is not None else policy.retention_days,
+        policy.retention_days,
+        1,
+    )
     resolved_compress = policy.compress if compress is None else bool(compress)
     root = _hub._ops_center_dir(project_root)
     root.mkdir(parents=True, exist_ok=True)
@@ -228,7 +249,7 @@ def _run_ops_center_storage_tiering_impl(
         hot_index_entries,
         key=lambda item: _hub._sort_time_key(str(item.get("modified_at", ""))),
         reverse=True,
-    )[: max(int(policy.hot_index_limit or 200), 20)]
+    )[: _positive_int(policy.hot_index_limit, 200, 20)]
     _write_ops_storage_active_manifest_impl(
         root=root,
         hot_files=hot_index_entries,
@@ -284,7 +305,12 @@ def _run_ops_center_history_cleanup_impl(
     root = _hub._ops_center_dir(project_root)
     root.mkdir(parents=True, exist_ok=True)
     policy = _get_ops_center_storage_policy_impl(project_root=project_root)
-    retention = max(int(archive_retention_days if archive_retention_days is not None else policy.archive_retention_days), 7)
+    retention = _positive_int(
+        archive_retention_days if archive_retention_days is not None else policy.archive_retention_days,
+        policy.archive_retention_days,
+        7,
+    )
+    safe_keep_latest = _positive_int(keep_latest, 0, 0)
     cutoff = datetime.now() - timedelta(days=retention)
     archive_root = root / "archive"
     restore_root = root / "restored_layers"
@@ -302,7 +328,7 @@ def _run_ops_center_history_cleanup_impl(
 
     for index, directory in enumerate(eligible_directories(archive_root)):
         modified = datetime.fromtimestamp(directory.stat().st_mtime)
-        if index < max(int(keep_latest), 0) or modified >= cutoff:
+        if index < safe_keep_latest or modified >= cutoff:
             kept_layers.append(directory.name)
             continue
         shutil.rmtree(directory, ignore_errors=True)
@@ -329,7 +355,7 @@ def _run_ops_center_history_cleanup_impl(
         "",
         f"- 执行时间：{_hub._now_text()}",
         f"- 清理阈值：归档层保留最近 {retention} 天",
-        f"- 保留最新层数：{max(int(keep_latest), 0)}",
+        f"- 保留最新层数：{safe_keep_latest}",
         f"- 清理数量：{len(removed_paths)}",
         "",
         "## 保留层",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from yolov8.utils.ops_feature_hub_compat import (
     DatasetGovernanceTask,
     DatasetQualityRecord,
@@ -35,14 +37,61 @@ _COMPAT_NAMES = (
     "asdict",
 )
 
+
 def _dataset_governance_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _DATASET_GOVERNANCE_FILE
+
+
+def _safe_record_text(value: object, default: str) -> str:
+    try:
+        text = str(value or "").strip()
+    except Exception:
+        text = ""
+    return text or default
+
+
+def _safe_non_negative_int(value: object) -> int:
+    try:
+        return max(int(value or 0), 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _safe_long_tail_classes(value: object) -> list[str]:
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = value
+    else:
+        try:
+            items = [value] if value else []
+        except Exception:
+            items = []
+    cleaned: list[str] = []
+    for item in items:
+        text = _safe_record_text(item, "")
+        if text:
+            cleaned.append(text)
+    return cleaned
+
+
+def _safe_dataset_governance_record(record: DatasetQualityRecord) -> SimpleNamespace:
+    dataset_key = _safe_record_text(getattr(record, "dataset_key", None), "dataset")
+    image_dir = _safe_record_text(getattr(record, "image_dir", None), dataset_key)
+    return SimpleNamespace(
+        dataset_key=dataset_key,
+        image_dir=image_dir,
+        bad_images=_safe_non_negative_int(getattr(record, "bad_images", 0)),
+        empty_labels=_safe_non_negative_int(getattr(record, "empty_labels", 0)),
+        out_of_bounds_labels=_safe_non_negative_int(getattr(record, "out_of_bounds_labels", 0)),
+        long_tail_classes=_safe_long_tail_classes(getattr(record, "long_tail_classes", [])),
+    )
+
 
 def create_dataset_governance_tasks(
     record: DatasetQualityRecord,
     *,
     project_root: str | Path | None = None,
 ) -> list[DatasetGovernanceTask]:
+    record = _safe_dataset_governance_record(record)
     now_text = _now_text()
     dataset_name = Path(record.image_dir).parent.name or Path(record.image_dir).name or record.dataset_key
     candidates: list[tuple[str, str, str, str]] = []
@@ -82,6 +131,7 @@ def create_dataset_governance_tasks(
     _write_list_payload(path, "tasks", rows[:500])
     return created
 
+
 def list_dataset_governance_tasks(
     *,
     project_root: str | Path | None = None,
@@ -100,6 +150,7 @@ def list_dataset_governance_tasks(
         records.append(task)
     return sorted(records, key=lambda item: item.created_at, reverse=True)
 
+
 def update_dataset_governance_task(
     task_id: str,
     *,
@@ -107,13 +158,16 @@ def update_dataset_governance_task(
     status: str | None = None,
     suggestion: str | None = None,
 ) -> DatasetGovernanceTask:
+    task_id_text = str(task_id or "").strip()
+    if not task_id_text:
+        raise ValueError("task_id must be a non-empty string")
     allowed = {"待处理", "处理中", "已完成", "已忽略"}
     if status is not None and status not in allowed:
         raise ValueError(f"不支持的治理任务状态: {status}")
     path = _dataset_governance_path(project_root)
     rows = _read_list_payload(path, "tasks")
     for index, row in enumerate(rows):
-        if not isinstance(row, dict) or str(row.get("task_id", "")) != str(task_id):
+        if not isinstance(row, dict) or str(row.get("task_id", "")) != task_id_text:
             continue
         row["updated_at"] = _now_text()
         if status is not None:
@@ -124,6 +178,7 @@ def update_dataset_governance_task(
         _write_list_payload(path, "tasks", rows)
         return DatasetGovernanceTask(**row)
     raise ValueError(f"未找到治理任务: {task_id}")
+
 
 def summarize_dataset_governance_tasks(
     *,
