@@ -64,6 +64,31 @@ def _safe_filters(filters: object) -> dict[str, Any]:
     return filters if isinstance(filters, dict) else {}
 
 
+def _safe_bool(value: object, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on", "enabled", "是", "启用", "开启"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", "disabled", "否", "禁用", "关闭"}:
+        return False
+    return default
+
+
+def _safe_notes(notes: object) -> list[str]:
+    if not isinstance(notes, (list, tuple)):
+        return []
+    return [str(item).strip() for item in notes if str(item or "").strip()]
+
+
+def _safe_note(note: object) -> str:
+    return "" if note is None else str(note).strip()
+
+
 def _default_ops_center_storage_policy_impl(now: datetime | None = None) -> OpsCenterStoragePolicy:
     current = now or datetime.now()
     return OpsCenterStoragePolicy(
@@ -111,9 +136,10 @@ def _set_ops_center_storage_policy_impl(
 ) -> OpsCenterStoragePolicy:
     root = _hub._get_project_root(project_root)
     current = _get_ops_center_storage_policy_impl(project_root=root)
-    notes = list(current.notes or [])
-    if note:
-        notes.insert(0, note)
+    notes = _safe_notes(current.notes)
+    note_text = _safe_note(note)
+    if note_text:
+        notes.insert(0, note_text)
     updated = OpsCenterStoragePolicy(
         policy_id=current.policy_id,
         updated_at=_hub._now_text(),
@@ -132,8 +158,8 @@ def _set_ops_center_storage_policy_impl(
             current.hot_index_limit,
             20,
         ),
-        cleanup_enabled=current.cleanup_enabled if cleanup_enabled is None else bool(cleanup_enabled),
-        compress=current.compress if compress is None else bool(compress),
+        cleanup_enabled=_safe_bool(cleanup_enabled, bool(current.cleanup_enabled)),
+        compress=_safe_bool(compress, bool(current.compress)),
         notes=notes[:8],
     )
     _hub._write_json(_hub._ops_storage_policy_path(root), asdict(updated))
@@ -149,7 +175,8 @@ def _write_ops_storage_active_manifest_impl(
     policy: OpsCenterStoragePolicy,
 ) -> None:
     previous = _hub._read_json(_hub._ops_storage_active_manifest_path(root), {})
-    active_layers = list(previous.get("active_layers") or [])
+    raw_layers = previous.get("active_layers") if isinstance(previous, dict) else []
+    active_layers = [item for item in raw_layers if isinstance(item, dict)] if isinstance(raw_layers, list) else []
     active_layers = [item for item in active_layers if str(item.get("tiering_id", "") or "") != str(latest_tiering_id)]
     active_layers.insert(
         0,
@@ -182,7 +209,7 @@ def _run_ops_center_storage_tiering_impl(
         policy.retention_days,
         1,
     )
-    resolved_compress = policy.compress if compress is None else bool(compress)
+    resolved_compress = _safe_bool(compress, bool(policy.compress))
     root = _hub._ops_center_dir(project_root)
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now()

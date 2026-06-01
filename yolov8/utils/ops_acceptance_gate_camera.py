@@ -28,6 +28,21 @@ def _safe_float(value: object, default: float = 0.0) -> float:
         return default
 
 
+def _safe_bool(value: object, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "y", "on", "online", "是", "在线", "启用"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", "offline", "否", "离线", "禁用"}:
+        return False
+    return default
+
+
 def _non_negative_int(value: object) -> int:
     return max(int(_safe_float(value, 0.0)), 0)
 
@@ -70,7 +85,7 @@ def evaluate_camera_health_and_degrade(
     for policy in policies:
         stats = stats_by_camera.get(policy.camera_id, stats_by_camera.get(str(policy.camera_id), {})) or {}
         fps = max(_safe_float(stats.get("fps", 0.0), 0.0), 0.0)
-        online = bool(stats.get("online", True))
+        online = _safe_bool(stats.get("online", True), True)
         last_seen = max(_safe_float(stats.get("last_seen", 0.0), 0.0), 0.0)
         drop_count = _non_negative_int(stats.get("drop_count", stats.get("drops", 0)))
         error_count = _non_negative_int(stats.get("error_count", stats.get("errors", 0)))
