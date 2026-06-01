@@ -258,6 +258,8 @@ class CanaryDeployer:
 
     def on_decision(self, cb: Callable[[CanaryReport], None]) -> None:
         """注册决策回调（PROMOTE / ROLLBACK 时触发）。"""
+        if not callable(cb):
+            raise ValueError("decision callback must be callable")
         self._decision_cbs.append(cb)
 
     def start_canary(

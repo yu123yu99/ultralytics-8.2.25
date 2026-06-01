@@ -201,8 +201,12 @@ class ActiveSampler:
 
         cand_feats = _get_features(candidates)
 
-        if labeled_images_dir and Path(labeled_images_dir).exists():
-            labeled_paths = sorted([p for p in Path(labeled_images_dir).iterdir() if p.suffix.lower() in valid_exts])
+        labeled_root = Path(labeled_images_dir) if labeled_images_dir else None
+        if labeled_root and labeled_root.is_dir():
+            labeled_paths = sorted([
+                p for p in labeled_root.iterdir()
+                if p.is_file() and p.suffix.lower() in valid_exts
+            ])
             labeled_feats = _get_features(labeled_paths)
         else:
             labeled_feats = np.zeros((0, cand_feats.shape[1]))

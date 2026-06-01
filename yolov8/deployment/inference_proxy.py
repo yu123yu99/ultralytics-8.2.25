@@ -32,10 +32,17 @@ def _normalize_redirect_levels(levels: Iterable[str] | str) -> set[str]:
             values = list(levels)
         except TypeError:
             values = [levels]
-    return {_normalize_redirect_level(level) for level in values if _normalize_redirect_level(level)}
+    normalized: set[str] = set()
+    for level in values:
+        redirect_level = _normalize_redirect_level(level)
+        if redirect_level:
+            normalized.add(redirect_level)
+    return normalized
 
 
 def _normalize_redirect_level(level: Any) -> str:
+    if level is None:
+        return ""
     return str(level).strip().lower()
 
 
@@ -49,7 +56,7 @@ def _validate_remote_url(remote_url: str) -> str:
 def _validate_timeout(timeout_sec: Any) -> float:
     try:
         timeout_value = float(timeout_sec)
-    except (TypeError, ValueError) as exc:
+    except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError("timeout_sec must be a positive number") from exc
     if not np.isfinite(timeout_value) or timeout_value <= 0.0:
         raise ValueError("timeout_sec must be a positive number")
