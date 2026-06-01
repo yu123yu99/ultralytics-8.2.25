@@ -51,11 +51,17 @@ class DeploymentPackager:
 
     @staticmethod
     def _resolve_package_root(package_dir: Any) -> Path:
-        if isinstance(package_dir, os.PathLike):
-            package_dir = os.fspath(package_dir)
+        try:
+            if isinstance(package_dir, os.PathLike):
+                package_dir = os.fspath(package_dir)
+        except (TypeError, ValueError):
+            package_dir = "deploy_package"
         if not isinstance(package_dir, str) or not package_dir.strip():
             package_dir = "deploy_package"
-        return Path(package_dir).expanduser()
+        try:
+            return Path(package_dir).expanduser()
+        except (TypeError, ValueError):
+            return Path("deploy_package")
 
     def create_package(
         self, 

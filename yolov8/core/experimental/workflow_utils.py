@@ -74,6 +74,10 @@ def create_directory(path: str) -> bool:
     创建目录
     """
     _, logger, _ = _get_ctx()
+    if not isinstance(path, (str, Path)) or not str(path).strip():
+        if logger:
+            logger.error("目录路径为空")
+        return False
     try:
         from yolov8.utils.common.file import ensure_dir_exists
 
@@ -89,9 +93,14 @@ def check_file_exists(path: Union[str, Path]) -> bool:
     """
     检查文件是否存在
     """
+    if not isinstance(path, (str, Path)) or not str(path).strip():
+        return False
     from yolov8.utils.common.file import ensure_file_exists
 
-    return ensure_file_exists(path, raise_error=False)
+    try:
+        return ensure_file_exists(path, raise_error=False)
+    except Exception:
+        return False
 
 
 __all__ = ["run_command", "create_directory", "check_file_exists"]

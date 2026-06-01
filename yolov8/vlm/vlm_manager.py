@@ -777,7 +777,7 @@ class VLMManager:
         
         # 2. 推理执行 (带多级故障转移)
         backends_to_try = [
-            ("Main", self.backend),
+            ("Main", lambda: self.backend),
             ("Gemini", lambda: self._get_backend_instance('gemini')),
             ("OpenAI", lambda: self._get_backend_instance('openai')),
             ("Mock", lambda: self._get_backend_instance('mock'))
@@ -785,7 +785,7 @@ class VLMManager:
         
         for name, provider in backends_to_try:
             try:
-                backend_obj = provider() if callable(provider) else provider
+                backend_obj = provider()
                 if backend_obj is None: continue
                 
                 # 优先调用带重试的接口
