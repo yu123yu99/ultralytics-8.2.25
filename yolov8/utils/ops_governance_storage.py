@@ -72,11 +72,17 @@ def _safe_bool(value: object, default: bool) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     text = str(value).strip().lower()
+    if text in {"", "unknown", "none", "null", "n/a", "na", "-", "未知"}:
+        return default
     if text in {"1", "true", "yes", "y", "on", "enabled", "是", "启用", "开启"}:
         return True
     if text in {"0", "false", "no", "n", "off", "disabled", "否", "禁用", "关闭"}:
         return False
-    return default
+    try:
+        number = float(text)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return bool(number) if math.isfinite(number) else default
 
 
 def _safe_notes(notes: object) -> list[str]:
@@ -491,7 +497,9 @@ def _restore_ops_center_archive_bundle_impl(
     _hub._write_list_payload(_hub._ops_storage_restore_path(root), "records", rows[:80])
 
     manifest = _hub._read_json(_hub._ops_storage_active_manifest_path(root), {})
-    active_layers = list(manifest.get("active_layers") or [])
+    manifest = manifest if isinstance(manifest, dict) else {}
+    raw_layers = manifest.get("active_layers")
+    active_layers = [item for item in raw_layers if isinstance(item, dict)] if isinstance(raw_layers, list) else []
     active_layers.insert(
         0,
         {
