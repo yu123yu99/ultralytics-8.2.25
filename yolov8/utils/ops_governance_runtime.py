@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import yolov8.utils.ops_feature_hub as _hub
+from yolov8.utils.ops_feature_hub_compat_common import _to_bool
 from yolov8.utils.ops_feature_hub import (
     AlertTicketRecord,
     CameraHealthPeriodReport,
@@ -85,29 +86,8 @@ def _camera_record_drop_count(record: object) -> int:
     return _non_negative_int(getattr(record, "drop_count", 0), 0)
 
 
-def _safe_bool(value: object, default: bool = True) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    text = str(value).strip().lower()
-    if text in {"", "unknown", "none", "null", "n/a", "na", "-", "未知"}:
-        return default
-    if text in {"1", "true", "yes", "y", "on", "online", "是", "在线", "启用"}:
-        return True
-    if text in {"0", "false", "no", "n", "off", "offline", "否", "离线", "禁用"}:
-        return False
-    try:
-        number = float(text)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    return bool(number) if math.isfinite(number) else default
-
-
 def _camera_record_online(record: object) -> bool:
-    return _safe_bool(getattr(record, "online", True), True)
+    return _to_bool(getattr(record, "online", True), True)
 
 
 def _camera_record_status(record: object) -> str:

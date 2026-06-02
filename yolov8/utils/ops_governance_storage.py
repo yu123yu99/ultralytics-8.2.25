@@ -9,6 +9,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+from yolov8.utils.ops_feature_hub_compat_common import _to_bool
 from yolov8.utils.ops_feature_hub_records import (
     OpsCenterStoragePolicy,
     OpsCenterStorageRestoreRecord,
@@ -62,27 +63,6 @@ def _non_negative_int(value: object, default: int = 0) -> int:
 
 def _safe_filters(filters: object) -> dict[str, Any]:
     return filters if isinstance(filters, dict) else {}
-
-
-def _safe_bool(value: object, default: bool) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    text = str(value).strip().lower()
-    if text in {"", "unknown", "none", "null", "n/a", "na", "-", "未知"}:
-        return default
-    if text in {"1", "true", "yes", "y", "on", "enabled", "是", "启用", "开启"}:
-        return True
-    if text in {"0", "false", "no", "n", "off", "disabled", "否", "禁用", "关闭"}:
-        return False
-    try:
-        number = float(text)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    return bool(number) if math.isfinite(number) else default
 
 
 def _safe_notes(notes: object) -> list[str]:
@@ -164,8 +144,8 @@ def _set_ops_center_storage_policy_impl(
             current.hot_index_limit,
             20,
         ),
-        cleanup_enabled=_safe_bool(cleanup_enabled, bool(current.cleanup_enabled)),
-        compress=_safe_bool(compress, bool(current.compress)),
+        cleanup_enabled=_to_bool(cleanup_enabled, bool(current.cleanup_enabled)),
+        compress=_to_bool(compress, bool(current.compress)),
         notes=notes[:8],
     )
     _hub._write_json(_hub._ops_storage_policy_path(root), asdict(updated))
@@ -215,7 +195,7 @@ def _run_ops_center_storage_tiering_impl(
         policy.retention_days,
         1,
     )
-    resolved_compress = _safe_bool(compress, bool(policy.compress))
+    resolved_compress = _to_bool(compress, bool(policy.compress))
     root = _hub._ops_center_dir(project_root)
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
