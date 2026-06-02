@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from yolov8.utils import ops_feature_hub_compat as _ops_feature_hub_compat
-from yolov8.utils.ops_feature_hub_compat_core import _get_project_root
+from yolov8.utils.ops_feature_hub_compat_core import _get_project_root, _to_bool
 from yolov8.utils.ops_feature_hub_payloads import _coerce_record_payload
 from yolov8.utils.ops_feature_hub_records import (
     MultiSiteBatchQueueItem,
@@ -82,7 +82,7 @@ def save_multi_site_registry_sites(
                 site_id=str(payload.get("site_id", "") or ""),
                 site_name=str(payload.get("site_name", "") or ""),
                 project_root=str(payload.get("project_root", "") or ""),
-                enabled=bool(payload.get("enabled", True)),
+                enabled=_to_bool(payload.get("enabled", True), True),
                 group_name=str(payload.get("group_name", "") or ""),
                 note=str(payload.get("note", "") or ""),
             )
