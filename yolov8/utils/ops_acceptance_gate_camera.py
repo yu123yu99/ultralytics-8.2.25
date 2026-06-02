@@ -36,11 +36,19 @@ def _safe_bool(value: object, default: bool = True) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     text = str(value).strip().lower()
+    if text in {"", "unknown", "none", "null", "n/a", "na", "-", "未知"}:
+        return default
     if text in {"1", "true", "yes", "y", "on", "online", "是", "在线", "启用"}:
         return True
     if text in {"0", "false", "no", "n", "off", "offline", "否", "离线", "禁用"}:
         return False
-    return default
+    try:
+        number = float(text)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if number != number or number in (float("inf"), float("-inf")):
+        return default
+    return bool(number)
 
 
 def _non_negative_int(value: object) -> int:

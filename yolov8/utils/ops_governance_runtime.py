@@ -93,11 +93,17 @@ def _safe_bool(value: object, default: bool = True) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     text = str(value).strip().lower()
+    if text in {"", "unknown", "none", "null", "n/a", "na", "-", "未知"}:
+        return default
     if text in {"1", "true", "yes", "y", "on", "online", "是", "在线", "启用"}:
         return True
     if text in {"0", "false", "no", "n", "off", "offline", "否", "离线", "禁用"}:
         return False
-    return default
+    try:
+        number = float(text)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return bool(number) if math.isfinite(number) else default
 
 
 def _camera_record_online(record: object) -> bool:
@@ -116,6 +122,19 @@ def _camera_record_id(record: object) -> str:
 
 def _camera_record_is_offline(record: object) -> bool:
     return not _camera_record_online(record) or _camera_record_status(record) in {"离线", "未上报", "信号中断"}
+
+
+def _camera_report_text(report: object, field: str) -> str:
+    value = getattr(report, field, "")
+    return "" if value is None else str(value)
+
+
+def _camera_report_int(report: object, field: str) -> int:
+    return _non_negative_int(getattr(report, field, 0), 0)
+
+
+def _camera_report_float(report: object, field: str) -> float:
+    return max(_finite_float(getattr(report, field, 0.0), 0.0), 0.0)
 
 
 def _camera_degrade_action(record: object) -> str:
@@ -515,7 +534,7 @@ def list_camera_health_period_reports(
             records.append(CameraHealthPeriodReport(**row))
         except TypeError:
             continue
-    return sorted(records, key=lambda item: item.generated_at, reverse=True)
+    return sorted(records, key=lambda item: _camera_report_text(item, "generated_at"), reverse=True)
 
 
 def build_camera_health_history_preview(
@@ -549,8 +568,10 @@ def build_camera_health_history_preview(
         lines.append("- 暂无日报或周报。")
     for report in reports:
         lines.append(
-            f"- {report.generated_at} | {report.period} | 快照 {report.snapshot_count} | "
-            f"摄像头 {report.camera_count} | 平均 FPS {report.average_fps:.1f}"
+            f"- {_camera_report_text(report, 'generated_at')} | {_camera_report_text(report, 'period')} | "
+            f"快照 {_camera_report_int(report, 'snapshot_count')} | "
+            f"摄像头 {_camera_report_int(report, 'camera_count')} | "
+            f"平均 FPS {_camera_report_float(report, 'average_fps'):.1f}"
         )
     return "\n".join(lines).strip()
 
