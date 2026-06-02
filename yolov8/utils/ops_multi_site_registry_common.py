@@ -27,6 +27,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     _risk_level,
     _sha1_text,
     _slug,
+    _to_bool,
     _to_float,
     _write_json,
     _write_list_payload,
@@ -64,6 +65,7 @@ _COMPAT_NAMES = (
     "_risk_level",
     "_sha1_text",
     "_slug",
+    "_to_bool",
     "_to_float",
     "_write_json",
     "_write_list_payload",
@@ -185,7 +187,7 @@ def _camera_policy_signature(policy: CameraInferencePolicy | dict[str, Any]) -> 
         round(_to_float(payload.get("confidence", 0.25)), 4),
         str(payload.get("roi", "")),
         str(payload.get("alert_rule", "")),
-        bool(payload.get("enabled", True)),
+        _to_bool(payload.get("enabled", True), True),
     )
 
 
