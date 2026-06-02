@@ -4,6 +4,23 @@ from __future__ import annotations
 from yolov8.utils.ops_multi_site_registry_common import *  # noqa: F401,F403
 
 
+def _coerce_registry_site(item: MultiSiteRegistrySite | dict[str, Any]) -> MultiSiteRegistrySite | None:
+    payload = asdict(item) if isinstance(item, MultiSiteRegistrySite) else dict(item or {})
+    project_root_text = str(payload.get("project_root") or "").strip()
+    if not project_root_text:
+        return None
+    site_root = Path(project_root_text).resolve()
+    site_id = str(payload.get("site_id") or _slug(str(payload.get("site_name") or site_root.name), "site"))
+    return MultiSiteRegistrySite(
+        site_id=site_id,
+        site_name=str(payload.get("site_name") or site_root.name or site_id),
+        project_root=str(site_root),
+        enabled=_to_bool(payload.get("enabled", True), True),
+        group_name=str(payload.get("group_name") or ""),
+        note=str(payload.get("note") or ""),
+    )
+
+
 def list_multi_site_ops_overview(
     *,
     project_root: str | Path | None = None,
@@ -23,7 +40,13 @@ def list_multi_site_registry_sites(
 ) -> list[MultiSiteRegistrySite]:
     """读取多站点注册表。"""
 
-    records = _list_records_from_index(_multi_site_registry_path(project_root), "sites", MultiSiteRegistrySite)
+    records: list[MultiSiteRegistrySite] = []
+    for row in _read_list_payload(_multi_site_registry_path(project_root), "sites"):
+        if not isinstance(row, dict):
+            continue
+        record = _coerce_registry_site(row)
+        if record is not None:
+            records.append(record)
     records = sorted(records, key=lambda item: (not item.enabled, item.site_name.lower()))
     if enabled_only:
         records = [item for item in records if item.enabled]
@@ -55,25 +78,14 @@ def save_multi_site_registry_sites(
     normalized: list[MultiSiteRegistrySite] = []
     seen: set[str] = set()
     for item in sites:
-        payload = asdict(item) if isinstance(item, MultiSiteRegistrySite) else dict(item or {})
-        site_root = Path(str(payload.get("project_root") or "")).resolve()
-        if not str(site_root):
+        record = _coerce_registry_site(item)
+        if record is None:
             continue
-        site_id = str(payload.get("site_id") or _slug(str(payload.get("site_name") or site_root.name), "site"))
-        dedupe_key = f"{site_id}|{site_root}".lower()
+        dedupe_key = f"{record.site_id}|{record.project_root}".lower()
         if dedupe_key in seen:
             continue
         seen.add(dedupe_key)
-        normalized.append(
-            MultiSiteRegistrySite(
-                site_id=site_id,
-                site_name=str(payload.get("site_name") or site_root.name or site_id),
-                project_root=str(site_root),
-                enabled=bool(payload.get("enabled", True)),
-                group_name=str(payload.get("group_name") or ""),
-                note=str(payload.get("note") or ""),
-            )
-        )
+        normalized.append(record)
     _write_list_payload(_multi_site_registry_path(project_root), "sites", [asdict(item) for item in normalized])
     return normalized
 

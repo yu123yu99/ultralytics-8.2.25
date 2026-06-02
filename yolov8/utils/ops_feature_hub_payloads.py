@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from yolov8.utils.ops_feature_hub_compat_core import _now_text, _sha1_text
+from yolov8.utils.ops_feature_hub_compat_core import _now_text, _sha1_text, _to_bool
 from yolov8.utils.ops_feature_hub_records import OpsPolicyRule
 
 __all__ = [
@@ -91,7 +91,7 @@ def _coerce_ops_policy_rule(payload: dict[str, Any] | OpsPolicyRule) -> OpsPolic
         rule_id=str(mapping.get("rule_id") or f"ops_policy_{_sha1_text(str(mapping))[:8]}"),
         name=str(mapping.get("name") or "未命名策略"),
         description=str(mapping.get("description") or ""),
-        enabled=bool(mapping.get("enabled", True)),
+        enabled=_to_bool(mapping.get("enabled", True), True),
         min_signal_count=max(int(mapping.get("min_signal_count", 2) or 2), 1),
         signal_sources=[str(item) for item in list(mapping.get("signal_sources") or []) if str(item).strip()],
         min_priority=max(int(mapping.get("min_priority", 2) or 2), 1),
