@@ -9,6 +9,7 @@ from yolov8.utils.ops_governance_site_merge_records import (
     OpsSiteBaselineTemplateRecord,
     OpsSiteThreeWayDiffRecord,
 )
+from yolov8.utils.ops_feature_hub_compat_common import _to_bool, _to_float
 import yolov8.utils.ops_feature_hub as _hub
 
 def _baseline_index_path(project_root: str | Path | None = None) -> Path:
@@ -45,10 +46,10 @@ def _policy_to_row(policy) -> dict[str, Any]:
         "camera_label": str(getattr(policy, "camera_label", "") or getattr(policy, "camera_id", "") or ""),
         "source": str(getattr(policy, "source", "") or ""),
         "model_path": str(getattr(policy, "model_path", "") or ""),
-        "confidence": float(getattr(policy, "confidence", 0.25) or 0.25),
+        "confidence": _to_float(getattr(policy, "confidence", 0.25), 0.25),
         "roi": str(getattr(policy, "roi", "") or ""),
         "alert_rule": str(getattr(policy, "alert_rule", "") or ""),
-        "enabled": bool(getattr(policy, "enabled", True)),
+        "enabled": _to_bool(getattr(policy, "enabled", True), True),
     }
 
 def _rule_to_row(rule: dict[str, Any]) -> dict[str, Any]:
@@ -59,7 +60,7 @@ def _rule_to_row(rule: dict[str, Any]) -> dict[str, Any]:
         "level": str(payload.get("level", "") or payload.get("severity", "") or ""),
         "category": str(payload.get("category", "") or payload.get("type", "") or ""),
         "condition": str(payload.get("condition", "") or payload.get("expr", "") or payload.get("match", "") or ""),
-        "enabled": bool(payload.get("enabled", True)),
+        "enabled": _to_bool(payload.get("enabled", True), True),
         "raw": payload,
     }
 
