@@ -17,6 +17,7 @@ __all__ = [
     "_sha1_text",
     "_read_json",
     "_write_json",
+    "_to_bool",
     "_to_float",
     "_to_int",
     "_first_present",
@@ -27,6 +28,10 @@ __all__ = [
     "_sort_time_key",
     "_average_values",
 ]
+
+_DEFAULT_BOOL_TEXTS = {"", "unknown", "none", "null", "n/a", "na", "-", "未知"}
+_TRUE_BOOL_TEXTS = {"1", "true", "yes", "y", "on", "online", "enabled", "是", "在线", "启用", "开启"}
+_FALSE_BOOL_TEXTS = {"0", "false", "no", "n", "off", "offline", "disabled", "否", "离线", "禁用", "关闭"}
 
 
 def _get_project_root(project_root: str | Path | None = None) -> Path:
@@ -66,6 +71,28 @@ def _write_json(path: Path, payload: Any) -> None:
         json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True),
         encoding="utf-8",
     )
+
+
+def _to_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return bool(number) if math.isfinite(number) else default
+    text = str(value).strip().lower()
+    if text in _DEFAULT_BOOL_TEXTS:
+        return default
+    if text in _TRUE_BOOL_TEXTS:
+        return True
+    if text in _FALSE_BOOL_TEXTS:
+        return False
+    try:
+        number = float(text)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return bool(number) if math.isfinite(number) else default
 
 
 def _to_float(value, default: float = 0.0) -> float:
