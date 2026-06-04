@@ -15,7 +15,7 @@ prediction:
   iou: 0.45
   max_det: 1000
   device: cuda:0
-  imgsz: 896
+  imgsz: 960
   half_precision: false
   output_dir: runs/predict
   model_path: yolov8/weights/yolov8m.pt
@@ -52,6 +52,7 @@ paths:
   logs: logs
   root: .
   data: data
+  dataset_versions: data/versions
   datasets: data/datasets
   models: yolov8/weights
   checkpoints: yolov8/weights/checkpoints
@@ -73,7 +74,7 @@ retention:
   min_free_gb: 10.0
   check_interval_h: 1.0
 training:
-  model_path: yolov8/weights/detect_train3_best.pt
+  model_path: yolov8/weights/demo_best.pt
   name: shape
   epochs: 100
   batch_size: 8
@@ -179,17 +180,14 @@ ecosystem_runtime:
 runtime_discovery:
   search_roots: []
 optimization:
-  pruned_model_path: yolov8/weights/pruned.pt
-  quantized_model_path: yolov8/weights/quantized.pt
-  pruning:
-    method: l1_unstructured
-    sparsity: 0.3
-  quantization:
-    backend: fbgemm
-    calibration_batches: 100
-  benchmark:
-    warmup_runs: 10
-    test_runs: 100
+  arbiter:
+    mem_threshold: 0.9
+    compute_threshold: 0.85
+    monitor_interval_sec: 1.0
+    min_fps: 5.0
+    throttle_factor: 0.5
+    recovery_step_fps: 5.0
+    offload_multiplier: 1.05
 automl:
   n_trials: 50
   metric: map50
@@ -249,27 +247,14 @@ tracking:
     max_age: 30
     frame_rate: 30.0
 data:
-  dataset_path: ''
-  active_dataset: ''
-  registry_path: yolov8/config/datasets/registry.yaml
-  num_classes: 80
-  class_names: []
-  split:
-    train_ratio: 0.8
-    val_ratio: 0.1
-    test_ratio: 0.1
-    seed: 42
-  quality_threshold: 80.0
-  augmented_path: data/augmented
-  coco_annotation_path: ''
-  voc_annotation_dir: ''
-  augmentation:
-    multiplier: 3
-    flip_horizontal: true
-    brightness_range:
-    - 0.8
-    - 1.2
-    rotation_degrees: 15
+  deduplicate:
+    phash_threshold: 8
+    cosine_threshold: 0.96
+  drift:
+    bins: 64
+    max_samples: 2000
+    severe_threshold: 0.8
+    moderate_threshold: 0.35
 tools:
   auto_label:
     default_input_dir: data/samples
@@ -402,6 +387,8 @@ gui:
       idle_start_hour: 2
       idle_end_hour: 6
       max_auto_train_count: 5
+      scheduler_interval_sec: 60.0
+      drift_cooldown_sec: 3600.0
     model_library:
       cleanup_keep_groups: 5
       ab_candidate_ratio_pct: 30
@@ -508,6 +495,15 @@ inference:
   rtsp_read_timeout_ms: 5000
   rtsp_capture_options: rtsp_transport;tcp
   rtsp_buffer_size: 2
+  rtsp_backoff_base_sec: 2.0
+  rtsp_backoff_max_sec: 60.0
+  rtsp_reconnect_exp_base: 2.0
+  rtsp_reconnect_jitter_ratio: 0.2
+  rtsp_reconnect_check_interval_sec: 0.5
+  rtsp_outdated_period_multiplier: 2.5
+  rtsp_outdated_max_skip: 6
+  rtsp_read_fail_retry_interval_sec: 0.05
+  rtsp_fps_update_interval_frames: 60
 api:
   host: 0.0.0.0
   port: 8000
@@ -551,6 +547,10 @@ web_mirror:
 cluster:
   task_bind_host: 0.0.0.0
   task_port: 57422
+  ha:
+    check_interval_sec: 5.0
+    max_load_threshold_pct: 90.0
+    reassign_cooldown_sec: 15.0
 twin_streamer:
   host: 0.0.0.0
   port: 8765
@@ -583,10 +583,20 @@ vision:
     device: cuda
     output_scale: 1.0
   stereo:
-    baseline_mm: 60.0
     enable: false
+    baseline_mm: 60.0
     stereo_camera_index_left: 0
     stereo_camera_index_right: 1
+    min_disparity: 0
+    num_disparities: 64
+    block_size: 9
+    uniqueness_ratio: 10
+    speckle_window_size: 100
+    speckle_range: 32
+    disp12_max_diff: 1
+    pre_filter_cap: 63
+    mode: 2
+    region_size: 5
   camera:
     fx: 718.856
     fy: 718.856
@@ -730,6 +740,8 @@ vision:
     output_dir: runs/blackbox_records
     max_files: 50
     max_size_mb: 500.0
+    jpeg_quality: 80
+    fps: 20.0
 monitoring:
   enabled: true
   metrics_interval_sec: 5
@@ -750,6 +762,7 @@ security:
   governance:
     enable_rbac: false
     admin_token_env: ADMIN_TOKEN
+    check_interval_sec: 30.0
 logging:
   level: INFO
   output_dir: runs/logs
@@ -764,20 +777,34 @@ dev:
 vlm:
   default_backend: gemini
   timeout_seconds: 30
+  webhook_timeout_sec: 5.0
   max_retries: 3
   batch_size: 4
   enable_cache: true
   cache_dir: .cache/vlm
   prompt: ''
   retry_max_attempts: 3
-  retry_initial_delay_sec: 0.5
+  retry_initial_delay_sec: 0.01
   retry_backoff_factor: 2.0
+  heavy_model_gb: 6.0
+  api_timeout: 25.0
+  max_tokens: 500
+  semantic_cache_max_entries: 200
+  batch_timeout: 0.1
+  max_batch_size: 8
+  adaptive_precision:
+    threshold_int4: 6.0
+    threshold_int8: 12.0
+    cpu_precision: fp32
+    fallback: fp16
   gemini:
     api_key: ${GEMINI_API_KEY}
     model: gemini-1.5-pro-vision
   claude:
     api_key: ${CLAUDE_API_KEY}
     model: claude-3-opus-20240229
+  openai:
+    model: gpt-4o
   llava:
     model_path: yolov8/weights/llava-v1.6
     device: cuda
@@ -785,3 +812,51 @@ vlm:
     min_free_vram_gb: 2.0
 display:
   line_width: 2
+self_healing:
+  check_interval_sec: 10.0
+  disk:
+    enabled: true
+    paths:
+    - runs/logs
+    - screenshots
+    max_size_mb: 1024.0
+    min_free_gb: 5.0
+  thread:
+    enabled: true
+    heartbeat_timeout_sec: 15.0
+canary:
+  traffic_pct: 10.0
+  eval_window_frames: 500
+  eval_window_sec: 300.0
+  min_conf_delta: -2.0
+  auto_promote: true
+  auto_rollback: true
+reid:
+  feature_dim: 32
+  match_threshold: 0.35
+  max_age_sec: 10.0
+  min_hits: 2
+  smooth_alpha: 0.7
+modbus:
+  reconnect_sec: 5.0
+  reconnect_max_sec: 60.0
+  reconnect_exp_base: 2.0
+  reconnect_jitter_ratio: 0.2
+  reconnect_check_interval_sec: 2.0
+  queue_timeout_sec: 1.0
+  retries: 2
+mqtt:
+  offline_buffer_max_size: 100
+  reconnect_sec: 5.0
+  reconnect_max_sec: 60.0
+  reconnect_exp_base: 2.0
+  reconnect_jitter_ratio: 0.2
+  reconnect_check_interval_sec: 2.0
+  connect_timeout_sec: 5.0
+  connect_wait_sec: 3.0
+
+stress_test:
+  num_threads: 4
+  duration_seconds: 15
+  video_source: "tests/pytest_tmp/test_realtime_stream_local_vid0/short_bus.mp4"
+
