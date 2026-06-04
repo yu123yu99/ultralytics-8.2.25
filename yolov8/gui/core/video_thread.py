@@ -49,6 +49,7 @@ class VideoThread(QThread):
     stats_updated  = Signal(dict)
     error_occurred = Signal(str)
     status_changed = Signal(str)
+    detections_ready = Signal(np.ndarray, list)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -144,7 +145,11 @@ class VideoThread(QThread):
         self._running = True
         self.status_changed.emit("Running")
 
-        # 1. 加载模型
+        # 1. 开启热温看门狗监控
+        from yolov8.core.hardware_watchdog import HardwareWatchdog
+        HardwareWatchdog.instance().start()
+
+        # 2. 加载模型
         try:
             self.load_model()
         except Exception as exc:
@@ -153,7 +158,7 @@ class VideoThread(QThread):
             self.status_changed.emit("Error")
             return
 
-        # 2. 打开视频源
+        # 3. 打开视频源
         source = self._source if self._source is not None else 0
         # 如果 source 是字符串类型的数字（如 "0"），转换为整数
         if isinstance(source, str) and source.isdigit():
@@ -171,17 +176,14 @@ class VideoThread(QThread):
                 self._model = None
             return
 
-        # 3. 读取推理配置（优先使用统一配置适配层）
+        # 4. 读取推理配置（优先使用统一配置适配层）
         inference_params = build_inference_params(self._config)
         conf_thresh: float = float(inference_params["conf"])
         iou_thresh:  float = float(inference_params["iou"])
         imgsz:       int   = int(inference_params["imgsz"])
         frame_skip:  int   = self._config.get("video.frame_skip", 0)
-        max_fps  = self._config.get("video.max_fps", 60)  # FPS 上限
-        # None / 负数 / 0 均视为不限速
-        _min_frame_time = (1.0 / int(max_fps)) if (max_fps and int(max_fps) > 0) else 0.0
 
-        # 4. 推理循环
+        # 5. 推理循环
         frame_idx    = 0
         fps_timer    = time.time()
         fps_counter  = 0
@@ -190,10 +192,19 @@ class VideoThread(QThread):
 
         try:
             reconnect_attempts = 0
-            max_reconnects = 50  # 允许较长时间的断连重试（应对USB重新插拔或短暂的网络抖动）
+            # 统一从全局配置读取重连上限与重连延迟，避开硬编码
+            max_reconnects = int(self._config.get("webcam.max_retries", 50))
+            self._reconnect_delay = float(self._config.get("webcam.retry_interval", 1.0))
 
             while self._running:
                 _frame_start = time.time()
+                
+                # 动态获取温度看门狗 FPS 限制，计算实时帧等待时长，实现闭环降频
+                watchdog_fps = HardwareWatchdog.instance().get_fps_limit()
+                max_fps = self._config.get("video.max_fps", 60)
+                effective_fps = min(max_fps, watchdog_fps) if watchdog_fps > 0 else max_fps
+                _min_frame_time = (1.0 / int(effective_fps)) if (effective_fps and int(effective_fps) > 0) else 0.0
+
                 ret, frame = self._cap.read()
                 if not ret:
                     # 判断当前源是否为流媒体或摄像头（非本地文件）
@@ -323,6 +334,9 @@ class VideoThread(QThread):
                             "track_id": track_id
                         })
 
+                # 触发 3D 视觉雷达联动信号（传入原始帧与 2D 检测字典）
+                self.detections_ready.emit(frame, detections_pixel)
+
                 # 1. 联动数字孪生 3D 推流
                 streamer = TwinWebSocketStreamer.instance()
                 if streamer._running:
@@ -350,12 +364,8 @@ class VideoThread(QThread):
                                 break
 
                     if vlm_triggered:
-                        temp_dir = self._config.get("paths.temp", "temp")
-                        if not os.path.exists(temp_dir):
-                            os.makedirs(temp_dir, exist_ok=True)
-                        temp_file = os.path.join(temp_dir, f"vlm_temp_{cam_id_int}_{int(now_t * 1000)}.jpg")
-                        cv2.imwrite(temp_file, frame)
-                        vlm_engine.evaluate(temp_file, detections_norm, cam_id=cam_id_int)
+                        # 🔴 关键修复：直接传递内存帧图像，启用 VLM 引擎后台异步落盘优化，防推理主线程 IO 阻塞抖动
+                        vlm_engine.evaluate(detections=detections_norm, cam_id=cam_id_int, frame_image=frame)
                 except Exception as e:
                     logger.debug("VLMRuleEngine evaluate error: %s", e)
 

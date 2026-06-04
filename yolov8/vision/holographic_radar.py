@@ -89,7 +89,9 @@ class HolographicRadar:
                         "py": py,
                         "is_danger": is_danger,
                         "track_id": track_id,
-                        "class_name": det.get("class_name", "?")
+                        "class_name": det.get("class_name", "?"),
+                        "x_m": x_m,
+                        "z_m": z_m
                     })
 
                     if track_id is not None:
@@ -130,6 +132,7 @@ class HolographicRadar:
                 label = str(det["class_name"])
                 if det["track_id"] is not None:
                     label += f" #{det['track_id']}"
+                label += f" ({det.get('x_m', 0.0):+.1f}m, {det.get('z_m', 0.0):.1f}m)"
                 
                 # 越界目标标签使用红色，安全使用灰色
                 text_color = (120, 120, 255) if is_danger else (200, 200, 200)
@@ -140,6 +143,9 @@ class HolographicRadar:
 
     def _draw_fov_and_grid(self, canvas: np.ndarray, cx: int, cy: int, scale: float) -> None:
         """绘制视场内带微发光效果的扇形网格区域与限制在FOV内的同心圆距离弧线。"""
+        # 绘制雷达视场上限量程和视场角战术文本
+        cv2.putText(canvas, f"FOV: {int(self.fov)} DEG | MAX RANGE: {self.max_dist}m", (15, 25),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.38, self.grid_color, 1, cv2.LINE_AA)
         radius_px = int(self.max_dist * scale)
         start_angle = 270.0 - self.fov / 2.0
         end_angle = 270.0 + self.fov / 2.0

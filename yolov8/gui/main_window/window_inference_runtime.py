@@ -1,35 +1,32 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Inference runtime, media, and export actions for MainWindow."""
+"""Inference runtime, media, and export actions Mixin for MainWindow."""
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime
-from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING
+from PySide6.QtWidgets import QFileDialog
 
 from yolov8.utils.media_sources import is_image_source
-
-if TYPE_CHECKING:
-    from yolov8.gui.core.video_thread import VideoThread
+from yolov8.utils.common.path import get_path_helper
 
 logger = logging.getLogger(__name__)
 
 
-def _window_attr(name: str):
-    return getattr(import_module("yolov8.gui.main_window.window"), name)
+class WindowInferenceRuntimeMixin:
+    """MainWindow 推理运行时、媒体加载与数据导出 Mixin"""
 
-
-def _on_start_requested(self, source: int | str) -> None:
+    def _on_start_requested(self, source: int | str) -> None:
         """创建并启动 VideoThread，同时重置导出缓冲和报警。"""
         if self._video_thread and self._video_thread.isRunning():
             return
 
         self._exporter.clear()
 
-        thread = _window_attr('VideoThread')(None)
+        from yolov8.gui.main_window.window import VideoThread, AlertOverlay, ToastNotification
+        thread = VideoThread(None)
         thread.set_source(source)
 
         lm = self._layout_manager
@@ -46,7 +43,7 @@ def _on_start_requested(self, source: int | str) -> None:
 
         # 初始化报警覆盖层
         threshold = self._config.get("detection.alert_threshold", 10)
-        self._alert = _window_attr('AlertOverlay')(lm.video_card, lm.log_card, threshold=threshold)
+        self._alert = AlertOverlay(lm.video_card, lm.log_card, threshold=threshold)
         thread.stats_updated.connect(self._alert.check)
 
         # BI 大屏：将推理 stats 喂入时序记录器
@@ -87,9 +84,18 @@ def _on_start_requested(self, source: int | str) -> None:
 
         # VLM 当前帧按钮启用
         self._connect_vlm_live_bridge(thread)
+
+        # 3D 全息雷达实景处理联动连接
+        try:
+            radar_page = self._layout_manager.radar_3d_page
+            if radar_page is not None:
+                thread.detections_ready.connect(radar_page.push_frame_and_detections)
+        except Exception as exc:
+            logger.debug("3D 全息雷达联动连接失败（可能页面未加载）: %s", exc)
+
         if self._tray:
             self._tray.set_running(True)
-        _window_attr('ToastNotification').show_message("推理线程已启动", level="OK")
+        ToastNotification.show_message("推理线程已启动", level="OK")
         logger.info("VideoThread 已启动，source=%s", source)
 
         # [方案F] 推理启动 → 自动切换大视频布局，HUD 目标数实时更新
@@ -98,19 +104,16 @@ def _on_start_requested(self, source: int | str) -> None:
             lambda s: lm.video_card.update_hud(s.get("count", 0))
         )
 
-
-def _on_stop_requested(self) -> None:
+    def _on_stop_requested(self) -> None:
         """安全停止 VideoThread。"""
         if self._video_thread and self._video_thread.isRunning():
             self._video_thread.stop()
 
-
-def _on_conf_changed(self, value: float) -> None:
+    def _on_conf_changed(self, value: float) -> None:
         """置信度变化时更新配置（不重启线程，下帧自动生效）。"""
         self._config.set("prediction.conf", value)
 
-
-def _on_model_changed(self, text: str) -> None:
+    def _on_model_changed(self, text: str) -> None:
         """模型选择变化时更新配置并通知卡片刷新。"""
         model_path = self.control_bar._model_combo.currentData()
         if model_path:
@@ -120,8 +123,7 @@ def _on_model_changed(self, text: str) -> None:
             if hasattr(self._layout_manager, "model_info_card"):
                 self._layout_manager.model_info_card._load_static_info()
 
-
-def _on_thread_error(self, msg: str) -> None:
+    def _on_thread_error(self, msg: str) -> None:
         logger.error("VideoThread 错误: %s", msg)
         self._layout_manager.log_card.append(msg, "ERROR")
         self.control_bar.force_stop_ui()
@@ -130,10 +132,10 @@ def _on_thread_error(self, msg: str) -> None:
         self._layout_manager.set_inference_mode(False)
         if self._tray:
             self._tray.set_running(False)
-        _window_attr('ToastNotification').show_message(f"推理出错: {msg[:40]}", level="ERROR")
+        from yolov8.gui.main_window.window import ToastNotification
+        ToastNotification.show_message(f"推理出错: {msg[:40]}", level="ERROR")
 
-
-def _on_thread_finished(self) -> None:
+    def _on_thread_finished(self) -> None:
         source = getattr(self._video_thread, "source", "")
         if is_image_source(source):
             self._layout_manager.log_card.append(f"图像推理完成: {source}", "OK")
@@ -149,59 +151,54 @@ def _on_thread_finished(self) -> None:
         self._disable_vlm_live_mode()
         # [方案F] 推理停止 → 自动恢复正常仪表盘布局
         self._layout_manager.set_inference_mode(False)
-        _window_attr('ToastNotification').show_message("推理已停止", level="INFO")
+        from yolov8.gui.main_window.window import ToastNotification
+        ToastNotification.show_message("推理已停止", level="INFO")
 
-
-def _loaded_vlm_page(self):
+    def _loaded_vlm_page(self):
         pages = getattr(self._layout_manager, "_pages", {})
         return pages.get("vlm") if isinstance(pages, dict) else None
 
-
-def _connect_vlm_live_bridge(self, thread: VideoThread) -> None:
+    def _connect_vlm_live_bridge(self, thread: VideoThread) -> None:
         vlm = self._loaded_vlm_page()
         if vlm is None:
-            logger.debug("VLM \u9875\u9762\u5c1a\u672a\u52a0\u8f7d\uff0c\u8df3\u8fc7\u5b9e\u65f6\u753b\u9762\u6865\u63a5")
+            logger.debug("VLM 页面尚未加载，跳过实时画面桥接")
             return
         try:
             thread.frame_ready.connect(vlm.feed_pixmap)
             vlm.set_live_mode(True)
         except Exception as exc:
-            self._report_optional_bridge_error("VLM \u5b9e\u65f6\u753b\u9762\u6865\u63a5\u5931\u8d25", exc)
+            self._report_optional_bridge_error("VLM 实时画面桥接失败", exc)
 
-
-def _disable_vlm_live_mode(self) -> None:
+    def _disable_vlm_live_mode(self) -> None:
         vlm = self._loaded_vlm_page()
         if vlm is None:
             return
         try:
             vlm.set_live_mode(False)
         except Exception as exc:
-            self._report_optional_bridge_error("VLM \u5b9e\u65f6\u6a21\u5f0f\u5173\u95ed\u5931\u8d25", exc)
+            self._report_optional_bridge_error("VLM 实时模式关闭失败", exc)
 
-
-def _report_optional_bridge_error(self, title: str, exc: Exception) -> None:
+    def _report_optional_bridge_error(self, title: str, exc: Exception) -> None:
         message = f"{title}: {exc}"
         logger.warning(message)
         self._append_log(message, "WARN")
 
-
-def _on_filter_changed(self, class_ids) -> None:
+    def _on_filter_changed(self, class_ids) -> None:
         """类别过滤卡发出变刻时，动态更新 VideoThread 的推理类别过滤列表。"""
         if self._video_thread and self._video_thread.isRunning():
             self._video_thread.set_filter_classes(class_ids)
 
-
-def _on_update_class_filter_names(self, stats: dict) -> None:
+    def _on_update_class_filter_names(self, stats: dict) -> None:
         """从推理 stats 中提取 model_names 并将中文类别名称同步到 ClassFilterCard。"""
         names = stats.get("model_names", {})
         if names:
             self._layout_manager.class_filter_card.load_names(names)
 
-
-def _on_record_toggle(self) -> None:
+    def _on_record_toggle(self) -> None:
         """切换录制状态（Ctrl+W 或录制按钮触发）。"""
+        from yolov8.gui.main_window.window import ToastNotification
         if not (self._video_thread and self._video_thread.isRunning()):
-            _window_attr('ToastNotification').show_message("请先开始推理再进行录制", level="WARN")
+            ToastNotification.show_message("请先开始推理再进行录制", level="WARN")
             self.control_bar.force_stop_record_ui()
             return
         if self._recorder.is_recording:
@@ -209,11 +206,11 @@ def _on_record_toggle(self) -> None:
         else:
             self._recorder.start_recording()
 
-
-def _on_fullscreen_requested(self) -> None:
+    def _on_fullscreen_requested(self) -> None:
         """弹出全屏视频窗口并同步最新帧。"""
+        from yolov8.gui.main_window.window import FullscreenVideo
         if self._fullscreen_win is None:
-            self._fullscreen_win = _window_attr('FullscreenVideo')()
+            self._fullscreen_win = FullscreenVideo()
             self._fullscreen_win.closed.connect(self._on_fullscreen_closed)
 
         # 立即显示最新帧（如果有）
@@ -230,8 +227,7 @@ def _on_fullscreen_requested(self) -> None:
 
         self._fullscreen_win.open_fullscreen()
 
-
-def _on_fullscreen_closed(self) -> None:
+    def _on_fullscreen_closed(self) -> None:
         """全屏关闭后断开帧信号。"""
         if self._video_thread and self._fullscreen_win:
             try:
@@ -239,30 +235,30 @@ def _on_fullscreen_closed(self) -> None:
             except RuntimeError:
                 pass
 
-
-def _on_screenshot(self) -> None:
+    def _on_screenshot(self) -> None:
         """将当前视频帧保存到 screenshots/ 目录。"""
         pix = self._layout_manager.video_card.current_pixmap()
         if pix is None or pix.isNull():
-            _window_attr('ToastNotification').show_message("暂无画面可截图", level="WARN")
+            from yolov8.gui.main_window.window import ToastNotification
+            ToastNotification.show_message("暂无画面可截图", level="WARN")
             return
 
-        shot_dir = _window_attr('get_path_helper')().get_webcam_screenshot_dir(create=True)
+        from yolov8.gui.main_window.window import get_path_helper, ToastNotification
+        shot_dir = get_path_helper().get_webcam_screenshot_dir(create=True)
         ts   = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:22]
         path = shot_dir / f"screenshot_{ts}.png"
         if pix.save(str(path)):
-            _window_attr('ToastNotification').show_message(f"截图已保存：{path.name}", level="OK")
+            ToastNotification.show_message(f"截图已保存：{path.name}", level="OK")
             self._layout_manager.log_card.append(f"截图保存: {path}", "OK")
         else:
-            _window_attr('ToastNotification').show_message("截图保存失败", level="ERROR")
+            ToastNotification.show_message("截图保存失败", level="ERROR")
 
-
-def _on_export_results(self) -> None:
+    def _on_export_results(self) -> None:
         """弹出保存对话框，将已录制数据导出为 CSV 或 JSON。"""
-        path, selected_filter = _window_attr('QFileDialog').getSaveFileName(
+        path, selected_filter = QFileDialog.getSaveFileName(
             self,
             "导出检测结果",
-            str(_window_attr('get_path_helper')().get_report_dir(create=True) / f"inference_{datetime.now().strftime('%Y%m%d_%H%M%S')}"),
+            str(get_path_helper().get_report_dir(create=True) / f"inference_{datetime.now().strftime('%Y%m%d_%H%M%S')}"),
             "CSV 文件 (*.csv);;JSON 文件 (*.json)"
         )
         if not path:
@@ -274,16 +270,6 @@ def _on_export_results(self) -> None:
         else:
             saved = self._exporter.save_csv(out_path)
 
-        _window_attr('ToastNotification').show_message(f"已导出: {saved.name}", level="OK")
+        from yolov8.gui.main_window.window import ToastNotification
+        ToastNotification.show_message(f"已导出: {saved.name}", level="OK")
         self._layout_manager.log_card.append(f"结果已导出: {saved}", "OK")
-
-
-_INFERENCE_METHODS = ('_on_start_requested', '_on_stop_requested', '_on_conf_changed', '_on_model_changed', '_on_thread_error', '_on_thread_finished', '_loaded_vlm_page', '_connect_vlm_live_bridge', '_disable_vlm_live_mode', '_report_optional_bridge_error', '_on_filter_changed', '_on_update_class_filter_names', '_on_record_toggle', '_on_fullscreen_requested', '_on_fullscreen_closed', '_on_screenshot', '_on_export_results')
-
-
-def install_window_inference_runtime(window_cls) -> None:
-    for name in _INFERENCE_METHODS:
-        setattr(window_cls, name, globals()[name])
-
-
-__all__ = ["install_window_inference_runtime"]

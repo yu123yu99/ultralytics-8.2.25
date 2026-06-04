@@ -21,7 +21,10 @@ Improved 3D Position Estimation
 """
 
 import numpy as np
+import logging
 from typing import Tuple, Optional, Dict
+
+logger = logging.getLogger(__name__)
 
 
 class CameraIntrinsics:
@@ -74,14 +77,20 @@ class CameraIntrinsics:
     @classmethod
     def default(cls, width: int = 640, height: int = 480):
         """
-        默认内参 (假设60度FOV)
-
-        Args:
-            width, height: 图像尺寸
-
-        Returns:
-            CameraIntrinsics实例
+        从全局 config.yaml 读取相机参数，如果不存在则使用 60 度 FOV 回退
         """
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            cm = get_config_manager()
+            if cm:
+                fx = cm.get("vision.camera.fx", None)
+                fy = cm.get("vision.camera.fy", None)
+                cx = cm.get("vision.camera.cx", None)
+                cy = cm.get("vision.camera.cy", None)
+                if all(v is not None for v in (fx, fy, cx, cy)):
+                    return cls(float(fx), float(fy), float(cx), float(cy), width, height)
+        except Exception:
+            pass
         return cls.from_fov(60.0, width, height)
 
 
@@ -96,6 +105,16 @@ class Position3DEstimator:
             camera_intrinsics: 相机内参,如果为None则使用默认值
         """
         self.camera_intrinsics = camera_intrinsics or CameraIntrinsics.default()
+        
+        # 从配置中读取单目深度估计的尺度因子与自适应对齐配置，防范硬编码
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            cm = get_config_manager()
+            self.scale_factor = float(cm.get("vision.depth.scale_factor", 1.0) if cm else 1.0)
+            self.scale_alignment_enabled = bool(cm.get("vision.depth.scale_alignment_enabled", True) if cm else True)
+        except Exception:
+            self.scale_factor = 1.0
+            self.scale_alignment_enabled = True
 
     @staticmethod
     def _empty_bbox_result(center_pixel: Tuple[int, int] = (0, 0)) -> Dict:
@@ -147,13 +166,14 @@ class Position3DEstimator:
         return np.array([x, y, z], dtype=np.float32)
 
     def bbox_to_3d(self, bbox: Tuple[float, float, float, float],
-                   depth_map: np.ndarray) -> Dict:
+                   depth_map: np.ndarray, class_name: Optional[str] = None) -> Dict:
         """
-        边界框 + 深度图 → 3D位置
+        边界框 + 深度图 + 类别信息 → 3D位置（支持基于先验物体的物理绝对尺度对齐）
 
         Args:
             bbox: 边界框 (x1, y1, x2, y2)
             depth_map: 深度图
+            class_name: 物体类别名称（如 "person", "car" 等）
 
         Returns:
             包含3D信息的字典
@@ -187,11 +207,19 @@ class Position3DEstimator:
         cy = np.clip(cy, 0, h - 1)
 
         # 提取中心区域
-        region_size = 5
-        y_start = max(0, cy - region_size)
-        y_end = min(h, cy + region_size)
-        x_start = max(0, cx - region_size)
-        x_end = min(w, cx + region_size)
+        half_r = 5
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            cm = get_config_manager()
+            if cm:
+                half_r = int(cm.get("vision.stereo.region_size", 5))
+        except Exception:
+            pass
+
+        y_start = max(0, cy - half_r)
+        y_end = min(h, cy + half_r)
+        x_start = max(0, cx - half_r)
+        x_end = min(w, cx + half_r)
 
         depth_region = depth_values[y_start:y_end, x_start:x_end]
 
@@ -202,6 +230,50 @@ class Position3DEstimator:
             depth = np.median(valid_depths)
         else:
             depth = 0.0
+
+        # 如果没有显式测量出来的深度，或者虽然有相对深度但启用了基于已知类别的尺度对准
+        if self.scale_alignment_enabled and class_name:
+            # 工业与常见目标高度先验（米）
+            default_heights = {
+                "person": 1.7,
+                "bus": 3.0,
+                "car": 1.5,
+                "truck": 3.5,
+                "forklift": 2.0,
+                "cone": 0.8  # 交通锥
+            }
+            known_heights = default_heights.copy()
+            try:
+                from yolov8.utils.common.env_config import get_config_manager
+                cm = get_config_manager()
+                if cm:
+                    configured_heights = cm.get("vision.depth.known_heights", None)
+                    if isinstance(configured_heights, dict):
+                        for k, v in configured_heights.items():
+                            try:
+                                known_heights[k.lower()] = float(v)
+                            except (TypeError, ValueError):
+                                pass
+            except Exception:
+                pass
+            lower_name = class_name.lower()
+            if lower_name in known_heights:
+                real_h = known_heights[lower_name]
+                h_pixel = y2 - y1
+                fy = self.camera_intrinsics.fy
+                if h_pixel > 0 and fy > 0:
+                    distance_absolute = (real_h * fy) / h_pixel
+                    
+                    if depth > 0:
+                        # 相对深度与绝对深度的融合，用作局部尺度归一化
+                        logger.debug(f"[3D Scale Alignment] 类别: {class_name}, 相对估计深度: {depth:.2f}, 针孔绝对物理深度: {distance_absolute:.2f}")
+                        depth = distance_absolute
+                    else:
+                        depth = distance_absolute
+        
+        # 应用全局尺度因子配置
+        if depth > 0 and self.scale_factor != 1.0:
+            depth = depth * self.scale_factor
 
         # 转换为3D坐标
         position_3d = self.pixel_to_3d(cx, cy, depth)
@@ -238,8 +310,9 @@ class Position3DEstimator:
             if not isinstance(det, dict):
                 continue
             bbox = det.get('bbox')
+            class_name = det.get('class_name')
             if bbox is not None:
-                info_3d = self.bbox_to_3d(bbox, depth_map)
+                info_3d = self.bbox_to_3d(bbox, depth_map, class_name)
                 det.update(info_3d)
 
         return detections
@@ -248,31 +321,64 @@ class Position3DEstimator:
 class StereoDepthEstimator:
     """双目视差/绝对绝对物理深度估计器"""
 
-    def __init__(self, baseline_mm: float = 60.0, focal_length_px: float = 718.856):
+    def __init__(self, baseline_mm: Optional[float] = None, focal_length_px: Optional[float] = None):
         """
         初始化双目匹配估计器
-
-        Args:
-            baseline_mm: 双目基线距离 (单位: 毫米)
-            focal_length_px: 相机焦距 (单位: 像素)
         """
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            cm = get_config_manager()
+        except Exception:
+            cm = None
+
+        if baseline_mm is None:
+            baseline_mm = 60.0
+            if cm:
+                baseline_mm = float(cm.get("vision.stereo.baseline_mm", 60.0))
+        if focal_length_px is None:
+            focal_length_px = 718.856
+            if cm:
+                focal_length_px = float(cm.get("vision.camera.fx", 718.856))
+
         import cv2
         self.baseline = baseline_mm / 1000.0  # 转换为米
         self.focal_length = focal_length_px
 
+        # 从配置中读取 SGBM 参数
+        min_disparity = 0
+        num_disparities = 64
+        block_size = 5
+        uniqueness_ratio = 10
+        speckle_window_size = 100
+        speckle_range = 32
+        disp12_max_diff = 1
+        pre_filter_cap = 63
+        mode = 2
+
+        if cm:
+            min_disparity = int(cm.get("vision.stereo.min_disparity", 0))
+            num_disparities = int(cm.get("vision.stereo.num_disparities", 64))
+            block_size = int(cm.get("vision.stereo.block_size", 5))
+            uniqueness_ratio = int(cm.get("vision.stereo.uniqueness_ratio", 10))
+            speckle_window_size = int(cm.get("vision.stereo.speckle_window_size", 100))
+            speckle_range = int(cm.get("vision.stereo.speckle_range", 32))
+            disp12_max_diff = int(cm.get("vision.stereo.disp12_max_diff", 1))
+            pre_filter_cap = int(cm.get("vision.stereo.pre_filter_cap", 63))
+            mode = int(cm.get("vision.stereo.mode", 2))
+
         # 初始化 StereoSGBM 半全局匹配器参数，用于生成高质量视差图
         self.stereo = cv2.StereoSGBM_create(
-            minDisparity=0,
-            numDisparities=64,  # 必须是 16 的倍数
-            blockSize=5,
-            P1=8 * 3 * 5 ** 2,
-            P2=32 * 3 * 5 ** 2,
-            disp12MaxDiff=1,
-            uniquenessRatio=10,
-            speckleWindowSize=100,
-            speckleRange=32,
-            preFilterCap=63,
-            mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY
+            minDisparity=min_disparity,
+            numDisparities=num_disparities,
+            blockSize=block_size,
+            P1=8 * 3 * block_size ** 2,
+            P2=32 * 3 * block_size ** 2,
+            disp12MaxDiff=disp12_max_diff,
+            uniquenessRatio=uniqueness_ratio,
+            speckleWindowSize=speckle_window_size,
+            speckleRange=speckle_range,
+            preFilterCap=pre_filter_cap,
+            mode=mode
         )
 
     def compute_depth(self, left_img: np.ndarray, right_img: np.ndarray) -> np.ndarray:

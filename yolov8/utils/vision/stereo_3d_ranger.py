@@ -7,13 +7,24 @@ class Stereo3DRanger:
     
     def __init__(self, cfg) -> None:
         self.cfg = cfg
-        self.baseline_mm = cfg.get("vision.stereo.baseline_mm", 60.0)
-        self.enabled = cfg.get("vision.stereo.enable", False)
+        self.baseline_mm = float(cfg.get("vision.stereo.baseline_mm", 60.0))
+        self.enabled = bool(cfg.get("vision.stereo.enable", False))
         
         # 相机内参通常在极线校正阶段之后被标准化
-        self.fx = cfg.get("vision.camera.fx", 718.856)
-        self.cx = cfg.get("vision.camera.cx", 607.193)
-        self.cy = cfg.get("vision.camera.cy", 185.216)
+        self.fx = float(cfg.get("vision.camera.fx", 718.856))
+        self.cx = float(cfg.get("vision.camera.cx", 607.193))
+        self.cy = float(cfg.get("vision.camera.cy", 185.216))
+
+        # 从配置中读取 SGBM 参数，彻底消除硬编码
+        self.min_disparity = int(cfg.get("vision.stereo.min_disparity", 0))
+        self.num_disparities = int(cfg.get("vision.stereo.num_disparities", 64))
+        self.block_size = int(cfg.get("vision.stereo.block_size", 9))
+        self.uniqueness_ratio = int(cfg.get("vision.stereo.uniqueness_ratio", 10))
+        self.speckle_window_size = int(cfg.get("vision.stereo.speckle_window_size", 100))
+        self.speckle_range = int(cfg.get("vision.stereo.speckle_range", 32))
+        self.disp12_max_diff = int(cfg.get("vision.stereo.disp12_max_diff", 1))
+        self.pre_filter_cap = int(cfg.get("vision.stereo.pre_filter_cap", 63))
+        self.mode = int(cfg.get("vision.stereo.mode", 2)) # 2 = STEREO_SGBM_MODE_SGBM_3WAY
 
     def compute_disparity(self, left_frame: np.ndarray, right_frame: np.ndarray) -> np.ndarray:
         """计算左右帧的视差图"""
@@ -21,17 +32,19 @@ class Stereo3DRanger:
         left_gray = cv2.cvtColor(left_frame, cv2.COLOR_BGR2GRAY)
         right_gray = cv2.cvtColor(right_frame, cv2.COLOR_BGR2GRAY)
         
-        # 使用 StereoSGBM 作为基准
+        # 使用从配置中加载的参数，消灭硬编码
         stereo = cv2.StereoSGBM_create(
-            minDisparity=0,
-            numDisparities=64, # 必须是 16 的倍数
-            blockSize=9,
-            P1=8 * 3 * 9 ** 2,
-            P2=32 * 3 * 9 ** 2,
-            disp12MaxDiff=1,
-            uniquenessRatio=10,
-            speckleWindowSize=100,
-            speckleRange=32
+            minDisparity=self.min_disparity,
+            numDisparities=self.num_disparities,
+            blockSize=self.block_size,
+            P1=8 * 3 * self.block_size ** 2,
+            P2=32 * 3 * self.block_size ** 2,
+            disp12MaxDiff=self.disp12_max_diff,
+            uniquenessRatio=self.uniqueness_ratio,
+            speckleWindowSize=self.speckle_window_size,
+            speckleRange=self.speckle_range,
+            preFilterCap=self.pre_filter_cap,
+            mode=self.mode
         )
         
         # 视差结果为 16 位整数，需除以 16 得到实际像素视差
@@ -65,8 +78,10 @@ class Stereo3DRanger:
             u = (x1 + x2) // 2
             v = (y1 + y2) // 2
             
-            # 使用一个 5x5 的小窗口求均值
-            d_patch = disparity_map[max(0, v-2):v+3, max(0, u-2):u+3]
+            # 使用一个从配置获取的小窗口求均值，防止硬编码
+            region_size = int(self.cfg.get("vision.stereo.region_size", 5))
+            half_r = region_size // 2
+            d_patch = disparity_map[max(0, v-half_r):v+half_r+1, max(0, u-half_r):u+half_r+1]
             valid_d = d_patch[d_patch > 0] # 排除无效视差
             d = float(valid_d.mean()) if len(valid_d) > 0 else 0.0
             

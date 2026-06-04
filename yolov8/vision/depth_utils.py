@@ -63,6 +63,26 @@ def pixel_to_3d(u: float, v: float, depth_m: float, cfg) -> Dict[str, float]:
         # 若内参缺失返回坐标原点作为降级方案
         return _safe_position(depth)
 
+    # 动态去畸变校正
+    dist_list = _cfg_get(cfg, "vision.camera.distortion")
+    if isinstance(dist_list, (list, tuple, np.ndarray)) and len(dist_list) > 0:
+        valid_dist = []
+        for val in dist_list:
+            v_float = _finite_float(val)
+            if v_float is not None:
+                valid_dist.append(v_float)
+        if len(valid_dist) > 0 and np.any(np.abs(valid_dist) > 0.0):
+            try:
+                import cv2
+                K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], dtype=np.float32)
+                D = np.array(valid_dist, dtype=np.float32)
+                pts = np.array([[[u_value, v_value]]], dtype=np.float32)
+                undistorted_pts = cv2.undistortPoints(pts, K, D, None, K)
+                u_value = float(undistorted_pts[0, 0, 0])
+                v_value = float(undistorted_pts[0, 0, 1])
+            except Exception:
+                pass
+
     xc = (u_value - cx) * depth / fx
     yc = (v_value - cy) * depth / fy
     zc = depth
