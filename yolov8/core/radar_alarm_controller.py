@@ -34,6 +34,12 @@ class RadarAlarmController:
                 cls._instance = cls(cfg)
             return cls._instance
 
+    @classmethod
+    def _reset(cls) -> None:
+        """重置单例实例（主要用于单元测试隔离）"""
+        with cls._lock:
+            cls._instance = None
+
     def __init__(self, cfg: Optional[ConfigManager] = None) -> None:
         self.cfg = cfg if cfg is not None else ConfigManager()
         
@@ -65,9 +71,14 @@ class RadarAlarmController:
         active_violations = []
         
         for det in detections_3d:
-            # 过滤危险物体类别
+            # 过滤插值帧 (插值轨迹目标不触发越界警报，防止跳变抖动)
+            if det.get("is_interpolated"):
+                continue
+
+            # 过滤危险物体类别 (不区分大小写以提升容错性)
             cls_name = det.get("class_name", "")
-            if cls_name not in self.warning_classes:
+            lower_classes = [c.lower() for c in self.warning_classes]
+            if cls_name.lower() not in lower_classes:
                 continue
                 
             # 提取 3D 世界坐标中的深度（Z轴）
@@ -80,7 +91,7 @@ class RadarAlarmController:
                 continue
                 
             # 判定越界：如果小于设定警报距离，记录为越界
-            if z_m < self.warning_dist_m:
+            if z_m <= self.warning_dist_m:
                 x_m = pos_3d.get("x_m", 0.0)
                 active_violations.append((cls_name, x_m, z_m))
 
