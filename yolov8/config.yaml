@@ -46,6 +46,18 @@ automl:
     cooling_rate: 0.95
     max_iterations: 20
     random_seed: null
+  grid_search_space:
+    lr0: [0.0001, 0.0005, 0.001, 0.005, 0.01]
+    batch: [8, 16, 32, 64]
+    epochs: [50, 100, 200]
+    momentum: [0.8, 0.9, 0.95]
+    weight_decay: [0.0001, 0.0005, 0.001]
+  grid_search_params:
+    - lr0
+    - batch
+  grid_search_limits:
+    lr0: 3
+    batch: 2
 automl_agent:
   enabled: true
   max_trials: 50
@@ -288,6 +300,7 @@ gui:
     notification_hub:
       smtp_port: 465
       cooldown_min: 5.0
+      timeout_sec: 10.0
       wxwork_url_placeholder: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
       dingtalk_url_placeholder: https://oapi.dingtalk.com/robot/send?access_token=...
       smtp_host_placeholder: smtp.qq.com
@@ -299,6 +312,9 @@ gui:
       idle_start_hour: 2
       idle_end_hour: 6
       max_auto_train_count: 5
+      drift_window_size: 500
+      drift_baseline_samples: 200
+      drift_cooldown_sec: 300.0
     model_library:
       cleanup_keep_groups: 5
       ab_candidate_ratio_pct: 30
@@ -345,6 +361,10 @@ video:
 # ═══════════════════════════════════════════════════════════════════════
 vlm_rule_engine:
   enabled: true
+  default_min_conf: 0.40
+  default_prompt: "描述图中的异常情况。"
+  default_keyword: "是"
+  default_cooldown_sec: 30.0
   # 示例规则（可在运行时通过 VLMRuleEngine.register_rule() 动态添加）
   # 规则结构:
   #   rule_id: 唯一标识
@@ -482,6 +502,16 @@ twin_streamer:
   max_fps: 10.0              # 推流最大帧率（3D 引擎通常 10Hz 足够）
   max_clients: 16            # 最大同时订阅方数（大屏数量）
   compress: false            # JSON gzip 压缩（多路大屏时可开启节省带宽）
+  height_priors:
+    person: 1.7
+    forklift: 2.0
+    car: 1.5
+    truck: 3.5
+  size_priors:
+    person: [0.6, 1.7, 0.3]
+    forklift: [1.5, 2.0, 2.5]
+    car: [1.8, 1.5, 4.5]
+    truck: [2.5, 3.5, 8.0]
 
 # 摄像头标定参数（可选，不配置则使用比例估算模式）
 camera_calibration:
@@ -494,3 +524,33 @@ camera_calibration:
     # K:  [[fx,0,cx],[0,fy,cy],[0,0,1]]  # 内参矩阵（可选，提供后使用完整透视反投影）
     # rvec: [rx, ry, rz]                  # 旋转向量（可选）
     # tvec: [tx, ty, tz]                  # 平移向量（可选）
+
+# ═══════════════════════════════════════════════════════════════════════
+# 功能5：实验性数字孪生配置 (experimental/twin_sync_engine.py)
+# ═══════════════════════════════════════════════════════════════════════
+experimental:
+  twin_sync_url: "127.0.0.1:8211"
+
+reid:
+  feature_dim: 32            # 外观特征向量维度（颜色直方图分箱数）
+  match_threshold: 0.35      # 余弦距离阈值（< 此值认为是同一人）
+  max_age_sec: 10.0          # 超时未见目标后从候选库移除（秒）
+  min_hits: 2                # 目标至少被连续追踪 N 帧后才纳入跨镜候选
+
+# ═══════════════════════════════════════════════════════════════════════
+# 3D 视觉与全息雷达自适应跟踪滤波配置
+# ═══════════════════════════════════════════════════════════════════════
+vision:
+  radar:
+    filter_dt: 0.033
+    process_noise: 0.1
+    measurement_noise: 0.3
+    max_track_age: 10
+    assoc_dist_m: 2.0
+    adaptive_assoc: true         # 启用随深度自适应关联距离阈值
+    assoc_depth_coeff: 0.15      # 深度关联范围扩展系数
+    weight_x: 1.0                # X轴（左右）关联权重
+    weight_z: 0.5                # Z轴（深度）关联权重，给深度方向更大的容差
+    vel_damping: 0.05            # 状态速度阻尼系数，平缓运动惯性预测
+
+

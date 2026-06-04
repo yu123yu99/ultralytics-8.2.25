@@ -106,10 +106,65 @@ def test_tracker_does_not_reuse_external_track_ids_for_new_tracks() -> None:
     assert tracks[1]["last_seen_pos"]["x_m"] != tracks[2]["last_seen_pos"]["x_m"]
 
 
+
+def test_adaptive_tracking_and_vel_damping() -> None:
+    class _TuneConfig:
+        def __init__(self):
+            self.params = {
+                "vision.radar.filter_dt": 0.033,
+                "vision.radar.process_noise": 0.1,
+                "vision.radar.measurement_noise": 0.3,
+                "vision.radar.max_track_age": 10,
+                "vision.radar.assoc_dist_m": 2.0,
+                "vision.radar.adaptive_assoc": True,
+                "vision.radar.assoc_depth_coeff": 0.2,
+                "vision.radar.weight_x": 1.0,
+                "vision.radar.weight_z": 0.5,
+                "vision.radar.vel_damping": 0.1,
+            }
+        def get(self, key, default=None):
+            return self.params.get(key, default)
+
+    tracker = Radar3DTracker(_TuneConfig())
+    
+    # 1. 验证加权距离与自适应关联 (在远距离 10m 时，Z轴偏置 4m 应该能匹配上)
+    # 初始化一个位于 (0, 0, 10.0) 的轨迹
+    tracker.update([_detection(0.0, 0.0, 10.0, track_id=1)])
+    
+    # 强制让其有一次预测（增加 age，变为 1）
+    for tid, track in tracker.tracks.items():
+        track["kf"].predict()
+        track["age"] = 1
+        
+    # 我们输入一个在 Z 轴偏移 4m 处的检测。
+    # 距离计算：dist = sqrt(0.5 * (10 - 14)^2) = sqrt(8) = 2.83m
+    # 阈值计算：threshold = 2.0 * (1 + 0.2 * 10.0) = 6.0m
+    # 2.83m < 6.0m 应该关联成功并匹配到 track_id=1
+    res = tracker.update([_detection(0.0, 0.0, 14.0)])
+    assert res[0]["track_id"] == 1
+    
+    # 2. 验证速度阻尼效果
+    # 给轨迹 1 一个正向的 X 轴运动，使得速度 vx > 0
+    tracker.update([_detection(1.0, 0.0, 10.0, track_id=1)])
+    tracker.update([_detection(2.0, 0.0, 10.0, track_id=1)])
+    
+    # 获取当前速度
+    vx_initial = tracker.tracks[1]["kf"].X[3, 0]
+    assert vx_initial > 0.0
+    
+    # 进行一次预测
+    tracker.tracks[1]["kf"].predict()
+    vx_after_predict = tracker.tracks[1]["kf"].X[3, 0]
+    
+    # 预测后的速度应当被阻尼衰减：vx_after_predict = vx_initial * (1.0 - vel_damping)
+    assert abs(vx_after_predict - vx_initial * 0.9) < 1e-4
+
+
 def main() -> int:
     test_tracker_smooths_noisy_trajectory_and_outlier()
     test_tracker_interpolates_short_dropout()
     test_tracker_does_not_reuse_external_track_ids_for_new_tracks()
+    test_adaptive_tracking_and_vel_damping()
     print("[PASS] Radar3DTracker smoothing, interpolation, and ID allocation checks passed.")
     return 0
 

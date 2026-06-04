@@ -24,6 +24,7 @@ class Radar3DKalmanFilter:
         dt: float = 0.033,  # 假设 30 FPS
         process_noise_std: float = 0.1,
         measurement_noise_std: float = 0.2,
+        vel_damping: float = 0.0,
     ) -> None:
         # 状态向量 X = [x, y, z, vx, vy, vz]^T
         self.X = np.zeros((6, 1), dtype=np.float32)
@@ -36,6 +37,11 @@ class Radar3DKalmanFilter:
         self.A[0, 3] = dt
         self.A[1, 4] = dt
         self.A[2, 5] = dt
+
+        # 速度阻尼
+        self.A[3, 3] = 1.0 - vel_damping
+        self.A[4, 4] = 1.0 - vel_damping
+        self.A[5, 5] = 1.0 - vel_damping
 
         # 观测矩阵 H (只测量位置 x, y, z)
         self.H = np.zeros((3, 6), dtype=np.float32)
@@ -95,6 +101,13 @@ class Radar3DTracker:
         self.measurement_noise = cfg.get("vision.radar.measurement_noise", 0.3)
         self.max_age = cfg.get("vision.radar.max_track_age", 10)  # 最大丢失帧数
         self.dist_threshold = cfg.get("vision.radar.assoc_dist_m", 2.0)  # 关联距离阈值 (米)
+        
+        # 调优参数，全部从全局配置中读取
+        self.adaptive_assoc = cfg.get("vision.radar.adaptive_assoc", True)
+        self.assoc_depth_coeff = cfg.get("vision.radar.assoc_depth_coeff", 0.15)
+        self.weight_x = cfg.get("vision.radar.weight_x", 1.0)
+        self.weight_z = cfg.get("vision.radar.weight_z", 0.5)
+        self.vel_damping = cfg.get("vision.radar.vel_damping", 0.05)
 
         self.tracks: Dict[int, Dict] = {}  # track_id -> track_info
         self._next_id = 1
@@ -151,7 +164,12 @@ class Radar3DTracker:
                     # 检查此 track_id 是否已有 KF 滤波器，若没有则创建
                     if input_tid not in self.tracks:
                         pos = det["position_3d"]
-                        kf = Radar3DKalmanFilter(self.dt, self.process_noise, self.measurement_noise)
+                        kf = Radar3DKalmanFilter(
+                            self.dt,
+                            self.process_noise,
+                            self.measurement_noise,
+                            vel_damping=self.vel_damping,
+                        )
                         kf.initialize(pos["x_m"], pos["y_m"], pos["z_m"])
                         self._reserve_external_track_id(input_tid)
                         self.tracks[input_tid] = {
@@ -188,8 +206,20 @@ class Radar3DTracker:
                 for tid in unmatched_tracks:
                     track = self.tracks[tid]
                     tx, ty, tz = track["kf"].get_position()
-                    dist = np.sqrt((x - tx) ** 2 + (y - ty) ** 2 + (z - tz) ** 2)
-                    if dist < best_dist and dist < self.dist_threshold:
+                    
+                    # 1. 加权 3D 距离计算（对波动较大的 Z 轴给予较小权重，增强容差）
+                    dist = np.sqrt(
+                        self.weight_x * (x - tx) ** 2 +
+                        self.weight_x * (y - ty) ** 2 +
+                        self.weight_z * (z - tz) ** 2
+                    )
+                    
+                    # 2. 自适应阈值计算（随轨迹深度自适应增大关联范围，以容忍远距离测量噪点）
+                    current_threshold = self.dist_threshold
+                    if self.adaptive_assoc:
+                        current_threshold = self.dist_threshold * (1.0 + self.assoc_depth_coeff * max(0.0, tz))
+                        
+                    if dist < best_dist and dist < current_threshold:
                         best_dist = dist
                         best_tid = tid
 
@@ -204,7 +234,12 @@ class Radar3DTracker:
                 else:
                     # 新起一个未关联的轨迹
                     new_id = self._allocate_track_id()
-                    kf = Radar3DKalmanFilter(self.dt, self.process_noise, self.measurement_noise)
+                    kf = Radar3DKalmanFilter(
+                        self.dt,
+                        self.process_noise,
+                        self.measurement_noise,
+                        vel_damping=self.vel_damping,
+                    )
                     kf.initialize(x, y, z)
                     self.tracks[new_id] = {
                         "kf": kf,

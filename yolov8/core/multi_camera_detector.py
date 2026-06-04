@@ -48,6 +48,7 @@ class CameraStream:
         conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
         logger: Optional[logging.Logger] = None,
+        rtsp_manager: Optional[Any] = None,
     ):
         """
         初始化摄像头流
@@ -59,6 +60,7 @@ class CameraStream:
             conf_threshold: 置信度阈值
             iou_threshold: IoU阈值
             logger: 日志记录器
+            rtsp_manager: RTSP多路流调度管理器
         """
         self.source = source
         self.camera_id = camera_id
@@ -66,6 +68,7 @@ class CameraStream:
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.logger = logger or logging.getLogger(__name__)
+        self.rtsp_manager = rtsp_manager
 
         self.cap: Optional[cv2.VideoCapture] = None
         self.is_running = False
@@ -105,15 +108,32 @@ class CameraStream:
         if self.is_running:
             return
 
-        self._open_camera()
+        if self.rtsp_manager is not None:
+            channel_id = str(self.camera_id)
+            self.rtsp_manager.add_stream(
+                channel_id=channel_id,
+                source=self.source,
+                label=f"cam_{channel_id}",
+                fps_target=30.0,
+            )
+            self.rtsp_manager.start_stream(channel_id)
+        else:
+            self._open_camera()
+
         self.is_running = True
         self.frame_count = 0
-        self.logger.info(f"摄像头 {self.camera_id} 已启动: {self.source}")
+        self.logger.info(f"摄像头 {self.camera_id} 已启动: {self.source} (使用RTSPManager: {self.rtsp_manager is not None})")
 
     def stop(self):
         """停止摄像头流（增强版：确保资源释放）"""
         self.is_running = False
-        if self.cap:
+        if self.rtsp_manager is not None:
+            try:
+                self.rtsp_manager.stop_stream(str(self.camera_id))
+                self.rtsp_manager.remove_stream(str(self.camera_id))
+            except Exception as e:
+                self.logger.warning(f"释放摄像头 {self.camera_id} RTSP资源时出错: {e}")
+        elif self.cap:
             try:
                 self.cap.release()
             except Exception as e:
@@ -139,6 +159,16 @@ class CameraStream:
         Returns:
             (是否成功, 帧数据)
         """
+        if not self.is_running:
+            return False, None
+
+        if self.rtsp_manager is not None:
+            frame = self.rtsp_manager.get_frame(str(self.camera_id))
+            if frame is None:
+                return False, None
+            self.frame_count += 1
+            return True, frame
+
         if not self.cap or not self.cap.isOpened():
             # 尝试重连
             if self.is_running:
@@ -199,6 +229,7 @@ class MultiCameraDetector:
         frame_skip: int = 0,
         sync_mode: bool = True,
         logger: Optional[logging.Logger] = None,
+        rtsp_manager: Optional[Any] = None,
     ):
         """
         初始化多摄像头检测器
@@ -211,6 +242,7 @@ class MultiCameraDetector:
             frame_skip: 帧跳过数
             sync_mode: 是否同步模式（True：等待所有摄像头，False：独立处理）
             logger: 日志记录器
+            rtsp_manager: RTSP多路流调度管理器
         """
         self.model_path = model_path
         self.camera_sources = camera_sources
@@ -218,10 +250,8 @@ class MultiCameraDetector:
         self.iou_threshold = iou_threshold
         self.frame_skip = frame_skip
         self.sync_mode = sync_mode
-        # ✅ 使用统一初始化机制
-        self.logger = (
-            logger if logger is not None else (logger if "logger" in globals() else logging.getLogger(__name__))
-        )
+        self.rtsp_manager = rtsp_manager
+        self.logger = logger if logger is not None else logging.getLogger(__name__)
         self.config = config if "config" in globals() else None
 
         # 加载模型
@@ -243,6 +273,7 @@ class MultiCameraDetector:
                 conf_threshold=conf_threshold,
                 iou_threshold=iou_threshold,
                 logger=self.logger if self.logger else logger,
+                rtsp_manager=rtsp_manager,
             )
             self.camera_streams.append(stream)
 
@@ -312,7 +343,7 @@ class MultiCameraDetector:
 
     def detect_all(self) -> Dict[int, Any]:
         """
-        检测所有摄像头（同步模式）（增强版：添加性能统计）
+        检测所有摄像头（同步模式）（增强版：添加 Batch 推理与性能统计）
 
         Returns:
             {camera_id: results} 字典
@@ -322,6 +353,10 @@ class MultiCameraDetector:
         start_time = time.time()
         results = {}
 
+        frames_to_detect = []
+        active_streams = []
+
+        # 1. 收集所有当前活动流的帧
         for stream in self.camera_streams:
             if not stream.is_running:
                 continue
@@ -336,22 +371,40 @@ class MultiCameraDetector:
             if self.frame_skip > 0 and stream.frame_count % (self.frame_skip + 1) != 0:
                 continue
 
-            # 检测
-            result = stream.detect_frame(frame)
-            if result:
-                # ✅ 增强：统计检测数量
-                num_detections = 0
-                if hasattr(result, "boxes") and result.boxes is not None:
-                    num_detections = len(result.boxes)
-                    self.stats["total_detections"] += num_detections
+            frames_to_detect.append(frame)
+            active_streams.append(stream)
 
-                results[stream.camera_id] = {
-                    "frame": frame,
-                    "result": result,
-                    "timestamp": time.time(),
-                    "frame_count": stream.frame_count,
-                    "num_detections": num_detections,
-                }
+        # 2. 合并为 Batch 并进行批量前向推理
+        if frames_to_detect:
+            try:
+                # 调用 YOLO 模型对批数据进行单次前向推理
+                batch_results = self.model.predict(
+                    frames_to_detect,
+                    conf=self.conf_threshold,
+                    iou=self.iou_threshold,
+                    verbose=False
+                )
+                
+                # 3. 将批量结果分发解包到各路流
+                for idx, stream in enumerate(active_streams):
+                    res = batch_results[idx] if idx < len(batch_results) else None
+                    if res is not None:
+                        # 统计检测数量
+                        num_detections = 0
+                        if hasattr(res, "boxes") and res.boxes is not None:
+                            num_detections = len(res.boxes)
+                            self.stats["total_detections"] += num_detections
+
+                        results[stream.camera_id] = {
+                            "frame": frames_to_detect[idx],
+                            "result": res,
+                            "timestamp": time.monotonic(),
+                            "frame_count": stream.frame_count,
+                            "num_detections": num_detections,
+                        }
+            except Exception as e:
+                self.logger.error(f"批量推理检测失败: {e}", exc_info=True)
+                self.stats["error_count"] += len(frames_to_detect)
 
         # ✅ 增强：更新性能统计
         processing_time = time.time() - start_time
@@ -453,6 +506,7 @@ def create_multi_camera_detector(
     frame_skip: int = 0,
     sync_mode: bool = True,
     logger: Optional[logging.Logger] = None,
+    rtsp_manager: Optional[Any] = None,
 ) -> MultiCameraDetector:
     """
     创建多摄像头检测器实例
@@ -465,6 +519,7 @@ def create_multi_camera_detector(
         frame_skip: 帧跳过数
         sync_mode: 是否同步模式
         logger: 日志记录器
+        rtsp_manager: RTSP多路流调度管理器
 
     Returns:
         MultiCameraDetector实例
@@ -477,4 +532,5 @@ def create_multi_camera_detector(
         frame_skip=frame_skip,
         sync_mode=sync_mode,
         logger=logger,
+        rtsp_manager=rtsp_manager,
     )
