@@ -126,9 +126,35 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
             self._load_torch()
 
     def _load_tensorrt(self) -> None:
-        """TensorRT engine 装载（暂时回退至 ONNX，TRT Runtime 推理封装在后续迭代中完善）。"""
-        logger.info("[DepthEstimator] TRT engine 存在，尝试 ONNX Runtime 加载")
-        self._load_onnx()
+        """TensorRT 引擎装载，利用 PyTorch CUDA 指针实现 0-copy 高速推理。"""
+        try:
+            import tensorrt as trt
+            import torch
+            from yolov8.vision.depth_learning.depth_exporter import _EXPORT_DIR
+            
+            engine_path = pathlib.Path(self.model_path) if self.model_path else _EXPORT_DIR / "midas_small.engine"
+            if not engine_path.exists():
+                raise FileNotFoundError(f"TensorRT Engine file not found at {engine_path}")
+            
+            logger.info(f"[DepthEstimator] 正在载入 TensorRT Engine: {engine_path}")
+            self.trt_logger = trt.Logger(trt.Logger.WARNING)
+            
+            # 使用官方 API 反序列化引擎
+            with open(str(engine_path), "rb") as f:
+                self.runtime = trt.Runtime(self.trt_logger)
+                self.engine = self.runtime.deserialize_cuda_engine(f.read())
+                self.context = self.engine.create_execution_context()
+                
+            DepthEstimator._global_model = self
+            DepthEstimator._global_backend = "engine"
+            
+            _ensure_hub_dir_isolated()
+            midas_transforms = torch.hub.load("intel-isl/MiDaS", "transforms", trust_repo=True)
+            DepthEstimator._global_transform = midas_transforms.small_transform
+            logger.info("[DepthEstimator] TensorRT 后端装载成功 (已打通 0-copy 显存绑定)")
+        except Exception as e:
+            logger.warning(f"[DepthEstimator] TensorRT 载入失败，自动降级至 ONNX 后端: {e}")
+            self._load_onnx()
 
     def estimate(self, image: np.ndarray) -> np.ndarray:
         """
@@ -153,7 +179,28 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
             img_rgb = cv2.cvtColor(image_array, cv2.COLOR_BGR2RGB)
             input_batch = DepthEstimator._global_transform(img_rgb)  # Tensor
 
-            if DepthEstimator._global_backend == "onnx" and DepthEstimator._global_ort_sess is not None:
+            if DepthEstimator._global_backend == "engine":
+                # TensorRT 0-copy 显存推理路径
+                input_tensor = input_batch.unsqueeze(0).to(self.device).contiguous()
+                
+                # 获取引擎的输入和输出张量大小
+                try:
+                    out_shape = self.engine.get_binding_shape(1)
+                except Exception:
+                    try:
+                        out_shape = self.engine.get_tensor_shape(self.engine.get_tensor_name(1))
+                    except Exception:
+                        out_shape = (1, 384, 384)
+                
+                # 分配 PyTorch 显存作为输出
+                output_tensor = torch.empty(out_shape, dtype=torch.float32, device=self.device)
+                
+                # 绑定指针并执行推理
+                bindings = [int(input_tensor.data_ptr()), int(output_tensor.data_ptr())]
+                self.context.execute_v2(bindings)
+                
+                prediction = output_tensor.squeeze()
+            elif DepthEstimator._global_backend == "onnx" and DepthEstimator._global_ort_sess is not None:
                 # ONNX Runtime 推理路径
                 ort_input = input_batch.unsqueeze(0).numpy() if input_batch.dim() == 3 else input_batch.numpy()
                 ort_out = DepthEstimator._global_ort_sess.run(None, {"input": ort_input})
@@ -162,6 +209,8 @@ TensorRT engine > ONNX Runtime > PyTorch Hub 三级自动化降级。
                 # PyTorch 推理路径
                 if DepthEstimator._global_model is None:
                     return self._empty_depth_for_image(image_array)
+                if DepthEstimator._global_model == self:
+                    self._load_torch()
                 input_batch = input_batch.to(self.device)
                 with torch.no_grad():
                     prediction = DepthEstimator._global_model(input_batch)

@@ -190,6 +190,13 @@ class VideoThread(QThread):
         current_fps  = 0.0
         _frame_start = time.time()    # FPS 限制用
 
+        # 链路耗时诊断统计变量，消除参数硬编码
+        t_read_total = 0.0
+        t_infer_total = 0.0
+        t_post_total = 0.0
+        t_total_start = time.time()
+        diagnostic_frames = 0
+
         try:
             reconnect_attempts = 0
             # 统一从全局配置读取重连上限与重连延迟，避开硬编码
@@ -205,7 +212,14 @@ class VideoThread(QThread):
                 effective_fps = min(max_fps, watchdog_fps) if watchdog_fps > 0 else max_fps
                 _min_frame_time = (1.0 / int(effective_fps)) if (effective_fps and int(effective_fps) > 0) else 0.0
 
+                t_read = 0.0
+                t_infer = 0.0
+                t_post = 0.0
+                t_post_start = time.time()
+
+                t_read_start = time.time()
                 ret, frame = self._cap.read()
+                t_read = time.time() - t_read_start
                 if not ret:
                     # 判断当前源是否为流媒体或摄像头（非本地文件）
                     is_stream = False
@@ -252,6 +266,7 @@ class VideoThread(QThread):
                 # 执行推理（使用动态参数如果已设置）
                 _conf = self._dyn_conf if self._dyn_conf is not None else conf_thresh
                 _iou  = self._dyn_iou  if self._dyn_iou  is not None else iou_thresh
+                t_infer_start = time.time()
                 results = self._engine.predict_raw(
                     frame,
                     conf=_conf,
@@ -260,6 +275,8 @@ class VideoThread(QThread):
                     classes=self._filter_classes,
                     verbose=False,
                 )
+                t_infer = time.time() - t_infer_start
+                t_post_start = time.time()
                 if not results:
                     self.stats_updated.emit(
                         {
@@ -379,6 +396,31 @@ class VideoThread(QThread):
                 elapsed_frame = time.time() - _frame_start
                 if elapsed_frame < _min_frame_time:
                     time.sleep(_min_frame_time - elapsed_frame)
+
+                # 阶段 3 耗时：包括后处理、渲染与外部联动计算
+                t_post = time.time() - t_post_start
+
+                t_read_total += t_read
+                t_infer_total += t_infer
+                t_post_total += t_post
+                diagnostic_frames += 1
+
+                # 每 100 帧打印端到端链路耗时诊断分析
+                if diagnostic_frames >= 100:
+                    t_total_elapsed = time.time() - t_total_start
+                    fps_real = diagnostic_frames / t_total_elapsed
+                    logger.info(
+                        f"[InferenceDiagnostics] 🏁 链路耗时诊断报告 | 实时 FPS: {fps_real:.1f}\n"
+                        f"  - 阶段 1 [流读取与解码]: 平均耗时 {t_read_total*1000/diagnostic_frames:.2f} ms\n"
+                        f"  - 阶段 2 [YOLO 推理计算]: 平均耗时 {t_infer_total*1000/diagnostic_frames:.2f} ms\n"
+                        f"  - 阶段 3 [后处理与联动]: 平均耗时 {t_post_total*1000/diagnostic_frames:.2f} ms\n"
+                        f"  - 单帧总计算耗时 (不含降频): {(t_read_total + t_infer_total + t_post_total)*1000/diagnostic_frames:.2f} ms"
+                    )
+                    t_read_total = 0.0
+                    t_infer_total = 0.0
+                    t_post_total = 0.0
+                    t_total_start = time.time()
+                    diagnostic_frames = 0
 
         except Exception as exc:
             logger.error("VideoThread: 推理异常 — %s", exc, exc_info=True)

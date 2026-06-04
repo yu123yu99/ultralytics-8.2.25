@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+yolov8/core/radar_alarm_controller.py — 3D越界警报手势语音联动控制器
+
+职责：
+  1. 从全局配置中动态加载警报参数，杜绝硬编码参数。
+  2. 监听 3D 测距/雷达目标列表，判定是否有危险类别侵入警戒区。
+  3. 联动语音插件 TTS 播报警报内容，应用自适应时间戳进行 cooldown 冷却消峰。
+  4. 整合手势识别信号槽，提供紧急消音/重置的底层联动入口。
+"""
+
+import logging
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+from yolov8.utils.common.env_config import ConfigManager
+from yolov8.plugins.tts import TTSPlugin
+
+logger = logging.getLogger(__name__)
+
+
+class RadarAlarmController:
+    """越界-手势-语音三位一体联动控制器"""
+
+    _instance: Optional["RadarAlarmController"] = None
+    _lock = threading.Lock()
+
+    @classmethod
+    def instance(cls, cfg: Optional[ConfigManager] = None) -> "RadarAlarmController":
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = cls(cfg)
+            return cls._instance
+
+    def __init__(self, cfg: Optional[ConfigManager] = None) -> None:
+        self.cfg = cfg if cfg is not None else ConfigManager()
+        
+        # 1. 从配置文件读取联动控制参数，完全避免硬编码
+        self.enabled = self.cfg.get("plugins.alarm_linkage.enabled", True)
+        self.warning_dist_m = float(self.cfg.get("plugins.alarm_linkage.warning_dist_m", 2.5))
+        self.warning_classes = self.cfg.get("plugins.alarm_linkage.warning_classes", ["person", "forklift"])
+        self.tts_cooldown_sec = float(self.cfg.get("plugins.alarm_linkage.tts_cooldown_sec", 5.0))
+        self.mute_gesture = self.cfg.get("plugins.alarm_linkage.mute_gesture", "open_palm")
+
+        # 2. 状态控制变量
+        self.muted = False
+        self.last_tts_time = 0.0
+        
+        # 3. 初始化并拉起 TTS 语音服务
+        self.tts_plugin = TTSPlugin(self.cfg)
+        try:
+            self.tts_plugin.start()
+        except Exception as e:
+            logger.warning(f"[RadarAlarm] TTS 插件拉起失败 (可优雅降级): {e}")
+
+    def update_detections_3d(self, detections_3d: List[Dict[str, Any]]) -> None:
+        """
+        每帧调用：输入带有 3D 世界坐标的物体检测列表，判定是否触发语音告警
+        """
+        if not self.enabled:
+            return
+
+        active_violations = []
+        
+        for det in detections_3d:
+            # 过滤危险物体类别
+            cls_name = det.get("class_name", "")
+            if cls_name not in self.warning_classes:
+                continue
+                
+            # 提取 3D 世界坐标中的深度（Z轴）
+            pos_3d = det.get("position_3d")
+            if not pos_3d:
+                continue
+                
+            z_m = pos_3d.get("z_m")
+            if z_m is None:
+                continue
+                
+            # 判定越界：如果小于设定警报距离，记录为越界
+            if z_m < self.warning_dist_m:
+                x_m = pos_3d.get("x_m", 0.0)
+                active_violations.append((cls_name, x_m, z_m))
+
+        if not active_violations:
+            # 当前帧无危险，若已被手动消音，自动恢复静音保护以备下一次警报
+            if self.muted:
+                self.muted = False
+            return
+
+        # 若已处于静音状态，拦截本次报警播报
+        if self.muted:
+            return
+
+        # 触发语音播报 (添加 cooldown 防重入控制，以免爆音)
+        now = time.time()
+        if now - self.last_tts_time >= self.tts_cooldown_sec:
+            # 组织播报文本（选择距离最近的目标播报）
+            active_violations.sort(key=lambda item: item[2])
+            cls_name, x_m, z_m = active_violations[0]
+            
+            text = f"警告！检测到 {cls_name} 侵入危险警戒区，距离 {z_m:.1f} 米！"
+            logger.warning(f"[RadarAlarm] ⚠️ {text}")
+            
+            # 异步非阻塞播报，防止卡死推理流
+            threading.Thread(
+                target=self._announce,
+                args=(text,),
+                daemon=True,
+                name="RadarAlarmAnnounce"
+            ).start()
+            self.last_tts_time = now
+
+    def handle_gesture(self, gesture: str) -> None:
+        """
+        手势输入联动槽：接收手势引擎的识别信号
+        """
+        if not self.enabled:
+            return
+            
+        logger.info(f"[RadarAlarm] 接收到手势交互输入: {gesture}")
+        if gesture == self.mute_gesture:
+            if not self.muted:
+                self.muted = True
+                logger.info(f"[RadarAlarm] 🔕 已触发手势紧急消音 ({self.mute_gesture})，清除当前告警")
+                # 播放消音提示
+                threading.Thread(
+                    target=self._announce,
+                    args=("已接收手势消音指令，警报静音",),
+                    daemon=True,
+                    name="RadarAlarmAnnounceMute"
+                ).start()
+            else:
+                logger.info("[RadarAlarm] 当前已经处于静音状态，无需重复静音")
+
+    def _announce(self, text: str) -> None:
+        try:
+            self.tts_plugin.speak(text)
+        except Exception as e:
+            logger.debug(f"[RadarAlarm] TTS 语音合成失败: {e}")
+
+
+__all__ = ["RadarAlarmController"]

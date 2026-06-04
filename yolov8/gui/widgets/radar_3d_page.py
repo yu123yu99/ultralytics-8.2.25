@@ -76,15 +76,24 @@ class Radar3DPage(QWidget):
         self._tracker = Radar3DTracker(self._cfg_proxy)
         self._radar = HolographicRadar(self._cfg_proxy)
 
-        # 2. 持久化并启动 TTS 插件
-        from yolov8.plugins.tts import TTSPlugin
-        try:
-            from yolov8.utils.common.env_config import config as global_config
-            self._tts = TTSPlugin(global_config)
-            self._tts.start()
-        except Exception as e:
-            logger.warning(f"TTS 插件启动失败: {e}")
-            self._tts = None
+        # 2. 持久化并启动多模态报警联动控制器及手势消音引擎
+        from yolov8.core.radar_alarm_controller import RadarAlarmController
+        from yolov8.plugins.gesture_engine import GestureEngine
+        from PySide6.QtCore import QCoreApplication
+        
+        self._alarm_controller = RadarAlarmController.instance(self._cfg_proxy)
+        self._gesture_engine = None
+        
+        if self._cfg_proxy.get("plugins.gesture.enabled", False):
+            try:
+                self._gesture_engine = GestureEngine(self._cfg_proxy)
+                self._gesture_engine.gesture_detected.connect(self._alarm_controller.handle_gesture)
+                self._gesture_engine.start()
+                logger.info("[Radar3DPage] 已拉起手势识别线程并建立消音联动")
+            except Exception as e:
+                logger.warning(f"[Radar3DPage] 启动手势守卫失败: {e}")
+                
+        QCoreApplication.instance().aboutToQuit.connect(self._cleanup_resources)
 
         # 3. 冷却控制时间戳
         self._clock = time.monotonic
@@ -109,6 +118,13 @@ class Radar3DPage(QWidget):
 
         self._setup_ui()
         QTimer.singleShot(300, self._start_sim)
+
+    def _cleanup_resources(self) -> None:
+        if hasattr(self, "_gesture_engine") and self._gesture_engine:
+            try:
+                self._gesture_engine.stop()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # 仿真模式
@@ -210,36 +226,30 @@ class Radar3DPage(QWidget):
                 self._opengl_widget.radar_view.clear_targets()
             return
 
-        # 1. 3D 安全越界检测与语音报警联动
-        current_time = self._clock()
-        alert_distance = self._cfg_proxy.get("vision.radar.alert_distance_m", 3.0)
-        cooldown_sec = self._cfg_proxy.get("vision.radar.alert_cooldown_sec", 5.0)
+        # 1. 3D 越界报警与多模态手势语音控制器联动
+        self._alarm_controller.update_detections_3d(dets)
 
         triggered_alert = False
         nearest_z = float("inf")
         nearest_class = ""
+        alert_distance = self._alarm_controller.warning_dist_m
 
         for d in dets:
             if d.get("is_interpolated"):
                 continue
             pos = d.get("position_3d", {})
             z_m = pos.get("z_m", 0.0)
-            if 0.0 < z_m <= alert_distance:
+            if 0.0 < z_m <= alert_distance and d.get("class_name") in self._alarm_controller.warning_classes:
                 if z_m < nearest_z:
                     nearest_z = z_m
                     nearest_class = d.get("class_name", "未知目标")
                 triggered_alert = True
 
-        if triggered_alert and self._tts:
-            if current_time - self._last_alert_time >= cooldown_sec:
-                alert_msg = f"警报，发现 {nearest_class} 在正前方 {nearest_z:.1f} 米处接近！"
-                self._tts.speak(alert_msg)
-                self._last_alert_time = current_time
-
-                # 触发视觉黑匣子异常事件存档
-                if hasattr(self, "_blackbox") and self._blackbox:
-                    self._blackbox.trigger_save(reason=f"danger_{nearest_class}_near")
-                logger.info(f"[Radar3DPage Alert] 触发越界 TTS 报警: {alert_msg}")
+        # 触发视觉黑匣子异常事件存档
+        if triggered_alert:
+            if hasattr(self, "_blackbox") and self._blackbox:
+                self._blackbox.trigger_save(reason=f"danger_{nearest_class}_near")
+                logger.info(f"[Radar3DPage Alert] 发现越界危险源 {nearest_class}，触发黑匣子存档")
 
         # 2. UI 渲染检测信息文本
         lines = []
