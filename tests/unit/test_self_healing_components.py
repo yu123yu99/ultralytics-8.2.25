@@ -23,8 +23,9 @@ def test_inference_gateway_vram_degradation():
     mock_engine = MagicMock()
     mock_engine._execute_predict_original = MagicMock(return_value=(None, [], 5.0))
 
-    # 执行推理
-    gateway.execute_predict(mock_engine, source="dummy.jpg", imgsz=640)
+    # 执行推理，确保不被误判为静态引擎
+    with patch.object(gateway, "_is_static_engine", return_value=False):
+        gateway.execute_predict(mock_engine, source="dummy.jpg", imgsz=640)
 
     # 验证 imgsz 被改写为 448 (640 * 0.7)
     _, call_kwargs = mock_engine._execute_predict_original.call_args
@@ -209,3 +210,132 @@ def test_audit_logger_ledger_integrity(tmp_path):
         logger_inst.close()
         if db_file.exists():
             db_file.unlink()
+
+
+def test_watchdog_multigpu_monitoring():
+    """测试硬件看门狗的多GPU温度采集：取各卡最高温度"""
+    from yolov8.apps.hardware_watchdog import HardwareWatchdog
+    
+    # 用 mock 隔离 pynvml
+    mock_pynvml = MagicMock()
+    mock_pynvml.nvmlDeviceGetCount.return_value = 2
+    mock_pynvml.nvmlDeviceGetHandleByIndex.side_effect = ["handle0", "handle1"]
+    
+    def mock_get_temp(handle, sensor):
+        if handle == "handle0":
+            return 45.0
+        return 88.0  # 第二张卡温度更高
+        
+    mock_pynvml.nvmlDeviceGetTemperature.side_effect = mock_get_temp
+    
+    with patch.dict("sys.modules", {"pynvml": mock_pynvml}):
+        wd = HardwareWatchdog(cfg=None)
+        # 强制将 _nvml_ok 设置为 True，注入 mock 句柄
+        wd._nvml_ok = True
+        wd._nvml_handles = [(0, "handle0"), (1, "handle1")]
+        
+        highest_temp = wd._read_gpu_temp()
+        assert highest_temp == 88.0, f"Expected highest temp 88.0, but got {highest_temp}"
+
+
+def test_watchdog_config_hot_reload():
+    """测试硬件看门狗通过 EventBus 的配置动态热更新生效"""
+    from yolov8.apps.hardware_watchdog import HardwareWatchdog
+    from yolov8.utils.common.event_bus import event_bus
+    
+    wd = HardwareWatchdog(cfg=None)
+    # 原始黄色警戒温度是 75.0°C
+    assert wd._config.temp_yellow == 75.0
+    
+    # 模拟 ConfigManager 发布热更新事件
+    new_cfg_data = {
+        "prediction": {"device": "cpu"},
+        "hardware_watchdog": {
+            "temp_yellow": 65.0,  # 修改为 65.0°C
+            "temp_red": 80.0,
+            "temp_critical": 88.0,
+            "temp_cool": 60.0,
+            "fps_full": 30.0,
+            "fps_mid": 12.0,
+            "fps_low": 5.0,
+            "fps_minimal": 1.0,
+            "poll_interval_sec": 3.0,
+            "hysteresis_count": 2
+        }
+    }
+    
+    event_bus.publish("CONFIG_RELOADED", new_cfg_data, sender="ConfigManager")
+    
+    # 等待异步事件总线线程分发完成
+    time.sleep(0.1)
+    
+    # 验证警报温度动态更新为 65.0°C 且无需重启
+    assert wd._config.temp_yellow == 65.0
+    assert wd._config.fps_mid == 12.0
+    wd.stop()
+
+
+def test_protocol_backpressure_events():
+    """测试 OPC-UA/Modbus 客户端在发送队列满时，发布 PROTOCOL_BACKPRESSURE 事件"""
+    from yolov8.core.protocols.opcua_client import OPCUAClient
+    from yolov8.utils.common.event_bus import event_bus
+    
+    opcua = OPCUAClient(cfg=None)
+    
+    # 记录收到的 backpressure 事件
+    received_events = []
+    def on_backpressure(event):
+        received_events.append(event)
+        
+    event_bus.subscribe("PROTOCOL_BACKPRESSURE", on_backpressure)
+    
+    try:
+        # 将队列容量限制在 1
+        opcua._task_queue = MagicMock()
+        # 抛出 Queue.Full 异常
+        import queue
+        opcua._task_queue.put_nowait.side_effect = queue.Full()
+        opcua._task_queue.maxsize = 1
+        
+        # 触发写任务，引起 queue.Full
+        opcua._put_task({"type": "single", "node_id": "ns=2;i=10", "value": 1})
+        
+        # 延时等待事件在 EventBus 线程池中分发完成
+        time.sleep(0.1)
+        
+        # 断言我们成功收到了反向流控报警事件
+        assert len(received_events) == 1
+        evt = received_events[0]
+        assert evt.payload["protocol"] == "opcua"
+        assert evt.payload["max_size"] == 1
+    finally:
+        event_bus.unsubscribe("PROTOCOL_BACKPRESSURE", on_backpressure)
+
+
+def test_watchdog_backpressure_throttling():
+    """测试硬件看门狗在监听到 PROTOCOL_BACKPRESSURE 事件后能够自动下调推理 FPS 限制并在冷却后恢复"""
+    from yolov8.apps.hardware_watchdog import HardwareWatchdog
+    from yolov8.utils.common.event_bus import event_bus
+    
+    wd = HardwareWatchdog(cfg=None)
+    # 正常状态下限制应该为默认的 fps_full (30.0)
+    assert wd.get_fps_limit() == 30.0
+    
+    # 模拟发布 PROTOCOL_BACKPRESSURE 事件
+    event_bus.publish("PROTOCOL_BACKPRESSURE", {"protocol": "opcua"}, sender="OPCUAClient")
+    
+    # 等待异步事件总线线程分发完成
+    time.sleep(0.1)
+    
+    # 应当触发限速，帧率降为 fps_mid (15.0)
+    assert wd.get_fps_limit() == 15.0
+    
+    # 模拟冷却时间已过 (将 cooldown 缩短以便测试)
+    wd._backpressure_cooldown_sec = 0.01
+    time.sleep(0.02)
+    
+    # 冷却过后应当自愈恢复为 fps_full (30.0)
+    assert wd.get_fps_limit() == 30.0
+    wd.stop()
+
+

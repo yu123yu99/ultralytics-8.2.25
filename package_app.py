@@ -100,7 +100,28 @@ def package():
                     if full_gov_mod not in hidden_imports:
                         hidden_imports.append(full_gov_mod)
 
-        # 4. 转换清洗：SysPathProxyImporter 运行时重定向拦截
+        # 5. 收集整个 yolov8.apps 物理包下的所有业务模块，确保不漏掉解耦后的应用层组件
+        apps_dir = os.path.abspath("yolov8/apps")
+        if os.path.exists(apps_dir):
+            for root_dir, _, files in os.walk(apps_dir):
+                for f_name in files:
+                    if f_name.endswith(".py") and not f_name.startswith("__"):
+                        rel_path = os.path.relpath(os.path.join(root_dir, f_name), apps_dir)
+                        mod_parts = os.path.splitext(rel_path)[0].replace(os.sep, ".")
+                        full_apps_mod = f"yolov8.apps.{mod_parts}"
+                        if full_apps_mod not in hidden_imports:
+                            hidden_imports.append(full_apps_mod)
+
+        # 6. 搜集 yolov8.core 中 _ATTRIBUTE_REMAP 的延迟加载源模块
+        try:
+            from yolov8.core import _ATTRIBUTE_REMAP
+            for mod_path, _ in _ATTRIBUTE_REMAP.values():
+                if mod_path not in hidden_imports:
+                    hidden_imports.append(mod_path)
+        except Exception as attr_err:
+            print(f"[WARNING] 动态收集 yolov8.core 延迟导入失败: {attr_err}")
+
+        # 7. 转换清洗：SysPathProxyImporter 运行时重定向拦截
         #    将所有 yolov8.utils.ops_governance_xxx 映射为物理存在的 yolov8.governance.ops_governance_xxx
         cleaned_hidden_imports = []
         for imp in hidden_imports:

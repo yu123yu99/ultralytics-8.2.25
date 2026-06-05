@@ -50,7 +50,7 @@ def test_radar_alert_logic() -> None:
     page = Radar3DPage()
     
     # 覆盖掉 page 的控制器中全局 time.time，控制冷却逻辑
-    with patch("yolov8.core.radar_alarm_controller.time.time", mock_t):
+    with patch("yolov8.apps.radar_alarm_controller.time.time", mock_t):
         # 将播报重定向为同步 mock 方式，防止并发线程竞态导致测试失败
         page._alarm_controller._announce = MagicMock()
 

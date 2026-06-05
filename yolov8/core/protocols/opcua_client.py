@@ -223,7 +223,8 @@ class OPCUAClient:
 
         # 异步队列写入机制
         import queue
-        self._task_queue = queue.Queue()
+        max_q = int(_cfg_get(self._cfg, "opcua.max_queue_size", "YOLOV8_OPCUA_MAX_QUEUE_SIZE", 1000))
+        self._task_queue = queue.Queue(maxsize=max_q)
         self._write_thread: Optional[threading.Thread] = None
         self._stop_write   = threading.Event()
 
@@ -436,6 +437,34 @@ class OPCUAClient:
                     self._connected = False
                 return False
 
+    def _put_task(self, task: Dict[str, Any]) -> None:
+        """非阻塞安全入队，若队列已满则丢弃最老的一条任务以保证推理主线程永不卡死"""
+        import queue
+        try:
+            self._task_queue.put_nowait(task)
+        except queue.Full:
+            try:
+                from yolov8.utils.common.event_bus import event_bus
+                event_bus.publish("PROTOCOL_BACKPRESSURE", {
+                    "protocol": "opcua",
+                    "max_size": self._task_queue.maxsize,
+                    "endpoint": self._config.endpoint,
+                    "message": "OPC-UA write queue is full. Oldest task has been discarded due to backpressure."
+                }, sender="OPCUAClient")
+            except Exception:
+                pass
+            logger.warning("[OPCUAClient] 写入队列已满，正在抛弃最老任务（触发 Backpressure 警报）")
+
+            try:
+                # 丢弃队列头部的最老任务，不阻塞
+                self._task_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._task_queue.put_nowait(task)
+            except queue.Full:
+                pass
+
     def write_node(self, node_id: str, value: Any, sync: bool = False) -> bool:
         """
         写入 OPC-UA 节点值（默认异步队列化，不阻塞主推理线程）。
@@ -455,7 +484,7 @@ class OPCUAClient:
             return False
 
         # 始终投递到后台队列，避免磁盘 I/O 阻塞主推理线程
-        self._task_queue.put({"type": "single", "node_id": node_id, "value": value})
+        self._put_task({"type": "single", "node_id": node_id, "value": value})
         return True
 
     def write_batch(self, pairs: Dict[str, Any], sync: bool = False) -> Dict[str, bool]:
@@ -479,7 +508,7 @@ class OPCUAClient:
             return {nid: False for nid in pairs}
 
         # 始终投递到后台队列，避免磁盘 I/O 阻塞主推理线程
-        self._task_queue.put({"type": "batch", "pairs": pairs})
+        self._put_task({"type": "batch", "pairs": pairs})
         return {nid: True for nid in pairs}
 
     # ------------------------------------------------------------------

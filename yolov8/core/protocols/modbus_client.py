@@ -97,9 +97,34 @@ class ModbusTCPClient:
         # 状态回调（GUI 可注册）
         self._on_status: Optional[Callable[[str], None]] = None
 
+        self.reconnect_base_sec = 5.0
+        self.reconnect_max_sec = 60.0
+        self.reconnect_exp_base = 2.0
+        self.reconnect_jitter_ratio = 0.2
+        self.reconnect_check_interval_sec = 2.0
+        self.queue_timeout_sec = 1.0
+        self.retries = 2
+        self.retry_delay_sec = 0.05
+        self.max_queue_size = 1000
+
+        cm = cfg if cfg is not None else _load_unified_config()
+        if cm:
+            try:
+                self.reconnect_base_sec = float(cm.get("modbus.reconnect_sec", 5.0))
+                self.reconnect_max_sec = float(cm.get("modbus.reconnect_max_sec", 60.0))
+                self.reconnect_exp_base = float(cm.get("modbus.reconnect_exp_base", 2.0))
+                self.reconnect_jitter_ratio = float(cm.get("modbus.reconnect_jitter_ratio", 0.2))
+                self.reconnect_check_interval_sec = float(cm.get("modbus.reconnect_check_interval_sec", 2.0))
+                self.queue_timeout_sec = float(cm.get("modbus.queue_timeout_sec", 1.0))
+                self.retries = int(cm.get("modbus.retries", 2))
+                self.retry_delay_sec = float(cm.get("modbus.retry_delay_sec", 0.05))
+                self.max_queue_size = int(cm.get("modbus.max_queue_size", 1000))
+            except Exception:
+                pass
+
         # 异步队列写入机制
         import queue
-        self._task_queue = queue.Queue()
+        self._task_queue = queue.Queue(maxsize=self.max_queue_size)
         self._write_thread: Optional[threading.Thread] = None
         self._stop_write   = threading.Event()
 
@@ -115,29 +140,6 @@ class ModbusTCPClient:
             cfg=cfg,
             filename="offline_buffer_modbus.jsonl"
         )
-        self.reconnect_base_sec = 5.0
-        self.reconnect_max_sec = 60.0
-        self.reconnect_exp_base = 2.0
-        self.reconnect_jitter_ratio = 0.2
-        self.reconnect_check_interval_sec = 2.0
-        self.queue_timeout_sec = 1.0
-        self.retries = 2
-
-        self.retry_delay_sec = 0.05
-
-        cm = cfg if cfg is not None else _load_unified_config()
-        if cm:
-            try:
-                self.reconnect_base_sec = float(cm.get("modbus.reconnect_sec", 5.0))
-                self.reconnect_max_sec = float(cm.get("modbus.reconnect_max_sec", 60.0))
-                self.reconnect_exp_base = float(cm.get("modbus.reconnect_exp_base", 2.0))
-                self.reconnect_jitter_ratio = float(cm.get("modbus.reconnect_jitter_ratio", 0.2))
-                self.reconnect_check_interval_sec = float(cm.get("modbus.reconnect_check_interval_sec", 2.0))
-                self.queue_timeout_sec = float(cm.get("modbus.queue_timeout_sec", 1.0))
-                self.retries = int(cm.get("modbus.retries", 2))
-                self.retry_delay_sec = float(cm.get("modbus.retry_delay_sec", 0.05))
-            except Exception:
-                pass
 
     # ------------------------------------------------------------------
     # 公开 API
@@ -206,6 +208,34 @@ class ModbusTCPClient:
         """FC04：读输入寄存器。"""
         return self._read(0x04, address, count, bool_mode=False)
 
+    def _put_task(self, task: Dict[str, Any]) -> None:
+        """非阻塞安全入队，若队列已满则丢弃最老的一条任务以保证推理主线程永不卡死"""
+        import queue
+        try:
+            self._task_queue.put_nowait(task)
+        except queue.Full:
+            try:
+                event_bus.publish("PROTOCOL_BACKPRESSURE", {
+                    "protocol": "modbus",
+                    "max_size": self._task_queue.maxsize,
+                    "host": self.host,
+                    "port": self.port,
+                    "message": "Modbus write queue is full. Oldest task has been discarded due to backpressure."
+                }, sender="ModbusTCPClient")
+            except Exception:
+                pass
+            logger.warning("[ModbusTCPClient] 写入队列已满，正在抛弃最老任务（触发 Backpressure 警报）")
+
+            try:
+                # 丢弃队列头部的最老任务，不阻塞
+                self._task_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._task_queue.put_nowait(task)
+            except queue.Full:
+                pass
+
     # ── 写操作 ────────────────────────────────────────────────────────────
 
     def write_single_coil(self, address: int, value: bool, sync: bool = False) -> bool:
@@ -214,7 +244,7 @@ class ModbusTCPClient:
             return self._write_single(0x05, address, 0xFF00 if value else 0x0000)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._task_queue.put({"type": "single_coil", "address": address, "value": value})
+        self._put_task({"type": "single_coil", "address": address, "value": value})
         return True
 
     def write_single_register(self, address: int, value: int, sync: bool = False) -> bool:
@@ -223,7 +253,7 @@ class ModbusTCPClient:
             return self._write_single(0x06, address, value & 0xFFFF)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._task_queue.put({"type": "single_register", "address": address, "value": value})
+        self._put_task({"type": "single_register", "address": address, "value": value})
         return True
 
     def write_multiple_registers(self, address: int, values: List[int], sync: bool = False) -> bool:
@@ -234,7 +264,7 @@ class ModbusTCPClient:
             return self._raw_write_multi(address, values)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._task_queue.put({"type": "multi_registers", "address": address, "values": values})
+        self._put_task({"type": "multi_registers", "address": address, "values": values})
         return True
 
     def write_multiple_coils(self, address: int, values: List[bool], sync: bool = False) -> bool:
@@ -245,7 +275,7 @@ class ModbusTCPClient:
             return self._raw_write_multi_coils(address, values)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._task_queue.put({"type": "multi_coils", "address": address, "values": values})
+        self._put_task({"type": "multi_coils", "address": address, "values": values})
         return True
 
     # ------------------------------------------------------------------

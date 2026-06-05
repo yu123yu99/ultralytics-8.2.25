@@ -231,13 +231,14 @@ class ConfigManager:
 
         merged_data = migrate_config_dict(merged_data, include_aliases=True)
 
+        res_data = None
         try:
             from yolov8.utils.system.config_schema import YOLOConfig
 
             validated_config = YOLOConfig(**merged_data)
-            return validated_config.model_dump()
+            res_data = validated_config.model_dump()
         except ImportError:
-            return merged_data
+            res_data = merged_data
         except Exception as ve:
             logger.critical(f"🚨 [CRITICAL] 配置文件验证失败! 发生严重格式或参数错误: {ve}")
             # 尝试加载稳定版配置 config.yaml.stable 进行自愈
@@ -249,12 +250,22 @@ class ConfigManager:
                     if stable_data:
                         stable_data = migrate_config_dict(stable_data, include_aliases=True)
                         logger.info("✅ 成功从稳定版配置自愈恢复")
-                        return stable_data
+                        res_data = stable_data
                 except Exception as se:
                     logger.error(f"❌ 稳定版配置文件载入失败: {se}")
             
-            logger.warning("⚠️ 无法从稳定版自愈，将回退到内置默认配置基线")
-            return self._base_data
+            if res_data is None:
+                logger.warning("⚠️ 无法从稳定版自愈，将回退到内置默认配置基线")
+                res_data = self._base_data
+
+        if getattr(self, "_initialized", False) and res_data:
+            try:
+                from yolov8.utils.common.event_bus import event_bus
+                event_bus.publish("CONFIG_RELOADED", res_data, sender="ConfigManager")
+            except Exception:
+                pass
+
+        return res_data
 
     def _save_default(self) -> Dict[str, Any]:
         """当配置文件缺失或解析失败时，返回内置默认值并尝试写入磁盘。"""

@@ -113,16 +113,16 @@ _MODULE_REMAP = {
 }
 
 _ATTRIBUTE_REMAP = {
-    "VLMRuleEngine": ("yolov8.core.vlm_rule_engine", "VLMRuleEngine"),
-    "VLMRule": ("yolov8.core.vlm_rule_engine", "VLMRule"),
-    "VLMEvalResult": ("yolov8.core.vlm_rule_engine", "VLMEvalResult"),
+    "VLMRuleEngine": ("yolov8.apps.vlm_rule_engine", "VLMRuleEngine"),
+    "VLMRule": ("yolov8.apps.vlm_rule_engine", "VLMRule"),
+    "VLMEvalResult": ("yolov8.apps.vlm_rule_engine", "VLMEvalResult"),
     "SyntheticAugmentor": ("yolov8.core.synthetic_augmentor", "SyntheticAugmentor"),
     "AugmentResult": ("yolov8.core.synthetic_augmentor", "AugmentResult"),
-    "HardwareWatchdog": ("yolov8.core.hardware_watchdog", "HardwareWatchdog"),
-    "ThermalState": ("yolov8.core.hardware_watchdog", "ThermalState"),
-    "ModelSizeHint": ("yolov8.core.hardware_watchdog", "ModelSizeHint"),
-    "TwinWebSocketStreamer": ("yolov8.core.twin_websocket_streamer", "TwinWebSocketStreamer"),
-    "CameraCalibration": ("yolov8.core.twin_websocket_streamer", "CameraCalibration"),
+    "HardwareWatchdog": ("yolov8.apps.hardware_watchdog", "HardwareWatchdog"),
+    "ThermalState": ("yolov8.apps.hardware_watchdog", "ThermalState"),
+    "ModelSizeHint": ("yolov8.apps.hardware_watchdog", "ModelSizeHint"),
+    "TwinWebSocketStreamer": ("yolov8.apps.twin_websocket_streamer", "TwinWebSocketStreamer"),
+    "CameraCalibration": ("yolov8.apps.twin_websocket_streamer", "CameraCalibration"),
 }
 
 def __getattr__(name: str) -> Any:

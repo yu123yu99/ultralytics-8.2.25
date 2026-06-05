@@ -17,23 +17,26 @@ def test_inference_gateway_memory_breaker():
     """测试推理网关内存熔断熔断自保护机制"""
     gateway = InferenceGateway.instance()
 
-    # 模拟内存使用率超限
-    with patch("psutil.virtual_memory") as mock_mem:
-        mock_mem.return_value.percent = 99.0
-        with pytest.raises(RuntimeError) as exc_info:
-            gateway.check_memory_breaker()
-        assert "SYSTEM MELTDOWN" in str(exc_info.value)
+    with patch.object(gateway, "_max_sys_mem_pct", 92.0), \
+         patch.object(gateway, "_max_gpu_mem_pct", 90.0):
 
-    # 模拟 GPU 显存使用率超限
-    with patch("psutil.virtual_memory") as mock_mem, \
-         patch("torch.cuda.is_available", return_value=True), \
-         patch("torch.cuda.current_device", return_value=0), \
-         patch("torch.cuda.mem_get_info", return_value=(100 * 1024**2, 1000 * 1024**2)):
-        mock_mem.return_value.percent = 50.0  # 保证系统内存正常
-        # 显存被占用了 900M/1000M = 90% (等于或超过配置的 max_gpu_mem_pct=90.0)
-        with pytest.raises(RuntimeError) as exc_info:
-            gateway.check_memory_breaker()
-        assert "GPU MELTDOWN" in str(exc_info.value)
+        # 模拟内存使用率超限
+        with patch("psutil.virtual_memory") as mock_mem:
+            mock_mem.return_value.percent = 99.0
+            with pytest.raises(RuntimeError) as exc_info:
+                gateway.check_memory_breaker()
+            assert "SYSTEM MELTDOWN" in str(exc_info.value)
+
+        # 模拟 GPU 显存使用率超限
+        with patch("psutil.virtual_memory") as mock_mem, \
+             patch("torch.cuda.is_available", return_value=True), \
+             patch("torch.cuda.current_device", return_value=0), \
+             patch("torch.cuda.mem_get_info", return_value=(100 * 1024**2, 1000 * 1024**2)):
+            mock_mem.return_value.percent = 50.0  # 保证系统内存正常
+            # 显存被占用了 900M/1000M = 90% (等于或超过配置的 max_gpu_mem_pct=90.0)
+            with pytest.raises(RuntimeError) as exc_info:
+                gateway.check_memory_breaker()
+            assert "GPU MELTDOWN" in str(exc_info.value)
 
 
 def test_inference_gateway_concurrency_lock():
