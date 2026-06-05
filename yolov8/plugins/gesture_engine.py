@@ -17,8 +17,14 @@ class GestureEngine(QThread):
     gesture_detected = Signal(str)   # 发送手势名称的字符串形式
     action_triggered = Signal(str)   # 发送根据映射表被翻译后的操作字符串
 
-    def __init__(self, cfg: ConfigManager) -> None:
+    def __init__(self, cfg: ConfigManager = None) -> None:
         super().__init__()
+        if cfg is None:
+            try:
+                from yolov8.utils.common.env_config import get_config_manager
+                cfg = get_config_manager()
+            except Exception:
+                pass
         self.cfg = cfg
         self._enabled = False
         
@@ -173,3 +179,4 @@ class GestureEngine(QThread):
 
 
 BasePlugin.register(GestureEngine)
+GesturePlugin = GestureEngine

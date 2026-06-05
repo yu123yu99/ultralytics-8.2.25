@@ -127,19 +127,34 @@ def register_detection_routes(app, deps) -> None:
             model_path = _optional_text(model_path, "model_path")
             deps.check_oom_protection()
 
-            async with deps.get_detect_semaphore():
-                image_data = await file.read()
-                _validate_payload_size(image_data, "image", _max_detection_upload_bytes(config))
-                model = deps.get_model(model_path)
-                result = await asyncio.to_thread(
-                    deps.process_image,
-                    image_data,
-                    model,
-                    conf,
-                    iou,
-                    imgsz,
-                )
-                return deps.detection_response_model(**result)
+            runtime = getattr(deps, "runtime", None)
+            in_queue = False
+            if runtime is not None:
+                max_queue = _config_get(config, "api.max_queue_requests", 10)
+                if max_queue > 0 and not runtime.try_increment_detect_queue(max_queue):
+                    raise HTTPException(
+                        status_code=503,
+                        detail="推理服务繁忙，排队人数已满，请稍后再试"
+                    )
+                in_queue = True
+
+            try:
+                async with deps.get_detect_semaphore():
+                    image_data = await file.read()
+                    _validate_payload_size(image_data, "image", _max_detection_upload_bytes(config))
+                    model = deps.get_model(model_path)
+                    result = await asyncio.to_thread(
+                        deps.process_image,
+                        image_data,
+                        model,
+                        conf,
+                        iou,
+                        imgsz,
+                    )
+                    return deps.detection_response_model(**result)
+            finally:
+                if in_queue and runtime is not None:
+                    runtime.decrement_detect_queue()
         except HTTPException:
             raise
         except Exception as exc:
@@ -173,17 +188,32 @@ def register_detection_routes(app, deps) -> None:
             )
             deps.check_oom_protection()
 
-            async with deps.get_detect_semaphore():
-                model = deps.get_model(model_path)
-                result = await asyncio.to_thread(
-                    deps.process_image,
-                    image_data,
-                    model,
-                    conf,
-                    iou,
-                    imgsz,
-                )
-                return deps.detection_response_model(**result)
+            runtime = getattr(deps, "runtime", None)
+            in_queue = False
+            if runtime is not None:
+                max_queue = _config_get(config, "api.max_queue_requests", 10)
+                if max_queue > 0 and not runtime.try_increment_detect_queue(max_queue):
+                    raise HTTPException(
+                        status_code=503,
+                        detail="推理服务繁忙，排队人数已满，请稍后再试"
+                    )
+                in_queue = True
+
+            try:
+                async with deps.get_detect_semaphore():
+                    model = deps.get_model(model_path)
+                    result = await asyncio.to_thread(
+                        deps.process_image,
+                        image_data,
+                        model,
+                        conf,
+                        iou,
+                        imgsz,
+                    )
+                    return deps.detection_response_model(**result)
+            finally:
+                if in_queue and runtime is not None:
+                    runtime.decrement_detect_queue()
         except HTTPException:
             raise
         except Exception as exc:
@@ -211,32 +241,47 @@ def register_detection_routes(app, deps) -> None:
             max_bytes = _max_detection_upload_bytes(config)
             deps.check_oom_protection()
 
-            async with deps.get_detect_semaphore():
-                model = deps.get_model(model_path)
-                results = []
+            runtime = getattr(deps, "runtime", None)
+            in_queue = False
+            if runtime is not None:
+                max_queue = _config_get(config, "api.max_queue_requests", 10)
+                if max_queue > 0 and not runtime.try_increment_detect_queue(max_queue):
+                    raise HTTPException(
+                        status_code=503,
+                        detail="推理服务繁忙，排队人数已满，请稍后再试"
+                    )
+                in_queue = True
 
-                for file in files:
-                    try:
-                        image_data = await file.read()
-                        _validate_payload_size(image_data, "image", max_bytes)
-                        result = await asyncio.to_thread(
-                            deps.process_image,
-                            image_data,
-                            model,
-                            conf,
-                            iou,
-                            imgsz,
-                        )
-                        result["filename"] = file.filename
-                        results.append(result)
-                    except Exception as exc:
-                        results.append(
-                            {
-                                "success": False,
-                                "filename": file.filename,
-                                "error": str(exc),
-                            }
-                        )
+            try:
+                async with deps.get_detect_semaphore():
+                    model = deps.get_model(model_path)
+                    results = []
+
+                    for file in files:
+                        try:
+                            image_data = await file.read()
+                            _validate_payload_size(image_data, "image", max_bytes)
+                            result = await asyncio.to_thread(
+                                deps.process_image,
+                                image_data,
+                                model,
+                                conf,
+                                iou,
+                                imgsz,
+                            )
+                            result["filename"] = file.filename
+                            results.append(result)
+                        except Exception as exc:
+                            results.append(
+                                {
+                                    "success": False,
+                                    "filename": file.filename,
+                                    "error": str(exc),
+                                }
+                            )
+            finally:
+                if in_queue and runtime is not None:
+                    runtime.decrement_detect_queue()
 
             return success_response(total=len(files), results=results)
         except HTTPException:
@@ -266,27 +311,55 @@ def register_detection_routes(app, deps) -> None:
             model_path = _optional_text(model_path, "model_path")
             deps.check_oom_protection()
 
-            content = await file.read()
-            _validate_payload_size(content, "video", _max_detection_upload_bytes(config))
-
+            # 引入流式写入防 OOM，分块从 UploadFile 读取并写入磁盘
+            max_bytes = _max_detection_upload_bytes(config)
+            total_bytes = 0
+            
             with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp_file:
-                tmp_file.write(content)
+                while True:
+                    chunk = await file.read(1024 * 1024)  # 每次读取 1MB
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        tmp_file.close()
+                        try:
+                            os.unlink(tmp_file.name)
+                        except Exception:
+                            pass
+                        raise HTTPException(status_code=413, detail="video exceeds the configured upload limit")
+                    tmp_file.write(chunk)
                 tmp_path = tmp_file.name
 
-            async with deps.get_detect_semaphore():
-                model = deps.get_model(model_path)
-                params = deps.build_inference_params(config, conf=conf, iou=iou)
-                results = await asyncio.to_thread(
-                    model.model.predict,
-                    source=tmp_path,
-                    conf=params["conf"],
-                    iou=params["iou"],
-                    imgsz=params["imgsz"],
-                    device=params["device"],
-                    half=params["half"],
-                    save=True,
-                    verbose=False,
-                )
+            runtime = getattr(deps, "runtime", None)
+            in_queue = False
+            if runtime is not None:
+                max_queue = _config_get(config, "api.max_queue_requests", 10)
+                if max_queue > 0 and not runtime.try_increment_detect_queue(max_queue):
+                    raise HTTPException(
+                        status_code=503,
+                        detail="推理服务繁忙，排队人数已满，请稍后再试"
+                    )
+                in_queue = True
+
+            try:
+                async with deps.get_detect_semaphore():
+                    model = deps.get_model(model_path)
+                    params = deps.build_inference_params(config, conf=conf, iou=iou)
+                    results = await asyncio.to_thread(
+                        model.predict_raw,
+                        source=tmp_path,
+                        conf=params["conf"],
+                        iou=params["iou"],
+                        imgsz=params["imgsz"],
+                        device=params["device"],
+                        half=params["half"],
+                        save=True,
+                        verbose=False,
+                    )
+            finally:
+                if in_queue and runtime is not None:
+                    runtime.decrement_detect_queue()
 
             return success_response(
                 message="video detection completed",

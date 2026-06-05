@@ -30,10 +30,12 @@ yolov8/core/hardware_watchdog.py — 边缘芯片热管控与硬件看门狗
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Callable, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -80,12 +82,35 @@ class WatchdogConfig:
     @classmethod
     def from_config(cls, cfg=None) -> "WatchdogConfig":
         if cfg is None:
-            return cls()
-        def g(key, default):
             try:
-                return cfg.get(key, default=default)
+                from yolov8.utils.config import get_config
+                cfg = get_config()
+            except Exception:
+                pass
+
+        def g(key, default):
+            if cfg is None:
+                return default
+            try:
+                val = cfg.get(key)
+                if val is None:
+                    if "." in key:
+                        parts = key.split(".")
+                        curr = cfg
+                        for p in parts:
+                            if hasattr(curr, "get"):
+                                curr = curr.get(p)
+                            elif isinstance(curr, dict):
+                                curr = curr.get(p)
+                            else:
+                                curr = None
+                                break
+                        if curr is not None:
+                            val = curr
+                return val if val is not None else default
             except Exception:
                 return default
+
         return cls(
             temp_yellow      = float(g("hardware_watchdog.temp_yellow",       75.0)),
             temp_red         = float(g("hardware_watchdog.temp_red",          83.0)),
@@ -158,6 +183,7 @@ class HardwareWatchdog:
         self._running  = False
         self._thread: Optional[threading.Thread] = None
         self._listeners: List[Callable[[WatchdogStatus], None]] = []
+        self._listeners_lock = threading.Lock()
 
         # 防抖计数器（各方向独立）
         self._above_yellow_count = 0
@@ -224,7 +250,8 @@ class HardwareWatchdog:
 
     def on_state_change(self, cb: Callable[[WatchdogStatus], None]) -> None:
         """注册热状态变更监听器（GUI 页面可用于实时显示温度告警）。"""
-        self._listeners.append(cb)
+        with self._listeners_lock:
+            self._listeners.append(cb)
 
     # ------------------------------------------------------------------
     # 内部：监控循环
@@ -232,42 +259,68 @@ class HardwareWatchdog:
 
     def _watch_loop(self) -> None:
         logger.info("[HardwareWatchdog] 监控循环已进入")
-        while self._running:
+        if os.name == 'nt':
             try:
-                gpu_temp = self._read_gpu_temp()
-                self._evaluate(gpu_temp)
+                import pythoncom
+                pythoncom.CoInitialize()
+                logger.info("[HardwareWatchdog] Windows 平台 COM 初始化成功")
             except Exception as exc:
-                logger.debug(f"[HardwareWatchdog] 采集异常: {exc}")
+                logger.warning(f"[HardwareWatchdog] 无法初始化 Windows COM 接口: {exc}")
+        try:
+            while self._running:
+                try:
+                    gpu_temp = self._read_gpu_temp()
+                    cpu_temp = self._read_cpu_temp()
+                    self._evaluate(gpu_temp, cpu_temp)
+                except Exception as exc:
+                    logger.debug(f"[HardwareWatchdog] 采集异常: {exc}")
 
-            # 响应式休眠
-            t = self._config.poll_interval_sec
-            step = 0.5
-            elapsed = 0.0
-            while elapsed < t and self._running:
-                time.sleep(step)
-                elapsed += step
+                # 响应式休眠
+                t = self._config.poll_interval_sec
+                step = 0.5
+                elapsed = 0.0
+                while elapsed < t and self._running:
+                    time.sleep(step)
+                    elapsed += step
+        finally:
+            if os.name == 'nt':
+                try:
+                    import pythoncom
+                    pythoncom.CoUninitialize()
+                    logger.info("[HardwareWatchdog] Windows 平台 COM 销毁成功")
+                except Exception:
+                    pass
         logger.info("[HardwareWatchdog] 监控循环已退出")
 
-    def _evaluate(self, gpu_temp: Optional[float]) -> None:
+    def _evaluate(self, gpu_temp: Optional[float], cpu_temp: Optional[float]) -> None:
         """根据当前温度更新热状态。"""
         with self._lock:
             old_state = self._status.state
             self._status.gpu_temp     = gpu_temp
+            self._status.cpu_temp     = cpu_temp
             self._status.last_updated = time.time()
 
-            if gpu_temp is None:
+            if gpu_temp is None and cpu_temp is None:
                 return
 
+            # 获取当前最高活动温度
+            if gpu_temp is not None and cpu_temp is not None:
+                active_temp = max(gpu_temp, cpu_temp)
+            elif gpu_temp is not None:
+                active_temp = gpu_temp
+            else:
+                active_temp = cpu_temp
+
             # ── 计算新状态 ────────────────────────────
-            if gpu_temp >= self._config.temp_critical:
+            if active_temp >= self._config.temp_critical:
                 self._above_critical_count += 1
                 self._above_red_count      += 1
                 self._above_yellow_count   += 1
-            elif gpu_temp >= self._config.temp_red:
+            elif active_temp >= self._config.temp_red:
                 self._above_critical_count = 0
                 self._above_red_count     += 1
                 self._above_yellow_count  += 1
-            elif gpu_temp >= self._config.temp_yellow:
+            elif active_temp >= self._config.temp_yellow:
                 self._above_critical_count = 0
                 self._above_red_count      = 0
                 self._above_yellow_count  += 1
@@ -292,7 +345,7 @@ class HardwareWatchdog:
                 model_hint = ModelSizeHint.MEDIUM
             else:
                 # 冷却恢复（回滞：必须降到 temp_cool 才还原）
-                if gpu_temp <= self._config.temp_cool:
+                if active_temp <= self._config.temp_cool:
                     new_state  = ThermalState.NORMAL
                     fps        = self._config.fps_full
                     model_hint = ModelSizeHint.FULL
@@ -309,7 +362,7 @@ class HardwareWatchdog:
                 ThermalState.RED: 2,
                 ThermalState.CRITICAL: 3
             }
-            if severity[new_state] < severity[old_state] and gpu_temp > self._config.temp_cool:
+            if severity[new_state] < severity[old_state] and active_temp > self._config.temp_cool:
                 new_state  = old_state
                 fps        = self._status.fps_limit
                 model_hint = self._status.model_hint
@@ -325,6 +378,7 @@ class HardwareWatchdog:
                 snapshot = WatchdogStatus(
                     state=new_state,
                     gpu_temp=gpu_temp,
+                    cpu_temp=cpu_temp,
                     fps_limit=fps,
                     model_hint=model_hint,
                     throttle_count=self._status.throttle_count,
@@ -332,10 +386,12 @@ class HardwareWatchdog:
                 )
 
                 icon = {"normal": "✅", "yellow": "⚠️", "red": "🔴", "critical": "🚨"}.get(new_state.value, "")
+                gpu_str = f"{gpu_temp:.1f}°C" if gpu_temp is not None else "N/A"
+                cpu_str = f"{cpu_temp:.1f}°C" if cpu_temp is not None else "N/A"
                 logger.warning(
                     f"[HardwareWatchdog] {icon} 热状态变更: "
                     f"{old_state.value.upper()} → {new_state.value.upper()} | "
-                    f"GPU={gpu_temp:.1f}°C | FPS限速={fps} | 模型={model_hint.value}"
+                    f"GPU={gpu_str} | CPU={cpu_str} | FPS限速={fps} | 模型={model_hint.value}"
                 )
 
                 # 广播事件
@@ -350,7 +406,9 @@ class HardwareWatchdog:
         except Exception:
             pass
         # 向注册的回调广播
-        for cb in self._listeners:
+        with self._listeners_lock:
+            listeners_copy = list(self._listeners)
+        for cb in listeners_copy:
             try:
                 cb(snapshot)
             except Exception as exc:
@@ -385,15 +443,71 @@ class HardwareWatchdog:
 
         return None
 
+    def _read_cpu_temp(self) -> Optional[float]:
+        """读取 CPU 温度，支持跨平台。"""
+        # 1. 尝试 psutil 传感器
+        try:
+            import psutil
+            if hasattr(psutil, "sensors_temperatures"):
+                temps = psutil.sensors_temperatures()
+                if temps:
+                    for name in ("cpu_thermal", "cpu-thermal", "coretemp", "cpu", "soc_thermal"):
+                        if name in temps and temps[name]:
+                            return float(temps[name][0].current)
+                    for key in temps:
+                        if temps[key]:
+                            return float(temps[key][0].current)
+        except Exception:
+            pass
+
+        # 2. Windows 平台回退 (WMI)
+        if os.name == 'nt':
+            try:
+                import wmi
+                w = wmi.WMI(namespace="root\\wmi")
+                temperature_info = w.MSAcpi_ThermalZoneTemperature()
+                if temperature_info:
+                    kelvin_10 = temperature_info[0].CurrentTemperature
+                    return (kelvin_10 / 10.0) - 273.15
+            except Exception:
+                pass
+
+        # 3. Linux 平台回退 (sysfs)
+        else:
+            try:
+                for path_str in (
+                    "/sys/class/thermal/thermal_zone0/temp",
+                    "/sys/class/thermal/thermal_zone1/temp",
+                    "/sys/devices/virtual/thermal/thermal_zone0/temp",
+                ):
+                    p = Path(path_str)
+                    if p.exists():
+                        val = p.read_text().strip()
+                        return float(val) / 1000.0
+            except Exception:
+                pass
+
+        return None
+
     def _init_nvml(self) -> None:
+        gpu_index = 0
+        if self._cfg:
+            try:
+                device_str = str(self._cfg.get("prediction.device", "cuda:0")).lower()
+                if "cuda:" in device_str:
+                    gpu_index = int(device_str.split("cuda:")[1].split(",")[0].strip())
+                elif device_str.isdigit():
+                    gpu_index = int(device_str)
+            except Exception:
+                pass
         try:
             import pynvml
             pynvml.nvmlInit()
-            self._nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            self._nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
             self._nvml_ok     = True
-            logger.info("[HardwareWatchdog] pynvml 初始化成功，直读 GPU 温度")
+            logger.info(f"[HardwareWatchdog] pynvml 初始化成功，监控 GPU:{gpu_index} 温度")
         except Exception as exc:
-            logger.info(f"[HardwareWatchdog] pynvml 不可用（{exc}），将回退到 RuntimeDashboard")
+            logger.info(f"[HardwareWatchdog] pynvml 不可用（{exc}），监控 GPU:{gpu_index} 失败，将回退到 RuntimeDashboard")
             self._nvml_ok = False
 
     def _shutdown_nvml(self) -> None:

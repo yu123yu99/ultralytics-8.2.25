@@ -142,6 +142,17 @@ def _upsert_model_rollback_approval(
             approval_index = index
             break
 
+    required_approvers = 2
+    expire_hours = 2.0
+    try:
+        from yolov8.utils.common.env_config import get_config_manager
+        cm = get_config_manager()
+        if cm:
+            required_approvers = int(cm.get("ops.rollback.required_approvers", 2))
+            expire_hours = float(cm.get("ops.rollback.expire_hours", 2.0))
+    except Exception:
+        pass
+
     if approval_payload is None:
         approval_payload = {
             "approval_id": f"rollback_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{_sha1_text(observation.observation_id)[:6]}",
@@ -157,14 +168,14 @@ def _upsert_model_rollback_approval(
             "status": "待审批",
             "ticket_id": observation.ticket_id,
             "report_path": "",
-            "required_approvers": 2,
+            "required_approvers": required_approvers,
             "current_approvers": [],
             "approval_notes": [],
             "approved_by": "",
             "approved_at": "",
             "executed_at": "",
             "execution_note": "",
-            "expires_at": _now_text(datetime.now() + timedelta(hours=2)),
+            "expires_at": _now_text(datetime.now() + timedelta(hours=expire_hours)),
             "rejected_by": "",
             "rejected_at": "",
             "rejection_reason": "",
@@ -181,10 +192,10 @@ def _upsert_model_rollback_approval(
                 "reason": "；".join(observation.suggestions) or observation.verdict,
                 "ticket_id": observation.ticket_id,
                 "status": "待审批" if str(approval_payload.get("status", "") or "待审批") in {"已驳回", "已超时"} else str(approval_payload.get("status", "") or "待审批"),
-                "required_approvers": int(approval_payload.get("required_approvers", 2) or 2),
+                "required_approvers": int(approval_payload.get("required_approvers", required_approvers) or required_approvers),
                 "current_approvers": list(approval_payload.get("current_approvers", []) or []),
                 "approval_notes": list(approval_payload.get("approval_notes", []) or []),
-                "expires_at": str(approval_payload.get("expires_at", "") or _now_text(datetime.now() + timedelta(hours=2))),
+                "expires_at": str(approval_payload.get("expires_at", "") or _now_text(datetime.now() + timedelta(hours=expire_hours))),
             }
         )
 

@@ -106,11 +106,11 @@ def test_camera_health_history_view_and_export(tmp_path):
 
 def test_acceptance_bundle_query_and_replay_followups(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        "yolov8.gui.widgets.project_health_page_checks.collect_project_health",
+        "yolov8.utils.health_check.collect_project_health",
         lambda project_root=None: [],
     )
     monkeypatch.setattr(
-        "yolov8.gui.widgets.project_health_page_helpers.summarize_results",
+        "yolov8.utils.health_check.summarize_results",
         lambda results: {"total": 0, "ok": 0, "warn": 0, "fail": 0},
     )
 
@@ -189,11 +189,11 @@ def test_phase2_gate_checks_and_batch_camera_policy_updates(monkeypatch, tmp_pat
     save_camera_inference_policy("cam_a", "A门", source="rtsp://cam-a", project_root=tmp_path)
     save_camera_inference_policy("cam_b", "B门", source="rtsp://cam-b", project_root=tmp_path)
     monkeypatch.setattr(
-        "yolov8.gui.widgets.project_health_page_checks.collect_project_health",
+        "yolov8.utils.health_check.collect_project_health",
         lambda project_root=None: [],
     )
     monkeypatch.setattr(
-        "yolov8.gui.widgets.project_health_page_helpers.summarize_results",
+        "yolov8.utils.health_check.summarize_results",
         lambda results: {"total": 0, "ok": 0, "warn": 0, "fail": 0},
     )
 

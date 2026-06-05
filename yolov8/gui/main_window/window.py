@@ -49,18 +49,18 @@ from yolov8.gui.widgets.fullscreen_video     import FullscreenVideo
 from yolov8.gui.widgets.toast_notification   import ToastNotification
 from yolov8.gui.widgets.shortcut_panel       import ShortcutPanel
 from yolov8.gui.widgets.command_palette_dialog import CommandPaletteDialog
-from yolov8.gui.main_window.layout_manager   import LayoutManager
-from yolov8.gui.main_window.window_inference_runtime import install_window_inference_runtime
-from yolov8.gui.main_window.window_model_sync import install_window_model_sync
+from yolov8.gui.main_window.layout_manager import LayoutManager
 from yolov8.gui.main_window.window_command_palette import (
     EXTRA_COMMAND_TARGETS,
     build_command_palette_entries,
 )
 from yolov8.gui.main_window.quick_actions import QUICK_ACTIONS, get_quick_action
+from yolov8.gui.main_window.window_inference_runtime import WindowInferenceRuntimeMixin
+from yolov8.gui.main_window.window_model_sync import WindowModelSyncMixin
 from yolov8.gui.main_window.window_background_tasks import (
-    _OpsPolicyScheduleThread,
+    WindowBackgroundTasksMixin,
     _StartupHealthCheckThread,
-    install_window_background_tasks,
+    _OpsPolicyScheduleThread,
 )
 from yolov8.gui.widgets.project_health_page_checks import (
     STATUS_FAIL,
@@ -86,7 +86,7 @@ def _ensure_application_fonts() -> None:
 
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin, WindowBackgroundTasksMixin):
     """
     Modular Command Center 主窗口。
 
@@ -524,8 +524,20 @@ class MainWindow(QMainWindow):
                     self._tray.hide()
                 except Exception as hide_exc:
                     logger.debug("隐藏系统托盘失败: %s", hide_exc)
-            finally:
                 self._tray = None
+
+        # 9. 停止全局看门狗与推流器，确保测试间清理干净
+        try:
+            from yolov8.core.hardware_watchdog import HardwareWatchdog
+            HardwareWatchdog.instance().stop()
+        except Exception as exc:
+            logger.warning("停止 HardwareWatchdog 失败: %s", exc)
+
+        try:
+            from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
+            TwinWebSocketStreamer.instance().stop()
+        except Exception as exc:
+            logger.warning("停止 TwinWebSocketStreamer 失败: %s", exc)
 
         event.accept()
 
@@ -538,11 +550,6 @@ class MainWindow(QMainWindow):
                 self._tray.hide_to_tray(self)
                 return
         super().changeEvent(event)
-
-
-install_window_inference_runtime(MainWindow)
-install_window_model_sync(MainWindow)
-install_window_background_tasks(MainWindow)
 
 
 # ------------------------------------------------------------------

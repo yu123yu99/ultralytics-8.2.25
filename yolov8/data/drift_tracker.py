@@ -7,6 +7,7 @@
 """
 
 import os
+from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 import logging
@@ -16,8 +17,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 class DriftTracker:
-    def __init__(self, bins: int = 64):
-        self.bins = self._normalize_bins(bins)
+    def __init__(self, bins: Optional[int] = None, cfg: Any = None):
+        from yolov8.utils.common.env_config import get_config_manager
+        self.cfg = cfg or get_config_manager()
+        config_bins = self.cfg.get("data.drift.bins", 64) if self.cfg else 64
+        self.bins = self._normalize_bins(bins if bins is not None else config_bins)
 
     @staticmethod
     def _normalize_bins(bins: int) -> int:
@@ -68,10 +72,13 @@ class DriftTracker:
         concat_hist = np.concatenate((hist_h, hist_s, hist_v)).flatten()
         return concat_hist
 
-    def analyze_distribution(self, dir_path: str, max_samples: int = 2000):
+    def analyze_distribution(self, dir_path: str, max_samples: Optional[int] = None):
         """对指定目录下的图片进行抽样并提取整体分布特征"""
         p = Path(dir_path)
-        max_samples = self._normalize_max_samples(max_samples)
+        config_max_samples = 2000
+        if self.cfg:
+            config_max_samples = int(self.cfg.get("data.drift.max_samples", 2000))
+        max_samples = self._normalize_max_samples(max_samples if max_samples is not None else config_max_samples)
         valid_exts = {".jpg", ".png", ".jpeg", ".bmp"}
         files = [f for f in p.glob("**/*") if f.is_file() and f.suffix.lower() in valid_exts]
         
@@ -121,11 +128,16 @@ class DriftTracker:
         
         kl_div = self.calculate_kl_divergence(p_dist, q_dist)
         
-        # 基于经验：如果全通道平均 KL 散度很大，意味着色偏/光照发生了剧变
+        severe_threshold = 0.8
+        moderate_threshold = 0.35
+        if self.cfg:
+            severe_threshold = float(self.cfg.get("data.drift.severe_threshold", 0.8))
+            moderate_threshold = float(self.cfg.get("data.drift.moderate_threshold", 0.35))
+            
         drift_level = "正常 (Normal)"
-        if kl_div > 0.8:
+        if kl_div > severe_threshold:
             drift_level = "剧烈漂移 (Severe Drift) - 模型可能失效！"
-        elif kl_div > 0.35:
+        elif kl_div > moderate_threshold:
             drift_level = "中度警报 (Moderate Drift) - 建议混入微调"
             
         return {

@@ -25,6 +25,17 @@ SAMPLE_IMAGE = PROJECT_ROOT / "data" / "samples" / "bus.jpg"
 SAMPLE_VIDEO = PROJECT_ROOT / "data" / "samples" / "bus.mp4"
 MODEL_PATH = PROJECT_ROOT / "yolov8" / "weights" / "yolov8n.pt"
 
+# ── 全局 Module 级别 Mock ──
+from yolov8.core.hardware_watchdog import HardwareWatchdog
+HardwareWatchdog._watch_loop = lambda self: None
+HardwareWatchdog._init_nvml = lambda self: None
+HardwareWatchdog._shutdown_nvml = lambda self: None
+
+from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
+TwinWebSocketStreamer.start = lambda self: True
+TwinWebSocketStreamer.stop = lambda self: None
+TwinWebSocketStreamer.push_frame = lambda *_, **__: None
+
 
 class _WorkflowConfig:
     def __init__(self, tmp_path: Path) -> None:
@@ -133,6 +144,11 @@ def _disable_main_window_background(monkeypatch) -> None:
         "_setup_ops_policy_schedule_runner",
         lambda self: None,
     )
+    monkeypatch.setattr(
+        main_window_module.MainWindow,
+        "_setup_tray",
+        lambda self: None,
+    )
 
 
 def test_image_detection_main_window_real_result_saved_and_logged(qtbot, monkeypatch, tmp_path):
@@ -168,7 +184,6 @@ def test_image_detection_main_window_real_result_saved_and_logged(qtbot, monkeyp
     assert saved and saved[0].stat().st_size > 0
     assert str(saved[0]) in window._layout_manager.log_card._log_edit.toPlainText()
     assert not thread.isRunning()
-    window.close()
 
 
 def test_video_analysis_track_thread_real_short_video_updates_page_and_stops(qtbot, monkeypatch, tmp_path):

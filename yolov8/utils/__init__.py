@@ -4,7 +4,62 @@
 """
 import sys
 import logging
+import importlib.util
+import importlib.machinery
 from importlib import import_module
+
+import types
+
+class ModuleProxy(types.ModuleType):
+    def __init__(self, fullname, real_target):
+        super().__init__(fullname)
+        self.__dict__["_real_target"] = real_target
+        self.__dict__["_real_module"] = None
+
+    def _get_real(self):
+        real_mod = self.__dict__.get("_real_module")
+        if real_mod is None:
+            real_target = self.__dict__.get("_real_target")
+            if real_target:
+                real_mod = import_module(real_target)
+                self.__dict__["_real_module"] = real_mod
+        return real_mod
+
+    def __getattr__(self, name):
+        real_mod = self._get_real()
+        if real_mod is not None:
+            return getattr(real_mod, name)
+        raise AttributeError(f"module has no attribute '{name}'")
+        
+    def __dir__(self):
+        real_mod = self._get_real()
+        if real_mod is not None:
+            return dir(real_mod)
+        return super().__dir__()
+
+class SysPathProxyLoader:
+    def create_module(self, spec):
+        fullname = spec.name
+        real_target = fullname.replace("yolov8.utils.ops_governance", "yolov8.governance.ops_governance")
+        return ModuleProxy(fullname, real_target)
+        
+    def exec_module(self, module):
+        if hasattr(module, "_get_real"):
+            real_module = module._get_real()
+            if real_module:
+                sys.modules[module.__name__] = real_module
+
+class SysPathProxyImporter:
+    """动态模块拦截器，允许将 utils 下缺失的子模块重定向到其实际位置，从而清除冗余的 Shim 代理文件"""
+    def find_spec(self, fullname, path, target=None):
+        if fullname.startswith("yolov8.utils.ops_governance"):
+            if fullname in sys.modules:
+                return None
+            spec = importlib.machinery.ModuleSpec(fullname, SysPathProxyLoader())
+            return spec
+        return None
+
+sys.meta_path.insert(0, SysPathProxyImporter())
 
 logger = logging.getLogger(__name__)
 
@@ -318,23 +373,26 @@ def __getattr__(name):
     使用缓存避免重复导入,提升性能
     支持性能监控和统计
     """
-    # 检查缓存
-    if name in _module_cache:
-        # 即使是缓存命中,也记录使用次数
-        if _enable_performance_monitoring and name in _module_load_stats:
-            _module_load_stats[name]['count'] += 1
-        return _module_cache[name]
-    
     # 检查是否在重映射表中
     if name in _MODULE_REMAP:
+        mapped_path = _MODULE_REMAP[name]
+        
+        # 如果已经存在于 sys.modules 中，直接返回以防止与系统导入机制脱节 (Desync)
+        if mapped_path in sys.modules:
+            if _enable_performance_monitoring and name in _module_load_stats:
+                _module_load_stats[name]['count'] += 1
+            return sys.modules[mapped_path]
+            
         try:
-            module = _load_module_with_monitoring(name, _MODULE_REMAP[name])
-            _module_cache[name] = module  # 缓存模块
-            return module
+            _load_module_with_monitoring(name, mapped_path)
+            # 强行从 sys.modules 中获取最新加载成功的实例，确立 Single Source of Truth
+            if mapped_path in sys.modules:
+                return sys.modules[mapped_path]
+            raise AttributeError(f"Import of {mapped_path} did not populate sys.modules")
         except ImportError as e:
             # 提供更友好的错误信息
             raise AttributeError(
-                f"module '{__name__}' has attribute '{name}' mapped to '{_MODULE_REMAP[name]}', "
+                f"module '{__name__}' has attribute '{name}' mapped to '{mapped_path}', "
                 f"but import failed: {e}"
             )
     
@@ -400,3 +458,10 @@ _sys.modules.setdefault("utils", _sys.modules[__name__])
 import os as _os
 if not _os.environ.get('YOLO_DISABLE_PRELOAD'):
     _preload_critical_modules()
+
+# ✅ 在包初始化尾部执行对 ops_feature_hub 的延迟重导出初始化
+try:
+    from yolov8.utils.ops_feature_hub import _initialize_feature_hub
+    _initialize_feature_hub()
+except Exception:
+    pass

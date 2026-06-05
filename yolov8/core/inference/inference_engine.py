@@ -22,12 +22,55 @@ class InferenceEngine(AbstractPredictor):
     YOLO 推理封装器。
     按职责仅处理模型加载与执行（线程安全增强版）。
     """
+    _active_instances = set()
+    _instances_lock = threading.Lock()
+
+    @classmethod
+    def reload_all_active_engines(cls, new_model_path: str) -> int:
+        with cls._instances_lock:
+            instances = list(cls._active_instances)
+        
+        reloaded_count = 0
+        for inst in instances:
+            try:
+                inst.load_model(new_model_path)
+                try:
+                    inst.config.set("prediction.model_path", new_model_path)
+                except Exception:
+                    pass
+                reloaded_count += 1
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).error(f"[InferenceEngine] 活跃实例热重载模型失败: {exc}")
+                
+        # 记录可信防篡改审计事件
+        try:
+            from yolov8.core.audit_logger import AuditLogger
+            AuditLogger.instance().log_ops_event("hot_reload", {
+                "new_model_path": new_model_path,
+                "reloaded_instances_count": reloaded_count,
+                "total_active_instances": len(instances)
+            })
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).error(f"[InferenceEngine] 记录热重载审计事件失败: {e}")
+            
+        return reloaded_count
 
     def __init__(self, config_manager: Any = None):
         self.config = config_manager or get_config()
         self.logger = get_logger(__name__)
         self._model = None
         self._lock = threading.Lock()
+        with self._instances_lock:
+            self._active_instances.add(self)
+
+    def __del__(self):
+        try:
+            with self._instances_lock:
+                self._active_instances.discard(self)
+        except Exception:
+            pass
 
     @property
     def model(self):

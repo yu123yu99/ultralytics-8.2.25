@@ -40,7 +40,7 @@ class VLMCommand(BaseCommand):
             from yolov8.vlm.vlm_router import VLMRouter
             from yolov8.vlm.vlm_schema import VLMRequest, VLMBackend
             
-            prmpt = args.prompt or "请详细描述并且用中文分析给定画面中的行为特征及其可能的风险隐患。"
+            prmpt = args.prompt or cfg.get("vlm.prompt") or "请详细描述并且用中文分析给定画面中的行为特征及其可能的风险隐患。"
             req = VLMRequest(prompt=prmpt)
             setattr(req, "image_path", args.image)
             

@@ -141,12 +141,53 @@ class NotificationHub:
     # ------------------------------------------------------------------
 
     def _c(self, key: str, default=None):
-        if self._cfg:
+        cfg = self._cfg
+        if cfg is None:
             try:
-                return self._cfg.get(key, default=default)
+                from yolov8.utils.config import get_config
+                cfg = get_config()
             except Exception:
                 pass
-        return default
+        if cfg is None:
+            return default
+
+        try:
+            val = cfg.get(key)
+            if val is None:
+                parts = key.split(".")
+                curr = cfg
+                for p in parts:
+                    if hasattr(curr, "get"):
+                        curr = curr.get(p)
+                    elif isinstance(curr, dict):
+                        curr = curr.get(p)
+                    else:
+                        curr = None
+                        break
+                val = curr
+
+            if val is None and key.startswith("notification."):
+                sub_key = key.replace("notification.", "")
+                alt_key = f"gui.defaults.notification_hub.{sub_key}"
+                parts = alt_key.split(".")
+                curr = cfg
+                for p in parts:
+                    if hasattr(curr, "get"):
+                        curr = curr.get(p)
+                    elif isinstance(curr, dict):
+                        curr = curr.get(p)
+                    else:
+                        curr = None
+                        break
+                val = curr
+
+            return val if val is not None else default
+        except Exception:
+            return default
+
+    @property
+    def timeout_sec(self) -> float:
+        return float(self._c("notification.timeout_sec", 10.0))
 
     @property
     def cooldown_min(self) -> float:
@@ -282,7 +323,7 @@ class NotificationHub:
                 url, data=payload,
                 headers={"Content-Type": "application/json; charset=utf-8"},
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                 body = json.loads(resp.read().decode())
             ok = body.get("errcode", -1) == 0
             if ok:
@@ -310,7 +351,7 @@ class NotificationHub:
                 url, data=payload,
                 headers={"Content-Type": "application/json; charset=utf-8"},
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                 body = json.loads(resp.read().decode())
             ok = body.get("errcode", -1) == 0
             if ok:
@@ -344,7 +385,7 @@ class NotificationHub:
                     f'attachment; filename="{Path(image_path).name}"',
                 )
                 mail.attach(part)
-            with smtplib.SMTP_SSL(self.smtp_host, self.smtp_port, timeout=15) as s:
+            with smtplib.SMTP_SSL(self.smtp_host, self.smtp_port, timeout=self.timeout_sec + 5.0) as s:
                 s.login(self.smtp_user, self.smtp_pass)
                 s.sendmail(self.smtp_user, [self.smtp_to], mail.as_string())
             logger.info("[NotificationHub] 邮件发送成功")

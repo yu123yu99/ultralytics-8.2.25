@@ -188,3 +188,49 @@ def register_ops_routes(app, deps) -> None:
             raise
         except Exception as exc:
             log_and_raise_http_error(deps.logger, "export detection results failed", exc)
+
+    @app.get(
+        "/api/v1/self-healing/status",
+        responses=build_error_responses(500),
+    )
+    async def get_self_healing_status():
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            
+            with self_healing_manager._lock:
+                heartbeats_info = {}
+                for t_id, info in self_healing_manager.heartbeats.items():
+                    heartbeats_info[t_id] = {
+                        "last_heartbeat": info["timestamp"],
+                        "metadata": info["metadata"]
+                    }
+                fused_list = list(self_healing_manager.fused_threads)
+                restarts_history = {t_id: list(history) for t_id, history in self_healing_manager.restart_history.items()}
+
+            return success_response(
+                heartbeats=heartbeats_info,
+                fused_threads=fused_list,
+                restarts_history=restarts_history,
+                total_recoveries=self_healing_manager.recovery_count
+            )
+        except Exception as exc:
+            log_and_raise_http_error(deps.logger, "get self-healing status failed", exc)
+
+    @app.post(
+        "/api/v1/self-healing/reset",
+        responses=build_error_responses(400, 500),
+    )
+    async def reset_self_healing_breaker(request: dict):
+        try:
+            thread_id = request.get("thread_id")
+            if not thread_id:
+                raise HTTPException(status_code=400, detail="thread_id must be provided")
+            
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            self_healing_manager.reset_circuit_breaker(thread_id)
+            return success_response(msg=f"Circuit breaker for thread {thread_id} reset successfully")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log_and_raise_http_error(deps.logger, "reset self-healing breaker failed", exc)
+

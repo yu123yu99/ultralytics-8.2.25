@@ -3,7 +3,7 @@ import json
 import zipfile
 import pytest
 
-from yolov8.utils.yolo_ecosystem_bridge import (
+from yolov8.adapters.yolo_ecosystem_bridge import (
     _normalize_external_training_outputs,
     _resolve_yolox_variant,
     build_ecosystem_bridge_reason,
@@ -20,9 +20,9 @@ from yolov8.utils.yolo_ecosystem_bridge import (
     run_ecosystem_validation,
 )
 from yolov8.utils.yolo_ecosystem_runtime import EcosystemRuntimeInfo
-import yolov8.utils.yolo_ecosystem_bridge as bridge_module
-import yolov8.utils.yolo_ecosystem_bridge_export as export_module
-import yolov8.utils.yolo_ecosystem_bridge_predict as predict_module
+import yolov8.adapters.yolo_ecosystem_bridge as bridge_module
+import yolov8.adapters.yolo_ecosystem_bridge_export as export_module
+import yolov8.adapters.yolo_ecosystem_bridge_predict as predict_module
 from pathlib import Path
 from PIL import Image
 

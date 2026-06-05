@@ -25,7 +25,7 @@ from yolov8.utils.yolo_legacy_runtime import (
     discover_legacy_runtime,
     legacy_export_bridge_ready,
 )
-from yolov8.utils.yolo_ecosystem_bridge import (
+from yolov8.adapters.yolo_ecosystem_bridge import (
     build_ecosystem_export_reason,
     ecosystem_export_bridge_ready,
     preferred_ecosystem_export_format,

@@ -240,12 +240,19 @@ class VideoThread(QThread):
                     # 动态获取看门狗和通道重连状态，更新 UI
                     status_list = self._rtsp_manager.get_status()
                     chan_status = next((s for s in status_list if s["channel_id"] == channel_id), None)
+                    is_running = chan_status.get("is_running", False) if chan_status else False
                     is_reconnecting = chan_status.get("is_reconnecting", False) if chan_status else False
-                    if is_reconnecting:
-                        self.status_changed.emit("Reconnecting")
                     
-                    time.sleep(self._reconnect_delay)
-                    continue
+                    if is_running or is_reconnecting:
+                        if is_reconnecting:
+                            self.status_changed.emit("Reconnecting")
+                            time.sleep(self._reconnect_delay)
+                        else:
+                            time.sleep(0.05)
+                        continue
+                    else:
+                        logger.info("VideoThread: 视频流已结束且无重连，退出推理循环")
+                        break
 
                 reconnect_attempts = 0  # 成功读取帧，重置重连计数
                 frame_idx += 1

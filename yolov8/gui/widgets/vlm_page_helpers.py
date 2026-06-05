@@ -60,16 +60,15 @@ class _VLMThread(QThread):
             if self.api_key and self.backend in env_map:
                 os.environ[env_map[self.backend]] = self.api_key
 
-            from yolov8.vlm.vlm_manager import APIBackend, MockBackend
+            from yolov8.vlm.vlm_manager import VLMManager
 
-            if self.backend in ("openai", "gemini", "claude"):
-                vlm = APIBackend(api_type=self.backend, api_key=self.api_key or None)
-            else:
-                vlm = MockBackend()
+            # 统一使用 VLMManager 创建后端，支持本地大模型以及 API 后端，增强模块解耦性与可扩展性
+            vlm = VLMManager(backend=self.backend, api_key=self.api_key or None)
 
-            vlm.load_model()
+            # 在后台线程中执行模型加载 (防卡死主线程)
+            vlm.backend.load_model()
             image = self.mosaic_path or self.image_path
-            result = vlm.analyze_image(image, self.prompt)
+            result = vlm.backend.analyze_image(image, self.prompt)
             self.result_ready.emit(result)
         except Exception as exc:
             logger.error("VLMThread error: %s", exc, exc_info=True)

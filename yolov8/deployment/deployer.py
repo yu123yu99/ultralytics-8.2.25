@@ -127,19 +127,13 @@ class UnifiedEdgeDeployer:
     def _validate_config(self, config_path: str):
         try:
             from yolov8.utils.config_validator import ConfigValidator
-            from yolov8.utils.config_validator import ConfigValidator
             validator = ConfigValidator(config_path)
             validator.load_and_validate()
-            # If no exception raised, it is valid
-            is_valid = True
-            errors = []
-            warnings = []
         except ImportError:
             self.logger.debug("配置验证模块不可用，跳过验证")
-        except ValueError:
-            raise
         except Exception as e:
-            self.logger.warning(f"配置验证失败: {str(e)}，继续执行", exc_info=True)
+            self.logger.error(f"配置验证失败: {str(e)}")
+            raise
 
     def _configure_device(self):
         # 检查是否有手动指定的设备类型（覆盖自动检测）
@@ -321,8 +315,8 @@ class UnifiedEdgeDeployer:
         if run_benchmark:
             try:
                 from yolov8.optimization.benchmark import PerformanceBenchmark
-                benchmark = PerformanceBenchmark(self.logger)
-                original_benchmark = benchmark.benchmark_model(model_path, num_runs=10)
+                benchmark = PerformanceBenchmark(self.logger, self.config_manager)
+                original_benchmark = benchmark.benchmark_model(model_path)
             except Exception as e:
                 self.logger.warning(f"基准测试警告: {e}")
 
@@ -382,8 +376,40 @@ class UnifiedEdgeDeployer:
                     
                     optimized_model = results.get('optimized') or results.get('onnx') or results.get('tensorrt') or model_path
                     
+                    benchmark_results = {}
+                    if run_benchmark:
+                        try:
+                            from yolov8.optimization.benchmark import PerformanceBenchmark
+                            benchmarker = PerformanceBenchmark(self.logger, self.config_manager)
+                            
+                            # 先对原 PyTorch 模型运行压测
+                            self.logger.info(f"正在对原始模型运行压测: {model_path}")
+                            orig_rpt = benchmarker.benchmark_model(model_path)
+                            for res in orig_rpt.results:
+                                if not res.error:
+                                    benchmark_results[res.backend] = {
+                                        "latency_ms": round(res.infer_ms_mean, 3),
+                                        "fps": round(res.fps, 2),
+                                        "total_ms": round(res.total_ms_mean, 3)
+                                    }
+                            
+                            # 对每个成功导出的有效格式运行压测
+                            for fmt, path in results.items():
+                                if fmt != 'optimized' and os.path.exists(str(path)):
+                                    self.logger.info(f"正在对导出模型 {fmt} 运行压测: {path}")
+                                    fmt_rpt = benchmarker.benchmark_model(str(path))
+                                    for res in fmt_rpt.results:
+                                        if not res.error:
+                                            benchmark_results[res.backend] = {
+                                                "latency_ms": round(res.infer_ms_mean, 3),
+                                                "fps": round(res.fps, 2),
+                                                "total_ms": round(res.total_ms_mean, 3)
+                                            }
+                        except Exception as e:
+                            self.logger.warning(f"基准测试过程出错: {e}", exc_info=True)
+
                     # 注入元数据
-                    self._save_export_meta(meta_path, model_path, model_hash, valid_formats, optimized_model)
+                    self._save_export_meta(meta_path, model_path, model_hash, valid_formats, optimized_model, benchmark_results)
 
         except Exception as e:
             raise RuntimeError(f"模型优化失败: {e}") from e
@@ -395,8 +421,8 @@ class UnifiedEdgeDeployer:
         if run_benchmark and original_benchmark:
             try:
                 from yolov8.optimization.benchmark import PerformanceBenchmark
-                benchmark = PerformanceBenchmark(self.logger)
-                benchmark.compare_models(model_path, optimized_model, num_runs=10)
+                benchmark = PerformanceBenchmark(self.logger, self.config_manager)
+                benchmark.compare_models(model_path, optimized_model)
             except Exception as _e:
                 self.logger.debug("Post-optimization benchmark failed: %s", _e, exc_info=True)
         self.logger.info(f"模型优化完成: {optimized_model}")
@@ -467,7 +493,7 @@ class UnifiedEdgeDeployer:
                 sha256.update(byte_block)
         return sha256.hexdigest()
 
-    def _save_export_meta(self, meta_path: str, model_path: str, m_hash: str, formats: list, out_model: str):
+    def _save_export_meta(self, meta_path: str, model_path: str, m_hash: str, formats: list, out_model: str, benchmark_results: Optional[dict] = None):
         """保存导出元数据"""
         meta = {
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -478,6 +504,10 @@ class UnifiedEdgeDeployer:
             "device": self.config.get('optimization.target_device', 'unknown'),
             "quantization": self.quantization
         }
+        if benchmark_results:
+            meta["benchmark"] = benchmark_results
+        # 确保元数据文件的父目录存在，防止意外删除或没被创建
+        os.makedirs(os.path.dirname(meta_path), exist_ok=True)
         with open(meta_path, 'w', encoding='utf-8') as f:
             json.dump(meta, f, indent=4)
         self.logger.info(f"元数据已导出: {meta_path}")

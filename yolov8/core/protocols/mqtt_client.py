@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from yolov8.core.protocol_runtime_config import mqtt_defaults
+from yolov8.utils.common.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,14 @@ class MQTTConfig:
     qos_default: int = 0
 
 
+def _load_unified_config():
+    try:
+        from yolov8.utils.common.env_config import get_config_manager
+        return get_config_manager()
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # MQTT 客户端
 # ---------------------------------------------------------------------------
@@ -75,8 +84,9 @@ class MQTTClient:
 
     def __init__(self, cfg: MQTTConfig = None, config_manager=None) -> None:
         self._cfg = cfg or MQTTConfig()
-        self._cm = config_manager
-        defaults = mqtt_defaults(config_manager)
+        cm = config_manager if config_manager is not None else _load_unified_config()
+        self._cm = cm
+        defaults = mqtt_defaults(cm)
         if not self._cfg.host:
             self._cfg.host = str(defaults.get("broker") or "")
         if not self._cfg.port:
@@ -96,6 +106,31 @@ class MQTTClient:
         self._reconnect_attempts = 0
         self._stop_evt = threading.Event()
         self._recv_thread: Optional[threading.Thread] = None
+
+        # 掉线缓冲 (Offline Buffer)
+        self._offline_buffer: List[dict] = []
+        self._offline_buffer_max_size = 100
+        self.reconnect_base_sec = 5.0
+        self.reconnect_max_sec = 60.0
+        self.reconnect_exp_base = 2.0
+        self.reconnect_jitter_ratio = 0.2
+        self.reconnect_check_interval_sec = 2.0
+        self.connect_timeout_sec = 5.0
+        self.connect_wait_sec = 3.0
+        self._reconnect_thread: Optional[threading.Thread] = None
+
+        if cm:
+            try:
+                self._offline_buffer_max_size = int(cm.get("mqtt.offline_buffer_max_size", defaults.get("offline_buffer_max_size", 100)))
+                self.reconnect_base_sec = float(cm.get("mqtt.reconnect_sec", defaults.get("reconnect_sec", 5.0)))
+                self.reconnect_max_sec = float(cm.get("mqtt.reconnect_max_sec", defaults.get("reconnect_max_sec", 60.0)))
+                self.reconnect_exp_base = float(cm.get("mqtt.reconnect_exp_base", 2.0))
+                self.reconnect_jitter_ratio = float(cm.get("mqtt.reconnect_jitter_ratio", 0.2))
+                self.reconnect_check_interval_sec = float(cm.get("mqtt.reconnect_check_interval_sec", 2.0))
+                self.connect_timeout_sec = float(cm.get("mqtt.connect_timeout_sec", 5.0))
+                self.connect_wait_sec = float(cm.get("mqtt.connect_wait_sec", 3.0))
+            except Exception:
+                pass
 
         # 公开回调（调用方覆盖）
         self.on_message: Optional[Callable[[str, Any], None]] = None
@@ -125,17 +160,27 @@ class MQTTClient:
                 qos: int = None, retain: bool = False) -> bool:
         """发布消息到指定 Topic。"""
         qos = qos if qos is not None else self._cfg.qos_default
+        raw_payload = payload
         if isinstance(payload, dict):
-            payload = json.dumps(payload, ensure_ascii=False)
-        if isinstance(payload, str):
-            payload = payload.encode()
+            raw_payload = json.dumps(payload, ensure_ascii=False)
+        if isinstance(raw_payload, str):
+            raw_payload = raw_payload.encode()
 
         with self._lock:
-            if not self._ensure_connected():
-                return False
+            connected = self._connected
+
+        if not connected:
+            with self._lock:
+                if len(self._offline_buffer) >= self._offline_buffer_max_size:
+                    self._offline_buffer.pop(0)
+                self._offline_buffer.append({"topic": topic, "payload": payload, "qos": qos, "retain": retain})
+            logger.debug(f"[MQTT] 连接断开，发布消息暂存入掉线缓冲区: topic={topic}")
+            return True
+
+        with self._lock:
             if self._backend == "paho":
-                return self._paho_publish(topic, payload, qos, retain)
-            return self._raw_publish(topic, payload, qos, retain)
+                return self._paho_publish(topic, raw_payload, qos, retain)
+            return self._raw_publish(topic, raw_payload, qos, retain)
 
     def subscribe(self, topic: str, qos: int = 0) -> bool:
         """订阅 Topic。"""
@@ -175,6 +220,14 @@ class MQTTClient:
                     self._connected = True
                     self._reconnect_attempts = 0
                     logger.info(f"[MQTT] 已连接 Broker（paho）: {self._cfg.host}:{self._cfg.port}")
+                    event_bus.publish("SYSTEM_OP", {
+                        "action": "MQTT_STATUS",
+                        "status": "connected",
+                        "message": f"MQTT Gateway: Connected to MQTT Broker at {self._cfg.host}:{self._cfg.port} (backend: paho)",
+                        "params": {"host": self._cfg.host, "port": self._cfg.port, "backend": "paho"}
+                    }, sender="MQTTGateway")
+                    # 补发掉线缓冲
+                    self._flush_offline_buffer()
                     # 恢复订阅
                     for t in self._subscriptions:
                         client.subscribe(t, self._cfg.qos_default)
@@ -187,6 +240,12 @@ class MQTTClient:
             def _on_disconnect(client, userdata, rc, properties=None):
                 self._connected = False
                 logger.warning(f"[MQTT] 断开连接 rc={rc}")
+                event_bus.publish("SYSTEM_OP", {
+                    "action": "MQTT_STATUS",
+                    "status": "disconnected",
+                    "message": f"MQTT Gateway: Disconnected from broker (rc={rc})",
+                    "params": {"rc": rc}
+                }, sender="MQTTGateway")
                 if self.on_disconnect:
                     self.on_disconnect()
 
@@ -217,8 +276,10 @@ class MQTTClient:
                 self._cfg.host, self._cfg.port, self._cfg.keepalive
             )
             self._paho_client.loop_start()
-            # 等最多 3 秒确认连接
-            for _ in range(30):
+            # 等最多 self.connect_wait_sec 秒确认连接
+            wait_limit = max(0.1, self.connect_wait_sec)
+            steps = int(wait_limit / 0.1)
+            for _ in range(steps):
                 if self._connected:
                     break
                 time.sleep(0.1)
@@ -228,12 +289,12 @@ class MQTTClient:
         except ImportError:
             logger.debug("[MQTT] paho-mqtt 未安装，降级为原生 socket 实现")
         except Exception as exc:
-            logger.debug(f"[MQTT] paho 连接失败: {exc}，降级")
+            logger.debug(f"[MQTT] paho连接失败: {exc}，降级")
 
         # 降级：原生 socket 实现 MQTT 3.1.1
         try:
             self._sock = socket.create_connection(
-                (self._cfg.host, self._cfg.port), timeout=5
+                (self._cfg.host, self._cfg.port), timeout=self.connect_timeout_sec
             )
             self._sock.settimeout(self._cfg.keepalive)
             self._raw_send_connect()
@@ -241,8 +302,17 @@ class MQTTClient:
             resp = self._sock.recv(4)
             if len(resp) >= 4 and resp[3] == 0:
                 self._connected = True
+                self._reconnect_attempts = 0
                 self._backend = "socket"
                 logger.info(f"[MQTT] 已连接 Broker（socket）: {self._cfg.host}:{self._cfg.port}")
+                event_bus.publish("SYSTEM_OP", {
+                    "action": "MQTT_STATUS",
+                    "status": "connected",
+                    "message": f"MQTT Gateway: Connected to MQTT Broker at {self._cfg.host}:{self._cfg.port} (backend: socket)",
+                    "params": {"host": self._cfg.host, "port": self._cfg.port, "backend": "socket"}
+                }, sender="MQTTGateway")
+                # 补发掉线缓冲
+                self._flush_offline_buffer()
                 # 启动接收线程
                 self._recv_thread = threading.Thread(
                     target=self._recv_loop, daemon=True
@@ -280,7 +350,7 @@ class MQTTClient:
     def _ensure_connected(self) -> bool:
         if self._connected:
             return True
-        return self._connect_inner()
+        return False
 
     # ------------------------------------------------------------------
     # paho 后端实现
@@ -420,9 +490,73 @@ class MQTTClient:
                 if not self._stop_evt.is_set():
                     logger.error(f"[MQTT] 接收循环异常: {exc}")
                     self._connected = False
+                    self._start_socket_reconnect()
                 break
         if self.on_disconnect:
             self.on_disconnect()
+
+    def _flush_offline_buffer(self) -> None:
+        with self._lock:
+            tasks = list(self._offline_buffer)
+            self._offline_buffer.clear()
+        
+        if tasks:
+            logger.info(f"[MQTT] 重新连接成功，开始补发掉线缓冲区内 {len(tasks)} 条消息...")
+            for t in tasks:
+                self.publish(t["topic"], t["payload"], t["qos"], t["retain"])
+
+    def _start_socket_reconnect(self) -> None:
+        if self._reconnect_thread is None or not self._reconnect_thread.is_alive():
+            self._reconnect_thread = threading.Thread(
+                target=self._socket_reconnect_loop,
+                name="MQTTSocketReconnect",
+                daemon=True,
+            )
+            self._reconnect_thread.start()
+
+    def _socket_reconnect_loop(self) -> None:
+        logger.info("[MQTT] 自动重连线程已启动")
+        base_sec = self.reconnect_base_sec
+        max_sec  = self.reconnect_max_sec
+        exp_base = self.reconnect_exp_base
+        jitter_ratio = self.reconnect_jitter_ratio
+        check_interval = self.reconnect_check_interval_sec
+
+        while not self._stop_evt.is_set():
+            with self._lock:
+                connected = self._connected
+                attempts = self._reconnect_attempts
+
+            if not connected:
+                import random
+                wait = min(base_sec * (exp_base ** attempts), max_sec)
+                jitter = wait * random.uniform(0.0, jitter_ratio)
+                wait_sec = round(wait + jitter, 1)
+
+                logger.info(f"[MQTT] 检测到连接断开，将在 {wait_sec}s 后进行第 {attempts + 1} 次重连...")
+                event_bus.publish("SYSTEM_OP", {
+                    "action": "MQTT_RECONNECT_ATTEMPT",
+                    "status": "reconnecting",
+                    "message": f"MQTT Gateway: Attempting reconnect {attempts + 1} in {wait_sec}s.",
+                    "params": {"attempt": attempts + 1, "wait_sec": wait_sec, "host": self._cfg.host}
+                }, sender="MQTTGateway")
+                
+                deadline = time.monotonic() + wait_sec
+                while time.monotonic() < deadline and not self._stop_evt.is_set():
+                    time.sleep(0.5)
+
+                if self._stop_evt.is_set():
+                    break
+
+                logger.info("[MQTT] 尝试重新连接 MQTT Broker...")
+                with self._lock:
+                    self._reconnect_attempts += 1
+                
+                if self._connect_inner():
+                    break
+            else:
+                time.sleep(check_interval)
+        logger.info("[MQTT] 自动重连线程已退出")
 
 
 __all__ = ["MQTTClient", "MQTTConfig", "MQTTMessage"]

@@ -68,22 +68,22 @@ class Deduplicator:
     """
 
     def __init__(self, images_dir: str, cfg: Any = None):
-        from yolov8.utils.config_manager import ConfigManager
+        from yolov8.utils.common.env_config import get_config_manager
         self.images_dir = Path(images_dir)
-        self.cfg = cfg or ConfigManager()
+        self.cfg = cfg or get_config_manager()
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def find_duplicates(
         self,
-        phash_threshold: int = 8,
-        cosine_threshold: float = 0.96,
+        phash_threshold: Optional[int] = None,
+        cosine_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         查找重复图像。
 
         Args:
-            phash_threshold:  两图 pHash 汉明距离 ≤ 此值认为可能重复（默认 8，满分 64）
-            cosine_threshold: 余弦相似度 ≥ 此值确认重复（默认 0.96）
+            phash_threshold:  两图 pHash 汉明距离 ≤ 此值认为可能重复（默认由配置决定，满分 64）
+            cosine_threshold: 余弦相似度 ≥ 此值确认重复（默认由配置决定）
 
         Returns:
             dict 包含:
@@ -91,6 +91,14 @@ class Deduplicator:
               - total_duplicates: int
               - suggested_remove: List[str]  每组除第一张外建议删除的列表
         """
+        phash_threshold = int(
+            self.cfg.get("data.deduplicate.phash_threshold")
+            if phash_threshold is None else phash_threshold
+        )
+        cosine_threshold = float(
+            self.cfg.get("data.deduplicate.cosine_threshold")
+            if cosine_threshold is None else cosine_threshold
+        )
         valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
         image_paths = sorted([
             p for p in self.images_dir.iterdir()

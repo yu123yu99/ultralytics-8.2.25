@@ -70,8 +70,50 @@ def package():
         "yolov8.utils.ops_dataset_augmentation",
         "yolov8.utils.ops_governance_followups",
         "yolov8.utils.ops_feature_hub_compat",
-        "yolov8.utils.ops_asset_ab"
+        "yolov8.utils.ops_asset_ab",
     ]
+
+    # 动态搜集所有可能被延迟/按需加载的 yolov8 子模块，确保 PyInstaller 不会漏掉它们
+    try:
+        sys.path.insert(0, os.path.abspath("."))
+        
+        # 1. 搜集 yolov8.utils 中的延迟加载模块
+        from yolov8.utils import _MODULE_REMAP
+        for val in _MODULE_REMAP.values():
+            if val not in hidden_imports:
+                hidden_imports.append(val)
+                
+        # 2. 搜集 ops_feature_hub 动态代理的子模块
+        from yolov8.utils.ops_feature_hub_compat_delegates import _DELEGATE_GROUPS
+        for mod_name in _DELEGATE_GROUPS.keys():
+            full_mod = f"yolov8.utils.{mod_name}"
+            if full_mod not in hidden_imports:
+                hidden_imports.append(full_mod)
+                
+        # 3. 收集整个 yolov8.governance 物理包下的所有业务模块，确保不漏掉治理子模块
+        gov_dir = os.path.abspath("yolov8/governance")
+        if os.path.exists(gov_dir):
+            for f_name in os.listdir(gov_dir):
+                if f_name.endswith(".py") and not f_name.startswith("__"):
+                    mod_name = f_name[:-3]
+                    full_gov_mod = f"yolov8.governance.{mod_name}"
+                    if full_gov_mod not in hidden_imports:
+                        hidden_imports.append(full_gov_mod)
+
+        # 4. 转换清洗：SysPathProxyImporter 运行时重定向拦截
+        #    将所有 yolov8.utils.ops_governance_xxx 映射为物理存在的 yolov8.governance.ops_governance_xxx
+        cleaned_hidden_imports = []
+        for imp in hidden_imports:
+            if imp.startswith("yolov8.utils.ops_governance"):
+                imp = imp.replace("yolov8.utils.ops_governance", "yolov8.governance.ops_governance")
+            if imp not in cleaned_hidden_imports:
+                cleaned_hidden_imports.append(imp)
+        hidden_imports = cleaned_hidden_imports
+        
+        print(f"动态收集完成，共加载 {len(hidden_imports)} 个隐藏导入子模块。")
+    except Exception as e:
+        print(f"[WARNING] 动态分析隐藏导入失败: {e}")
+
     for hi in hidden_imports:
         cmd.append(f"--hidden-import={hi}")
 

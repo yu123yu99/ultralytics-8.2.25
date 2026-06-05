@@ -123,8 +123,7 @@ def run_operation_gate_check(
     health_results = []
     health_summary = {"total": 0, "ok": 0, "warn": 0, "fail": 0}
     try:
-        from yolov8.gui.widgets.project_health_page_checks import collect_project_health
-        from yolov8.gui.widgets.project_health_page_helpers import summarize_results
+        from yolov8.utils.health_check import collect_project_health, summarize_results
 
         health_results = collect_project_health(root)
         health_summary = summarize_results(health_results)

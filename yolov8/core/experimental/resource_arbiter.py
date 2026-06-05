@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 硬件资源仲裁器 (Hardware Resource Arbiter)
@@ -31,9 +31,20 @@ def _normalized_load_value(value: Any) -> float:
 class ResourceArbiter:
     """动态算力仲裁引擎"""
     
-    def __init__(self, mem_threshold: float = 0.90, compute_threshold: float = 0.85):
-        self.mem_threshold = _bounded_float(mem_threshold, 0.90, 0.0, 1.0)
-        self.compute_threshold = _bounded_float(compute_threshold, 0.85, 0.0, 1.0)
+    def __init__(self, mem_threshold: Optional[float] = None, compute_threshold: Optional[float] = None, cfg: Any = None):
+        from yolov8.utils.common.env_config import get_config_manager
+        self.cfg = cfg or get_config_manager()
+        config_mem = self.cfg.get("optimization.arbiter.mem_threshold", 0.90) if self.cfg else 0.90
+        config_compute = self.cfg.get("optimization.arbiter.compute_threshold", 0.85) if self.cfg else 0.85
+        
+        self.mem_threshold = _bounded_float(
+            mem_threshold if mem_threshold is not None else config_mem,
+            0.90, 0.0, 1.0
+        )
+        self.compute_threshold = _bounded_float(
+            compute_threshold if compute_threshold is not None else config_compute,
+            0.85, 0.0, 1.0
+        )
         self.tasks: Dict[str, Any] = {} # task_id -> {priority, current_fps, target_fps}
         self._stop_event = threading.Event()
         self._monitor_thread = threading.Thread(target=self._resource_monitor_loop, daemon=True)
@@ -102,8 +113,14 @@ class ResourceArbiter:
         while not self._stop_event.is_set():
             load = self._normalize_load_snapshot(self._get_hardware_load())
             
+            offload_multiplier = 1.05
+            monitor_interval = 1.0
+            if self.cfg:
+                offload_multiplier = float(self.cfg.get("optimization.arbiter.offload_multiplier", 1.05))
+                monitor_interval = float(self.cfg.get("optimization.arbiter.monitor_interval_sec", 1.0))
+
             # ✅ 巅峰级优化：如果负载极高，先尝试集群卸载
-            if load["vram"] > self.mem_threshold * 1.05 and self.tasks:
+            if load["vram"] > self.mem_threshold * offload_multiplier and self.tasks:
                 self._try_cluster_offload()
 
             # 如果显存或算力超过阈值，启动压制 (Throttle)
@@ -112,7 +129,7 @@ class ResourceArbiter:
             else:
                 self._apply_recovery()
             
-            time.sleep(1.0) # 每秒仲裁一次
+            time.sleep(monitor_interval) # 每秒仲裁一次
 
     def _apply_throttling(self):
         """执行负载压制：优先级低的任务首当其冲"""
@@ -120,10 +137,16 @@ class ResourceArbiter:
             # 排序：按优先级升序，优先级越低越先被压制
             sorted_tasks = sorted(self.tasks.items(), key=lambda x: x[1]["priority"])
             
+            min_fps = 5.0
+            throttle_factor = 0.5
+            if self.cfg:
+                min_fps = float(self.cfg.get("optimization.arbiter.min_fps", 5.0))
+                throttle_factor = float(self.cfg.get("optimization.arbiter.throttle_factor", 0.5))
+
             for tid, info in sorted_tasks:
-                if info["current_fps"] > 5.0: # 最低保留 5fps
+                if info["current_fps"] > min_fps: # 最低保留 min_fps
                     old_fps = info["current_fps"]
-                    info["current_fps"] = max(5.0, info["current_fps"] * 0.5)
+                    info["current_fps"] = max(min_fps, info["current_fps"] * throttle_factor)
                     self._emit_adjustment(tid, info["current_fps"])
                     logger.warning("[Arbiter] Throttling task %s: %s -> %s FPS", tid, old_fps, info["current_fps"])
                     break # 每次压制一个，逐步降压
@@ -132,9 +155,14 @@ class ResourceArbiter:
         """执行负载恢复：优先级高的任务优先恢复"""
         with self._lock:
             sorted_tasks = sorted(self.tasks.items(), key=lambda x: x[1]["priority"], reverse=True)
+            
+            recovery_step = 5.0
+            if self.cfg:
+                recovery_step = float(self.cfg.get("optimization.arbiter.recovery_step_fps", 5.0))
+
             for tid, info in sorted_tasks:
                 if info["current_fps"] < info["target_fps"]:
-                    info["current_fps"] = min(info["target_fps"], info["current_fps"] + 5.0)
+                    info["current_fps"] = min(info["target_fps"], info["current_fps"] + recovery_step)
                     self._emit_adjustment(tid, info["current_fps"])
                     break
 

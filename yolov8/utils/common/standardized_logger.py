@@ -47,6 +47,17 @@ class LogConfig:
     enable_sensitive_filter: bool = True
 
 
+class SafeStreamHandler(logging.StreamHandler):
+    """安全的流输出Handler，防止把重定向的 stdout/stderr 意外关闭"""
+
+    def close(self) -> None:
+        self.acquire()
+        try:
+            self.flush()
+        finally:
+            self.release()
+
+
 class SensitiveDataFilter(logging.Filter):
     """敏感数据过滤器"""
 
@@ -301,7 +312,7 @@ class StandardizedLogger:
 
         # 控制台处理器
         if self.config.console_output:
-            console_handler = logging.StreamHandler(sys.stdout)
+            console_handler = SafeStreamHandler(sys.stdout)
             console_handler.setLevel(getattr(logging, self.config.console_level.upper()))
             console_handler.setFormatter(formatters["standard"])
             if sensitive_filter:
@@ -390,33 +401,40 @@ class StandardizedLogger:
         }
         return formatters
 
-    def debug(self, message: str, **context):
+    def debug(self, message: str, *args, **context):
         """记录DEBUG级别日志"""
-        self._log_with_context(logging.DEBUG, message, **context)
+        self._log_with_context(logging.DEBUG, message, *args, **context)
 
-    def info(self, message: str, **context):
+    def info(self, message: str, *args, **context):
         """记录INFO级别日志"""
-        self._log_with_context(logging.INFO, message, **context)
+        self._log_with_context(logging.INFO, message, *args, **context)
 
-    def warning(self, message: str, **context):
+    def warning(self, message: str, *args, **context):
         """记录WARNING级别日志"""
-        self._log_with_context(logging.WARNING, message, **context)
+        self._log_with_context(logging.WARNING, message, *args, **context)
 
-    def error(self, message: str, **context):
+    def error(self, message: str, *args, **context):
         """记录ERROR级别日志"""
-        self._log_with_context(logging.ERROR, message, **context)
+        self._log_with_context(logging.ERROR, message, *args, **context)
 
-    def critical(self, message: str, **context):
+    def critical(self, message: str, *args, **context):
         """记录CRITICAL级别日志"""
-        self._log_with_context(logging.CRITICAL, message, **context)
+        self._log_with_context(logging.CRITICAL, message, *args, **context)
 
-    def exception(self, message: str, **context):
+    def exception(self, message: str, *args, **context):
         """记录异常信息"""
-        self._log_with_context(logging.ERROR, message, exc_info=True, **context)
+        self._log_with_context(logging.ERROR, message, *args, exc_info=True, **context)
 
-    def _log_with_context(self, level: int, message: str, exc_info: bool = False, **context):
+    def _log_with_context(self, level: int, message: str, *args, exc_info: bool = False, **context):
         """带上下文的日志记录"""
         if self.logger.isEnabledFor(level):
+            # 处理传统的 % 格式化
+            if args:
+                try:
+                    message = message % args
+                except Exception:
+                    message = f"{message} {args}"
+
             # ✅ 从根源上修复：如果是 True，立即从 sys 获取异常信息，避免向下传递布尔值
             effective_exc_info = None
             if exc_info:

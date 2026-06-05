@@ -61,6 +61,12 @@ class FakeFastAPI:
 
         return decorator
 
+    def on_event(self, event_type):
+        def decorator(func):
+            return func
+
+        return decorator
+
     def _route(self, method, path, *args, **kwargs):
         def decorator(func):
             self.routes.append((method, path, func.__name__, kwargs))
@@ -216,7 +222,7 @@ def _load_server_module(monkeypatch, config_values=None):
     return module, cfg
 
 
-def test_create_app_reuses_module_app_and_updates_runtime(monkeypatch):
+def test_create_app_isolation_and_backward_compatibility(monkeypatch):
     module, cfg = _load_server_module(
         monkeypatch,
         {
@@ -226,12 +232,15 @@ def test_create_app_reuses_module_app_and_updates_runtime(monkeypatch):
         },
     )
 
-    created_app = module.create_app(cfg)
+    # 1. 验证向后兼容性（当不传 cfg 时返回模块级全局默认单例 app）
+    created_app_default = module.create_app()
+    assert created_app_default is module.app
 
-    assert created_app is module.app
-    assert module.config is cfg
+    # 2. 验证隔离性（当传入非空 cfg 时返回隔离的新 FastAPI 实例）
+    created_app = module.create_app(cfg)
+    assert created_app is not module.app
     assert created_app.state.config is cfg
-    assert created_app.state.api_middleware is module.api_middleware
+    assert created_app.state.api_middleware is not module.api_middleware
 
     route_paths = {path for _, path, _, _ in created_app.routes}
     route_kwargs = {path: kwargs for _, path, _, kwargs in created_app.routes}
@@ -261,7 +270,8 @@ def test_create_app_reuses_module_app_and_updates_runtime(monkeypatch):
     assert route_kwargs["/api/v1/alerts/history"]["response_model"] is not None
     assert 500 in route_kwargs["/api/v1/alerts/history"]["responses"]
 
-    semaphore = module.get_detect_semaphore()
+    # 验证新实例的隔离信号量也被正确应用
+    semaphore = created_app.state.runtime.get_detect_semaphore()
     assert getattr(semaphore, "_value", None) == 7
 
 

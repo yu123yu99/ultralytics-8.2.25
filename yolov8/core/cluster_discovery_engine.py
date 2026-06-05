@@ -74,7 +74,7 @@ def _collect_local_stats() -> dict:
         cpu_pct = psutil.cpu_percent(interval=None)
         mem_pct = psutil.virtual_memory().percent
     except Exception as exc:
-        logger.debug("[Cluster] psutil local stats unavailable: %s", exc, exc_info=True)
+        logger.debug(f"[Cluster] psutil local stats unavailable: {exc}", exc_info=True)
         cpu_pct = mem_pct = 0.0
 
     gpu_name = "N/A"
@@ -94,7 +94,7 @@ def _collect_local_stats() -> dict:
         gpu_mem_used  = mem_info.used  / 1024 ** 3
         gpu_mem_total = mem_info.total / 1024 ** 3
     except Exception as exc:
-        logger.debug("[Cluster] NVML GPU stats unavailable: %s", exc, exc_info=True)
+        logger.debug(f"[Cluster] NVML GPU stats unavailable: {exc}", exc_info=True)
     return {
         "cpu_pct": cpu_pct,
         "mem_pct": mem_pct,

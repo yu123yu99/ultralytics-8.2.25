@@ -29,7 +29,11 @@ def _page_api():
     return checks_module
 
 def _check_project_root(root: Path) -> HealthCheckResult:
-    required = [root / "yolov8", root / "tests", root / "config.yaml"]
+    import sys
+    if getattr(sys, 'frozen', False):
+        required = [root / "config.yaml"]
+    else:
+        required = [root / "yolov8", root / "tests", root / "config.yaml"]
     missing = [path.name for path in required if not path.exists()]
     if missing:
         return HealthCheckResult(
@@ -61,6 +65,9 @@ def _check_runtime_version_alignment(root: Path) -> HealthCheckResult:
     return HealthCheckResult("运行时版本", status, detail, suggestion)
 
 def _check_pytest_config(root: Path) -> HealthCheckResult:
+    import sys
+    if getattr(sys, 'frozen', False):
+        return HealthCheckResult("测试配置", STATUS_OK, "打包环境自动豁免测试配置检测")
     pytest_ini = root / "pytest.ini"
     pyproject = root / "pyproject.toml"
     if not pytest_ini.exists():
@@ -111,6 +118,11 @@ def _check_model_assets(root: Path) -> HealthCheckResult:
 
 def _check_runtime_dirs(root: Path) -> HealthCheckResult:
     names = ("logs", "runs", "data")
+    for name in names:
+        try:
+            (root / name).mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
     missing = [name for name in names if not (root / name).exists()]
     if missing:
         return HealthCheckResult(
@@ -159,6 +171,9 @@ def _check_disk_space(root: Path) -> HealthCheckResult:
     return HealthCheckResult("磁盘空间", STATUS_OK, detail)
 
 def _check_requirement_files(root: Path) -> HealthCheckResult:
+    import sys
+    if getattr(sys, 'frozen', False):
+        return HealthCheckResult("依赖清单", STATUS_OK, "打包环境已内置所有关键依赖")
     required = ["requirements.txt", "requirements-gui.txt", "requirements-test.txt"]
     missing = [name for name in required if not (root / name).exists()]
     if missing:

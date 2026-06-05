@@ -95,5 +95,45 @@ class EventBus:
         for callback in subscribers:
             self._executor.submit(_safe_execute, callback, event)
 
+# ─── 统一事件追踪落盘订阅者 (V2.5 终极演进要求) ──────────────────────────────────
+_events_file_lock = threading.Lock()
+
+def _persistent_event_logger(event: SystemEvent):
+    """自动将所有发布到 event_bus 的事件异步追加到 logs/events.jsonl"""
+    try:
+        import json
+        from pathlib import Path
+        
+        # 统一规范化存放目录
+        log_dir = Path("logs")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "events.jsonl"
+        
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        task_id = payload.get("task_id") or payload.get("TaskID") or "N/A"
+        op_type = payload.get("op_type") or payload.get("action") or event.topic
+        resources = payload.get("resources") or payload.get("resource_consumption") or {}
+        result = payload.get("result") or payload.get("status") or "info"
+        message = payload.get("message") or payload.get("msg") or ""
+        
+        record = {
+            "timestamp": event.timestamp,
+            "sender": event.sender,
+            "topic": event.topic,
+            "task_id": task_id,
+            "op_type": op_type,
+            "resources": resources,
+            "result": result,
+            "message": message,
+            "payload": payload
+        }
+        
+        with _events_file_lock:
+            with open(log_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
 # 全局快捷访问
 event_bus = EventBus()
+event_bus.subscribe("*", _persistent_event_logger)

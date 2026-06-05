@@ -12,10 +12,12 @@ import time
 import logging
 import numpy as np
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from yolov8.utils.ai.vlm_reasoning import VLMReasoner
 
 logger = logging.getLogger(__name__)
+
+from yolov8.utils.common.event_bus import event_bus
 
 
 class VisionBlackbox:
@@ -23,32 +25,50 @@ class VisionBlackbox:
 
     def __init__(
         self,
-        capacity: int = 600,
-        output_dir: str = "blackbox_records",
-        max_files: int = 50,
-        max_size_mb: float = 500.0,
+        capacity: Optional[int] = None,
+        output_dir: Optional[str] = None,
+        max_files: Optional[int] = None,
+        max_size_mb: Optional[float] = None,
         logger_override: Optional[logging.Logger] = None,
+        cfg: Any = None,
     ):
         self.logger = logger_override or logger
-        self.buffer = deque(maxlen=capacity)  # 约 20-30 秒视频 (存储的是 JPEG 字节流)
-        self.output_dir = Path(output_dir)
+        from yolov8.utils.common.env_config import get_config_manager
+        self.cfg = cfg or get_config_manager()
+
+        config_capacity = 600
+        config_output_dir = "blackbox_records"
+        config_max_files = 50
+        config_max_size_mb = 500.0
+        if self.cfg:
+            config_capacity = int(self.cfg.get("blackbox.capacity", 600))
+            config_output_dir = str(self.cfg.get("blackbox.output_dir", "blackbox_records"))
+            config_max_files = int(self.cfg.get("blackbox.max_files", 50))
+            config_max_size_mb = float(self.cfg.get("blackbox.max_size_mb", 500.0))
+
+        capacity_val = capacity if capacity is not None else config_capacity
+        self.buffer = deque(maxlen=capacity_val)  # 约 20-30 秒视频 (存储的是 JPEG 字节流)
+        self.output_dir = Path(output_dir if output_dir is not None else config_output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.max_files = max_files
-        self.max_size_mb = max_size_mb
+        self.max_files = max_files if max_files is not None else config_max_files
+        self.max_size_mb = max_size_mb if max_size_mb is not None else config_max_size_mb
         # 懒加载 VLM 避免初始化负担
         self._vlm = None
         self.logger.info(
             "[VisionBlackbox] Shield active, dynamic compression on: capacity=%s, max_files=%s, max_size_mb=%s",
-            capacity,
-            max_files,
-            max_size_mb,
+            capacity_val,
+            self.max_files,
+            self.max_size_mb,
         )
 
     def record_frame(self, frame: np.ndarray):
         """压入实时帧 (实时 JPEG 压缩以节省 90% 内存)"""
         try:
-            # 压缩质量设定为 80, 兼顾清晰度与体积
-            _, img_encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            jpeg_quality = 80
+            if self.cfg:
+                jpeg_quality = int(self.cfg.get("blackbox.jpeg_quality", 80))
+            # 压缩质量设定, 兼顾清晰度与体积
+            _, img_encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
             self.buffer.append(img_encoded.tobytes())
         except Exception as e:
             self.logger.debug("Vision blackbox frame encode failed: %s", e, exc_info=True)
@@ -81,9 +101,13 @@ class VisionBlackbox:
             # 解码第一帧获取尺寸
             first_frame = cv2.imdecode(np.frombuffer(snapshot[0], np.uint8), cv2.IMREAD_COLOR)
             h, w = first_frame.shape[:2]
+            
+            fps = 20.0
+            if self.cfg:
+                fps = float(self.cfg.get("blackbox.fps", 20.0))
 
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            out = cv2.VideoWriter(save_path, fourcc, 20.0, (w, h))
+            out = cv2.VideoWriter(save_path, fourcc, fps, (w, h))
 
             self.logger.info("[VisionBlackbox] Background exporting %s compressed frames", len(snapshot))
             for frame_data in snapshot:
@@ -146,6 +170,12 @@ class VisionBlackbox:
 
         except Exception as e:
             self.logger.debug("Vision blackbox cleanup failed: %s", e, exc_info=True)
+            event_bus.publish("FILE_OP", {
+                "action": "BLACKBOX_ERROR",
+                "status": "failed",
+                "message": f"Blackbox: Cleanup failed: {e}",
+                "params": {"error": str(e)}
+            }, sender="VisionBlackbox")
 
     def _delete_record_pair(self, mp4_path: Path):
         """安全地删除视频及其可能对应的报告文件"""
@@ -153,12 +183,24 @@ class VisionBlackbox:
             if mp4_path.exists():
                 mp4_path.unlink()
                 self.logger.info("[VisionBlackbox] Deleted old video: %s", mp4_path.name)
+                event_bus.publish("FILE_OP", {
+                    "action": "BLACKBOX_CLEANUP",
+                    "status": "success",
+                    "message": f"Blackbox: Deleted old video {mp4_path.name} to free disk space.",
+                    "params": {"deleted_file": mp4_path.name, "type": "video"}
+                }, sender="VisionBlackbox")
             
             # 尝试删除对应的 report.txt
             report_path = mp4_path.with_name(f"{mp4_path.name}.report.txt")
             if report_path.exists():
                 report_path.unlink()
                 self.logger.info("[VisionBlackbox] Deleted old report: %s", report_path.name)
+                event_bus.publish("FILE_OP", {
+                    "action": "BLACKBOX_CLEANUP",
+                    "status": "success",
+                    "message": f"Blackbox: Deleted old report {report_path.name} to free disk space.",
+                    "params": {"deleted_file": report_path.name, "type": "report"}
+                }, sender="VisionBlackbox")
         except Exception as e:
             self.logger.debug("Vision blackbox record delete failed: %s", e, exc_info=True)
 

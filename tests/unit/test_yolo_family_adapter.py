@@ -529,7 +529,7 @@ def test_yolo_family_adapter_enables_ppyoloe_native_bundle_export_when_onnx_prob
         raising=False,
     )
     monkeypatch.setattr(
-        "yolov8.utils.yolo_ecosystem_bridge._probe_paddle2onnx_runtime",
+        "yolov8.adapters.yolo_ecosystem_bridge._probe_paddle2onnx_runtime",
         lambda *_args, **_kwargs: (False, "paddle2onnx unavailable"),
     )
 

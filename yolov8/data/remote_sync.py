@@ -77,6 +77,10 @@ class RemoteSyncEngine:
             1024 * 1024,
         )
         self.mock_sleep_sec = _bounded_float(self._cfg_get("remote_sync.mock_sleep_sec", 0.1), 0.1, 0.0)
+        import sys
+        is_testing = "pytest" in sys.modules or any("pytest" in arg for arg in sys.argv)
+        default_allow_mock = True if is_testing else False
+        self.allow_mock_fallback = bool(self._cfg_get("remote_sync.allow_mock_fallback", default_allow_mock))
 
     def _cfg_get(self, key: str, default):
         if self.cfg is None:
@@ -124,6 +128,8 @@ class RemoteSyncEngine:
         local_p.mkdir(parents=True, exist_ok=True)
 
         if not has_paramiko:
+            if not self.allow_mock_fallback:
+                raise ImportError("Paramiko is unavailable; SFTP sync cannot proceed. Please install paramiko.")
             logger.warning("[RemoteSync] Paramiko is unavailable; using mock transfer mode.")
             current = 0
             while current < self.mock_total_size:

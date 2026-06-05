@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Page routing and model asset synchronization for MainWindow."""
+"""Page routing and model asset synchronization Mixin for MainWindow."""
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
 
-
 logger = logging.getLogger(__name__)
 
 
-def _on_page_changed(self, page_id: str) -> None:
+class WindowModelSyncMixin:
+    """MainWindow 页面路由与模型资产同步 Mixin"""
+
+    def _on_page_changed(self, page_id: str) -> None:
         self._layout_manager.switch_page(page_id)
         logger.debug("切换页面: %s", page_id)
 
@@ -28,8 +30,7 @@ def _on_page_changed(self, page_id: str) -> None:
         elif page_id in ("validate", "model_evaluation_center"):
             self._refresh_validate_page_preferred_model()
 
-
-def _ensure_train_page_model_sync_connected(self) -> None:
+    def _ensure_train_page_model_sync_connected(self) -> None:
         if self._train_page_model_sync_connected:
             return
         try:
@@ -39,8 +40,7 @@ def _ensure_train_page_model_sync_connected(self) -> None:
         except Exception as exc:
             logger.warning("连接训练模型同步信号失败: %s", exc)
 
-
-def _ensure_project_health_model_sync_connected(self) -> None:
+    def _ensure_project_health_model_sync_connected(self) -> None:
         if self._project_health_model_sync_connected:
             return
         try:
@@ -50,8 +50,7 @@ def _ensure_project_health_model_sync_connected(self) -> None:
         except Exception as exc:
             logger.warning("连接项目健康模型同步信号失败: %s", exc)
 
-
-def _ensure_model_library_signal_connected(self) -> None:
+    def _ensure_model_library_signal_connected(self) -> None:
         if self._model_library_signal_connected:
             return
         try:
@@ -67,8 +66,7 @@ def _ensure_model_library_signal_connected(self) -> None:
         except Exception as exc:
             logger.warning("连接模型库页面信号失败: %s", exc)
 
-
-def _ensure_model_release_linkage_signal_connected(self) -> None:
+    def _ensure_model_release_linkage_signal_connected(self) -> None:
         if self._model_release_linkage_signal_connected:
             return
         try:
@@ -80,8 +78,7 @@ def _ensure_model_release_linkage_signal_connected(self) -> None:
         except Exception as exc:
             logger.warning("连接模型发布联动页信号失败: %s", exc)
 
-
-def _refresh_validate_page_preferred_model(self, *, force: bool = False) -> None:
+    def _refresh_validate_page_preferred_model(self, *, force: bool = False) -> None:
         try:
             validate_page = (
                 self._layout_manager.get_loaded_center_tab("model_evaluation_center", "validate")
@@ -92,8 +89,7 @@ def _refresh_validate_page_preferred_model(self, *, force: bool = False) -> None
         except Exception as exc:
             logger.warning("刷新验证页模型失败: %s", exc)
 
-
-def _on_trained_model_synced(self, model_path: str) -> None:
+    def _on_trained_model_synced(self, model_path: str) -> None:
         try:
             self.control_bar.refresh_model_list()
         except Exception as exc:
@@ -105,8 +101,7 @@ def _on_trained_model_synced(self, model_path: str) -> None:
             "OK",
         )
 
-
-def _on_project_health_model_assets_updated(self, paths) -> None:
+    def _on_project_health_model_assets_updated(self, paths) -> None:
         try:
             self.control_bar.refresh_model_list()
         except Exception as exc:
@@ -119,8 +114,7 @@ def _on_project_health_model_assets_updated(self, paths) -> None:
             "OK",
         )
 
-
-def _on_model_library_prediction_default_changed(self, model_path: str) -> None:
+    def _on_model_library_prediction_default_changed(self, model_path: str) -> None:
         try:
             self.control_bar.refresh_model_list(preferred_model_path=model_path)
             self._on_model_changed(model_path)
@@ -132,8 +126,7 @@ def _on_model_library_prediction_default_changed(self, model_path: str) -> None:
             "OK",
         )
 
-
-def _on_model_library_training_default_changed(self, model_path: str) -> None:
+    def _on_model_library_training_default_changed(self, model_path: str) -> None:
         try:
             self.control_bar.refresh_model_list()
         except Exception as exc:
@@ -145,8 +138,7 @@ def _on_model_library_training_default_changed(self, model_path: str) -> None:
             "OK",
         )
 
-
-def _on_model_library_assets_updated(self, paths) -> None:
+    def _on_model_library_assets_updated(self, paths) -> None:
         try:
             self.control_bar.refresh_model_list()
         except Exception as exc:
@@ -158,14 +150,3 @@ def _on_model_library_assets_updated(self, paths) -> None:
             f"模型库已更新: {count} 个模型文件发生变更",
             "OK",
         )
-
-
-_MODEL_SYNC_METHODS = ('_on_page_changed', '_ensure_train_page_model_sync_connected', '_ensure_project_health_model_sync_connected', '_ensure_model_library_signal_connected', '_ensure_model_release_linkage_signal_connected', '_refresh_validate_page_preferred_model', '_on_trained_model_synced', '_on_project_health_model_assets_updated', '_on_model_library_prediction_default_changed', '_on_model_library_training_default_changed', '_on_model_library_assets_updated')
-
-
-def install_window_model_sync(window_cls) -> None:
-    for name in _MODEL_SYNC_METHODS:
-        setattr(window_cls, name, globals()[name])
-
-
-__all__ = ["install_window_model_sync"]

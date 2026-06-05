@@ -22,7 +22,7 @@ from yolov8.utils.yolo_family_adapter import (
     load_yolo_family_model,
     task_type_to_label,
 )
-from yolov8.utils.yolo_ecosystem_bridge import run_ecosystem_validation
+from yolov8.adapters.yolo_ecosystem_bridge import run_ecosystem_validation
 from yolov8.utils.yolo_ecosystem_runtime import (
     EXTERNAL_YOLO_FAMILIES,
     discover_ecosystem_runtime,

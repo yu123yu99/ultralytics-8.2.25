@@ -50,9 +50,11 @@ from yolov8.core.predict_stats import (
 logger = get_logger(__name__)
 
 # ✅ 延迟初始化：避免导入期副作用
+import threading
 config = None
 resource_manager = None
 path_helper = None
+_init_lock = threading.Lock()
 
 
 # ✅ 性能优化：添加缓存装饰器
@@ -61,37 +63,43 @@ from yolov8.utils.performance_optimizer import lru_cache_with_ttl
 
 @lru_cache_with_ttl(maxsize=1, ttl=3600)  # 缓存1小时
 def _get_config():
-    """延迟获取配置（带缓存）"""
+    """延迟获取配置（带缓存，线程安全）"""
     global config
     if config is None:
-        config = load_config()
-        logger.info("Prediction configuration loaded successfully")
+        with _init_lock:
+            if config is None:
+                config = load_config()
+                logger.info("Prediction configuration loaded successfully")
     return config
 
 
 # ✅ 性能优化：添加缓存装饰器
 @lru_cache_with_ttl(maxsize=1, ttl=3600)  # 缓存1小时
 def _get_resource_manager():
-    """延迟获取资源管理器（带缓存）"""
+    """延迟获取资源管理器（带缓存，线程安全）"""
     global resource_manager
     if resource_manager is None:
-        resource_manager = get_resource_manager()
+        with _init_lock:
+            if resource_manager is None:
+                resource_manager = get_resource_manager()
     return resource_manager
 
 
 def _get_path_helper():
-    """延迟获取路径管理器"""
+    """延迟获取路径管理器（线程安全）"""
     global path_helper
     if path_helper is None:
-        try:
-            _config, _logger, path_helper = init_common_modules()
-            # 复用统一 logger（若可用）
-            if _logger is not None:
-                global logger
-                logger = _logger
-        except Exception as e:
-            logger.warning(f"路径管理器初始化失败，使用默认行为: {e}")
-            path_helper = None  # type: ignore
+        with _init_lock:
+            if path_helper is None:
+                try:
+                    _config, _logger, path_helper = init_common_modules()
+                    # 复用统一 logger（若可用）
+                    if _logger is not None:
+                        global logger
+                        logger = _logger
+                except Exception as e:
+                    logger.warning(f"路径管理器初始化失败，使用默认行为: {e}")
+                    path_helper = None  # type: ignore
     return path_helper
 
 
@@ -226,6 +234,28 @@ def main(
 
     # ✅ 新增：检查TensorRT后端配置
     backend = config.get("prediction.backend", default="auto")
+
+    # ✅ AutoML 硬件自适应性能优化推荐 (RTX 4060 设备适配)
+    # 通过延迟加载的 AutoTuner 寻找最优加速后端，杜绝硬编码
+    try:
+        prediction_params = build_inference_params(config, conf=conf, iou=iou)
+        device = prediction_params["device"]
+    except Exception:
+        device = "cpu"
+
+    if config.get("prediction.auto_batch", False) and "cuda" in str(device):
+        try:
+            from yolov8.utils.auto_tuner import AutoTuner
+            tuner = AutoTuner()
+            recommended = tuner.profiler.recommend_config(model_size=config.get("model.name", "n"), task="predict")
+            recommended_backend = recommended["prediction"]["backend"]
+            recommended_precision = recommended["prediction"]["tensorrt"]["precision"]
+            logger.info(f"[AutoML Profiler] 硬件自适应推荐后端: {recommended_backend}, 精度: {recommended_precision}")
+            if backend == "auto":
+                backend = recommended_backend
+        except Exception as e:
+            logger.warning(f"AutoML 硬件性能分析失败: {e}")
+
     model_family = infer_model_family(model_path)
     use_external_predict_bridge = is_external_yolo_family(model_family)
     if use_external_predict_bridge:

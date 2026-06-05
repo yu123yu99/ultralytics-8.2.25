@@ -112,6 +112,15 @@ class JetsonTensorRTHelper:
             "/usr/local/lib/libnvinfer.so",
             "/usr/lib/x86_64-linux-gnu/libnvinfer.so",
         ]
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            cm = get_config_manager()
+            if cm:
+                configured_paths = cm.get("jetson.paths.tensorrt")
+                if configured_paths:
+                    tensorrt_paths = list(configured_paths)
+        except Exception:
+            pass
 
         for path in tensorrt_paths:
             if os.path.exists(path):
@@ -170,6 +179,15 @@ class JetsonTensorRTHelper:
             "/usr/local/cuda-11.4",
             "/usr/local/cuda-12.0",
         ]
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            cm = get_config_manager()
+            if cm:
+                configured_paths = cm.get("jetson.paths.cuda")
+                if configured_paths:
+                    cuda_paths = list(configured_paths)
+        except Exception:
+            pass
 
         for path in cuda_paths:
             if os.path.exists(path):
@@ -411,16 +429,16 @@ if __name__ == "__main__":
     print("Jetson TensorRT配置检查")
     print("=" * 60)
 
-    is_jetson = helper.self.is_jetson_device()
+    is_jetson = helper.is_jetson_device()
     print(f"是否为Jetson设备: {is_jetson}")
 
     if is_jetson:
-        tensorrt_ok, version, error = helper.self.check_tensorrt_installation()
+        tensorrt_ok, version, error = helper.check_tensorrt_installation()
         print(f"TensorRT状态: {'✓ 已安装' if tensorrt_ok else '✗ 未安装'}")
         if version:
             print(f"TensorRT版本: {version}")
 
-        cuda_ok, cuda_version = helper.self.check_cuda_installation()
+        cuda_ok, cuda_version = helper.check_cuda_installation()
         print(f"CUDA状态: {'✓ 已安装' if cuda_ok else '✗ 未安装'}")
         if cuda_version:
             print(f"CUDA版本: {cuda_version}")

@@ -27,6 +27,11 @@ class LLaVABackend(VLMBackend):
         self.device = self.cfg.get("vlm.llava.device", "cuda")
         self.model = None
         self.processor = None
+        self.is_mocked = False
+
+    def _init_model(self, *args, **kwargs):
+        """兼容原有测试套件"""
+        return self.load_model(*args, **kwargs)
 
     def load_model(self, precision: str = "auto"):
         """加载 LLaVA 模型并进行显存防爆和 4-bit/8-bit 自适应量化"""
@@ -89,6 +94,13 @@ class LLaVABackend(VLMBackend):
         except Exception as e:
             logger.warning(f"加载 LLaVA 硬件权重失败: {e}，降级为 Mock 模式")
             self.model = "MockLocalLLaVAInstance"
+            self.is_mocked = True
+            try:
+                from yolov8.utils.system.system_health import health_svc
+                if health_svc:
+                    health_svc.register_warning("LLaVA本地权重加载失败，已降级为 Mock 模式")
+            except Exception:
+                pass
 
     def analyze_image(self, image_path: str, prompt: str) -> str:
         """实现 VLMBackend 定义的抽象图像分析接口"""
@@ -142,7 +154,8 @@ class LLaVABackend(VLMBackend):
                 success=True,
                 backend=VLMBackendEnum.LLAVA,
                 raw_text=result_text,
-                latency_ms=round((time.perf_counter() - t0) * 1000, 2)
+                latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                is_mocked=self.is_mocked
             )
         except Exception as e:
             logger.error(f"LLaVA 本地执行失败: {e}", exc_info=True)
@@ -151,5 +164,6 @@ class LLaVABackend(VLMBackend):
                 backend=VLMBackendEnum.LLAVA,
                 raw_text="",
                 latency_ms=round((time.perf_counter() - t0) * 1000, 2),
-                error_message=str(e)
+                error_message=str(e),
+                is_mocked=self.is_mocked
             )

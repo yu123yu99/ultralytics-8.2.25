@@ -36,7 +36,12 @@ def _build_ui(self) -> None:
     tabs.addTab(self._build_nodes_tab(), "节点总览 & 任务分发")
     tabs.addTab(self._build_worker_tab(), "从机模式")
     tabs.addTab(self._build_security_tab(), "集群安全")
+    tabs.addTab(self._build_resilience_tab(), "容灾监控与自愈")
     root.addWidget(tabs, 1)
+
+
+# ... [保持 nodes, worker, security 标签页原有逻辑不变] ...
+
 
 
 def _build_nodes_tab(self) -> QWidget:
@@ -329,11 +334,114 @@ def _lbl(text: str) -> QLabel:
     return label
 
 
+def _build_resilience_tab(self) -> QWidget:
+    widget = QWidget()
+    layout = QVBoxLayout(widget)
+    layout.setSpacing(10)
+
+    # 1. 顶部数据卡片 (自愈与熔断概览)
+    stats_layout = QHBoxLayout()
+    self._lbl_total_recoveries = QLabel("累计自愈抢修次数: 0")
+    self._lbl_total_recoveries.setStyleSheet("color:#10B981; font-weight:bold; font-size:11px;")
+    self._lbl_fused_count = QLabel("当前处于熔断挂起流数: 0")
+    self._lbl_fused_count.setStyleSheet("color:#EF4444; font-weight:bold; font-size:11px;")
+    btn_refresh = QPushButton("手动刷新数据")
+    btn_refresh.setObjectName("BtnSecondary")
+    btn_refresh.setFixedWidth(100)
+    btn_refresh.clicked.connect(self._on_refresh_resilience_data)
+    
+    stats_layout.addWidget(self._lbl_total_recoveries)
+    stats_layout.addWidget(self._lbl_fused_count)
+    stats_layout.addStretch()
+    stats_layout.addWidget(btn_refresh)
+    layout.addLayout(stats_layout)
+
+    # 2. 两个主视图：左侧展示任务高可用拓扑，右侧展示流健康与熔断
+    main_split = QHBoxLayout()
+    
+    # ── 左侧：任务漂移拓扑
+    left_box = QGroupBox("活动任务高可用拓扑 (HA Topology)")
+    left_box.setStyleSheet(
+        "QGroupBox{color:#9CA3AF;font-size:11px;"
+        "border:1px solid #1F2937;border-radius:6px;"
+        "margin-top:6px;padding:8px;}"
+        "QGroupBox::title{subcontrol-origin:margin;left:8px;}"
+    )
+    left_layout = QVBoxLayout(left_box)
+    
+    self._ha_task_table = QTableWidget()
+    self._ha_task_table.setColumnCount(4)
+    self._ha_task_table.setHorizontalHeaderLabels(["任务 ID", "指派 IP", "活性状态", "错误详情"])
+    self._ha_task_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    self._ha_task_table.setStyleSheet(
+        "QTableWidget{background:#0D1117;color:#D1D5DB;border:none;font-size:11px;}"
+        "QHeaderView::section{background:#161B22;color:#9CA3AF;border:none;padding:4px;}"
+        "QTableWidget::item:alternate{background:#111827;}"
+        "QTableWidget::item:selected{background:#1D4ED8;}"
+    )
+    self._ha_task_table.setAlternatingRowColors(True)
+    self._ha_task_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    left_layout.addWidget(self._ha_task_table)
+    main_split.addWidget(left_box, 1)
+
+    # ── 右侧：流线程监控与熔断复位
+    right_box = QGroupBox("流线程心跳监测与自愈熔断")
+    right_box.setStyleSheet(left_box.styleSheet())
+    right_layout = QVBoxLayout(right_box)
+    
+    self._thread_health_table = QTableWidget()
+    self._thread_health_table.setColumnCount(3)
+    self._thread_health_table.setHorizontalHeaderLabels(["流线程 ID", "最近更新", "自愈熔断状态"])
+    self._thread_health_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    self._thread_health_table.setStyleSheet(self._ha_task_table.styleSheet())
+    self._thread_health_table.setAlternatingRowColors(True)
+    self._thread_health_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    right_layout.addWidget(self._thread_health_table, 1)
+    
+    # 复位控制区域
+    reset_ctrl = QHBoxLayout()
+    self._reset_thread_id_edit = QLineEdit()
+    self._reset_thread_id_edit.setPlaceholderText("选择上方流线程，或手动输入线程 ID")
+    self._reset_thread_id_edit.setStyleSheet(
+        "background:#111827;color:#D1D5DB;border:1px solid #1F2937;"
+        "border-radius:4px;padding:4px;font-size:11px;"
+    )
+    btn_reset_breaker = QPushButton("复位熔断器（一键上线）")
+    btn_reset_breaker.setObjectName("BtnPrimary")
+    btn_reset_breaker.setFixedWidth(160)
+    btn_reset_breaker.clicked.connect(self._on_reset_breaker)
+    
+    reset_ctrl.addWidget(self._reset_thread_id_edit, 1)
+    reset_ctrl.addWidget(btn_reset_breaker)
+    right_layout.addLayout(reset_ctrl)
+    
+    main_split.addWidget(right_box, 1)
+    layout.addLayout(main_split, 1)
+    
+    # 单击流线程列表自动填充输入框
+    self._thread_health_table.cellClicked.connect(self._on_thread_health_clicked)
+
+    # 设置定时自动刷新大屏数据 (每 2 秒)
+    self._resilience_timer = QTimer(self)
+    self._resilience_timer.timeout.connect(self._on_refresh_resilience_data)
+    self._resilience_timer.start(2000)
+
+    return widget
+
+
+def _on_thread_health_clicked(self, row: int, _col: int) -> None:
+    item = self._thread_health_table.item(row, 0)
+    if item:
+        self._reset_thread_id_edit.setText(item.text())
+
+
 def install_cluster_page_sections(page_cls) -> None:
     page_cls._build_ui = _build_ui
     page_cls._build_nodes_tab = _build_nodes_tab
     page_cls._build_worker_tab = _build_worker_tab
     page_cls._build_security_tab = _build_security_tab
+    page_cls._build_resilience_tab = _build_resilience_tab
+    page_cls._on_thread_health_clicked = _on_thread_health_clicked
     page_cls._lbl = staticmethod(_lbl)
 
 
@@ -342,6 +450,9 @@ __all__ = [
     "_build_security_tab",
     "_build_ui",
     "_build_worker_tab",
+    "_build_resilience_tab",
+    "_on_thread_health_clicked",
     "_lbl",
     "install_cluster_page_sections",
 ]
+

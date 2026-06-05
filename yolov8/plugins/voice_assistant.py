@@ -1,9 +1,34 @@
 """yolov8/plugins/voice_assistant.py — 由插件智能体维护"""
 from abc import ABCMeta
 from yolov8.plugins import BasePlugin, PluginNotAvailable
-from PyQt6.QtCore import QThread, pyqtSignal
 from yolov8.utils.common.env_config import ConfigManager
 import logging
+
+try:
+    from PyQt6.QtCore import QThread, pyqtSignal
+    PYQT_AVAILABLE = True
+except ImportError:
+    import threading
+    PYQT_AVAILABLE = False
+
+    class QThread(threading.Thread):
+        def __init__(self, parent=None):
+            super().__init__(daemon=True)
+        def wait(self, timeout=None):
+            if self.is_alive():
+                self.join(timeout=timeout/1000.0 if timeout else None)
+
+    class pyqtSignal:
+        def __init__(self, *args, **kwargs):
+            self._callbacks = []
+        def connect(self, cb):
+            self._callbacks.append(cb)
+        def emit(self, *args, **kwargs):
+            for cb in self._callbacks:
+                try:
+                    cb(*args, **kwargs)
+                except Exception:
+                    pass
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +45,7 @@ def get_voice_assistant(*args, **kwargs):
 class VoiceAssistantPlugin(BasePlugin, QThread, metaclass=VoiceAssistantMeta):
     """
     智能语音助理触发台。
-    在独立的监听线程等待语音关键词。触发之后将识别文本派发至后端。
+    在独立的监听线程等待语音关键词。触发之后将识别文本派发至后端.
     """
     
     # 唤醒确认反馈（比如用来发出 “滴” 提示音，或是告知外部切换 UI 状态）
@@ -28,7 +53,13 @@ class VoiceAssistantPlugin(BasePlugin, QThread, metaclass=VoiceAssistantMeta):
     # 当听到并成功转录某句话后丢出的完整文字串
     command_recognized = pyqtSignal(str)
 
-    def __init__(self, cfg: ConfigManager) -> None:
+    def __init__(self, cfg: ConfigManager = None) -> None:
+        if cfg is None:
+            try:
+                from yolov8.utils.common.env_config import get_config_manager
+                cfg = get_config_manager()
+            except Exception:
+                pass
         BasePlugin.__init__(self, cfg)
         QThread.__init__(self)
         

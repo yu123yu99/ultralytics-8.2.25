@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+import time
 from typing import Optional
 
 from PySide6.QtCore import Qt
@@ -292,5 +293,88 @@ class ClusterPage(QWidget):
         except Exception as exc:
             ToastNotification.show_message(f"加载审计日志失败: {exc}", level="ERROR")
 
+    def _on_reset_breaker(self) -> None:
+        thread_id = self._reset_thread_id_edit.text().strip()
+        if not thread_id:
+            ToastNotification.show_message("请先选择或输入需要复位的线程 ID", level="WARN")
+            return
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            self_healing_manager.reset_circuit_breaker(thread_id)
+            ToastNotification.show_message(f"已成功复位线程 {thread_id} 熔断器，开始恢复心跳监测", level="OK")
+            self._reset_thread_id_edit.clear()
+            self._on_refresh_resilience_data()
+        except Exception as exc:
+            ToastNotification.show_message(f"复位熔断器失败: {exc}", level="ERROR")
+
+    def _on_refresh_resilience_data(self) -> None:
+        """刷新高可用任务拓扑与自愈数据大屏"""
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            from yolov8.core.cluster_ha_manager import ClusterHAController
+            
+            # 1. 刷新自愈统计卡片
+            recovery_metrics = self_healing_manager.get_recovery_metrics()
+            total_rec = recovery_metrics.get("total_recoveries", 0)
+            self._lbl_total_recoveries.setText(f"累计自愈抢修次数: {total_rec}")
+            
+            with self_healing_manager._lock:
+                fused_threads_list = list(self_healing_manager.fused_threads)
+                heartbeats_snapshot = {}
+                for t_id, info in self_healing_manager.heartbeats.items():
+                    heartbeats_snapshot[t_id] = info["timestamp"]
+            
+            self._lbl_fused_count.setText(f"当前处于熔断挂起流数: {len(fused_threads_list)}")
+
+            # 2. 刷新高可用任务拓扑表
+            ha_controller = ClusterHAController.instance()
+            with ha_controller._registry_lock:
+                active_tasks = list(ha_controller._active_tasks.items())
+            
+            self._ha_task_table.setRowCount(0)
+            for t_id, t_info in active_tasks:
+                row = self._ha_task_table.rowCount()
+                self._ha_task_table.insertRow(row)
+                
+                assigned_ip = str(t_info.get("assigned_ip") or "未指派")
+                is_active = "Active (流推理中)" if t_info.get("is_active") else "Inactive (挂起/掉线)"
+                err_detail = str(t_info.get("last_error") or "无异常")
+                
+                vals = [t_id, assigned_ip, is_active, err_detail]
+                for col_idx, val in enumerate(vals):
+                    item = QTableWidgetItem(val)
+                    if col_idx == 2:
+                        if t_info.get("is_active"):
+                            item.setForeground(Qt.GlobalColor.green)
+                        else:
+                            item.setForeground(Qt.GlobalColor.red)
+                    self._ha_task_table.setItem(row, col_idx, item)
+
+            # 3. 刷新流线程心跳状态表
+            self._thread_health_table.setRowCount(0)
+            now = time.time()
+            for t_id, last_ts in heartbeats_snapshot.items():
+                row = self._thread_health_table.rowCount()
+                self._thread_health_table.insertRow(row)
+                
+                elapsed = now - last_ts
+                elapsed_str = f"活动中 ({elapsed:.1f} 秒前更新)" if elapsed < 60 else f"已丢失 ({elapsed:.0f} 秒前更新)"
+                
+                is_fused = "🚨 已熔断" if t_id in fused_threads_list else "🟢 健康正常"
+                
+                vals = [t_id, elapsed_str, is_fused]
+                for col_idx, val in enumerate(vals):
+                    item = QTableWidgetItem(val)
+                    if col_idx == 2:
+                        if t_id in fused_threads_list:
+                            item.setForeground(Qt.GlobalColor.red)
+                        else:
+                            item.setForeground(Qt.GlobalColor.green)
+                    self._thread_health_table.setItem(row, col_idx, item)
+
+        except Exception as exc:
+            logger.debug("刷新自愈容灾大屏数据失败: %s", exc)
+
 
 install_cluster_page_sections(ClusterPage)
+

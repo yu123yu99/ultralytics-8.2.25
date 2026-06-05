@@ -194,8 +194,8 @@ def create_offline_diagnostic_package(
     _copy_file_into_package(root / "config.yaml", package_dir, "config", included)
 
     try:
-        from yolov8.gui.widgets.project_health_page_checks import collect_project_health
-        from yolov8.gui.widgets.project_health_page_helpers import summarize_results
+        from yolov8.utils.health_check.checks import collect_project_health
+        from yolov8.utils.health_check.check_models import summarize_results
 
         health_results = collect_project_health(root)
         health_summary = summarize_results(health_results)

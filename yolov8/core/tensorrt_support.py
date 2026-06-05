@@ -41,10 +41,10 @@ class TensorRTExporter:
         self,
         model_path: str,
         output_path: str,
-        precision: str = "fp16",
-        workspace_gb: int = 4,
-        batch_size: int = 1,
-        img_size: Tuple[int, int] = (640, 640)
+        precision: Optional[str] = None,
+        workspace_gb: Optional[int] = None,
+        batch_size: Optional[int] = None,
+        img_size: Optional[Tuple[int, int]] = None
     ) -> bool:
         """
         导出模型为TensorRT格式
@@ -60,6 +60,18 @@ class TensorRTExporter:
         Returns:
             bool: 是否成功
         """
+        from yolov8.utils.config_manager import ConfigManager
+        cfg = ConfigManager()
+        if precision is None:
+            precision = cfg.get("prediction.tensorrt.precision", "fp16")
+        if workspace_gb is None:
+            workspace_gb = cfg.get("prediction.tensorrt.workspace_gb", 4)
+        if batch_size is None:
+            batch_size = cfg.get("prediction.batch_size", 1)
+        if img_size is None:
+            imgsz = cfg.get("prediction.imgsz", 640)
+            img_size = (imgsz, imgsz)
+
         if not self.trt_available:
             logger.error("TensorRT不可用，无法导出")
             return False
@@ -117,38 +129,21 @@ class TensorRTPredictor:
         self.engine_path = Path(engine_path)
         self.engine = None
         self.context = None
+        self.model = None
         self._load_engine()
     
     def _load_engine(self):
         """加载TensorRT引擎"""
         try:
-            import tensorrt as trt
-            import pycuda.driver as cuda
-            import pycuda.autoinit  # 自动初始化CUDA
-            
-            # 创建logger
-            TRT_LOGGER = trt.Logger(trt.Logger.WARNING)
-            
-            # 加载引擎
-            with open(self.engine_path, 'rb') as f:
-                runtime = trt.Runtime(TRT_LOGGER)
-                self.engine = runtime.deserialize_cuda_engine(f.read())
-            
-            if self.engine is None:
-                raise RuntimeError("无法加载TensorRT引擎")
-            
-            # 创建执行上下文
-            self.context = self.engine.create_execution_context()
+            # 优先使用Ultralytics YOLO加载模型，避免手动实例化带来的双倍显存占用
+            from ultralytics import YOLO
+            self.model = YOLO(str(self.engine_path))
             logger.info(f"✅ TensorRT引擎加载成功: {self.engine_path}")
-            
-        except ImportError as e:
-            logger.error(f"TensorRT或PyCUDA未安装: {e}")
-            raise
         except Exception as e:
             logger.error(f"加载TensorRT引擎失败: {e}", exc_info=True)
             raise
     
-    def predict(self, image_path: str, conf: float = 0.25, iou: float = 0.7):
+    def predict(self, image_path: str, conf: Optional[float] = None, iou: Optional[float] = None):
         """
         使用TensorRT执行推理
         
@@ -161,11 +156,18 @@ class TensorRTPredictor:
             推理结果
         """
         try:
-            # 使用Ultralytics YOLO的TensorRT推理
-            from ultralytics import YOLO
+            from yolov8.utils.config_manager import ConfigManager
+            cfg = ConfigManager()
             
-            model = YOLO(str(self.engine_path))
-            results = model.predict(
+            if conf is None:
+                conf = cfg.get("prediction.conf", 0.25)
+            if iou is None:
+                iou = cfg.get("prediction.iou", 0.7)
+                
+            if self.model is None:
+                raise RuntimeError("TensorRT引擎未加载")
+                
+            results = self.model.predict(
                 source=image_path,
                 conf=conf,
                 iou=iou,

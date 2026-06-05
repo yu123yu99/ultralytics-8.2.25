@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from yolov8.utils import ops_governance_site_merge as merge_module
-from yolov8.utils.ops_governance_site_merge import (
+from yolov8.governance.ops_governance_site_merge import (
     apply_multi_site_three_way_merge,
     build_multi_site_three_way_diff,
     save_multi_site_baseline_template,

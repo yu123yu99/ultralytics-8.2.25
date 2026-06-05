@@ -24,6 +24,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from yolov8.core.protocol_runtime_config import modbus_defaults
+from yolov8.utils.common.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,14 @@ _MB_EXCEPTIONS: Dict[int, str] = {
     0x0A: "网关路径不可用",
     0x0B: "网关目标未响应",
 }
+
+
+def _load_unified_config():
+    try:
+        from yolov8.utils.common.env_config import get_config_manager
+        return get_config_manager()
+    except Exception:
+        return None
 
 
 class ModbusError(RuntimeError):
@@ -88,6 +97,48 @@ class ModbusTCPClient:
         # 状态回调（GUI 可注册）
         self._on_status: Optional[Callable[[str], None]] = None
 
+        # 异步队列写入机制
+        import queue
+        self._task_queue = queue.Queue()
+        self._write_thread: Optional[threading.Thread] = None
+        self._stop_write   = threading.Event()
+
+        # 自动重连与指数退避
+        self._reconnect_thread: Optional[threading.Thread] = None
+        self._stop_reconnect   = threading.Event()
+        self._reconnect_attempts = 0
+
+        # 掉线缓冲 (Offline Buffer) - 本地磁盘持久化
+        from yolov8.utils.persistent_buffer import PersistentBuffer
+        self._offline_buffer = PersistentBuffer(
+            key_prefix="modbus",
+            cfg=cfg,
+            filename="offline_buffer_modbus.jsonl"
+        )
+        self.reconnect_base_sec = 5.0
+        self.reconnect_max_sec = 60.0
+        self.reconnect_exp_base = 2.0
+        self.reconnect_jitter_ratio = 0.2
+        self.reconnect_check_interval_sec = 2.0
+        self.queue_timeout_sec = 1.0
+        self.retries = 2
+
+        self.retry_delay_sec = 0.05
+
+        cm = cfg if cfg is not None else _load_unified_config()
+        if cm:
+            try:
+                self.reconnect_base_sec = float(cm.get("modbus.reconnect_sec", 5.0))
+                self.reconnect_max_sec = float(cm.get("modbus.reconnect_max_sec", 60.0))
+                self.reconnect_exp_base = float(cm.get("modbus.reconnect_exp_base", 2.0))
+                self.reconnect_jitter_ratio = float(cm.get("modbus.reconnect_jitter_ratio", 0.2))
+                self.reconnect_check_interval_sec = float(cm.get("modbus.reconnect_check_interval_sec", 2.0))
+                self.queue_timeout_sec = float(cm.get("modbus.queue_timeout_sec", 1.0))
+                self.retries = int(cm.get("modbus.retries", 2))
+                self.retry_delay_sec = float(cm.get("modbus.retry_delay_sec", 0.05))
+            except Exception:
+                pass
+
     # ------------------------------------------------------------------
     # 公开 API
     # ------------------------------------------------------------------
@@ -95,9 +146,38 @@ class ModbusTCPClient:
     def connect(self) -> bool:
         """建立连接，优先尝试 pymodbus，失败则降级为原生 socket。"""
         with self._lock:
-            return self._connect_inner()
+            ok = self._connect_inner()
+            if ok:
+                self._reconnect_attempts = 0
+                
+                # 启动异步写入 Worker 线程
+                if self._write_thread is None or not self._write_thread.is_alive():
+                    self._stop_write.clear()
+                    self._write_thread = threading.Thread(
+                        target=self._write_loop,
+                        name="ModbusWriteWorker",
+                        daemon=True,
+                    )
+                    self._write_thread.start()
+                
+                # 启动后台自动重连线程
+                if self.auto_reconnect:
+                    if self._reconnect_thread is None or not self._reconnect_thread.is_alive():
+                        self._stop_reconnect.clear()
+                        self._reconnect_thread = threading.Thread(
+                            target=self._reconnect_loop,
+                            name="ModbusReconnect",
+                            daemon=True,
+                        )
+                        self._reconnect_thread.start()
+            return ok
 
     def close(self) -> None:
+        self._stop_reconnect.set()
+        self._stop_write.set()
+        if hasattr(self, "_task_queue"):
+            self._task_queue.put(None)
+            
         with self._lock:
             self._close_inner()
 
@@ -128,25 +208,45 @@ class ModbusTCPClient:
 
     # ── 写操作 ────────────────────────────────────────────────────────────
 
-    def write_single_coil(self, address: int, value: bool) -> bool:
+    def write_single_coil(self, address: int, value: bool, sync: bool = False) -> bool:
         """FC05：写单个线圈。"""
-        return self._write_single(0x05, address, 0xFF00 if value else 0x0000)
+        if sync:
+            return self._write_single(0x05, address, 0xFF00 if value else 0x0000)
 
-    def write_single_register(self, address: int, value: int) -> bool:
+        # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
+        self._task_queue.put({"type": "single_coil", "address": address, "value": value})
+        return True
+
+    def write_single_register(self, address: int, value: int, sync: bool = False) -> bool:
         """FC06：写单个保持寄存器。"""
-        return self._write_single(0x06, address, value & 0xFFFF)
+        if sync:
+            return self._write_single(0x06, address, value & 0xFFFF)
 
-    def write_multiple_registers(self, address: int, values: List[int]) -> bool:
+        # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
+        self._task_queue.put({"type": "single_register", "address": address, "value": value})
+        return True
+
+    def write_multiple_registers(self, address: int, values: List[int], sync: bool = False) -> bool:
         """FC16：写多个保持寄存器。"""
-        if self._backend == "pymodbus" and self._pm_client:
-            return self._pm_write_multi(address, values)
-        return self._raw_write_multi(address, values)
+        if sync:
+            if self._backend == "pymodbus" and self._pm_client:
+                return self._pm_write_multi(address, values)
+            return self._raw_write_multi(address, values)
 
-    def write_multiple_coils(self, address: int, values: List[bool]) -> bool:
+        # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
+        self._task_queue.put({"type": "multi_registers", "address": address, "values": values})
+        return True
+
+    def write_multiple_coils(self, address: int, values: List[bool], sync: bool = False) -> bool:
         """FC15：写多个线圈。"""
-        if self._backend == "pymodbus" and self._pm_client:
-            return self._pm_write_multi_coils(address, values)
-        return self._raw_write_multi_coils(address, values)
+        if sync:
+            if self._backend == "pymodbus" and self._pm_client:
+                return self._pm_write_multi_coils(address, values)
+            return self._raw_write_multi_coils(address, values)
+
+        # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
+        self._task_queue.put({"type": "multi_coils", "address": address, "values": values})
+        return True
 
     # ------------------------------------------------------------------
     # 内部连接逻辑
@@ -159,13 +259,19 @@ class ModbusTCPClient:
             from pymodbus.client import ModbusTcpClient as PM
             self._pm_client = PM(
                 host=self.host, port=self.port,
-                timeout=self.timeout, retries=2,
+                timeout=self.timeout, retries=self.retries,
             )
             ok = self._pm_client.connect()
             if ok:
                 self._backend = "pymodbus"
                 self._connected = True
                 self._notify(f"✅ Modbus-TCP 已连接（pymodbus）→ {self.host}:{self.port}")
+                event_bus.publish("SYSTEM_OP", {
+                    "action": "MODBUS_STATUS",
+                    "status": "connected",
+                    "message": f"Modbus Gateway: Connected to Modbus device at {self.host}:{self.port} (backend: pymodbus)",
+                    "params": {"host": self.host, "port": self.port, "backend": "pymodbus"}
+                }, sender="ModbusGateway")
                 return True
         except ImportError:
             logger.debug("[ModbusTCP] pymodbus 未安装，降级为原生 socket")
@@ -181,11 +287,23 @@ class ModbusTCPClient:
             self._backend = "socket"
             self._connected = True
             self._notify(f"✅ Modbus-TCP 已连接（socket）→ {self.host}:{self.port}")
+            event_bus.publish("SYSTEM_OP", {
+                "action": "MODBUS_STATUS",
+                "status": "connected",
+                "message": f"Modbus Gateway: Connected to Modbus device at {self.host}:{self.port} (backend: socket)",
+                "params": {"host": self.host, "port": self.port, "backend": "socket"}
+            }, sender="ModbusGateway")
             return True
         except Exception as exc:
             self._connected = False
             self._notify(f"❌ Modbus-TCP 连接失败: {exc}")
             logger.error(f"[ModbusTCP] 连接失败: {exc}")
+            event_bus.publish("SYSTEM_OP", {
+                "action": "MODBUS_STATUS",
+                "status": "disconnected",
+                "message": f"Modbus Gateway: Disconnected or connection failed: {exc}",
+                "params": {"host": self.host, "port": self.port, "error": str(exc)}
+            }, sender="ModbusGateway")
             return False
 
     def _close_inner(self) -> None:
@@ -206,9 +324,10 @@ class ModbusTCPClient:
     def _ensure_connected(self) -> bool:
         if self._connected:
             return True
+        # 若开启了自动重连，则由后台异步重连线程处理，同步调用直接快速失败避免阻塞推理
         if self.auto_reconnect:
-            return self._connect_inner()
-        return False
+            return False
+        return self._connect_inner()
 
     # ------------------------------------------------------------------
     # 内部读写实现（pymodbus 后端）
@@ -398,6 +517,129 @@ class ModbusTCPClient:
             "connected": self._connected,
             "backend": self._backend,
         }
+
+    # ── 异步支持 ──────────────────────────────────────────────────────────
+
+    def _write_loop(self) -> None:
+        logger.info("[ModbusTCP] 后台异步写入 Worker 线程已启动")
+        import queue
+        while not self._stop_write.is_set():
+            try:
+                # 优先排空掉线缓冲区
+                if self._connected:
+                    with self._lock:
+                        buffer_tasks = self._offline_buffer.read_all()
+                        self._offline_buffer.clear()
+                    
+                    if buffer_tasks:
+                        logger.info(f"[ModbusTCP] 重新连接成功，开始补发掉线缓冲区内 {len(buffer_tasks)} 个写任务...")
+                        for t in buffer_tasks:
+                            if self._stop_write.is_set():
+                                break
+                            t_type = t.get("type")
+                            if t_type == "single_coil":
+                                self._write_single(0x05, t["address"], 0xFF00 if t["value"] else 0x0000)
+                            elif t_type == "single_register":
+                                self._write_single(0x06, t["address"], t["value"] & 0xFFFF)
+                            elif t_type == "multi_registers":
+                                if self._backend == "pymodbus" and self._pm_client:
+                                    self._pm_write_multi(t["address"], t["values"])
+                                else:
+                                    self._raw_write_multi(t["address"], t["values"])
+                              # 补发机制流控，保护 PLC 网络（不足三）
+                            elif t_type == "multi_coils":
+                                if self._backend == "pymodbus" and self._pm_client:
+                                    self._pm_write_multi_coils(t["address"], t["values"])
+                                else:
+                                    self._raw_write_multi_coils(t["address"], t["values"])
+                            # 补发机制流控，保护 PLC 网络（不足三）
+                            time.sleep(self.retry_delay_sec)
+
+                try:
+                    task = self._task_queue.get(timeout=self.queue_timeout_sec)
+                except queue.Empty:
+                    continue
+
+                if task is None:
+                    break
+
+                # 掉线状态下，由后台工作线程写入磁盘持久化缓冲区，避免阻塞主推理进程（缺陷一）
+                if not self._connected:
+                    with self._lock:
+                        self._offline_buffer.append(task)
+                    logger.debug(f"[ModbusTCP] 后台线程暂存掉线任务至持久化缓存")
+                    self._task_queue.task_done()
+                    continue
+
+                t_type = task.get("type")
+                success = False
+                if t_type == "single_coil":
+                    success = self._write_single(0x05, task["address"], 0xFF00 if task["value"] else 0x0000)
+                elif t_type == "single_register":
+                    success = self._write_single(0x06, task["address"], task["value"] & 0xFFFF)
+                elif t_type == "multi_registers":
+                    if self._backend == "pymodbus" and self._pm_client:
+                        success = self._pm_write_multi(task["address"], task["values"])
+                      # 补发机制流控，保护 PLC 网络（不足三）
+                    else:
+                        success = self._raw_write_multi(task["address"], task["values"])
+                elif t_type == "multi_coils":
+                    if self._backend == "pymodbus" and self._pm_client:
+                        success = self._pm_write_multi_coils(task["address"], task["values"])
+                    else:
+                        success = self._raw_write_multi_coils(task["address"], task["values"])
+
+                if not success:
+                    with self._lock:
+                        self._offline_buffer.append(task)
+                    logger.warning(f"[ModbusTCP] 后台写入失败，暂存至持久化缓存")
+
+                self._task_queue.task_done()
+            except Exception as exc:
+                logger.error(f"[ModbusTCP] 异步写入 Worker 发生异常: {exc}")
+        logger.info("[ModbusTCP] 后台异步写入 Worker 线程已退出")
+
+    def _reconnect_loop(self) -> None:
+        logger.info("[ModbusTCP] 自动重连循环已启动")
+        base_sec = max(2.0, self.reconnect_base_sec)
+        max_sec  = max(base_sec, self.reconnect_max_sec)
+        exp_base = self.reconnect_exp_base
+        jitter_ratio = self.reconnect_jitter_ratio
+        check_interval = self.reconnect_check_interval_sec
+
+        while not self._stop_reconnect.is_set():
+            with self._lock:
+                connected = self._connected
+                attempts = self._reconnect_attempts
+
+            if not connected:
+                import random
+                wait = min(base_sec * (exp_base ** attempts), max_sec)
+                jitter = wait * random.uniform(0.0, jitter_ratio)
+                wait_sec = round(wait + jitter, 1)
+
+                logger.info(f"[ModbusTCP] 检测到连接断开，将在 {wait_sec}s 后进行第 {attempts + 1} 次重连...")
+                event_bus.publish("SYSTEM_OP", {
+                    "action": "MODBUS_RECONNECT_ATTEMPT",
+                    "status": "reconnecting",
+                    "message": f"Modbus Gateway: Attempting reconnect {attempts + 1} in {wait_sec}s.",
+                    "params": {"attempt": attempts + 1, "wait_sec": wait_sec, "host": self.host}
+                }, sender="ModbusGateway")
+                
+                deadline = time.monotonic() + wait_sec
+                while time.monotonic() < deadline and not self._stop_reconnect.is_set():
+                    time.sleep(0.5)
+
+                if self._stop_reconnect.is_set():
+                    break
+
+                logger.info("[ModbusTCP] 开始尝试重新连接 Modbus...")
+                with self._lock:
+                    self._reconnect_attempts += 1
+                self.connect()
+            else:
+                time.sleep(check_interval)
+        logger.info("[ModbusTCP] 自动重连循环已退出")
 
 
 __all__ = ["ModbusTCPClient", "ModbusError"]

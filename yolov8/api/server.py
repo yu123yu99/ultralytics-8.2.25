@@ -138,15 +138,60 @@ if FASTAPI_AVAILABLE:
     async def auth_middleware(request, call_next):
         return await api_middleware.auth_middleware(request, call_next)
     
-    # ✅ 新增：创建默认API密钥（如果启用认证）
+    # ✅ 增强：首先尝试从配置/环境变量加载静态 API Key 以确保部署安全和幂等性
     if auth_enabled:
-        default_key = api_middleware.authenticator.create_api_key(
-            key_id='default',
-            permissions=['*'],  # 所有权限
-            expires_in=None  # 永不过期
-        )
-        logger.info(f"默认API密钥已创建（仅显示一次）: {default_key}")
-        logger.warning("请妥善保管API密钥，生产环境请修改默认密钥！")
+        static_key = config.get('api.api_key') or os.getenv('YOLOV8_API_KEY')
+        if static_key:
+            import hashlib
+            from yolov8.utils.api.api_auth import APIKey
+            key_hash = hashlib.sha256(static_key.encode()).hexdigest()
+            api_middleware.authenticator.api_keys['default'] = APIKey(
+                key_id='default',
+                key_hash=key_hash,
+                permissions=['*'],
+                expires_at=None
+            )
+            logger.info("✓ 静态 API 密钥配置加载成功（生产部署模式）")
+        else:
+            default_key = api_middleware.authenticator.create_api_key(
+                key_id='default',
+                permissions=['*'],  # 所有权限
+                expires_in=None  # 永不过期
+            )
+            logger.info(f"默认API密钥已创建（开发模拟模式，仅显示一次）: {default_key}")
+            logger.warning("请妥善保管API密钥，生产环境请修改默认密钥！")
+
+    @app.on_event("startup")
+    async def startup_event():
+        try:
+            from yolov8.core.cluster_ha_manager import ClusterHAController
+            ClusterHAController.instance().start()
+            logger.info("FastAPI 启动事件：ClusterHAController 启动成功")
+        except Exception as e:
+            logger.error(f"ClusterHAController 启动失败: {e}")
+
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            self_healing_manager.start_monitoring()
+            logger.info("FastAPI 启动事件：SelfHealingManager 启动成功")
+        except Exception as e:
+            logger.error(f"SelfHealingManager 启动失败: {e}")
+
+    @app.on_event("shutdown")
+    async def shutdown_event():
+        try:
+            from yolov8.core.cluster_ha_manager import ClusterHAController
+            ClusterHAController.instance().stop()
+            logger.info("FastAPI 关闭事件：ClusterHAController 停止成功")
+        except Exception as e:
+            logger.error(f"ClusterHAController 停止失败: {e}")
+
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            self_healing_manager.stop_monitoring()
+            logger.info("FastAPI 关闭事件：SelfHealingManager 停止成功")
+        except Exception as e:
+            logger.error(f"SelfHealingManager 停止失败: {e}")
 else:
     app = None
     api_middleware = None
@@ -355,7 +400,10 @@ def init_api() -> bool:
 
 if __name__ == "__main__":
     if init_api():
-        run_api_server()
+        host = config.get("api.host", "127.0.0.1")
+        port = int(config.get("api.port", 8000))
+        reload = bool(config.get("api.reload", False))
+        run_api_server(host=host, port=port, reload=reload)
 
 
 # =============================================================================
@@ -387,6 +435,128 @@ def create_app(cfg=None):
     if cfg is None:
         from yolov8.utils.config import get_config
         cfg = get_config()
+        _refresh_api_runtime(cfg, clear_model_cache=True)
+        return app
 
-    _refresh_api_runtime(cfg, clear_model_cache=True)
-    return app
+    # 动态实例化一个完全隔离的 FastAPI 实例、中间件以及 DetectionService
+    local_app = FastAPI(
+        title="YOLOv8 Local API",
+        description="本地YOLOv8检测API服务器（无需联网）",
+        version="1.0.0"
+    )
+    
+    # 配置CORS（允许本地访问）
+    local_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],  # 本地使用，允许所有来源
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # 创建独立的 ApiRuntime 并初始化
+    local_runtime = ApiRuntime(
+        config=cfg,
+        logger=logger,
+        fastapi_available=FASTAPI_AVAILABLE,
+        app=local_app,
+        create_api_middleware=create_api_middleware if FASTAPI_AVAILABLE else None,
+        auth_method_enum=AuthMethod if FASTAPI_AVAILABLE else None,
+    )
+    local_runtime.refresh(cfg, clear_model_cache=True)
+    local_app.state.runtime = local_runtime
+
+    local_detection_service = DetectionService(
+        runtime=local_runtime,
+        logger=logger,
+        http_exception_cls=HTTPException if FASTAPI_AVAILABLE else RuntimeError,
+        inference_deps_available=_INFERENCE_DEPS_AVAILABLE,
+        cv2_module=cv2,
+        np_module=np,
+    )
+
+    def get_local_model(model_path: Optional[str] = None) -> "YOLOType":
+        return local_detection_service.get_model(model_path)
+        
+    def process_local_image(image_data: bytes, model: "YOLOType", conf: float, iou: float, imgsz: int) -> Dict[str, Any]:
+        return local_detection_service.process_image(image_data, model, conf, iou, imgsz)
+
+    def check_local_oom_protection():
+        try:
+            import torch
+            if torch.cuda.is_available():
+                free_gb = torch.cuda.mem_get_info()[0] / (1024**3)
+                threshold = cfg.get("api.oom_memory_threshold_gb", default=1.0)
+                if free_gb < threshold:
+                    raise HTTPException(503, f"显存不足，请稍后重试 (Free: {free_gb:.2f}GB)")
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.debug(f"检查显存失败或环境不支持: {e}")
+
+    # 将所有隔离状态挂载在局部 SimpleNamespace 里作为依赖注入
+    local_route_deps = SimpleNamespace(
+        logger=logger,
+        path_helper=path_helper,
+        runtime=local_runtime,
+        websocket_available=WEBSOCKET_AVAILABLE,
+        detection_response_model=DetectionResponse,
+        model_info_response_model=ModelInfoResponse,
+        build_inference_params=build_inference_params,
+        get_api_middleware=lambda: local_runtime.api_middleware,
+        get_config=lambda: cfg,
+        get_detect_semaphore=lambda: local_runtime.get_detect_semaphore(),
+        get_model=get_local_model,
+        process_image=process_local_image,
+        check_oom_protection=check_local_oom_protection,
+    )
+
+    # 注册路由到这个独立的 app 实例上
+    register_error_handlers(local_app, local_route_deps)
+    register_health_routes(local_app, local_route_deps)
+    register_model_routes(local_app, local_route_deps)
+    register_detection_routes(local_app, local_route_deps)
+    register_ops_routes(local_app, local_route_deps)
+    register_auth_routes(local_app, local_route_deps)
+    register_stream_routes(local_app, local_route_deps)
+    register_industrial_routes(local_app, local_route_deps)
+
+    # 局部应用中间件注册
+    if local_runtime.api_middleware is not None:
+        @local_app.middleware("http")
+        async def auth_middleware(request, call_next):
+            return await local_runtime.api_middleware.auth_middleware(request, call_next)
+
+    @local_app.on_event("startup")
+    async def startup_event():
+        try:
+            from yolov8.core.cluster_ha_manager import ClusterHAController
+            ClusterHAController.instance().start()
+            logger.info("FastAPI 启动事件 (local)：ClusterHAController 启动成功")
+        except Exception as e:
+            logger.error(f"ClusterHAController (local) 启动失败: {e}")
+
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            self_healing_manager.start_monitoring()
+            logger.info("FastAPI 启动事件 (local)：SelfHealingManager 启动成功")
+        except Exception as e:
+            logger.error(f"SelfHealingManager (local) 启动失败: {e}")
+
+    @local_app.on_event("shutdown")
+    async def shutdown_event():
+        try:
+            from yolov8.core.cluster_ha_manager import ClusterHAController
+            ClusterHAController.instance().stop()
+            logger.info("FastAPI 关闭事件 (local)：ClusterHAController 停止成功")
+        except Exception as e:
+            logger.error(f"ClusterHAController (local) 停止失败: {e}")
+
+        try:
+            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+            self_healing_manager.stop_monitoring()
+            logger.info("FastAPI 关闭事件 (local)：SelfHealingManager 停止成功")
+        except Exception as e:
+            logger.error(f"SelfHealingManager (local) 停止失败: {e}")
+
+    return local_app

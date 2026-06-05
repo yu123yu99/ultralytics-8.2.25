@@ -91,7 +91,10 @@ CONFIG_PATH_ENTRIES = (
 )
 
 def get_project_root() -> Path:
-    """返回仓库根目录。"""
+    """返回仓库根目录（支持打包环境与源码环境自动适配）。"""
+    import sys
+    if getattr(sys, 'frozen', False):
+        return Path(sys.executable).parent.resolve()
     return Path(__file__).resolve().parents[3]
 
 def status_to_text(status: str) -> str:

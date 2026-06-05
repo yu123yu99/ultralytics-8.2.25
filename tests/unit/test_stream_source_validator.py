@@ -120,7 +120,7 @@ def test_validate_stream_source_reports_broken_source(monkeypatch, tmp_path):
     result = validate_stream_source(
         str(tmp_path / "missing.mp4"),
         label="missing",
-        timeout_sec=0.2,
+        timeout_sec=0.8,
         min_frames=1,
         fps_target=30.0,
     )

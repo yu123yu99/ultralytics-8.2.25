@@ -33,6 +33,25 @@ class ApiRuntime:
         self.model_cache: Dict[str, Any] = {}
         self.model_lock = threading.Lock()
         self.current_model_path: Optional[str] = None
+        self.detect_queue_count = 0
+        self._queue_lock = threading.Lock()
+
+    def try_increment_detect_queue(self, max_queue: int) -> bool:
+        with self._queue_lock:
+            if self.detect_queue_count >= max_queue:
+                return False
+            self.detect_queue_count += 1
+            return True
+
+    def decrement_detect_queue(self) -> int:
+        with self._queue_lock:
+            if self.detect_queue_count > 0:
+                self.detect_queue_count -= 1
+            return self.detect_queue_count
+
+    def get_detect_queue_count(self) -> int:
+        with self._queue_lock:
+            return self.detect_queue_count
 
     def get_detect_semaphore(self) -> asyncio.Semaphore:
         if self._detect_semaphore is None:
@@ -60,6 +79,8 @@ class ApiRuntime:
             self.config = cfg
 
         self._detect_semaphore = None
+        with self._queue_lock:
+            self.detect_queue_count = 0
 
         if clear_model_cache:
             self.clear_model_cache()

@@ -56,9 +56,31 @@ class FakeModel:
     def __init__(self):
         self.model = FakePredictor()
 
+    def predict_raw(self, **kwargs):
+        return self.model.predict(**kwargs)
+
 
 def _client(config=None):
     app = FastAPI()
+    class DummyRuntime:
+        def __init__(self):
+            self.detect_queue_count = 0
+
+        def try_increment_detect_queue(self, max_queue: int) -> bool:
+            if self.detect_queue_count >= max_queue:
+                return False
+            self.detect_queue_count += 1
+            return True
+
+        def decrement_detect_queue(self) -> int:
+            if self.detect_queue_count > 0:
+                self.detect_queue_count -= 1
+            return self.detect_queue_count
+
+        def get_detect_queue_count(self) -> int:
+            return self.detect_queue_count
+
+    runtime_inst = DummyRuntime()
     state = SimpleNamespace(
         semaphore=DummySemaphore(),
         process_calls=[],
@@ -66,6 +88,7 @@ def _client(config=None):
         oom_checks=0,
         model=FakeModel(),
         inference_param_calls=[],
+        runtime=runtime_inst,
     )
 
     def process_image(image_data, model, conf, iou, imgsz):
@@ -113,6 +136,7 @@ def _client(config=None):
         check_oom_protection=check_oom_protection,
         build_inference_params=build_inference_params,
         get_api_middleware=lambda: None,
+        runtime=runtime_inst,
     )
     register_detection_routes(app, deps)
     return TestClient(app), state
@@ -207,3 +231,19 @@ def test_video_detection_uses_threaded_predict_and_cleans_temp_file() -> None:
     assert predict_call["iou"] == 0.2
     assert predict_call["save"] is True
     assert not Path(predict_call["source"]).exists()
+
+
+def test_api_detection_routes_circuit_breaker_503() -> None:
+    # 设置最大排队限制为 1
+    client, state = _client(DummyConfig({"api.max_queue_requests": 1}))
+    
+    # 模拟排队已满
+    state.runtime.detect_queue_count = 1
+    
+    response = client.post(
+        "/api/v1/detect/image",
+        files={"file": ("demo.jpg", b"123", "image/jpeg")},
+    )
+    
+    # 应该返回 503 
+    assert response.status_code == 503

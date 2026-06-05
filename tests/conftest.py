@@ -39,6 +39,13 @@ def pytest_collection_modifyitems(session, config, items):
 
 
 def pytest_configure(config):
+    try:
+        import click.testing
+        if hasattr(click.testing, "BytesIOCopy"):
+            click.testing.BytesIOCopy.close = lambda self: None
+    except Exception:
+        pass
+
     if sys.platform != "win32":
         return
 

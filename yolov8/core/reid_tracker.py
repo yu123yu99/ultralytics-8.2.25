@@ -23,11 +23,34 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# ── 距离阈值 ──────────────────────────────────────────────────────────────────
-_FEATURE_DIM = 32          # 外观特征向量维度（颜色直方图分箱数）
-_MATCH_THRESHOLD = 0.35    # 余弦距离阈值（< 此值认为是同一人）
-_MAX_AGE_SEC = 10.0        # 超时未见目标后从候选库移除（秒）
-_MIN_HITS = 2              # 目标至少被连续追踪 N 帧后才纳入跨镜候选
+from typing import Any
+
+def _get_reid_config(cfg=None):
+    if cfg is not None:
+        return cfg
+    try:
+        from yolov8.utils.common.env_config import get_config_manager
+        return get_config_manager()
+    except Exception:
+        return None
+
+def get_reid_param(name: str, default: Any, cfg=None) -> Any:
+    config_obj = _get_reid_config(cfg)
+    if config_obj is None:
+        return default
+    try:
+        parts = f"reid.{name}".split(".")
+        val = config_obj
+        for p in parts:
+            if isinstance(val, dict):
+                val = val.get(p)
+            elif hasattr(val, "get"):
+                val = val.get(p)
+            else:
+                return default
+        return val if val is not None else default
+    except Exception:
+        return default
 
 
 # ── 数据结构 ─────────────────────────────────────────────────────────────────
@@ -48,8 +71,9 @@ class TrackedObject:
     def key(self) -> Tuple[int, int]:
         return (self.cam_id, self.local_track_id)
 
-    def is_stale(self, now: float) -> bool:
-        return (now - self.last_seen) > _MAX_AGE_SEC
+    def is_stale(self, now: float, max_age: float = 10.0) -> bool:
+        return (now - self.last_seen) > max_age
+
 
 
 # ── Re-ID 特征提取 ────────────────────────────────────────────────────────────
@@ -57,6 +81,7 @@ class TrackedObject:
 def extract_appearance_feature(
     frame: np.ndarray,
     bbox: Tuple[int, int, int, int],
+    feature_dim: int = 32,
 ) -> np.ndarray:
     """
     从帧图像中裁取目标区域，提取轻量级外观特征向量。
@@ -70,9 +95,10 @@ def extract_appearance_feature(
     Args:
         frame: BGR 帧图像
         bbox:  (x1, y1, x2, y2)
+        feature_dim: 特征向量维度大小
 
     Returns:
-        np.ndarray (float32, shape=(_FEATURE_DIM,))，已 L2 归一化
+        np.ndarray (float32, shape=(feature_dim,))，已 L2 归一化
     """
     try:
         import cv2
@@ -82,11 +108,11 @@ def extract_appearance_feature(
         x1 = max(0, x1); y1 = max(0, y1)
         x2 = min(w_frame, x2); y2 = min(h_frame, y2)
         if x2 <= x1 or y2 <= y1:
-            return np.zeros(_FEATURE_DIM, dtype=np.float32)
+            return np.zeros(feature_dim, dtype=np.float32)
 
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
-            return np.zeros(_FEATURE_DIM, dtype=np.float32)
+            return np.zeros(feature_dim, dtype=np.float32)
 
         # 分成上半身 / 下半身
         mid_y = (y2 - y1) // 2
@@ -113,9 +139,9 @@ def extract_appearance_feature(
 
         feat = np.array(hist_feats + [w_obj, h_obj, ratio, 0.0], dtype=np.float32)
         # 确保维度一致
-        feat = feat[:_FEATURE_DIM]
-        if len(feat) < _FEATURE_DIM:
-            feat = np.pad(feat, (0, _FEATURE_DIM - len(feat)))
+        feat = feat[:feature_dim]
+        if len(feat) < feature_dim:
+            feat = np.pad(feat, (0, feature_dim - len(feat)))
 
         norm = np.linalg.norm(feat)
         if norm > 0:
@@ -124,7 +150,7 @@ def extract_appearance_feature(
 
     except Exception as exc:
         logger.debug(f"[ReID] 特征提取失败: {exc}")
-        return np.zeros(_FEATURE_DIM, dtype=np.float32)
+        return np.zeros(feature_dim, dtype=np.float32)
 
 
 def cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -160,10 +186,27 @@ class CrossCameraReID:
         print(f"全局 ID: {gid}")
     """
 
-    def __init__(self) -> None:
+    def __init__(self, cfg=None) -> None:
+        self._cfg = cfg
         self._objects: Dict[Tuple[int, int], TrackedObject] = {}  # key → TrackedObject
         self._gid_counter = 0
         self._event_callbacks: List = []
+
+    @property
+    def feature_dim(self) -> int:
+        return int(get_reid_param("feature_dim", 32, self._cfg))
+
+    @property
+    def match_threshold(self) -> float:
+        return float(get_reid_param("match_threshold", 0.35, self._cfg))
+
+    @property
+    def max_age_sec(self) -> float:
+        return float(get_reid_param("max_age_sec", 10.0, self._cfg))
+
+    @property
+    def min_hits(self) -> int:
+        return int(get_reid_param("min_hits", 2, self._cfg))
 
     def register_callback(self, cb) -> None:
         """注册跨镜事件回调 cb(cam_from, cam_to, class_name, gid)。"""
@@ -194,12 +237,16 @@ class CrossCameraReID:
         self._cleanup(now)
 
         key = (cam_id, local_track_id)
-        feat = extract_appearance_feature(frame, bbox)
+        feat = extract_appearance_feature(frame, bbox, feature_dim=self.feature_dim)
 
+        min_hits = self.min_hits
         if key in self._objects:
             # 已追踪目标：更新特征（指数平滑）和时间戳
             obj = self._objects[key]
-            obj.feature = 0.7 * obj.feature + 0.3 * feat
+            smooth_alpha = 0.7
+            if self._cfg:
+                smooth_alpha = float(get_reid_param("smooth_alpha", 0.7, self._cfg))
+            obj.feature = smooth_alpha * obj.feature + (1.0 - smooth_alpha) * feat
             norm = np.linalg.norm(obj.feature)
             if norm > 0:
                 obj.feature /= norm
@@ -207,7 +254,7 @@ class CrossCameraReID:
             obj.bbox = bbox
             old_hits = obj.hit_count
             obj.hit_count += 1
-            if old_hits < _MIN_HITS and obj.hit_count >= _MIN_HITS:
+            if old_hits < min_hits and obj.hit_count >= min_hits:
                 self._try_match_cross_camera(obj, now)
             return obj.global_id or self._assign_new_gid(obj)
         else:
@@ -223,7 +270,7 @@ class CrossCameraReID:
             self._objects[key] = obj
 
             # 若目标在本摄像达到最低命中次数，尝试跨镜匹配 (例如 _MIN_HITS = 1 的特殊情况)
-            if obj.hit_count >= _MIN_HITS:
+            if obj.hit_count >= min_hits:
                 self._try_match_cross_camera(obj, now)
 
             return obj.global_id or self._assign_new_gid(obj)
@@ -252,7 +299,8 @@ class CrossCameraReID:
 
     def _try_match_cross_camera(self, new_obj: TrackedObject, now: float) -> None:
         """尝试在其他摄像头的候选库中匹配 new_obj，若命中则共享 GID。"""
-        best_dist = _MATCH_THRESHOLD
+        max_age = self.max_age_sec
+        best_dist = self.match_threshold
         best_obj: Optional[TrackedObject] = None
 
         for key, candidate in self._objects.items():
@@ -262,7 +310,7 @@ class CrossCameraReID:
                 continue
             if candidate.class_name != new_obj.class_name:
                 continue
-            if candidate.is_stale(now):
+            if candidate.is_stale(now, max_age):
                 continue
 
             dist = cosine_distance(new_obj.feature, candidate.feature)
@@ -293,7 +341,8 @@ class CrossCameraReID:
 
     def _cleanup(self, now: float) -> None:
         """清理超时未见目标。"""
-        stale_keys = [k for k, v in self._objects.items() if v.is_stale(now)]
+        max_age = self.max_age_sec
+        stale_keys = [k for k, v in self._objects.items() if v.is_stale(now, max_age)]
         for k in stale_keys:
             del self._objects[k]
 

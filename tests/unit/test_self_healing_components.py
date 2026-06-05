@@ -112,3 +112,100 @@ def test_opcua_async_queue_nonblocking():
 
          # 释放连接和关闭线程
          opcua.disconnect()
+
+
+def test_self_healing_disk_cleanup(tmp_path):
+    """测试磁盘空间自愈清理逻辑"""
+    from yolov8.core.experimental.self_healing.self_healing import SelfHealingManager
+    import os
+
+    mgr = SelfHealingManager()
+    
+    test_dir = tmp_path / "test_cleanup"
+    test_dir.mkdir()
+    
+    f1 = test_dir / "test1.log"
+    f1.write_text("a" * 1000) 
+    f2 = test_dir / "test2.png"
+    f2.write_text("b" * 1000) 
+    
+    cfg_mock = {
+        "self_healing.disk.enabled": True,
+        "self_healing.disk.paths": [str(test_dir)],
+        "self_healing.disk.max_size_mb": 0.00095, 
+        "self_healing.disk.min_free_gb": 0.0001
+    }
+    
+    def mock_get(key, default=None):
+        return cfg_mock.get(key, default)
+        
+    with patch.object(mgr, "_cfg_get", side_effect=mock_get):
+        result = mgr.heal_disk_space()
+        
+        assert result["status"] == "success"
+        assert result["cleaned_files_count"] >= 1
+        
+        remaining_files = os.listdir(str(test_dir))
+        assert len(remaining_files) < 2
+
+
+def test_self_healing_thread_stuck():
+    """测试线程卡死自愈重建"""
+    from yolov8.core.experimental.self_healing.self_healing import SelfHealingManager
+    
+    mgr = SelfHealingManager()
+    
+    called = []
+    def mock_heal_callback():
+        called.append(True)
+        
+    mgr.report_heartbeat("stuck_thread_1", metadata={"source": "cam0"})
+    mgr.register_healing_callback("stuck_thread_1", mock_heal_callback)
+    
+    mgr.heartbeats["stuck_thread_1"]["timestamp"] = time.time() - 20.0
+    
+    cfg_mock = {
+        "self_healing.thread.enabled": True,
+        "self_healing.thread.heartbeat_timeout_sec": 15.0
+    }
+    
+    def mock_get(key, default=None):
+        return cfg_mock.get(key, default)
+        
+    with patch.object(mgr, "_cfg_get", side_effect=mock_get):
+        res = mgr.monitor_and_heal_threads()
+        
+        assert "stuck_thread_1" in res["healed_threads"]
+        assert len(called) == 1
+        assert mgr.recovery_count == 1
+
+
+def test_audit_logger_ledger_integrity(tmp_path):
+    """测试可信防篡改哈希链审计日志完整性校验与篡改检测"""
+    from yolov8.core.audit_logger import AuditLogger
+    import sqlite3
+    
+    db_file = tmp_path / "test_audit.db"
+    
+    logger_inst = AuditLogger(db_path=str(db_file))
+    
+    try:
+        logger_inst.log_ops_event("self_healing", {"msg": "heal disk"})
+        logger_inst.log_ops_event("hot_reload", {"msg": "reload model"})
+        logger_inst.log_ops_event("cluster_change", {"msg": "failover"})
+        
+        time.sleep(1.0)
+        
+        assert logger_inst.verify_ledger_integrity() is True
+        
+        conn = sqlite3.connect(str(db_file))
+        conn.execute("UPDATE ops_events SET payload = ? WHERE id = 2", ('{"msg": "tampered content"}',))
+        conn.commit()
+        conn.close()
+        
+        assert logger_inst.verify_ledger_integrity() is False
+        
+    finally:
+        logger_inst.close()
+        if db_file.exists():
+            db_file.unlink()

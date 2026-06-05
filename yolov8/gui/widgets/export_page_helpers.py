@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from yolov8.config.config_utils import GUIConfigManager
-from yolov8.utils.yolo_ecosystem_bridge import (
+from yolov8.adapters.yolo_ecosystem_bridge import (
     create_ecosystem_predict_adapter,
     ecosystem_export_bridge_ready,
 )

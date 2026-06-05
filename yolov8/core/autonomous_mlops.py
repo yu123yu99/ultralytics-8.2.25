@@ -26,6 +26,8 @@ from yolov8.core.drift_sentinel import DriftEvent, DriftSentinel
 
 logger = logging.getLogger(__name__)
 
+from yolov8.utils.common.event_bus import event_bus
+
 
 # ── 任务状态 ──────────────────────────────────────────────────────────────────
 
@@ -84,16 +86,43 @@ class AutonomousMLOps:
         self,
         model_path: str = "",
         data_config: str = "",
-        idle_hour_start: int = 2,    # 空闲窗口开始小时（24h）
-        idle_hour_end:   int = 6,    # 空闲窗口结束小时
-        max_auto_trains: int = 5,    # 最多连续自动训练次数（防止死循环）
-        drift_threshold_pct: float = 10.0,
+        idle_hour_start: Optional[int] = None,
+        idle_hour_end:   Optional[int] = None,
+        max_auto_trains: Optional[int] = None,
+        drift_threshold_pct: Optional[float] = None,
     ) -> None:
+        try:
+            from yolov8.utils.config import get_config
+            cfg = get_config()
+        except Exception:
+            cfg = None
+
+        def g(key, default):
+            if cfg is None:
+                return default
+            try:
+                parts = key.split(".")
+                curr = cfg
+                for p in parts:
+                    if hasattr(curr, "get"):
+                        curr = curr.get(p)
+                    elif isinstance(curr, dict):
+                        curr = curr.get(p)
+                    else:
+                        curr = None
+                        break
+                return curr if curr is not None else default
+            except Exception:
+                return default
+
         self._model_path = model_path
         self._data_config = data_config
-        self._idle_start  = idle_hour_start
-        self._idle_end    = idle_hour_end
-        self._max_auto   = max_auto_trains
+        self._idle_start  = idle_hour_start if idle_hour_start is not None else int(g("gui.defaults.mlops.idle_start_hour", 2))
+        self._idle_end    = idle_hour_end if idle_hour_end is not None else int(g("gui.defaults.mlops.idle_end_hour", 6))
+        self._max_auto   = max_auto_trains if max_auto_trains is not None else int(g("gui.defaults.mlops.max_auto_train_count", 5))
+        self._scheduler_interval = float(g("gui.defaults.mlops.scheduler_interval_sec", 60.0))
+
+        drift_threshold = drift_threshold_pct if drift_threshold_pct is not None else float(g("gui.defaults.mlops.drift_threshold_pct", 10.0))
 
         self._tasks: List[MLOpsTask] = []
         self._task_lock = threading.Lock()
@@ -105,8 +134,8 @@ class AutonomousMLOps:
 
         # 漂移哨兵
         self._sentinel = DriftSentinel.instance(
-            threshold_pct=drift_threshold_pct,
-            cooldown_sec=3600,   # 每小时最多触发一次漂移告警
+            threshold_pct=drift_threshold,
+            cooldown_sec=float(g("gui.defaults.mlops.drift_cooldown_sec", 3600.0)),
         )
         self._sentinel.on_drift(self._on_drift_detected)
 
@@ -190,6 +219,12 @@ class AutonomousMLOps:
                 f"[MLOps] 检测到漂移但已达最大自动训练次数 ({self._max_auto})，"
                 f"请手动重置计数器"
             )
+            event_bus.publish("SYSTEM_OP", {
+                "action": "MLOPS_DRIFT_BLOCKED",
+                "status": "warning",
+                "message": f"MLOps: Drift detected but retraining blocked. Max auto trains ({self._max_auto}) reached.",
+                "params": {"max_auto": self._max_auto}
+            }, sender="AutonomousMLOps")
             return
         if not self._data_config:
             logger.warning("[MLOps] 检测到漂移但 data_config 未配置，跳过自动训练")
@@ -204,6 +239,12 @@ class AutonomousMLOps:
             f"[MLOps] 漂移已触发自动训练任务 task_id={task.task_id} "
             f"[{self._auto_train_count}/{self._max_auto}]"
         )
+        event_bus.publish("SYSTEM_OP", {
+            "action": "MLOPS_DRIFT_DETECTED",
+            "status": "triggered",
+            "message": f"MLOps: Drift detected. Retraining task submitted: task_id={task.task_id}",
+            "params": {"task_id": task.task_id, "reason": task.trigger_reason, "data_config": task.data_config}
+        }, sender="AutonomousMLOps")
 
     def _create_task(self, reason: str, data_config: str) -> MLOpsTask:
         with self._task_lock:
@@ -236,10 +277,10 @@ class AutonomousMLOps:
                             break
                     if runnable_task:
                         self._execute_task(runnable_task)
-                time.sleep(60)   # 每分钟检查一次
+                time.sleep(self._scheduler_interval)
             except Exception as exc:
                 logger.error(f"[MLOps] 调度循环异常: {exc}", exc_info=True)
-                time.sleep(60)
+                time.sleep(self._scheduler_interval)
         logger.info("[MLOps] 调度线程已退出")
 
     def _in_idle_window(self) -> bool:
@@ -258,6 +299,12 @@ class AutonomousMLOps:
         self._notify(task)
         logger.info(f"[MLOps] 开始执行任务 task_id={task.task_id} "
                     f"reason={task.trigger_reason}")
+        event_bus.publish("SYSTEM_OP", {
+            "action": "MLOPS_TASK_START",
+            "status": "running",
+            "message": f"MLOps: Executing retraining task {task.task_id} (reason: {task.trigger_reason})",
+            "params": {"task_id": task.task_id, "reason": task.trigger_reason, "data_config": task.data_config}
+        }, sender="AutonomousMLOps")
 
         try:
             if not self._model_path:
@@ -266,17 +313,41 @@ class AutonomousMLOps:
                 raise FileNotFoundError(f"data_config 不存在: {task.data_config}")
 
             from yolov8.core.incremental_train import IncrementalTrainer
+            try:
+                from yolov8.utils.config import get_config
+                cfg = get_config()
+                epochs = int(cfg.get("gui.defaults.automl.epochs_per_trial", 30))
+            except Exception:
+                epochs = 30
+
             trainer = IncrementalTrainer(
                 model_path=self._model_path,
                 use_knowledge_distillation=True,
             )
             result = trainer.train_incremental(
                 new_data_config=task.data_config,
-                epochs=30,
+                epochs=epochs,
             )
             task.result = result
             task.status = TaskStatus.DONE if result.get("success") else TaskStatus.FAILED
             task.error  = result.get("error")
+
+            if task.status == TaskStatus.DONE:
+                new_weights = result.get("new_weights_path")
+                if new_weights and Path(new_weights).exists():
+                    logger.info(f"[MLOps] 增量微调任务成功，开始热重载最新自演进权重: {new_weights}")
+                    try:
+                        from yolov8.core.inference.inference_engine import InferenceEngine
+                        count = InferenceEngine.reload_all_active_engines(str(new_weights))
+                        logger.info(f"[MLOps] 成功将最新微调权重热重载到 {count} 个活跃推理实例中！")
+                        event_bus.publish("SYSTEM_OP", {
+                            "action": "MLOPS_MODEL_RELOADED",
+                            "status": "success",
+                            "message": f"MLOps: New weights {new_weights} successfully reloaded into active engines.",
+                            "params": {"weights_path": str(new_weights), "engine_count": count}
+                        }, sender="AutonomousMLOps")
+                    except Exception as e:
+                        logger.error(f"[MLOps] 模型热更新广播失败: {e}", exc_info=True)
 
         except Exception as exc:
             task.status = TaskStatus.FAILED
@@ -290,6 +361,12 @@ class AutonomousMLOps:
                 f"status={task.status.value} "
                 f"耗时={task.duration_s:.0f}s"
             )
+            event_bus.publish("SYSTEM_OP", {
+                "action": "MLOPS_TASK_FINISHED",
+                "status": task.status.value,
+                "message": f"MLOps: Task {task.task_id} finished with status {task.status.value}. Duration: {task.duration_s:.1f}s.",
+                "params": {"task_id": task.task_id, "status": task.status.value, "duration_s": task.duration_s, "error": task.error}
+            }, sender="AutonomousMLOps")
 
     def _notify(self, task: MLOpsTask) -> None:
         for cb in self._on_task_update_cbs:

@@ -73,8 +73,6 @@ def _validate_model_extension(config, model_path: Path) -> None:
 def register_model_routes(app, deps) -> None:
     from fastapi import File, HTTPException, Request, UploadFile
 
-    default_model_path = "yolov8/weights/yolov8n.pt"
-
     @app.get(
         "/api/v1/models",
         response_model=ModelsListResponse,
@@ -83,6 +81,7 @@ def register_model_routes(app, deps) -> None:
     async def list_models():
         try:
             config = deps.get_config()
+            default_model_path = config.get("model.paths.default", default="yolov8/weights/yolov8n.pt")
             model_paths = {
                 "train": config.get("model.paths.train", default=default_model_path),
                 "predict": config.get("model.paths.predict", default=default_model_path),

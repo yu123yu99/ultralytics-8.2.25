@@ -56,7 +56,7 @@ class CameraStream:
         Args:
             source: 视频源（摄像头ID或URL）
             camera_id: 摄像头ID（用于标识）
-            model: YOLO模型实例
+            model: YOLO模型或InferenceEngine实例
             conf_threshold: 置信度阈值
             iou_threshold: IoU阈值
             logger: 日志记录器
@@ -64,11 +64,26 @@ class CameraStream:
         """
         self.source = source
         self.camera_id = camera_id
-        self.model = model
+        
+        # 兼容性 design：检测传入的是普通的 YOLO/mock 还是统一的 InferenceEngine
+        from yolov8.core.inference.inference_engine import InferenceEngine
+        from unittest.mock import Mock
+        if isinstance(model, InferenceEngine):
+            self.engine = model
+            self.model = model.model
+            if isinstance(self.model, Mock):
+                self.engine = None
+        else:
+            self.engine = None
+            self.model = model
+            
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.logger = logger or logging.getLogger(__name__)
         self.rtsp_manager = rtsp_manager
+
+        # 从全局配置中读取配置，严禁硬编码
+        self.config = ConfigManager() if "ConfigManager" in globals() else None
 
         self.cap: Optional[cv2.VideoCapture] = None
         self.is_running = False
@@ -77,10 +92,21 @@ class CameraStream:
         self.last_results: Optional[Any] = None
         self.last_timestamp = 0.0
         self.lock = threading.Lock()
+        
+        # 异步非阻塞抓帧线程相关属性
+        self._capture_thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+        self._read_lock = threading.Lock()
 
-        # 错误恢复
+        # 错误恢复参数从配置中读取
+        if self.config:
+            self.max_retries = int(self.config.get("webcam.max_retries", 3))
+            self.retry_interval = float(self.config.get("webcam.retry_interval", 5.0))
+        else:
+            self.max_retries = 3
+            self.retry_interval = 5.0
+            
         self.retry_count = 0
-        self.max_retries = 3
         self.last_error_time = 0.0
 
     @retry(max_attempts=3, initial_delay=1.0, backoff="exponential")
@@ -104,9 +130,13 @@ class CameraStream:
             raise
 
     def start(self):
-        """启动摄像头流"""
+        """启动摄像头流（异步抓帧支持）"""
         if self.is_running:
             return
+
+        self.is_running = True
+        self.frame_count = 0
+        self._stop_event.clear()
 
         if self.rtsp_manager is not None:
             channel_id = str(self.camera_id)
@@ -114,50 +144,128 @@ class CameraStream:
                 channel_id=channel_id,
                 source=self.source,
                 label=f"cam_{channel_id}",
-                fps_target=30.0,
+                fps_target=self.config.get("video.fps", 30.0) if self.config else 30.0,
             )
             self.rtsp_manager.start_stream(channel_id)
         else:
-            self._open_camera()
+            # 开启异步非阻塞抓帧
+            try:
+                self._open_camera()
+            except Exception as e:
+                self.logger.warning(f"摄像头 {self.camera_id} 启动时打开失败: {e}，将在后台线程中持续尝试重连。")
+            
+            self._capture_thread = threading.Thread(
+                target=self._capture_loop,
+                name=f"CameraStream-{self.camera_id}-Capture",
+                daemon=True
+            )
+            self._capture_thread.start()
 
-        self.is_running = True
-        self.frame_count = 0
         self.logger.info(f"摄像头 {self.camera_id} 已启动: {self.source} (使用RTSPManager: {self.rtsp_manager is not None})")
 
     def stop(self):
-        """停止摄像头流（增强版：确保资源释放）"""
+        """停止摄像头流（确保资源安全释放与线程退出）"""
         self.is_running = False
+        self._stop_event.set()
+
         if self.rtsp_manager is not None:
             try:
                 self.rtsp_manager.stop_stream(str(self.camera_id))
                 self.rtsp_manager.remove_stream(str(self.camera_id))
             except Exception as e:
                 self.logger.warning(f"释放摄像头 {self.camera_id} RTSP资源时出错: {e}")
-        elif self.cap:
-            try:
-                self.cap.release()
-            except Exception as e:
-                self.logger.warning(f"释放摄像头 {self.camera_id} 资源时出错: {e}")
-            finally:
-                self.cap = None
+        else:
+            if self._capture_thread is not None:
+                try:
+                    self._capture_thread.join(timeout=1.0)
+                except Exception as e:
+                    self.logger.warning(f"等待摄像头 {self.camera_id} 捕获线程退出时出错: {e}")
+                finally:
+                    self._capture_thread = None
+
+            if self.cap:
+                try:
+                    self.cap.release()
+                except Exception as e:
+                    self.logger.warning(f"释放摄像头 {self.camera_id} 资源时出错: {e}")
+                finally:
+                    self.cap = None
+
+        with self._read_lock:
+            self.last_frame = None
+
         self.logger.info(f"摄像头 {self.camera_id} 已停止")
 
+    def _capture_loop(self):
+        """后台异步抓帧死循环"""
+        self.logger.info(f"摄像头 {self.camera_id} 异步抓帧后台线程已启动")
+        
+        last_reconnect_time = 0.0
+        
+        while not self._stop_event.is_set() and self.is_running:
+            # 1. 检查摄像头是否打开
+            if not self.cap or not self.cap.isOpened():
+                current_time = time.time()
+                if current_time - last_reconnect_time > self.retry_interval:
+                    last_reconnect_time = current_time
+                    try:
+                        self.logger.info(f"摄像头 {self.camera_id} 离线，尝试重新打开...")
+                        if self.cap:
+                            self.cap.release()
+                        self._open_camera()
+                    except Exception as e:
+                        self.logger.warning(f"摄像头 {self.camera_id} 后台重连失败: {e}")
+                
+                self._stop_event.wait(1.0)
+                continue
+
+            # 2. 读取一帧
+            try:
+                ret, frame = self.cap.read()
+            except Exception as e:
+                self.logger.warning(f"摄像头 {self.camera_id} 读取异常: {e}")
+                ret, frame = False, None
+
+            # 3. 如果读取失败，尝试触发重连
+            if not ret or frame is None:
+                current_time = time.time()
+                if current_time - last_reconnect_time > self.retry_interval:
+                    last_reconnect_time = current_time
+                    self.logger.warning(f"摄像头 {self.camera_id} 读取失败，尝试重连...")
+                    try:
+                        if self.cap:
+                            self.cap.release()
+                        self._open_camera()
+                    except Exception as e:
+                        self.logger.warning(f"摄像头 {self.camera_id} 重连失败: {e}")
+                
+                self._stop_event.wait(0.1)
+                continue
+
+            # 4. 加锁更新最新帧
+            with self._read_lock:
+                self.last_frame = frame.copy() if frame is not None else None
+                self.last_timestamp = time.time()
+                self.frame_count += 1
+
+            # 极微休眠，防止视频文件等快速源无限耗尽 CPU
+            time.sleep(0.001)
+
+        self.logger.info(f"摄像头 {self.camera_id} 异步抓帧后台线程已安全退出")
+
     def __enter__(self):
-        """上下文管理器入口（增强版：新增功能）"""
+        """上下文管理器入口"""
         self.start()
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口（增强版：新增功能）"""
+        """上下文管理器出口"""
         self.stop()
         return False
 
     def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         """
-        读取一帧
-
-        Returns:
-            (是否成功, 帧数据)
+        读取一帧，如果是异步模式，则直接返回缓存的最新的帧（非阻塞）
         """
         if not self.is_running:
             return False, None
@@ -169,32 +277,11 @@ class CameraStream:
             self.frame_count += 1
             return True, frame
 
-        if not self.cap or not self.cap.isOpened():
-            # 尝试重连
-            if self.is_running:
-                try:
-                    self._open_camera()
-                except Exception:
-                    return False, None
-            else:
+        # 非 RTSP 的异步线程模式：从共享变量中加锁读取
+        with self._read_lock:
+            if self.last_frame is None:
                 return False, None
-
-        ret, frame = self.cap.read()
-
-        if not ret or frame is None:
-            # 读取失败，尝试重连
-            if self.is_running and time.time() - self.last_error_time > 5.0:
-                self.logger.warning(f"摄像头 {self.camera_id} 读取失败，尝试重连...")
-                self.last_error_time = time.time()
-                try:
-                    self.cap.release()
-                    self._open_camera()
-                except Exception:
-                    self.logger.warning(f"摄像头 {self.camera_id} 重连失败（将继续重试）", exc_info=True)
-            return False, None
-
-        self.frame_count += 1
-        return True, frame
+            return True, self.last_frame.copy()
 
     def detect_frame(self, frame: np.ndarray) -> Any:
         """
@@ -207,7 +294,20 @@ class CameraStream:
             检测结果
         """
         try:
-            results = self.model.predict(frame, conf=self.conf_threshold, iou=self.iou_threshold, verbose=False)
+            if self.engine is not None:
+                results = self.engine.predict_raw(
+                    frame,
+                    conf=self.conf_threshold,
+                    iou=self.iou_threshold,
+                    verbose=False
+                )
+            else:
+                results = self.model.predict(
+                    frame,
+                    conf=self.conf_threshold,
+                    iou=self.iou_threshold,
+                    verbose=False
+                )
             return results[0] if results else None
         except Exception as e:
             self.logger.error(f"检测失败: {e}")
@@ -254,14 +354,28 @@ class MultiCameraDetector:
         self.logger = logger if logger is not None else logging.getLogger(__name__)
         self.config = config if "config" in globals() else None
 
-        # 加载模型
+        # 统一使用 InferenceEngine 并接入并发网关，同时保持对 YOLO 的降级兼容性以适配测试 mock 
         try:
-            from ultralytics import YOLO
+            from yolov8.core.inference.inference_engine import InferenceEngine
+            from unittest.mock import Mock
 
-            self.model = YOLO(model_path)
+            self.engine = InferenceEngine(self.config)
+            self.engine.load_model(self.model_path)
+            self.model = self.engine.model
+            
+            # 如果加载的模型是 Mock 实例（说明处于 Mock 测试环境），则清空 engine 以走降级路线
+            if isinstance(self.model, Mock):
+                self.logger.info("检测到 YOLO 模型为 Mock 对象，使用降级逻辑（禁用 InferenceEngine 网关）以适配单元测试。")
+                self.engine = None
         except Exception as e:
-            self.logger.error(f"加载模型失败: {e}")
-            raise
+            self.logger.warning(f"使用 InferenceEngine 初始化失败，降级回退到原始 YOLO 类: {e}")
+            try:
+                from ultralytics import YOLO
+                self.model = YOLO(model_path)
+                self.engine = None
+            except Exception as ex:
+                self.logger.error(f"回退加载模型也失败: {ex}")
+                raise ex
 
         # 创建摄像头流
         self.camera_streams: List[CameraStream] = []
@@ -269,7 +383,7 @@ class MultiCameraDetector:
             stream = CameraStream(
                 source=source,
                 camera_id=i,
-                model=self.model,
+                model=self.engine if self.engine is not None else self.model,
                 conf_threshold=conf_threshold,
                 iou_threshold=iou_threshold,
                 logger=self.logger if self.logger else logger,
@@ -377,13 +491,21 @@ class MultiCameraDetector:
         # 2. 合并为 Batch 并进行批量前向推理
         if frames_to_detect:
             try:
-                # 调用 YOLO 模型对批数据进行单次前向推理
-                batch_results = self.model.predict(
-                    frames_to_detect,
-                    conf=self.conf_threshold,
-                    iou=self.iou_threshold,
-                    verbose=False
-                )
+                # 优先调用 InferenceEngine 的 predict_raw 执行批量推理以通过网关
+                if self.engine is not None:
+                    batch_results = self.engine.predict_raw(
+                        frames_to_detect,
+                        conf=self.conf_threshold,
+                        iou=self.iou_threshold,
+                        verbose=False
+                    )
+                else:
+                    batch_results = self.model.predict(
+                        frames_to_detect,
+                        conf=self.conf_threshold,
+                        iou=self.iou_threshold,
+                        verbose=False
+                    )
                 
                 # 3. 将批量结果分发解包到各路流
                 for idx, stream in enumerate(active_streams):

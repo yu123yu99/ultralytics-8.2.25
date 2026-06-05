@@ -100,7 +100,26 @@ class ConfigManager:
     # ✅ 默认核心配置模板，用于自愈恢复
     _DEFAULT_CONFIG: Dict[str, Any] = {}
 
+    def __new__(cls, config_name: Union[str, Path] = "config.yaml", *args, **kwargs):
+        # 检测是否处于 pytest 测试环境中
+        import sys
+        is_pytest = "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+        
+        name_str = str(config_name).lower().strip()
+        is_default = name_str in ("config.yaml", "config/config.yaml") or name_str == ""
+        
+        if is_default and not is_pytest:
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                return cls._instance
+        return super().__new__(cls)
+
     def __init__(self, config_name: Union[str, Path] = "config.yaml"):
+        import sys
+        is_pytest = "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+        if not is_pytest and hasattr(self, "_initialized") and self._initialized:
+            return
         self.config_name = str(config_name)
         self._config_file, self._defaults_file = self._resolve_config_paths(self.config_name)
         self.config_path = str(self._config_file)
@@ -109,6 +128,7 @@ class ConfigManager:
         self._user_data: Dict[str, Any] = {}
         self._cached_env_keys = (os.getenv("YOLOV8_CONFIG_PATH", ""), os.getenv("YOLOV8_CONFIG_DIR", ""))
         self.data = self._load()
+        self._initialized = True
 
     @contextlib.contextmanager
     def transaction_lock(self):
@@ -219,8 +239,22 @@ class ConfigManager:
         except ImportError:
             return merged_data
         except Exception as ve:
-            logger.warning(f"配置验证不通过 (自动修复并合并默认值): {ve}")
-            return merged_data
+            logger.critical(f"🚨 [CRITICAL] 配置文件验证失败! 发生严重格式或参数错误: {ve}")
+            # 尝试加载稳定版配置 config.yaml.stable 进行自愈
+            stable_file = self._config_file.parent / "config.yaml.stable"
+            if stable_file.exists():
+                logger.warning(f"🛡️ 正在尝试从稳定版备份配置文件自愈恢复: {stable_file}")
+                try:
+                    stable_data = self._read_yaml_file(stable_file)
+                    if stable_data:
+                        stable_data = migrate_config_dict(stable_data, include_aliases=True)
+                        logger.info("✅ 成功从稳定版配置自愈恢复")
+                        return stable_data
+                except Exception as se:
+                    logger.error(f"❌ 稳定版配置文件载入失败: {se}")
+            
+            logger.warning("⚠️ 无法从稳定版自愈，将回退到内置默认配置基线")
+            return self._base_data
 
     def _save_default(self) -> Dict[str, Any]:
         """当配置文件缺失或解析失败时，返回内置默认值并尝试写入磁盘。"""
@@ -275,12 +309,41 @@ class ConfigManager:
         with self._lock:
             canonical_key = canonicalize_config_key(key)
             parts = canonical_key.split(".")
-            
+            val_copied = fast_deepcopy(value)
+
+            # 尝试加载验证器并在临时数据上校验，确保事务一致性 (Fail-Fast)
+            try:
+                from yolov8.utils.system.config_schema import YOLOConfig
+                temp_data = fast_deepcopy(self.data)
+                temp_d = temp_data
+                for p in parts[:-1]:
+                    temp_d = temp_d.setdefault(p, {})
+                temp_d[parts[-1]] = val_copied
+                
+                # 同步别名规则至 temp_data
+                from yolov8.utils.config_migration import MIGRATION_RULES
+                for rule in MIGRATION_RULES:
+                    if rule["canonical"] == canonical_key:
+                        for mirror_path in rule["mirror_to"]:
+                            mirror_parts = mirror_path.split(".")
+                            cursor = temp_data
+                            for mp in mirror_parts[:-1]:
+                                cursor = cursor.setdefault(mp, {})
+                            cursor[mirror_parts[-1]] = val_copied
+                        break
+                
+                # 校验修改后的完整数据
+                YOLOConfig(**temp_data)
+            except ImportError:
+                pass
+            except Exception as ve:
+                logger.error(f"Pydantic validation failed during set('{key}'): {ve}")
+                raise ValueError(f"配置验证失败: 参数 '{key}' 的值 '{value}' 无效或格式不正确: {ve}")
+
             # 1. 原地修改 self._user_data
             user_d = self._user_data
             for p in parts[:-1]:
                 user_d = user_d.setdefault(p, {})
-            val_copied = fast_deepcopy(value)
             user_d[parts[-1]] = val_copied
             
             # 2. 原地修改 self.data
@@ -298,7 +361,7 @@ class ConfigManager:
                         cursor = self.data
                         for mp in mirror_parts[:-1]:
                             cursor = cursor.setdefault(mp, {})
-                        cursor[mirror_parts[-1]] = fast_deepcopy(value)
+                        cursor[mirror_parts[-1]] = val_copied
                     break
 
     def override(self, key: str, value: Any):

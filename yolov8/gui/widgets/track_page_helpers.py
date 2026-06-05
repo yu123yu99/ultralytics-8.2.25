@@ -66,20 +66,33 @@ class _TrackThread(QThread):
             fps_counter = 0
             current_fps = 0.0
 
+            from yolov8.core.inference.inference_gateway import InferenceGateway
+            gateway = InferenceGateway.instance(self._config)
+            device_key = gateway._resolve_device_key(device)
+            device_lock = gateway._get_device_lock(device_key)
+
             while self._running:
                 ret, frame = capture.read()
                 if not ret:
                     break
 
-                results = model.track(
-                    frame,
-                    tracker=f"{self.tracker}.yaml",
-                    conf=self.conf,
-                    iou=self.iou,
-                    device=device,
-                    persist=True,
-                    verbose=False,
-                )
+                with device_lock:
+                    degrade_ratio = gateway.check_memory_breaker(device_key)
+                    if degrade_ratio < 1.0:
+                        h, w = frame.shape[:2]
+                        frame_degraded = cv2.resize(frame, (max(32, int(w * degrade_ratio)), max(32, int(h * degrade_ratio))))
+                    else:
+                        frame_degraded = frame
+
+                    results = model.track(
+                        frame_degraded,
+                        tracker=f"{self.tracker}.yaml",
+                        conf=self.conf,
+                        iou=self.iou,
+                        device=device,
+                        persist=True,
+                        verbose=False,
+                    )
 
                 annotated = results[0].plot()
 

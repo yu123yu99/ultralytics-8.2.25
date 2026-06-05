@@ -195,3 +195,30 @@ holographic_radar:
   max_range: 20.0
   scan_speed: 180.0
   target_lifetime: 2.0
+
+# ========================================
+# 工业协议客户端配置
+# ========================================
+modbus:
+  reconnect_sec: 5.0
+  reconnect_max_sec: 60.0
+  reconnect_exp_base: 2.0
+  reconnect_jitter_ratio: 0.2
+  reconnect_check_interval_sec: 2.0
+  queue_timeout_sec: 1.0
+  retries: 2
+  retry_delay_sec: 0.05
+  offline_buffer_batch_size: 1
+  offline_buffer_flush_interval: 0.0
+
+opcua:
+  reconnect_sec: 5.0
+  reconnect_max_sec: 60.0
+  reconnect_exp_base: 2.0
+  reconnect_jitter_ratio: 0.2
+  reconnect_check_interval_sec: 2.0
+  queue_timeout_sec: 1.0
+  retry_delay_sec: 0.05
+  offline_buffer_batch_size: 1
+  offline_buffer_flush_interval: 0.0
+

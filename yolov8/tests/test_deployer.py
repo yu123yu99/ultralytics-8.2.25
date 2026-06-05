@@ -78,6 +78,118 @@ class TestDeployer:
         except ImportError:
             pytest.skip("Deployer模块不可用")
 
+    def test_deployer_optimization_with_benchmark(self, tmp_path):
+        """测试在模型导出后，集成推理性能 Benchmark 并写入元数据"""
+        try:
+            from yolov8.deployment.deployer import UnifiedEdgeDeployer
+            from yolov8.optimization.benchmark import BenchmarkReport, BackendResult
+            import os
+            import json
+            import yaml
+            
+            # 创建临时配置文件
+            config_file = tmp_path / "test_config.yaml"
+            config_data = {
+                'edge': {
+                    'device_type': 'cpu',
+                    'auto_detect': False
+                },
+                'paths': {
+                    'output': str(tmp_path / 'runs')
+                },
+                'deployment': {
+                    'package_dir': str(tmp_path / 'package'),
+                    'optimization': {
+                        'onnx': True,
+                        'quantization': 'int8'
+                    }
+                }
+            }
+            
+            with open(config_file, 'w') as f:
+                yaml.dump(config_data, f)
+            
+            deployer = UnifiedEdgeDeployer(
+                config_path=str(config_file),
+                auto_detect=False,
+                validate_config=False
+            )
+            
+            dummy_pt = tmp_path / "dummy.pt"
+            dummy_pt.write_text("fake weight model")
+            
+            # 在导出时真实地写入文件，避免对全局 exists 函数做 patch 劫持
+            def mock_export(format, **kwargs):
+                out_path = tmp_path / "runs" / "detect" / "export" / "dummy.onnx"
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text("fake exported model")
+                return str(out_path)
+                
+            mock_orig_rpt = BenchmarkReport(
+                results=[
+                    BackendResult(
+                        backend="pytorch_fp32",
+                        model_path=str(dummy_pt),
+                        warmup_runs=1,
+                        test_runs=2,
+                        imgsz=640,
+                        device="cpu",
+                        infer_ms_mean=12.34,
+                        fps=81.0,
+                        total_ms_mean=12.34
+                    )
+                ]
+            )
+            
+            mock_onnx_rpt = BenchmarkReport(
+                results=[
+                    BackendResult(
+                        backend="onnx",
+                        model_path=str(tmp_path / "runs/detect/export/dummy.onnx"),
+                        warmup_runs=1,
+                        test_runs=2,
+                        imgsz=640,
+                        device="cpu",
+                        infer_ms_mean=8.12,
+                        fps=123.0,
+                        total_ms_mean=8.12
+                    )
+                ]
+            )
+            
+            def mock_benchmark_model(model_path, **kwargs):
+                if str(model_path).endswith(".pt"):
+                    return mock_orig_rpt
+                return mock_onnx_rpt
+
+            from unittest.mock import patch
+            
+            with patch("yolov8.optimization.optimizer.ModelOptimizer.export", side_effect=mock_export), \
+                 patch("yolov8.optimization.optimizer.ModelOptimizer.get_recommended_model", return_value="dummy.pt"), \
+                 patch("ultralytics.YOLO"), \
+                 patch("yolov8.optimization.benchmark.PerformanceBenchmark.benchmark_model", side_effect=mock_benchmark_model):
+                     
+                optimized_model = deployer.optimize_model(str(dummy_pt), run_benchmark=True)
+                assert optimized_model is not None
+                
+                # 检查导出的元数据文件是否包含 benchmark 块
+                model_hash = deployer._get_model_hash(str(dummy_pt))
+                meta_file = tmp_path / "runs" / "detect" / "export" / f"dummy.pt.{model_hash[:8]}.meta.json"
+                assert meta_file.exists()
+                
+                with open(meta_file, 'r') as f:
+                    meta_content = json.load(f)
+                    
+                assert "benchmark" in meta_content
+                assert "pytorch_fp32" in meta_content["benchmark"]
+                assert "onnx" in meta_content["benchmark"]
+                assert meta_content["benchmark"]["pytorch_fp32"]["fps"] == 81.0
+                assert meta_content["benchmark"]["onnx"]["latency_ms"] == 8.12
+                
+        except ImportError:
+            pytest.skip("Deployer或依赖模块不可用")
+
+
 
 class TestDeploymentPackage:
     """测试部署包创建"""

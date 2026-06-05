@@ -62,6 +62,13 @@ class BaseCommand(ABC):
 
     def run(self, argv: list[str] | None = None, **kwargs: Any) -> int:
         """统一入口：支持 argparse 调用和旧版 kwargs 调用。"""
+        # 强行注入统一初始化规范，以同步配置和日志环境
+        try:
+            from yolov8.utils.common_init import init_common_modules
+            init_common_modules()
+        except Exception as e:
+            logger.warning(f"指令统一初始化失败，将降级到缺省环境: {e}")
+
         try:
             if kwargs:
                 if not self.validate_args(**kwargs):

@@ -219,7 +219,8 @@ class MarketPage(QWidget):
             if cls is None:
                 mod = importlib.import_module(self._selected_plugin["module"])
                 cls = getattr(mod, self._selected_plugin["class"])
-            instance = cls(cfg=None)
+            from yolov8.utils.common.env_config import get_config_manager
+            instance = cls(cfg=get_config_manager())
             instance.start()
             self._plugin_instances[pid] = instance
             self._cards[pid].set_status(True)

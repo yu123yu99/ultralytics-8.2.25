@@ -82,96 +82,105 @@ from yolov8.utils.ops_camera_resource import (
 
 def _reexport_ops_module_api(module_name: str, *, replace_existing: bool = False) -> None:
     module = import_module(module_name)
-    for name in getattr(module, "__all__", ()):  # noqa: B007
+    for name in getattr(module, "__all__", ()):
         if replace_existing or name not in globals():
             globals()[name] = getattr(module, name)
 
 
-for _ops_module_name in (
-    "yolov8.utils.ops_asset",
-    "yolov8.utils.ops_inbox",
-    "yolov8.utils.ops_policy",
-    "yolov8.utils.ops_governance_acceptance",
-    "yolov8.utils.ops_governance_delivery",
-    "yolov8.utils.ops_governance_field_delivery",
-    "yolov8.utils.ops_governance_runtime",
-    "yolov8.utils.ops_governance",
-    "yolov8.utils.ops_release_review",
-    "yolov8.utils.ops_multi_site_effect",
-    "yolov8.utils.ops_dataset_augmentation",
-    "yolov8.utils.ops_governance_followups",
-    "yolov8.utils.ops_feature_hub_compat",
-    "yolov8.utils.ops_asset_ab",
-):
-    _reexport_ops_module_api(_ops_module_name)
+def _initialize_feature_hub():
+    for _ops_module_name in (
+        "yolov8.utils.ops_asset",
+        "yolov8.utils.ops_inbox",
+        "yolov8.utils.ops_policy",
+        "yolov8.utils.ops_governance_acceptance",
+        "yolov8.utils.ops_governance_delivery",
+        "yolov8.utils.ops_governance_field_delivery",
+        "yolov8.utils.ops_governance_runtime",
+        "yolov8.utils.ops_governance",
+        "yolov8.utils.ops_release_review",
+        "yolov8.utils.ops_multi_site_effect",
+        "yolov8.utils.ops_dataset_augmentation",
+        "yolov8.utils.ops_governance_followups",
+        "yolov8.utils.ops_feature_hub_compat",
+        "yolov8.utils.ops_asset_ab",
+    ):
+        _reexport_ops_module_api(_ops_module_name)
 
-for _ops_module_name in (
-    "yolov8.utils.ops_dataset_augmentation",
-    "yolov8.utils.ops_governance_followups",
-    "yolov8.utils.ops_multi_site_effect",
-):
-    _reexport_ops_module_api(_ops_module_name, replace_existing=True)
+    for _ops_module_name in (
+        "yolov8.utils.ops_dataset_augmentation",
+        "yolov8.utils.ops_governance_followups",
+        "yolov8.utils.ops_multi_site_effect",
+    ):
+        _reexport_ops_module_api(_ops_module_name, replace_existing=True)
 
-from yolov8.utils import ops_feature_hub_compat as _ops_feature_hub_compat
+    from yolov8.utils import ops_feature_hub_compat as _ops_feature_hub_compat
 
-for _compat_name in (
-    "compare_dataset_augmentation_preset",
-    "list_dataset_augmentation_presets",
-    "register_multi_site_project",
-    "save_dataset_augmentation_preset",
-    "_average_values",
-    "_correlation_report_index_path",
-    "_discover_log_paths",
-    "_ensure_ops_ledger_schema",
-    "_iter_ops_center_json_records",
-    "_list_records_from_index",
-    "_log_anomaly_report_index_path",
-    "_model_rollback_approval_path",
-    "_ops_ledger_record_id",
-    "_ops_ledger_reference",
-    "_ops_ledger_snapshot_report",
-    "_ops_ledger_summary",
-    "_ops_ledger_target_page",
-    "_ops_ledger_time",
-    "_ops_ledger_title",
-    "_record_ops_ledger_sync_metric",
-    "_send_runtime_guard_notification",
-    "_runtime_guard_event_path",
-    "_select_dataset_snapshot_for_release",
-    "_sort_time_key",
-    "_upsert_ops_ledger_records",
-):
-    if _compat_name not in globals() and hasattr(_ops_feature_hub_compat, _compat_name):
-        globals()[_compat_name] = getattr(_ops_feature_hub_compat, _compat_name)
+    for _compat_name in (
+        "compare_dataset_augmentation_preset",
+        "list_dataset_augmentation_presets",
+        "register_multi_site_project",
+        "save_dataset_augmentation_preset",
+        "_average_values",
+        "_correlation_report_index_path",
+        "_discover_log_paths",
+        "_ensure_ops_ledger_schema",
+        "_iter_ops_center_json_records",
+        "_list_records_from_index",
+        "_log_anomaly_report_index_path",
+        "_model_rollback_approval_path",
+        "_ops_ledger_record_id",
+        "_ops_ledger_reference",
+        "_ops_ledger_snapshot_report",
+        "_ops_ledger_summary",
+        "_ops_ledger_target_page",
+        "_ops_ledger_time",
+        "_ops_ledger_title",
+        "_record_ops_ledger_sync_metric",
+        "_send_runtime_guard_notification",
+        "_runtime_guard_event_path",
+        "_select_dataset_snapshot_for_release",
+        "_sort_time_key",
+        "_upsert_ops_ledger_records",
+    ):
+        if _compat_name not in globals() and hasattr(_ops_feature_hub_compat, _compat_name):
+            globals()[_compat_name] = getattr(_ops_feature_hub_compat, _compat_name)
 
-for _compat_private_name in dir(_ops_feature_hub_compat):
-    if not _compat_private_name.startswith("_"):
-        continue
-    if _compat_private_name in globals():
-        continue
-    globals()[_compat_private_name] = getattr(_ops_feature_hub_compat, _compat_private_name)
+    for _compat_private_name in dir(_ops_feature_hub_compat):
+        if not _compat_private_name.startswith("_"):
+            continue
+        if _compat_private_name in globals():
+            continue
+        globals()[_compat_private_name] = getattr(_ops_feature_hub_compat, _compat_private_name)
 
-del _compat_name
-del _compat_private_name
-del _ops_module_name
-del _reexport_ops_module_api
+    from yolov8.utils.ops_multi_site_effect import (
+        build_multi_site_effect_comparison_report,
+        list_multi_site_effect_comparison_reports,
+    )
+    globals()["build_multi_site_effect_comparison_report"] = build_multi_site_effect_comparison_report
+    globals()["list_multi_site_effect_comparison_reports"] = list_multi_site_effect_comparison_reports
 
-from yolov8.utils.ops_multi_site_effect import (
-    build_multi_site_effect_comparison_report,
-    list_multi_site_effect_comparison_reports,
-)
+    globals()["classify_log_anomalies"] = _ops_feature_hub_compat.classify_log_anomalies
+    globals()["link_runtime_guard_alerts"] = _ops_feature_hub_compat.link_runtime_guard_alerts
 
-classify_log_anomalies = _ops_feature_hub_compat.classify_log_anomalies
-link_runtime_guard_alerts = _ops_feature_hub_compat.link_runtime_guard_alerts
-from yolov8.utils.ops_model_rollback import (
-    approve_model_rollback_approval,
-    execute_model_rollback_approval,
-    export_model_rollback_audit_report,
-    list_model_rollback_approvals,
-    refresh_model_rollback_approval_statuses,
-    reject_model_rollback_approval,
-    rollback_latest_gray_release,
-)
+    from yolov8.utils.ops_model_rollback import (
+        approve_model_rollback_approval,
+        execute_model_rollback_approval,
+        export_model_rollback_audit_report,
+        list_model_rollback_approvals,
+        refresh_model_rollback_approval_statuses,
+        reject_model_rollback_approval,
+        rollback_latest_gray_release,
+    )
+    for name in (
+        "approve_model_rollback_approval",
+        "execute_model_rollback_approval",
+        "export_model_rollback_audit_report",
+        "list_model_rollback_approvals",
+        "refresh_model_rollback_approval_statuses",
+        "reject_model_rollback_approval",
+        "rollback_latest_gray_release",
+    ):
+        globals()[name] = locals()[name]
 
 
 from yolov8.utils.ops_feature_hub_exports import HUB_EXPORTS

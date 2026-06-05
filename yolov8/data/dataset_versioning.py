@@ -57,10 +57,12 @@ class DatasetVersionManager:
         self.logger = logger or logging.getLogger(__name__)
         
         # 确定目录
+        from yolov8.utils.common.env_config import get_config_manager
+        cfg = get_config_manager()
         if datasets_dir is None:
-            datasets_dir = 'data'
+            datasets_dir = cfg.get("paths.data", "data")
         if versions_dir is None:
-            versions_dir = 'data/versions'
+            versions_dir = cfg.get("paths.dataset_versions", "data/versions")
         
         self.datasets_dir = Path(datasets_dir)
         self.versions_dir = Path(versions_dir)

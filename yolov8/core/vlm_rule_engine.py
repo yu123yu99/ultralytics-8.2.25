@@ -31,6 +31,7 @@ yolov8/core/vlm_rule_engine.py — VLM 视觉推理联动引擎
 from __future__ import annotations
 
 import logging
+import numpy as np
 import threading
 import time
 from dataclasses import dataclass, field
@@ -44,6 +45,8 @@ from yolov8.core.protocol_runtime_config import (
 )
 
 logger = logging.getLogger(__name__)
+
+from yolov8.utils.common.event_bus import event_bus
 
 
 # ── VLM 规则数据结构 ──────────────────────────────────────────────────────────
@@ -91,16 +94,45 @@ class VLMRule:
 
     @classmethod
     def from_dict(cls, d: dict) -> "VLMRule":
+        try:
+            from yolov8.utils.config import get_config
+            cfg = get_config()
+        except Exception:
+            cfg = None
+
+        def g(key, default):
+            if cfg is None:
+                return default
+            try:
+                parts = key.split(".")
+                curr = cfg
+                for p in parts:
+                    if hasattr(curr, "get"):
+                        curr = curr.get(p)
+                    elif isinstance(curr, dict):
+                        curr = curr.get(p)
+                    else:
+                        curr = None
+                        break
+                return curr if curr is not None else default
+            except Exception:
+                return default
+
+        default_min_conf = float(g("vlm_rule_engine.default_min_conf", 0.40))
+        default_prompt = str(g("vlm_rule_engine.default_prompt", "描述图中的异常情况。"))
+        default_keyword = str(g("vlm_rule_engine.default_keyword", "是"))
+        default_cooldown = float(g("vlm_rule_engine.default_cooldown_sec", 30.0))
+
         return cls(
             rule_id=d.get("rule_id", ""),
             name=d.get("name", "未命名VLM规则"),
             enabled=d.get("enabled", True),
             base_class=d.get("base_class", ""),
-            base_min_conf=float(d.get("base_min_conf", 0.40)),
-            vlm_prompt=d.get("vlm_prompt", "描述图中的异常情况。"),
-            expected_keyword=d.get("expected_keyword", "是"),
+            base_min_conf=float(d.get("base_min_conf", default_min_conf)),
+            vlm_prompt=d.get("vlm_prompt", default_prompt),
+            expected_keyword=d.get("expected_keyword", default_keyword),
             industrial_actions=d.get("industrial_actions", []),
-            cooldown_sec=float(d.get("cooldown_sec", 30.0)),
+            cooldown_sec=float(d.get("cooldown_sec", default_cooldown)),
         )
 
 
@@ -143,17 +175,33 @@ class VLMRuleEngine:
 
     def __init__(self, cfg=None) -> None:
         self._cfg = load_runtime_config(cfg)
+        if self._cfg is None:
+            try:
+                from yolov8.utils.config import get_config
+                self._cfg = get_config()
+            except Exception:
+                pass
         self._modbus_defaults = modbus_defaults(self._cfg)
         self._mqtt_defaults = mqtt_defaults(self._cfg)
         self._rules: List[VLMRule] = []
         self._lock = threading.Lock()
         self._listeners: List[Callable[[VLMEvalResult], None]] = []
+        self._listeners_lock = threading.Lock()
         # VLM 管理器（延迟加载，避免堵塞主线程启动）
         self._vlm: Optional[Any] = None
         self._vlm_lock = threading.Lock()
         # 懒加载线程池，防止瞬间并发网络请求压爆 API
         self._executor = None
         self._executor_lock = threading.Lock()
+
+        # 并发队列任务控制
+        self._pending_tasks_count = 0
+        self._pending_tasks_lock = threading.Lock()
+        
+        # 决策去重缓存与锁，防止高并发下对同一摄像头和规则发起重复调用
+        self._decision_cache: Dict[str, tuple[float, bool, str]] = {}
+        self._cache_lock = threading.Lock()
+
         logger.info("[VLMRuleEngine] 初始化完成，等待 VLM 后端接入")
 
     # ------------------------------------------------------------------
@@ -179,7 +227,8 @@ class VLMRuleEngine:
 
     def register_listener(self, cb: Callable[[VLMEvalResult], None]) -> None:
         """注册结果监听器（GUI 页面可在此接收评估结果）。"""
-        self._listeners.append(cb)
+        with self._listeners_lock:
+            self._listeners.append(cb)
 
     def _get_executor(self):
         """延迟加载并发线程池，防止瞬间并发网络请求压爆 API。"""
@@ -202,36 +251,76 @@ class VLMRuleEngine:
 
     def evaluate(
         self,
-        frame_path: str,
-        detections: List[dict],
+        frame_path: Optional[str] = None,
+        detections: List[dict] = None,
         cam_id: int = 0,
+        frame_image: Optional[np.ndarray] = None,
     ) -> None:
         """
         对一帧检测结果进行 VLM 联动评估（异步，不阻塞调用方）。
 
         Args:
-            frame_path: 当前帧截图路径（用于送入 VLM 分析）
+            frame_path: 当前帧截图路径（可选，若提供则作为核验输入）
             detections: YOLO 检测结果列表，每项含 class_name / conf
             cam_id: 摄像头 ID
+            frame_image: 内存级图像 ndarray（优先，若提供则在后台异步保存，实现主线程 0ms 阻塞）
         """
+        # 定期清理缓存以避免 7x24 小时运行下的内存泄露
+        self._clean_decision_cache()
         now = time.time()
         with self._lock:
             rules = [r for r in self._rules if r.enabled]
 
+        # 冷却与第一道门快速过滤，减少不需要的并发任务提交
+        rules_to_run = []
         for rule in rules:
-            # 冷却检查
             if now - rule._last_trigger < rule.cooldown_sec:
                 continue
-            # 第一道门：YOLO 检测条件
             if not self._first_gate(rule, detections):
                 continue
+            rules_to_run.append(rule)
 
-            # 异步启动 VLM 二次核验（通过线程池，避免阻塞推理线程且有效限流）
-            rule._last_trigger = now  # 乐观锁定冷却，防止并发重复触发
+        if not rules_to_run:
+            return
+
+        # 队列积压控制
+        max_pending = 3
+        if self._cfg:
+            try:
+                max_pending = int(self._cfg.get("vlm.max_pending_tasks", 3))
+            except Exception:
+                pass
+
+        with self._pending_tasks_lock:
+            if self._pending_tasks_count >= max_pending:
+                logger.warning(
+                    f"[VLMRuleEngine] 当前挂起 VLM 任务数 {self._pending_tasks_count} 达到上限 {max_pending}，"
+                    f"对当前帧执行丢帧抛弃，保障主线程实时运行。"
+                )
+                return
+
+        # 并发任务提交
+        for rule in rules_to_run:
+            rule._last_trigger = now  # 乐观锁定冷却
+            
+            with self._pending_tasks_lock:
+                self._pending_tasks_count += 1
+
+            # 如果提供内存图像，执行深度拷贝，确保数据线程安全，避免后台异步写图片时主线程仍在修改
+            copied_image = frame_image.copy() if frame_image is not None else None
+
             try:
                 executor = self._get_executor()
-                executor.submit(self._vlm_verify_and_act, rule, frame_path, cam_id)
+                executor.submit(
+                    self._vlm_verify_and_act,
+                    rule,
+                    frame_path,
+                    cam_id,
+                    copied_image
+                )
             except Exception as e:
+                with self._pending_tasks_lock:
+                    self._pending_tasks_count = max(0, self._pending_tasks_count - 1)
                 logger.error(f"[VLMRuleEngine] 提交 VLM 异步核验任务失败: {e}", exc_info=True)
 
     # ------------------------------------------------------------------
@@ -253,13 +342,60 @@ class VLMRuleEngine:
     def _vlm_verify_and_act(
         self,
         rule: VLMRule,
-        frame_path: str,
+        frame_path: Optional[str],
         cam_id: int,
+        frame_image: Optional[np.ndarray] = None,
     ) -> None:
         """第二道门：VLM 语义核验，通过则执行工业动作。"""
         vlm_response = ""
         keyword_matched = False
         actions_done: List[str] = []
+        
+        # 检查决策去重缓存，在进入磁盘和API网络层之前先进行拦截
+        cache_key = f"{cam_id}_{rule.rule_id}"
+        dedup_sec = 5.0
+        if self._cfg:
+            try:
+                dedup_sec = float(self._cfg.get("vlm.deduplication_cooldown_sec", 5.0))
+            except Exception:
+                pass
+                
+        with self._cache_lock:
+            if cache_key in self._decision_cache:
+                last_time, last_matched, last_response = self._decision_cache[cache_key]
+                if time.time() - last_time < dedup_sec:
+                    logger.info(
+                        f"[VLMRuleEngine] 缓存命中: 规则 {rule.rule_id} 在摄像头 {cam_id} 的最近决策尚在去重冷却期内 ({dedup_sec}s)。"
+                        f"直接复用最近的 VLM 核验判定: matched={last_matched}"
+                    )
+                    vlm_response = last_response + " (复用去重缓存决策)"
+                    keyword_matched = last_matched
+                    
+                    # 释放挂起任务数
+                    with self._pending_tasks_lock:
+                        self._pending_tasks_count = max(0, self._pending_tasks_count - 1)
+                        
+                    if keyword_matched:
+                        actions_done = self._execute_industrial_actions(rule)
+                        
+                    # 通知监听器并直接返回
+                    result = VLMEvalResult(
+                        rule_id=rule.rule_id,
+                        rule_name=rule.name,
+                        triggered_at=time.time(),
+                        vlm_response=vlm_response,
+                        keyword_matched=keyword_matched,
+                        actions_executed=actions_done,
+                        cam_id=cam_id,
+                    )
+                    with self._listeners_lock:
+                        listeners_copy = list(self._listeners)
+                    for cb in listeners_copy:
+                        try:
+                            cb(result)
+                        except Exception:
+                            pass
+                    return
 
         conservative_fallback = True
         retry_max_attempts = 3
@@ -275,20 +411,43 @@ class VLMRuleEngine:
             except Exception:
                 pass
 
-        try:
-            # 懒加载 VLM 管理器
-            vlm = self._get_vlm()
-            if vlm is None:
-                raise RuntimeError("VLM 懒加载返回 None")
+        is_temp_file = False
+        target_path = frame_path
 
-            if not Path(frame_path).exists():
-                logger.debug(f"[VLMRuleEngine] 截图路径不存在: {frame_path}")
+        try:
+            # 异步线程写入，消减主推理线程的磁盘写压力
+            if frame_image is not None:
+                import uuid
+                import cv2
+                temp_dir = Path("temp")
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                unique_name = f"vlm_verify_{uuid.uuid4().hex}.jpg"
+                target_path = str((temp_dir / unique_name).resolve())
+                
+                success = cv2.imwrite(target_path, frame_image)
+                if not success:
+                    raise RuntimeError(f"无法将内存图像写入临时路径: {target_path}")
+                is_temp_file = True
+
+            if not target_path or not Path(target_path).exists():
+                logger.debug(f"[VLMRuleEngine] 截图路径不存在: {target_path}")
                 return
 
             logger.info(
                 f"[VLMRuleEngine] 规则 {rule.rule_id} 触发 VLM 核验: "
                 f"prompt='{rule.vlm_prompt[:40]}...'"
             )
+            event_bus.publish("SYSTEM_OP", {
+                "action": "VLM_TRIGGER",
+                "status": "triggered",
+                "message": f"VLM: Rule {rule.rule_id} triggered. Prompt: {rule.vlm_prompt[:40]}...",
+                "params": {"rule_id": rule.rule_id, "prompt": rule.vlm_prompt, "cam_id": cam_id}
+            }, sender="VLMRuleEngine")
+
+            # 懒加载 VLM 管理器
+            vlm = self._get_vlm()
+            if vlm is None:
+                raise RuntimeError("VLM 懒加载返回 None")
 
             from yolov8.vlm.vlm_manager import MockBackend
             is_mock = isinstance(vlm.backend, MockBackend)
@@ -301,7 +460,7 @@ class VLMRuleEngine:
                 last_err_msg = ""
                 for attempt in range(retry_max_attempts):
                     try:
-                        vlm_response = vlm.analyze(frame_path, rule.vlm_prompt)
+                        vlm_response = vlm.analyze(target_path, rule.vlm_prompt)
 
                         # 判断返回结果中是否包含失败标识
                         is_failed = "API 调用失败" in vlm_response or "Error" in vlm_response or "[Mock]" in vlm_response
@@ -317,15 +476,30 @@ class VLMRuleEngine:
                             )
                             time.sleep(delay)
                         else:
-                            # 达到最大重试次数，向外抛出以触发保守兜底
                             raise RuntimeError(f"VLM 请求在重试 {retry_max_attempts} 次后依然失败。最后一次错误: {last_err_msg}")
 
                 keyword_matched = rule.expected_keyword.lower() in vlm_response.lower()
+            
+            # 写入决策缓存
+            with self._cache_lock:
+                self._decision_cache[f"{cam_id}_{rule.rule_id}"] = (time.time(), keyword_matched, vlm_response)
 
             logger.info(
                 f"[VLMRuleEngine] 规则 {rule.rule_id} VLM 结果: "
                 f"response='{vlm_response[:60]}...', matched={keyword_matched}"
             )
+            event_bus.publish("DETECTION_OP", {
+                "action": "VLM_DECISION",
+                "status": "success",
+                "message": f"VLM: Rule {rule.rule_id} evaluated. Response: {vlm_response[:40]}... Matched={keyword_matched}.",
+                "params": {
+                    "rule_id": rule.rule_id,
+                    "response": vlm_response,
+                    "keyword_matched": keyword_matched,
+                    "actions_executed": actions_done,
+                    "cam_id": cam_id
+                }
+            }, sender="VLMRuleEngine")
 
             if keyword_matched:
                 actions_done = self._execute_industrial_actions(rule)
@@ -336,34 +510,48 @@ class VLMRuleEngine:
                 vlm_response = f"[网络与模型异常/VLM核验崩溃] 触发保守型安全报警兜底。异常信息: {exc}"
                 keyword_matched = True
                 logger.warning(f"[VLMRuleEngine] {vlm_response}")
+                event_bus.publish("SECURITY_ALERT", {
+                    "action": "VLM_FALLBACK_TRIGGERED",
+                    "severity": "CRITICAL",
+                    "message": f"VLM: Rule {rule.rule_id} fallback triggered. Error: {exc}",
+                    "params": {"rule_id": rule.rule_id, "error": str(exc), "actions_executed": actions_done}
+                }, sender="VLMRuleEngine")
                 try:
                     actions_done = self._execute_industrial_actions(rule)
                 except Exception as act_exc:
                     logger.error(f"[VLMRuleEngine] 兜底报警动作执行失败: {act_exc}")
 
-        # 通知监听器
-        result = VLMEvalResult(
-            rule_id=rule.rule_id,
-            rule_name=rule.name,
-            triggered_at=time.time(),
-            vlm_response=vlm_response,
-            keyword_matched=keyword_matched,
-            actions_executed=actions_done,
-            cam_id=cam_id,
-        )
-        for cb in self._listeners:
-            try:
-                cb(result)
-            except Exception as exc:
-                logger.debug(f"[VLMRuleEngine] 监听器回调异常: {exc}")
+        finally:
+            # 释放挂起任务数
+            with self._pending_tasks_lock:
+                self._pending_tasks_count = max(0, self._pending_tasks_count - 1)
 
-        # 清理临时截图以防爆盘
-        try:
-            import os
-            if os.path.exists(frame_path):
-                os.remove(frame_path)
-        except Exception as exc:
-            logger.debug(f"[VLMRuleEngine] 清理临时截图失败: {exc}")
+            # 防爆盘物理删除截图（仅限引擎生成的临时文件）
+            if is_temp_file and target_path and Path(target_path).exists():
+                try:
+                    import os
+                    os.remove(target_path)
+                    logger.debug(f"[VLMRuleEngine] 已物理清理临时核验截图: {target_path}")
+                except Exception as cleanup_exc:
+                    logger.debug(f"[VLMRuleEngine] 清理临时核验截图失败: {cleanup_exc}")
+
+            # 通知监听器
+            result = VLMEvalResult(
+                rule_id=rule.rule_id,
+                rule_name=rule.name,
+                triggered_at=time.time(),
+                vlm_response=vlm_response,
+                keyword_matched=keyword_matched,
+                actions_executed=actions_done,
+                cam_id=cam_id,
+            )
+            with self._listeners_lock:
+                listeners_copy = list(self._listeners)
+            for cb in listeners_copy:
+                try:
+                    cb(result)
+                except Exception as exc:
+                    logger.debug(f"[VLMRuleEngine] 监听器回调异常: {exc}")
 
     # ------------------------------------------------------------------
     # 内部：工业动作执行器
@@ -395,50 +583,20 @@ class VLMRuleEngine:
         return done
 
     def _do_modbus(self, action: dict) -> None:
-        from yolov8.core.protocols.modbus_client import ModbusTCPClient
-        host = str(action.get("host") or self._modbus_defaults.get("host") or "")
-        port = int(action.get("port") or self._modbus_defaults.get("port") or 0)
-        unit_id = int(action.get("unit_id") or self._modbus_defaults.get("unit_id") or 1)
-        client = ModbusTCPClient(
-            host=host,
-            port=port,
-            unit_id=unit_id,
-        )
-        if client.connect():
-            addr  = int(action.get("address", 0))
-            value = action.get("value", 0)
-            if isinstance(value, bool):
-                client.write_single_coil(addr, value)
-            else:
-                client.write_single_register(addr, int(value))
-            client.close()
-            logger.info(f"[VLMRuleEngine] Modbus 写入: addr={addr}, value={value}")
+        try:
+            from yolov8.core.action_trigger import ActionTrigger, ModbusAction
+            act = ModbusAction.from_dict(action, self._modbus_defaults)
+            ActionTrigger.instance().dispatch_modbus(act)
+        except Exception as exc:
+            logger.error(f"[VLMRuleEngine] Modbus 执行失败: {exc}")
 
     def _do_mqtt(self, action: dict) -> None:
-        client = None
         try:
-            from yolov8.core.protocols.mqtt_client import MQTTClient, MQTTConfig
-            topic   = action.get("topic") or self._mqtt_defaults.get("topic") or ""
-            payload = str(action.get("payload", "VLM_ALERT"))
-            qos = int(action.get("qos", self._mqtt_defaults.get("qos", 0)) or 0)
-            client = MQTTClient(
-                MQTTConfig(
-                    host=str(action.get("host") or action.get("broker") or self._mqtt_defaults.get("broker") or ""),
-                    port=int(action.get("port") or self._mqtt_defaults.get("port") or 0),
-                    client_id=str(self._mqtt_defaults.get("client_id") or "vlm_rule_engine"),
-                    qos_default=qos,
-                )
-            )
-            if not client.publish(topic, payload, qos=qos):
-                raise RuntimeError(f"MQTT publish failed: {topic}")
+            from yolov8.core.action_trigger import ActionTrigger, MQTTAction
+            act = MQTTAction.from_dict(action, self._mqtt_defaults)
+            ActionTrigger.instance().dispatch_mqtt(act)
         except Exception as exc:
-            logger.error(f"[VLMRuleEngine] MQTT 发布失败: {exc}")
-        finally:
-            if client is not None:
-                try:
-                    client.disconnect()
-                except Exception:
-                    pass
+            logger.error(f"[VLMRuleEngine] MQTT 执行失败: {exc}")
 
     def _do_tts(self, text: str) -> None:
         try:
@@ -449,6 +607,15 @@ class VLMRuleEngine:
             logger.debug(f"[VLMRuleEngine] TTS 失败: {exc}")
 
     def _do_webhook(self, action: dict, rule: VLMRule) -> None:
+        # 将同步的 HTTP Webhook 请求移入独立的后台子线程执行，防止网络超时卡死 VLM 工作线程池
+        threading.Thread(
+            target=self._execute_webhook_async,
+            args=(action, rule),
+            daemon=True,
+            name=f"vlm-webhook-{rule.rule_id}"
+        ).start()
+
+    def _execute_webhook_async(self, action: dict, rule: VLMRule) -> None:
         import urllib.request
         import json
         url = action.get("url", "")
@@ -464,8 +631,15 @@ class VLMRuleEngine:
             url, data=payload,
             headers={"Content-Type": "application/json"}
         )
+        timeout = 5.0
+        if self._cfg:
+            try:
+                timeout = float(self._cfg.get("vlm.webhook_timeout_sec", 5.0))
+            except Exception:
+                pass
         try:
-            urllib.request.urlopen(req, timeout=5)
+            urllib.request.urlopen(req, timeout=timeout)
+            logger.info(f"[VLMRuleEngine] 成功异步发送 Webhook 至: {url}")
         except Exception as exc:
             logger.debug(f"[VLMRuleEngine] Webhook 请求失败: {exc}")
 
@@ -485,6 +659,22 @@ class VLMRuleEngine:
                 logger.warning(f"[VLMRuleEngine] VLM 管理器加载失败: {exc}")
                 self._vlm = None
             return self._vlm
+
+    def _clean_decision_cache(self) -> None:
+        """清理过期的缓存记录以防内存泄漏。"""
+        now = time.time()
+        dedup_sec = 5.0
+        if self._cfg:
+            try:
+                dedup_sec = float(self._cfg.get("vlm.deduplication_cooldown_sec", 5.0))
+            except Exception:
+                pass
+
+        with self._cache_lock:
+            # 清理两倍去重周期以上的过期缓存
+            expired = [k for k, v in self._decision_cache.items() if now - v[0] > dedup_sec * 2]
+            for k in expired:
+                self._decision_cache.pop(k, None)
 
 
 __all__ = ["VLMRuleEngine", "VLMRule", "VLMEvalResult"]

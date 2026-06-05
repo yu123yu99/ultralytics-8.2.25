@@ -777,11 +777,11 @@ def test_camera_history_acceptance_center_gui_fix_and_gate_checks(tmp_path, monk
     )
     create_site_backup_package(project_root=tmp_path, note="门禁测试")
     monkeypatch.setattr(
-        "yolov8.gui.widgets.project_health_page_checks.collect_project_health",
+        "yolov8.utils.health_check.collect_project_health",
         lambda project_root=None: [],
     )
     monkeypatch.setattr(
-        "yolov8.gui.widgets.project_health_page_helpers.summarize_results",
+        "yolov8.utils.health_check.summarize_results",
         lambda results: {"total": 0, "ok": 0, "warn": 0, "fail": 0},
     )
     gate = run_operation_gate_check(

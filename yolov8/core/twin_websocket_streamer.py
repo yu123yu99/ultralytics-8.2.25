@@ -98,16 +98,81 @@ class CameraCalibration:
     ground_w_m : float = 30.0
     ground_d_m : float = 20.0
 
+    # 自适应数字孪生物体高度与尺寸估算先验（单位：米）
+    height_priors : Dict[str, float] = field(default_factory=dict)
+    size_priors   : Dict[str, Tuple[float, float, float]] = field(default_factory=dict)
+
+    @staticmethod
+    def _load_global_config():
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            return get_config_manager()
+        except Exception:
+            try:
+                from yolov8.utils.config import get_config_manager
+                return get_config_manager()
+            except Exception:
+                return None
+
+    @staticmethod
+    def _load_default_config_val(key_path: str, default: Any = None) -> Any:
+        import yaml
+        from pathlib import Path
+        possible_paths = [
+            Path("config.yaml"),
+            Path("yolov8/config.yaml"),
+            Path(__file__).parent.parent / "config.yaml",
+            Path(__file__).parent.parent.parent / "config.yaml",
+        ]
+        for path in possible_paths:
+            if path.exists():
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = yaml.safe_load(f)
+                        if not data:
+                            continue
+                        curr = data
+                        for part in key_path.split("."):
+                            if isinstance(curr, dict) and part in curr:
+                                curr = curr[part]
+                            else:
+                                curr = None
+                                break
+                        if curr is not None:
+                            return curr
+                except Exception:
+                    pass
+        return default
+
     @classmethod
     def from_config(cls, cfg=None, cam_id: int = 0) -> "CameraCalibration":
         """从 config.yaml 加载标定参数（若未配置则使用默认值）。"""
         if cfg is None:
-            return cls()
+            cfg = cls._load_global_config()
+        
         def g(key, default):
-            try:
-                return cfg.get(key, default=default)
-            except Exception:
+            if cfg is None:
                 return default
+            try:
+                val = cfg.get(key, default=default)
+            except TypeError:
+                val = cfg.get(key, default)
+            return default if val is None else val
+
+        height_p = g("twin_streamer.height_priors", None)
+        if not height_p:
+            height_p = cls._load_default_config_val("twin_streamer.height_priors", {})
+            
+        size_p = g("twin_streamer.size_priors", None)
+        if not size_p:
+            size_p = cls._load_default_config_val("twin_streamer.size_priors", {})
+            
+        size_p_tuples = {}
+        if isinstance(size_p, dict):
+            for k, v in size_p.items():
+                if isinstance(v, (list, tuple)) and len(v) >= 3:
+                    size_p_tuples[k] = (float(v[0]), float(v[1]), float(v[2]))
+
         prefix = f"camera_calibration.cam_{cam_id}"
         return cls(
             img_width  = int(  g(f"{prefix}.width",          1920)),
@@ -115,6 +180,8 @@ class CameraCalibration:
             cam_height_m = float(g(f"{prefix}.height_m",    4.0)),
             ground_w_m   = float(g(f"{prefix}.ground_w_m",  30.0)),
             ground_d_m   = float(g(f"{prefix}.ground_d_m",  20.0)),
+            height_priors = height_p,
+            size_priors   = size_p_tuples,
         )
 
 
@@ -148,7 +215,7 @@ class Projector3D:
 
     支持两种模式：
       1. 透视反投影模式（提供了摄像头标定参数时）
-      2. 比例估算模式（未提供标定参数时的退化方案）
+      2. 比例估算模式（未提供标定参数时的退化方案，支持基于已知尺度目标的自校准）
     """
 
     def __init__(self, calib: CameraCalibration) -> None:
@@ -158,10 +225,14 @@ class Projector3D:
             calib.rvec is not None and
             calib.tvec is not None
         )
+        self._auto_scale_factor = 1.0
+        self._calibration_samples = []
+        self._calibration_lock = threading.Lock()
+
         if self._use_full_calib:
             logger.info("[Projector3D] 使用完整标定参数模式（透视反投影）")
         else:
-            logger.info("[Projector3D] 使用比例估算模式（未提供完整标定参数）")
+            logger.info("[Projector3D] 使用比例估算模式（支持基于已知目标的自校准比例因子）")
 
     def pixel_to_world(self, px: float, py: float, bbox_h_px: float = 0.0) -> Dict[str, float]:
         """
@@ -221,21 +292,18 @@ class Projector3D:
 
     def _ratio_estimate(self, px: float, py: float, bbox_h_px: float) -> Dict[str, float]:
         """
-        简易比例估算（无标定参数时使用）。
-        将像素位置线性映射到地面范围，Y 轴估算为 0（地面）。
+        自适应校正比例估算（无标定参数时使用）。
+        将像素位置线性映射到地面范围并结合自校准缩放比。
         """
         c    = self._calib
         norm_x = px / max(c.img_width,  1)
         norm_z = py / max(c.img_height, 1)
-        world_x = (norm_x - 0.5) * c.ground_w_m
-        world_z = norm_z * c.ground_d_m
 
-        # 粗略用 bbox 高度估算目标到摄像头的距离
-        est_dist = 0.0
-        if bbox_h_px > 0 and c.cam_height_m > 0:
-            # 假设标准人高 1.7m，利用简单针孔估算
-            focal_approx = c.img_height * 0.8
-            est_dist = (1.7 * focal_approx) / max(bbox_h_px, 1)
+        with self._calibration_lock:
+            factor = self._auto_scale_factor
+
+        world_x = (norm_x - 0.5) * c.ground_w_m * factor
+        world_z = norm_z * c.ground_d_m * factor
 
         return {
             "x": round(world_x,  3),
@@ -243,16 +311,66 @@ class Projector3D:
             "z": round(world_z,  3),
         }
 
+    def auto_calibrate_from_detections(self, detections: List[dict]) -> None:
+        """
+        利用已知真实高度的目标的图像高度，动态校正 3D 反投影尺度比例。
+        """
+        if self._use_full_calib:
+            return
+
+        priors = self._calib.height_priors
+        if not priors:
+            priors = self._calib._load_default_config_val("twin_streamer.height_priors", {})
+
+        c = self._calib
+        new_factors = []
+
+        for det in detections:
+            cls = str(det.get("class_name", det.get("class", ""))).lower()
+            if cls in priors:
+                bbox = det.get("bbox", det.get("xyxy", None))
+                if bbox is not None:
+                    h_px = float(bbox[3] - bbox[1])
+                    if h_px > 30.0:
+                        real_h = float(priors[cls])
+                        # 假定在中心焦距下的物理映射，估算目标的物理深度
+                        est_focal = c.img_height * 0.8
+                        target_dist = (real_h * est_focal) / h_px
+
+                        # 计算目前估计比例下的物理距离
+                        px_norm = (bbox[0] + bbox[2]) / 2.0 / c.img_width
+                        py_norm = bbox[3] / c.img_height
+                        curr_x = (px_norm - 0.5) * c.ground_w_m
+                        curr_z = py_norm * c.ground_d_m
+                        curr_dist = (curr_x**2 + curr_z**2 + c.cam_height_m**2)**0.5
+
+                        if curr_dist > 0.1:
+                            factor = target_dist / curr_dist
+                            # 限制修正因子的范围，保证数值稳定
+                            if 0.25 <= factor <= 4.0:
+                                new_factors.append(factor)
+
+        if new_factors:
+            with self._calibration_lock:
+                self._calibration_samples.extend(new_factors)
+                if len(self._calibration_samples) > 40:
+                    self._calibration_samples = self._calibration_samples[-40:]
+                self._auto_scale_factor = sum(self._calibration_samples) / len(self._calibration_samples)
+                logger.debug(f"[Projector3D] 投影自适应校正比例系数更新: {self._auto_scale_factor:.3f}")
+
     def estimate_size_3d(self, bbox_w_px: float, bbox_h_px: float, cls: str = "unknown") -> Dict[str, float]:
         """
         用 bbox 尺寸估算目标的 3D 尺寸（结合类别先验比例）。
         """
-        priors = {
-            "person": (0.6, 1.7, 0.3),
-            "forklift": (1.5, 2.0, 2.5),
-            "car": (1.8, 1.5, 4.5),
-            "truck": (2.5, 3.5, 8.0)
-        }
+        priors = self._calib.size_priors
+        if not priors:
+            raw_size_priors = self._calib._load_default_config_val("twin_streamer.size_priors", {})
+            priors = {}
+            if isinstance(raw_size_priors, dict):
+                for k, v in raw_size_priors.items():
+                    if isinstance(v, (list, tuple)) and len(v) >= 3:
+                        priors[k] = (float(v[0]), float(v[1]), float(v[2]))
+                        
         cls_lower = cls.lower()
         if cls_lower in priors:
             w, h, d = priors[cls_lower]
@@ -371,6 +489,12 @@ class TwinWebSocketStreamer:
         self._running = False
         if self._loop and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._server_thread:
+            try:
+                self._server_thread.join(timeout=3.0)
+            except Exception:
+                pass
+            self._server_thread = None
         logger.info("[TwinStreamer] 推流服务已停止")
 
     @property
@@ -412,6 +536,10 @@ class TwinWebSocketStreamer:
                 return
 
         projector = self.get_projector(cam_id)
+        try:
+            projector.auto_calibrate_from_detections(detections)
+        except Exception as e:
+            logger.debug(f"[TwinStreamer] 3D投影自适应校正比例计算失败: {e}")
         entities  = []
         summary: Dict[str, int] = {}
 

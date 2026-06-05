@@ -58,15 +58,40 @@ class DriftSentinel:
 
     def __init__(
         self,
-        window_size: int = 500,         # 滑动窗口样本数
-        baseline_samples: int = 200,    # 初始基线建立所需样本数
-        threshold_pct: float = 10.0,    # 触发阈值（下降百分比）
-        cooldown_sec: float = 300.0,    # 漂移事件冷却时间（秒）
+        window_size: Optional[int] = None,         # 滑动窗口样本数
+        baseline_samples: Optional[int] = None,    # 初始基线建立所需样本数
+        threshold_pct: Optional[float] = None,    # 触发阈值（下降百分比）
+        cooldown_sec: Optional[float] = None,    # 漂移事件冷却时间（秒）
     ) -> None:
-        self._window: Deque[float] = deque(maxlen=window_size)
-        self._baseline_samples = baseline_samples
-        self._threshold_pct = threshold_pct
-        self._cooldown_sec = cooldown_sec
+        try:
+            from yolov8.utils.config import get_config
+            cfg = get_config()
+        except Exception:
+            cfg = None
+
+        def g(key, default):
+            if cfg is None:
+                return default
+            try:
+                parts = key.split(".")
+                curr = cfg
+                for p in parts:
+                    if hasattr(curr, "get"):
+                        curr = curr.get(p)
+                    elif isinstance(curr, dict):
+                        curr = curr.get(p)
+                    else:
+                        curr = None
+                        break
+                return curr if curr is not None else default
+            except Exception:
+                return default
+
+        actual_window_size = window_size if window_size is not None else int(g("gui.defaults.mlops.drift_window_size", 500))
+        self._window: Deque[float] = deque(maxlen=actual_window_size)
+        self._baseline_samples = baseline_samples if baseline_samples is not None else int(g("gui.defaults.mlops.drift_baseline_samples", 200))
+        self._threshold_pct = threshold_pct if threshold_pct is not None else float(g("gui.defaults.mlops.drift_threshold_pct", 10.0))
+        self._cooldown_sec = cooldown_sec if cooldown_sec is not None else float(g("gui.defaults.mlops.drift_cooldown_sec", 300.0))
         self._baseline_conf: Optional[float] = None
         self._lock = threading.Lock()
         self._callbacks: List[Callable[[DriftEvent], None]] = []
@@ -75,8 +100,8 @@ class DriftSentinel:
         self._drift_count = 0
         self._enabled = True
         logger.info(
-            f"[DriftSentinel] 初始化: window={window_size}, "
-            f"threshold={threshold_pct}%, cooldown={cooldown_sec}s"
+            f"[DriftSentinel] 初始化: window={actual_window_size}, "
+            f"threshold={self._threshold_pct}%, cooldown={self._cooldown_sec}s"
         )
 
     # ------------------------------------------------------------------
@@ -153,10 +178,19 @@ class DriftSentinel:
                     f"当前={current_conf:.3f} (↓{drop_pct:.1f}%)"
                 )
                 for cb in self._callbacks:
-                    try:
-                        cb(event)
-                    except Exception as exc:
-                        logger.error(f"[DriftSentinel] 回调异常: {exc}")
+                    # 引入异步子线程解耦分发，防止外部回调耗时造成推理主线程持锁阻塞或死锁
+                    threading.Thread(
+                        target=self._safe_run_callback,
+                        args=(cb, event),
+                        daemon=True,
+                        name=f"drift-callback-{id(cb)}"
+                    ).start()
+
+    def _safe_run_callback(self, cb: Callable[[DriftEvent], None], event: DriftEvent) -> None:
+        try:
+            cb(event)
+        except Exception as exc:
+            logger.error(f"[DriftSentinel] 异步回调执行异常: {exc}")
 
     # ------------------------------------------------------------------
     # 查询接口

@@ -8,7 +8,7 @@ class WebcamCommand(BaseCommand):
     """启动本地或者指定序号的 USB 摄像头执行高帧率推理及可视化"""
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--device", type=int, default=0, help="摄像头硬设备号索引 (如自带摄像头取 0，外接 1)")
+        parser.add_argument("--device", type=int, default=None, help="摄像头硬设备号索引 (如自带摄像头取 0，外接 1)")
         parser.add_argument("--config", default="config.yaml")
         parser.add_argument("--hide", action="store_true", help="禁用实时 GUI 预览窗口，转为纯后端命令行打印追踪（适合 SSH 部署）")
 
@@ -17,9 +17,14 @@ class WebcamCommand(BaseCommand):
         from yolov8.core.inference.inference_engine import InferenceEngine
         cfg = get_config(args.config)
         
+        # 默认值同步自全局配置
+        device_id = args.device
+        if device_id is None:
+            device_id = int(cfg.get("webcam.device", 0))
+        
         # 为了防静待卡死
         print(f">> 启动设备摄像侦测...")
-        print(f">> 摄像头阵列索引 = [{args.device}]")
+        print(f">> 摄像头阵列索引 = [{device_id}]")
         print(f">> 取消可视绘图  = [{args.hide}]")
         
         engine = InferenceEngine(cfg)
@@ -31,13 +36,13 @@ class WebcamCommand(BaseCommand):
         
         import cv2
         try:
-            cap = cv2.VideoCapture(args.device)
+            cap = cv2.VideoCapture(device_id)
         except Exception as exc:
             print(f"E: VideoCapture 初始化失败: {exc}")
             return 1
         if not cap.isOpened():
             cap.release()
-            print(f"E: 无法打开摄像头 {args.device}，端口可能被占用。")
+            print(f"E: 无法打开摄像头 {device_id}，端口可能被占用。")
             return 1
 
             

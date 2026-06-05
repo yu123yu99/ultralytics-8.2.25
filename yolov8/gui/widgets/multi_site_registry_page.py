@@ -16,7 +16,7 @@ from yolov8.gui.widgets.multi_site_registry_page_sections import (
 from yolov8.gui.widgets.multi_site_registry_page_display import (
     install_multi_site_registry_page_display,
 )
-from yolov8.utils.ops_governance import (
+from yolov8.governance.ops_governance import (
     apply_multi_site_three_way_merge,
     build_multi_site_three_way_diff,
     list_multi_site_baseline_templates,

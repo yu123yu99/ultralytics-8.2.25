@@ -108,7 +108,7 @@ def test_camera_policy_batch_reuses_existing_defaults_and_common_bool(tmp_path):
 
 
 def test_multisite_camera_policy_helpers_parse_string_enabled_fields():
-    from yolov8.utils.ops_governance_site_merge_store import _policy_to_row
+    from yolov8.governance.ops_governance_site_merge_store import _policy_to_row
     from yolov8.utils.ops_multi_site_registry_common import _camera_policy_signature
 
     assert _camera_policy_signature({"camera_id": "cam-a", "enabled": "false"})[-1] is False

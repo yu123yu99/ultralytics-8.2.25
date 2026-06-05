@@ -12,7 +12,13 @@ class TTSPlugin(BasePlugin):
     依赖缺失或手动未开启时以 PluginNotAvailable 优雅降级，绝不崩溃系统。
     """
 
-    def __init__(self, cfg: ConfigManager) -> None:
+    def __init__(self, cfg: ConfigManager = None) -> None:
+        if cfg is None:
+            try:
+                from yolov8.utils.common.env_config import get_config_manager
+                cfg = get_config_manager()
+            except Exception:
+                pass
         super().__init__(cfg)
         self._engine_name = self.cfg.get("plugins.tts.engine", "pyttsx3")
         self._rate   = self.cfg.get("plugins.tts.rate", 150)

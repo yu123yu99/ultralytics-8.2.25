@@ -137,3 +137,155 @@ def test_vlm_engine_conservative_fallback():
 
         # 验证是否触发了兜底执行
         mock_actions.assert_called_once_with(rule)
+
+
+def test_self_healing_circuit_breaker():
+    """测试自愈管理器的流线程重启熔断机制 (Circuit Breaker)"""
+    from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
+
+    thread_id = "test_flaky_rtsp_thread"
+    
+    # 模拟配置：允许 180 秒内最多重启 2 次
+    with patch.object(self_healing_manager, "_cfg_get", side_effect=lambda key, default: {
+        "self_healing.thread.enabled": True,
+        "self_healing.thread.heartbeat_timeout_sec": 0.1,  # 秒级超时
+        "self_healing.thread.max_restarts_window_sec": 180.0,
+        "self_healing.thread.max_restarts_count": 2
+    }.get(key, default)):
+        
+        restart_calls = 0
+        def fake_restart_callback():
+            nonlocal restart_calls
+            restart_calls += 1
+            
+        self_healing_manager.register_healing_callback(thread_id, fake_restart_callback)
+        self_healing_manager.fused_threads.discard(thread_id)
+        self_healing_manager.restart_history.pop(thread_id, None)
+
+        try:
+            # 1. 模拟线程上报了一次过期的心跳 (10s 前)
+            self_healing_manager.heartbeats[thread_id] = {
+                "timestamp": time.time() - 10.0,
+                "thread_obj": None,
+                "metadata": {}
+            }
+            
+            # 第一次检测卡死，触发重启自愈
+            res = self_healing_manager.monitor_and_heal_threads()
+            assert restart_calls == 1
+            assert thread_id in res["healed_threads"]
+            assert thread_id not in self_healing_manager.fused_threads
+
+            # 2. 模拟线程重启后依然没有正常跳动，再次过期
+            self_healing_manager.heartbeats[thread_id]["timestamp"] = time.time() - 10.0
+            
+            # 第二次检测卡死，触发重启自愈
+            res = self_healing_manager.monitor_and_heal_threads()
+            assert restart_calls == 2
+            assert thread_id in res["healed_threads"]
+            assert thread_id not in self_healing_manager.fused_threads
+
+            # 3. 第三次卡死，此时应该触发熔断 (超出 max_restarts_count=2)
+            self_healing_manager.heartbeats[thread_id]["timestamp"] = time.time() - 10.0
+            res = self_healing_manager.monitor_and_heal_threads()
+            
+            # 重启回调不会再被执行 (restart_calls 依然是 2)
+            assert restart_calls == 2
+            assert thread_id not in res["healed_threads"]
+            # 成功置入熔断集合
+            assert thread_id in self_healing_manager.fused_threads
+
+            # 4. 测试重置熔断器
+            self_healing_manager.reset_circuit_breaker(thread_id)
+            assert thread_id not in self_healing_manager.fused_threads
+            
+            # 重置后，第四次卡死就可以再次成功执行一次自愈
+            self_healing_manager.heartbeats[thread_id]["timestamp"] = time.time() - 10.0
+            res = self_healing_manager.monitor_and_heal_threads()
+            assert restart_calls == 3
+            assert thread_id in res["healed_threads"]
+
+        finally:
+            self_healing_manager.unregister_healing_callback(thread_id)
+            self_healing_manager.fused_threads.discard(thread_id)
+            self_healing_manager.restart_history.pop(thread_id, None)
+
+
+def test_cluster_ha_failover_limits():
+    """测试集群HA控制器在漂移调度时的负载分值计算与温度上限规避"""
+    from yolov8.core.cluster_ha_manager import ClusterHAController
+    from yolov8.core.cluster_task_engine import TaskSpec
+
+    controller = ClusterHAController.instance()
+    
+    # 注入测试专属 HA 配置参数
+    controller._cpu_weight = 0.4
+    controller._gpu_weight = 0.6
+    controller._assigned_task_weight = 30.0
+    controller._max_gpu_temp_limit = 85.0
+    controller._reassign_cooldown = 0.1  # 极短冷却
+    
+    # 模拟两个节点信息：
+    # 节点 A (ip="192.168.1.100"): GPU 温度高 (88.0°C)，但空闲 (cpu=10%, gpu=10%) -> 超温熔断规避
+    # 节点 B (ip="192.168.1.101"): GPU 温度低 (60.0°C)，空闲 (cpu=20%, gpu=20%) -> 应该选为首选
+    mock_nodes = {
+        "node_a": {
+            "ip": "192.168.1.100",
+            "hostname": "NodeA",
+            "status": "ONLINE",
+            "cpu_pct": 10.0,
+            "gpu_pct": 10.0,
+            "gpu_temp": 88.0
+        },
+        "node_b": {
+            "ip": "192.168.1.101",
+            "hostname": "NodeB",
+            "status": "ONLINE",
+            "cpu_pct": 20.0,
+            "gpu_pct": 20.0,
+            "gpu_temp": 60.0
+        }
+    }
+    
+    with patch.object(controller.discovery, "get_nodes", return_value=mock_nodes), \
+         patch("yolov8.core.cluster_task_engine.ClusterMasterClient.send_task") as mock_send, \
+         patch("yolov8.core.cluster_task_engine.ClusterMasterClient.stop_task") as mock_stop:
+        
+        # 注册一个需要 GPU 设备的任务
+        spec = TaskSpec(
+            task_id="test_ha_task",
+            source="rtsp://dummy",
+            model_path="dummy.pt",
+            device="0"  # 需要GPU
+        )
+        
+        controller._active_tasks.clear()
+        controller._task_cooldowns.clear()
+        
+        controller.register_task(spec)
+        
+        # 第一次执行 checks：由于未分配，自动寻找节点 B（因为节点 A GPU 温度过高触发熔断规避）
+        controller._run_ha_checks()
+        
+        # 确认选定了节点 B
+        task_info = controller._active_tasks["test_ha_task"]
+        assert task_info["assigned_ip"] == "192.168.1.101"
+        assert task_info["is_active"] is True
+        mock_send.assert_called_once()
+        
+        # 2. 模拟网络异常派发失败
+        mock_send.reset_mock()
+        mock_send.side_effect = RuntimeError("Socket connection failed")
+        
+        # 标记为掉线重分配状态
+        task_info["assigned_ip"] = None
+        task_info["is_active"] = False
+        time.sleep(0.15)  # 稍微等待超过冷却时间
+        
+        # 第二次执行 checks：由于 send 抛出异常，应该捕获并将状态重置，防止进入僵尸 Active 态
+        controller._run_ha_checks()
+        
+        # 状态应该仍被重置为 None / False (即表示分发失败)
+        assert task_info["assigned_ip"] is None
+        assert task_info["is_active"] is False
+

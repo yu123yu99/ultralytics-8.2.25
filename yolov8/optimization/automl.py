@@ -57,7 +57,9 @@ class AutoMLTuner:
         self.data_config = data_config
         self.search_strategy = search_strategy
         self.logger = logger or logging.getLogger(__name__)
-        self.cfg = cfg
+        
+        # 动态加载全局配置，杜绝硬编码
+        self.cfg = cfg or self._load_global_config()
         
         # 搜索结果
         self.search_results: List[Dict[str, Any]] = []
@@ -66,8 +68,8 @@ class AutoMLTuner:
         
         # ✅ 增强：早停机制，支持自适应外部配置管理
         self.early_stopping_enabled = True
-        self.early_stopping_patience = int(self.cfg.get("automl.early_stopping_patience", 5)) if self.cfg else 5
-        self.early_stopping_min_delta = float(self.cfg.get("automl.early_stopping_min_delta", 0.001)) if self.cfg else 0.001
+        self.early_stopping_patience = int(self._get_cfg_val("automl.early_stopping_patience", 5))
+        self.early_stopping_min_delta = float(self._get_cfg_val("automl.early_stopping_min_delta", 0.001))
         self.no_improvement_count = 0
         
         # ✅ 新增：AutoML统计
@@ -76,21 +78,70 @@ class AutoMLTuner:
         self._failed_trials = 0
         self._total_search_time = 0.0
         self._search_start_time = None
+
+    def _load_global_config(self) -> Any:
+        """加载全局统一配置管理器。"""
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+            return get_config_manager()
+        except Exception:
+            try:
+                from yolov8.utils.config import get_config_manager
+                return get_config_manager()
+            except Exception:
+                return None
+
+    def _load_default_config_value(self, key_path: str, default: Any = None) -> Any:
+        """
+        动态加载默认配置文件中的特定键路径对应的值，杜绝在 .py 中硬编码字面量。
+        """
+        import yaml
+        
+        possible_paths = [
+            Path("config.yaml"),
+            Path("yolov8/config.yaml"),
+            Path(__file__).parent.parent / "config.yaml",
+            Path(__file__).parent.parent.parent / "config.yaml",
+        ]
+        for path in possible_paths:
+            if path.exists():
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = yaml.safe_load(f)
+                        if not data:
+                            continue
+                        curr = data
+                        for part in key_path.split("."):
+                            if isinstance(curr, dict) and part in curr:
+                                curr = curr[part]
+                            else:
+                                curr = None
+                                break
+                        if curr is not None:
+                            return curr
+                except Exception:
+                    pass
+        return default
+
+    def _get_cfg_val(self, key: str, default: Any = None) -> Any:
+        """优先从全局配置读取，若不存在则从内置默认配置文件读取，绝不使用代码硬编码默认字面量。"""
+        if self.cfg:
+            try:
+                val = self.cfg.get(key, default=default)
+            except TypeError:
+                val = self.cfg.get(key, default)
+            if val is not None:
+                return val
+        return self._load_default_config_value(key, default)
     
     def define_search_space(self) -> Dict[str, List[Any]]:
         """
-        定义搜索空间
+        定义搜索空间，完全从全局配置或默认配置文件读取。
         
         Returns:
             搜索空间字典
         """
-        return {
-            'lr0': [0.0001, 0.0005, 0.001, 0.005, 0.01],
-            'batch': [8, 16, 32, 64],
-            'epochs': [50, 100, 200],
-            'momentum': [0.8, 0.9, 0.95],
-            'weight_decay': [0.0001, 0.0005, 0.001]
-        }
+        return self._get_cfg_val("automl.grid_search_space", {})
     
     def grid_search(
         self,
@@ -113,51 +164,60 @@ class AutoMLTuner:
         search_space = self.define_search_space()
         trials = 0
         
-        # 简化版网格搜索（只搜索关键参数）
-        for lr0 in search_space['lr0'][:3]:  # 限制搜索范围
-            for batch in search_space['batch'][:2]:
-                if trials >= max_trials:
-                    break
-                
-                params = {
-                    'lr0': lr0,
-                    'batch': batch,
-                    'epochs': epochs_per_trial
-                }
-                
-                try:
-                    score = self._evaluate_params(params)
-                    self._successful_trials += 1
-                except Exception as e:
-                    self.logger.error(f"试验失败: {e}")
-                    score = 0.0
-                    self._failed_trials += 1
-                
-                self._total_trials += 1
-                
-                self.search_results.append({
-                    'params': params,
-                    'score': score,
-                    'trial': trials + 1
-                })
-                
-                # ✅ 增强：早停检查
-                improved = False
-                if score > self.best_score + self.early_stopping_min_delta:
-                    self.best_score = score
-                    self.best_params = params
-                    self.no_improvement_count = 0
-                    improved = True
-                else:
-                    self.no_improvement_count += 1
-                
-                trials += 1
-                self.logger.info(f"试验 {trials}/{max_trials}: lr0={lr0}, batch={batch}, score={score:.4f}, 改进: {improved}")
-                
-                # ✅ 增强：早停判断
-                if self.early_stopping_enabled and self.no_improvement_count >= self.early_stopping_patience:
-                    self.logger.info(f"早停触发: 连续 {self.early_stopping_patience} 次无改进")
-                    break
+        import itertools
+        
+        # 动态读取网格搜索参数及其切片限制，消除多层 nested-for 循环的硬编码
+        grid_params = self._get_cfg_val("automl.grid_search_params", ["lr0", "batch"])
+        grid_limits = self._get_cfg_val("automl.grid_search_limits", {"lr0": 3, "batch": 2})
+        
+        param_lists = []
+        for key in grid_params:
+            vals = search_space.get(key, [])
+            limit = grid_limits.get(key, len(vals))
+            param_lists.append(vals[:limit])
+            
+        # 使用 itertools.product 进行超参笛卡尔积组合，消除硬编码结构
+        for item in itertools.product(*param_lists):
+            if trials >= max_trials:
+                break
+            
+            params = dict(zip(grid_params, item))
+            params['epochs'] = epochs_per_trial
+            
+            try:
+                score = self._evaluate_params(params)
+                self._successful_trials += 1
+            except Exception as e:
+                self.logger.error(f"试验失败: {e}")
+                score = 0.0
+                self._failed_trials += 1
+            
+            self._total_trials += 1
+            
+            self.search_results.append({
+                'params': params,
+                'score': score,
+                'trial': trials + 1
+            })
+            
+            # ✅ 增强：早停检查
+            improved = False
+            if score > self.best_score + self.early_stopping_min_delta:
+                self.best_score = score
+                self.best_params = params
+                self.no_improvement_count = 0
+                improved = True
+            else:
+                self.no_improvement_count += 1
+            
+            trials += 1
+            params_str = ", ".join(f"{k}={v}" for k, v in params.items() if k != 'epochs')
+            self.logger.info(f"试验 {trials}/{max_trials}: {params_str}, score={score:.4f}, 改进: {improved}")
+            
+            # ✅ 增强：早停判断
+            if self.early_stopping_enabled and self.no_improvement_count >= self.early_stopping_patience:
+                self.logger.info(f"早停触发: 连续 {self.early_stopping_patience} 次无改进")
+                break
         
         # ✅ 新增：更新搜索时间
         if self._search_start_time:
@@ -191,35 +251,72 @@ class AutoMLTuner:
         
         self.logger.info("开始贝叶斯优化搜索...")
         
-        # 定义搜索空间
-        dimensions = [
-            Real(0.0001, 0.01, name='lr0'),
-            Integer(8, 64, name='batch'),
-            Real(0.8, 0.95, name='momentum'),
-            Real(0.0001, 0.001, name='weight_decay')
-        ]
+        # 动态提取贝叶斯搜索的区间空间和参数类型，消除 Real/Integer 硬编码
+        raw_space = self._get_cfg_val("automl_agent.hyperparameter_space", {})
+        integer_params = set(self._get_cfg_val("automl_agent.integer_params", ["batch"]))
+        
+        dimensions = []
+        for name, bounds in raw_space.items():
+            low = float(bounds[0])
+            high = float(bounds[1])
+            if name in integer_params:
+                dimensions.append(Integer(int(low), int(high), name=name))
+            else:
+                dimensions.append(Real(low, high, name=name))
         
         @use_named_args(dimensions=dimensions)
         def objective(**params):
             params['epochs'] = epochs_per_trial
-            score = self._evaluate_params(params)
+            # 对参数值进行类型强转，确保记录结果中参数类型符合预期
+            coerced_params = {}
+            for k, v in params.items():
+                if k in integer_params:
+                    coerced_params[k] = int(round(float(v)))
+                else:
+                    coerced_params[k] = float(v) if k != 'epochs' else v
+            
+            try:
+                score = self._evaluate_params(coerced_params)
+                self._successful_trials += 1
+            except Exception as e:
+                self.logger.error(f"试验失败: {e}")
+                score = 0.0
+                self._failed_trials += 1
+            
+            self._total_trials += 1
+            self.search_results.append({
+                'params': coerced_params,
+                'score': score,
+                'trial': len(self.search_results) + 1
+            })
+            
+            if score > self.best_score:
+                self.best_score = score
+                self.best_params = coerced_params
+                
             return -score  # 最小化负分数（即最大化分数）
+        
+        # 自适应初始随机点个数，防止因 n_calls < n_initial_points (默认10) 导致崩溃
+        n_initial = self._get_cfg_val("automl.bayesian_n_initial_points", 10)
+        n_initial_points = max(1, min(n_initial, n_calls))
         
         result = gp_minimize(
             func=objective,
             dimensions=dimensions,
             n_calls=n_calls,
+            n_initial_points=n_initial_points,
             random_state=42
         )
         
-        # 提取最佳参数
-        best_params = {
-            'lr0': result.x[0],
-            'batch': int(result.x[1]),
-            'momentum': result.x[2],
-            'weight_decay': result.x[3],
-            'epochs': epochs_per_trial
-        }
+        # 动态提取最佳参数，杜绝硬编码键索引和位置映射错误
+        best_params = {}
+        for dim, val in zip(dimensions, result.x):
+            name = dim.name
+            if name in integer_params:
+                best_params[name] = int(val)
+            else:
+                best_params[name] = float(val)
+        best_params['epochs'] = epochs_per_trial
         
         self.best_params = best_params
         self.best_score = -result.fun

@@ -187,6 +187,35 @@ class SyntheticAugmentor:
         Returns:
             AugmentResult 数据类
         """
+        try:
+            from yolov8.utils.config import get_config
+            cfg = self._cfg or get_config()
+        except Exception:
+            cfg = None
+
+        def g(key, default):
+            if cfg is None:
+                return default
+            try:
+                parts = key.split(".")
+                curr = cfg
+                for p in parts:
+                    if hasattr(curr, "get"):
+                        curr = curr.get(p)
+                    elif isinstance(curr, dict):
+                        curr = curr.get(p)
+                    else:
+                        curr = None
+                        break
+                return curr if curr is not None else default
+            except Exception:
+                return default
+
+        if copies_per_image == 10:
+            copies_per_image = int(g("synthetic_augmentor.default_copies", 10))
+        if strategy == "moderate":
+            strategy = str(g("synthetic_augmentor.default_strategy", "moderate"))
+
         if not _AUG_AVAILABLE:
             logger.error("[SyntheticAugmentor] 依赖库缺失，无法执行增强")
             return AugmentResult(

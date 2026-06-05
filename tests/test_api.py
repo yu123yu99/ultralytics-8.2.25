@@ -102,3 +102,47 @@ class TestDetectEndpoint:
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("status") == "healthy" or data.get("status") == "ok"
+
+    def test_concurrency_queue_limit_503(self, client):
+        """测试并发排队超限时，返回503错误"""
+        import yolov8.api.server as api_server
+        
+        # 1. 临时设置最大排队限制为 1
+        original_config = api_server.config
+        
+        # 我们可以用 patch 模拟 config.get 或者是直接 mock
+        mock_cfg = MagicMock()
+        def get_side_effect(key, default=None):
+            if key == "api.max_queue_requests":
+                return 1
+            return original_config.get(key, default)
+        mock_cfg.get.side_effect = get_side_effect
+        
+        # 替换 config
+        api_server.config = mock_cfg
+        
+        try:
+            # 2. 将排队计数器手动设置为 1（已达到最大限制）
+            api_server._api_runtime.detect_queue_count = 1
+            
+            # 发送请求，应该被 503 拦截
+            resp = client.post(
+                "/api/v1/detect/image",
+                files={"file": ("test.jpg", _make_image_bytes(), "image/jpeg")}
+            )
+            assert resp.status_code == 503
+            data = resp.json()
+            assert data.get("success") is False
+            assert data.get("error", {}).get("code") == "service_unavailable"
+            
+            # 3. 将排队计数器恢复为 0，应该成功
+            api_server._api_runtime.detect_queue_count = 0
+            resp2 = client.post(
+                "/api/v1/detect/image",
+                files={"file": ("test.jpg", _make_image_bytes(), "image/jpeg")}
+            )
+            assert resp2.status_code == 200
+        finally:
+            # 恢复 config 状态
+            api_server.config = original_config
+            api_server._api_runtime.detect_queue_count = 0

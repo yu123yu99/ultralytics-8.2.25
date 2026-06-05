@@ -261,8 +261,10 @@ def main():
     
     # 修复 Windows 控制台编码问题
     if sys.platform == "win32":
-        import io
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+        try:
+            sys.stdout.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
     
     parser = argparse.ArgumentParser(description="版本兼容性检查工具")
     parser.add_argument(

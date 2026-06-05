@@ -100,9 +100,19 @@ CREATE TABLE IF NOT EXISTS protocol_ops (
     success         INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE IF NOT EXISTS ops_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              REAL    NOT NULL,
+    event_type      TEXT    NOT NULL,
+    payload         TEXT    NOT NULL DEFAULT '{}',
+    prev_hash       TEXT    NOT NULL,
+    curr_hash       TEXT    NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_alert_ts     ON alert_events(triggered_at);
 CREATE INDEX IF NOT EXISTS idx_det_ts       ON detection_stats(ts);
 CREATE INDEX IF NOT EXISTS idx_proto_ts     ON protocol_ops(ts);
+CREATE INDEX IF NOT EXISTS idx_ops_ts       ON ops_events(ts);
 """
 
 
@@ -402,6 +412,26 @@ class AuditLogger:
                         (record.ts, record.protocol, record.operation,
                          record.target, record.payload, int(record.success))
                     )
+                elif kind == "ops":
+                    # 查询当前表中的最后一条 curr_hash 作为 prev_hash
+                    cursor = conn.execute("SELECT curr_hash FROM ops_events ORDER BY id DESC LIMIT 1")
+                    row = cursor.fetchone()
+                    prev_hash = row[0] if row else "0" * 64
+                    
+                    import hashlib
+                    ts = record["ts"]
+                    event_type = record["event_type"]
+                    payload_str = record["payload"]
+                    
+                    raw_data = f"{ts}|{event_type}|{payload_str}|{prev_hash}"
+                    curr_hash = hashlib.sha256(raw_data.encode("utf-8")).hexdigest()
+                    
+                    conn.execute(
+                        """INSERT INTO ops_events
+                           (ts, event_type, payload, prev_hash, curr_hash)
+                           VALUES (?,?,?,?,?)""",
+                        (ts, event_type, payload_str, prev_hash, curr_hash)
+                    )
             conn.commit()
         except Exception as exc:
             logger.error(f"[AuditLogger] 数据批量写入失败: {exc}")
@@ -431,6 +461,52 @@ class AuditLogger:
             return self._cfg.get(key, default=default) if self._cfg else default
         except Exception:
             return default
+
+    def log_ops_event(self, event_type: str, payload: Dict[str, Any]) -> None:
+        """记录运维治理、自愈、热重载与集群变更事件，自动构建加密哈希链"""
+        import json
+        record = {
+            "ts": time.time(),
+            "event_type": event_type,
+            "payload": json.dumps(payload, ensure_ascii=False)
+        }
+        self._queue.put_nowait(("ops", record))
+
+    def verify_ledger_integrity(self) -> bool:
+        """验证加密哈希链表审计日志的完整性，发现任何篡改返回 False"""
+        import hashlib
+        try:
+            with self._read_lock:
+                conn = self._get_read_conn()
+                cursor = conn.execute("SELECT id, ts, event_type, payload, prev_hash, curr_hash FROM ops_events ORDER BY id ASC")
+                rows = cursor.fetchall()
+                
+                expected_prev_hash = "0" * 64
+                for row in rows:
+                    row_id = row["id"]
+                    ts = row["ts"]
+                    event_type = row["event_type"]
+                    payload_str = row["payload"]
+                    prev_hash = row["prev_hash"]
+                    curr_hash = row["curr_hash"]
+                    
+                    if prev_hash != expected_prev_hash:
+                        logger.error(f"[AuditLogger] 完整性校验失败：记录 id={row_id} 的 prev_hash 不匹配！"
+                                     f" 期望: {expected_prev_hash}, 实际: {prev_hash}")
+                        return False
+                        
+                    raw_data = f"{ts}|{event_type}|{payload_str}|{prev_hash}"
+                    recalculated_hash = hashlib.sha256(raw_data.encode("utf-8")).hexdigest()
+                    if recalculated_hash != curr_hash:
+                        logger.error(f"[AuditLogger] 完整性校验失败：记录 id={row_id} 的哈希值已被篡改！"
+                                     f" 重新计算: {recalculated_hash}, 实际: {curr_hash}")
+                        return False
+                        
+                    expected_prev_hash = curr_hash
+            return True
+        except Exception as e:
+            logger.error(f"[AuditLogger] 验证完整性时发生异常: {e}")
+            return False
 
 
 __all__ = [

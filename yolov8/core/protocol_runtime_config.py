@@ -20,6 +20,25 @@ def load_runtime_config(cfg: Any = None) -> Any:
 
 
 def cfg_get(cfg: Any, key: str, default: Any = None) -> Any:
+    if cfg is None:
+        return default
+    # 优先尝试点号分隔路径解析以防传入的是普通嵌套 dict
+    try:
+        parts = key.split(".")
+        val = cfg
+        for p in parts:
+            if isinstance(val, dict):
+                val = val.get(p)
+            elif hasattr(val, "get"):
+                val = val.get(p)
+            else:
+                val = None
+                break
+        if val is not None:
+            return val
+    except Exception:
+        pass
+
     getter = getattr(cfg, "get", None)
     if not callable(getter):
         return default

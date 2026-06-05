@@ -26,7 +26,7 @@ from yolov8.utils.yolo_legacy_runtime import (
     legacy_task_bridge_ready,
     run_legacy_validation,
 )
-from yolov8.utils.yolo_ecosystem_bridge import run_ecosystem_validation
+from yolov8.adapters.yolo_ecosystem_bridge import run_ecosystem_validation
 from yolov8.utils.yolo_ecosystem_runtime import (
     EXTERNAL_YOLO_FAMILIES,
     discover_ecosystem_runtime,

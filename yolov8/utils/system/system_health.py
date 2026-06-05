@@ -46,6 +46,15 @@ class SystemHealthService:
         self._init_nvml()
         self.last_memory_mb = 0
         self._memory_leak_threshold = float(self.cfg.get("system.health.memory_leak_threshold", 50.0)) if self.cfg else 50.0
+        self.warnings = []
+
+    def register_warning(self, msg: str):
+        if msg not in self.warnings:
+            self.warnings.append(msg)
+            logger.warning(f"[SystemHealth] 注册系统级警告: {msg}")
+
+    def clear_warnings(self):
+        self.warnings.clear()
         
     def _init_nvml(self):
         if HAS_NVML:
@@ -66,7 +75,8 @@ class SystemHealthService:
                 "cpu_count": psutil.cpu_count(),
                 "cwd": os.getcwd()
             },
-            "resources": self.get_resource_stats()
+            "resources": self.get_resource_stats(),
+            "warnings": list(self.warnings)
         }
         return diag
 

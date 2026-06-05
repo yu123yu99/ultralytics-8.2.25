@@ -145,6 +145,8 @@ class VLMBackend(Enum):
     GEMINI = "gemini"
     CLAUDE = "claude"
     LLAVA = "llava"
+    OPENAI = "openai"
+    MOCK = "mock"
 
 
 @dataclass
@@ -187,6 +189,7 @@ class VLMResponse:
     detections: List[dict] = field(default_factory=list)  # type: ignore
     latency_ms: float = 0.0
     error_message: str = ""
+    is_mocked: bool = False
 
 
 try:

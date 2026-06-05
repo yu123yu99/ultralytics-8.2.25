@@ -34,7 +34,7 @@ from yolov8.utils.yolo_family_adapter import (
     primary_metric_value_from_metrics,
     task_type_to_label,
 )
-from yolov8.utils.yolo_ecosystem_bridge import run_ecosystem_validation
+from yolov8.adapters.yolo_ecosystem_bridge import run_ecosystem_validation
 from yolov8.utils.yolo_ecosystem_runtime import (
     EXTERNAL_YOLO_FAMILIES,
     discover_ecosystem_runtime,
