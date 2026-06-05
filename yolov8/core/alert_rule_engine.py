@@ -474,9 +474,55 @@ class AlertRuleEngine:
                 elif action == "serial":
                     self._do_serial(rule.serial_command)
                     done.append("serial")
+                elif action == "modbus":
+                    self._do_modbus(rule)
+                    done.append("modbus")
+                elif action == "mqtt":
+                    self._do_mqtt(rule)
+                    done.append("mqtt")
             except Exception as exc:
                 logger.debug(f"[AlertEngine] 动作 {action} 执行失败: {exc}")
         return done
+
+    def _do_modbus(self, rule: AlertRule) -> None:
+        """联动 Modbus 写入指令。"""
+        if not rule.modbus_action:
+            return
+        try:
+            from yolov8.core.action_trigger import ActionTrigger, ModbusAction
+            trigger = ActionTrigger.instance(cfg=self._cfg)
+            action_obj = ModbusAction.from_dict(rule.modbus_action)
+            # 异步非阻塞下发指令，保证主推理线程零延迟
+            threading.Thread(
+                target=trigger.dispatch_modbus,
+                args=(action_obj,),
+                daemon=True,
+                name="AlertRuleModbusAction"
+            ).start()
+        except Exception as exc:
+            logger.debug(f"[AlertEngine] Modbus 执行失败: {exc}")
+
+    def _do_mqtt(self, rule: AlertRule) -> None:
+        """联动 MQTT 消息发布。"""
+        if not rule.mqtt_action:
+            return
+        try:
+            from yolov8.core.action_trigger import ActionTrigger, MQTTAction
+            trigger = ActionTrigger.instance(cfg=self._cfg)
+            action_obj = MQTTAction.from_dict(rule.mqtt_action)
+            extra = {
+                "rule_id": rule.id,
+                "rule_name": rule.name,
+                "ts": time.time()
+            }
+            threading.Thread(
+                target=trigger.dispatch_mqtt,
+                args=(action_obj, extra),
+                daemon=True,
+                name="AlertRuleMQTTAction"
+            ).start()
+        except Exception as exc:
+            logger.debug(f"[AlertEngine] MQTT 发布失败: {exc}")
 
     def _do_tts(self, text: str) -> None:
         """通过 TTS 插件播报语音。"""
@@ -565,8 +611,32 @@ class AlertRuleEngine:
         logger.info(f"[AlertEngine] 已生成默认规则文件: {self._rules_file}")
 
     def _get_cfg(self, key: str, default: Any) -> Any:
+        cfg = self._cfg
+        if cfg is None:
+            try:
+                from yolov8.utils.config import get_config
+                cfg = get_config()
+            except Exception:
+                pass
+        if cfg is None:
+            return default
         try:
-            return self._cfg.get(key, default=default) if self._cfg else default
+            val = cfg.get(key)
+            if val is None:
+                if "." in key:
+                    parts = key.split(".")
+                    curr = cfg
+                    for p in parts:
+                        if hasattr(curr, "get"):
+                            curr = curr.get(p)
+                        elif isinstance(curr, dict):
+                            curr = curr.get(p)
+                        else:
+                            curr = None
+                            break
+                    if curr is not None:
+                        val = curr
+            return val if val is not None else default
         except Exception as exc:
             logger.debug(f"[AlertEngine] config lookup failed: key={key} error={exc}", exc_info=True)
             return default

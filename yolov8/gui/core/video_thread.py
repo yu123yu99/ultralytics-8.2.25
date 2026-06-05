@@ -158,15 +158,35 @@ class VideoThread(QThread):
             self.status_changed.emit("Error")
             return
 
-        # 3. 打开视频源
+        # 3. 打开视频源（基于进程级共享内存拉流管理器）
         source = self._source if self._source is not None else 0
         # 如果 source 是字符串类型的数字（如 "0"），转换为整数
         if isinstance(source, str) and source.isdigit():
             source = int(source)
 
-        self._cap = cv2.VideoCapture(source)
-        if not self._cap.isOpened():
-            msg = f"无法打开视频源：{source}"
+        from yolov8.core.rtsp_stream_manager import RTSPStreamManager
+        self._rtsp_manager = RTSPStreamManager(self._config)
+        channel_id = "gui_main_channel"
+
+        # 4. 读取推理配置（优先使用统一配置适配层）
+        inference_params = build_inference_params(self._config)
+        conf_thresh: float = float(inference_params["conf"])
+        iou_thresh:  float = float(inference_params["iou"])
+        imgsz:       int   = int(inference_params["imgsz"])
+        frame_skip:  int   = self._config.get("video.frame_skip", 0)
+
+        # 启动多进程共享内存拉流
+        try:
+            self._rtsp_manager.add_stream(
+                channel_id=channel_id,
+                source=str(source),
+                label="GUI_Main_Stream",
+                fps_target=30.0
+            )
+            if not self._rtsp_manager.start_stream(channel_id):
+                raise ConnectionError(f"RTSPStreamManager 无法启动流: {source}")
+        except Exception as exc:
+            msg = f"无法打开视频源：{source}。错误: {exc}"
             logger.error("VideoThread: %s", msg)
             self.error_occurred.emit(msg)
             self.status_changed.emit("Error")
@@ -175,13 +195,6 @@ class VideoThread(QThread):
                 self._engine = None
                 self._model = None
             return
-
-        # 4. 读取推理配置（优先使用统一配置适配层）
-        inference_params = build_inference_params(self._config)
-        conf_thresh: float = float(inference_params["conf"])
-        iou_thresh:  float = float(inference_params["iou"])
-        imgsz:       int   = int(inference_params["imgsz"])
-        frame_skip:  int   = self._config.get("video.frame_skip", 0)
 
         # 5. 推理循环
         frame_idx    = 0
@@ -218,45 +231,21 @@ class VideoThread(QThread):
                 t_post_start = time.time()
 
                 t_read_start = time.time()
-                ret, frame = self._cap.read()
+                # 0-copy 共享内存零拷贝读帧
+                frame = self._rtsp_manager.get_frame(channel_id, copy=True)
+                ret = frame is not None
                 t_read = time.time() - t_read_start
+
                 if not ret:
-                    # 判断当前源是否为流媒体或摄像头（非本地文件）
-                    is_stream = False
-                    if self._source is None:
-                        is_stream = True
-                    elif isinstance(self._source, int) or (isinstance(self._source, str) and self._source.isdigit()):
-                        is_stream = True
-                    elif isinstance(self._source, str) and self._source.startswith(('rtsp://', 'http://', 'https://')):
-                        is_stream = True
-
-                    if is_stream:
-                        reconnect_attempts += 1
-                        if reconnect_attempts > max_reconnects:
-                            logger.error(f"VideoThread: 视频流频繁重连失败，停止推理。")
-                            self.error_occurred.emit("视频流彻底丢失，重连失败。请检查设备后重试。")
-                            break
-                        
-                        logger.warning(f"VideoThread: 读取失败，尝试重连 ({reconnect_attempts}/{max_reconnects})...")
+                    # 动态获取看门狗和通道重连状态，更新 UI
+                    status_list = self._rtsp_manager.get_status()
+                    chan_status = next((s for s in status_list if s["channel_id"] == channel_id), None)
+                    is_reconnecting = chan_status.get("is_reconnecting", False) if chan_status else False
+                    if is_reconnecting:
                         self.status_changed.emit("Reconnecting")
-                        time.sleep(self._reconnect_delay)
-                        
-                        # 尝试重新打开
-                        if self._cap:
-                            self._cap.release()
-                        
-                        source_to_open = self._source if self._source is not None else 0
-                        if isinstance(source_to_open, str) and source_to_open.isdigit():
-                            source_to_open = int(source_to_open)
-
-                        self._cap = cv2.VideoCapture(source_to_open)
-                        if self._cap.isOpened():
-                            logger.info("VideoThread: 视频流重连成功！")
-                            self.status_changed.emit("Running")
-                            reconnect_attempts = 0  # 重置计数器
-                        continue
-                    else:
-                        break  # 本地视频文件读取完毕，正常结束
+                    
+                    time.sleep(self._reconnect_delay)
+                    continue
 
                 reconnect_attempts = 0  # 成功读取帧，重置重连计数
                 frame_idx += 1
@@ -426,8 +415,11 @@ class VideoThread(QThread):
             logger.error("VideoThread: 推理异常 — %s", exc, exc_info=True)
             self.error_occurred.emit(f"推理错误：{exc}")
         finally:
-            if self._cap:
-                self._cap.release()
+            if hasattr(self, "_rtsp_manager") and self._rtsp_manager:
+                try:
+                    self._rtsp_manager.stop_all()
+                except Exception:
+                    pass
             if self._engine is not None:
                 self._engine.release()
                 self._engine = None

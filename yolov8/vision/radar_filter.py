@@ -89,6 +89,11 @@ class Radar3DKalmanFilter:
         """获取当前估计的位置"""
         return float(self.X[0, 0]), float(self.X[1, 0]), float(self.X[2, 0])
 
+    def adjust_measurement_noise(self, z: float, coeff: float = 0.2) -> None:
+        """根据当前深度动态调节 Z 轴方向的测量噪声协方差 R_zz"""
+        base_var = self.R[0, 0]
+        self.R[2, 2] = base_var * ((1.0 + coeff * max(0.0, z)) ** 2)
+
 
 class Radar3DTracker:
     """管理并平滑多目标 3D 轨迹的追踪器"""
@@ -171,6 +176,7 @@ class Radar3DTracker:
                             vel_damping=self.vel_damping,
                         )
                         kf.initialize(pos["x_m"], pos["y_m"], pos["z_m"])
+                        kf.adjust_measurement_noise(pos["z_m"], self.assoc_depth_coeff)
                         self._reserve_external_track_id(input_tid)
                         self.tracks[input_tid] = {
                             "kf": kf,
@@ -181,6 +187,7 @@ class Radar3DTracker:
                     else:
                         # 更新已有
                         pos = det["position_3d"]
+                        self.tracks[input_tid]["kf"].adjust_measurement_noise(pos["z_m"], self.assoc_depth_coeff)
                         px, py, pz = self.tracks[input_tid]["kf"].update(pos["x_m"], pos["y_m"], pos["z_m"])
                         self.tracks[input_tid]["age"] = 0
                         self.tracks[input_tid]["last_seen_pos"] = {"x_m": px, "y_m": py, "z_m": pz}
@@ -225,6 +232,7 @@ class Radar3DTracker:
 
                 if best_tid != -1:
                     # 关联成功
+                    self.tracks[best_tid]["kf"].adjust_measurement_noise(z, self.assoc_depth_coeff)
                     px, py, pz = self.tracks[best_tid]["kf"].update(x, y, z)
                     self.tracks[best_tid]["age"] = 0
                     self.tracks[best_tid]["last_seen_pos"] = {"x_m": px, "y_m": py, "z_m": pz}
@@ -241,6 +249,7 @@ class Radar3DTracker:
                         vel_damping=self.vel_damping,
                     )
                     kf.initialize(x, y, z)
+                    kf.adjust_measurement_noise(z, self.assoc_depth_coeff)
                     self.tracks[new_id] = {
                         "kf": kf,
                         "class_name": det.get("class_name", "unknown"),

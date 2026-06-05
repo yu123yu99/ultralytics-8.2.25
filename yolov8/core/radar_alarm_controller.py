@@ -13,7 +13,7 @@ yolov8/core/radar_alarm_controller.py — 3D越界警报手势语音联动控制
 import logging
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from yolov8.utils.common.env_config import ConfigManager
 from yolov8.plugins.tts import TTSPlugin
@@ -49,6 +49,8 @@ class RadarAlarmController:
         self.warning_classes = self.cfg.get("plugins.alarm_linkage.warning_classes", ["person", "forklift"])
         self.tts_cooldown_sec = float(self.cfg.get("plugins.alarm_linkage.tts_cooldown_sec", 5.0))
         self.mute_gesture = self.cfg.get("plugins.alarm_linkage.mute_gesture", "open_palm")
+        self.modbus_action = self.cfg.get("plugins.alarm_linkage.modbus_action")
+        self.mqtt_action = self.cfg.get("plugins.alarm_linkage.mqtt_action")
 
         # 2. 状态控制变量
         self.muted = False
@@ -101,11 +103,11 @@ class RadarAlarmController:
                 self.muted = False
             return
 
-        # 若已处于静音状态，拦截本次报警播报
+        # 若已处于静音状态，拦截本次报警播报与硬件联动
         if self.muted:
             return
 
-        # 触发语音播报 (添加 cooldown 防重入控制，以免爆音)
+        # 触发语音播报与硬件联动 (添加 cooldown 防重入控制，以免发生爆音与网络阻塞)
         now = time.time()
         if now - self.last_tts_time >= self.tts_cooldown_sec:
             # 组织播报文本（选择距离最近的目标播报）
@@ -123,6 +125,9 @@ class RadarAlarmController:
                 name="RadarAlarmAnnounce"
             ).start()
             self.last_tts_time = now
+
+            # 联动工控物理 PLC (Modbus) 与 MQTT
+            self._trigger_industrial_actions(active_violations)
 
     def handle_gesture(self, gesture: str) -> None:
         """
@@ -143,8 +148,61 @@ class RadarAlarmController:
                     daemon=True,
                     name="RadarAlarmAnnounceMute"
                 ).start()
+
+                # 手势联动：物理复位清除 PLC 报警
+                self._clear_industrial_alerts()
             else:
                 logger.info("[RadarAlarm] 当前已经处于静音状态，无需重复静音")
+
+    def _trigger_industrial_actions(self, violations: List[Tuple[str, float, float]]) -> None:
+        try:
+            from yolov8.core.action_trigger import ActionTrigger
+            from yolov8.core.alert_rule_engine import AlertEvent
+            
+            if self.modbus_action or self.mqtt_action:
+                trigger = ActionTrigger.instance(cfg=self.cfg)
+                classes = [item[0] for item in violations]
+                event = AlertEvent(
+                    rule_id="radar_3d_violation",
+                    rule_name="3D全息雷达越界报警",
+                    triggered_at=time.time(),
+                    matched_count=len(violations),
+                    matched_classes=classes,
+                    actions_executed=["modbus" if self.modbus_action else "", "mqtt" if self.mqtt_action else ""],
+                    cam_id=0
+                )
+                event._modbus_action = self.modbus_action
+                event._mqtt_action = self.mqtt_action
+                trigger.on_alert_event(event)
+        except Exception as e:
+            logger.warning(f"[RadarAlarm] 联动工控硬件失败 (可优雅降级): {e}")
+
+    def _clear_industrial_alerts(self) -> None:
+        try:
+            from yolov8.core.action_trigger import ActionTrigger, ModbusAction
+            
+            if self.modbus_action:
+                trigger = ActionTrigger.instance(cfg=self.cfg)
+                reset_action = dict(self.modbus_action)
+                original_value = reset_action.get("value", True)
+                if isinstance(original_value, bool):
+                    reset_action["value"] = False
+                elif isinstance(original_value, (int, float)):
+                    reset_action["value"] = 0
+                else:
+                    reset_action["value"] = False
+                
+                action_obj = ModbusAction.from_dict(reset_action)
+                # 异步发送清除指令
+                threading.Thread(
+                    target=trigger.dispatch_modbus,
+                    args=(action_obj,),
+                    daemon=True,
+                    name="RadarAlarmModbusMute"
+                ).start()
+                logger.info(f"[RadarAlarm] 已向 ActionTrigger 投递 PLC 报警复位指令: val={reset_action['value']}")
+        except Exception as e:
+            logger.warning(f"[RadarAlarm] 手势消音 PLC 物理复位失败: {e}")
 
     def _announce(self, text: str) -> None:
         try:
