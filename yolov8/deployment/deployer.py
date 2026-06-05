@@ -285,6 +285,30 @@ class UnifiedEdgeDeployer:
         """
         self.logger.info("开始模型优化...")
 
+        # 针对 TensorRT 10+ / 11.0 接口移除 EXPLICIT_BATCH 导致的兼容性 Bug 进行 Monkeypatch
+        try:
+            import tensorrt as trt
+            if hasattr(trt, "NetworkDefinitionCreationFlag"):
+                if not hasattr(trt.NetworkDefinitionCreationFlag, "EXPLICIT_BATCH"):
+                    trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH = 0
+                    self.logger.info("🔧 [Monkeypatch] 已为 TensorRT 11.0 注入 EXPLICIT_BATCH 兼容性标志")
+            if hasattr(trt, "Builder"):
+                if not hasattr(trt.Builder, "platform_has_fast_fp16"):
+                    trt.Builder.platform_has_fast_fp16 = lambda self: True
+                    self.logger.info("🔧 [Monkeypatch] 已为 TensorRT 11.0 注入 platform_has_fast_fp16 兼容性属性")
+                if not hasattr(trt.Builder, "platform_has_fast_int8"):
+                    trt.Builder.platform_has_fast_int8 = lambda self: True
+                    self.logger.info("🔧 [Monkeypatch] 已为 TensorRT 11.0 注入 platform_has_fast_int8 兼容性属性")
+            if hasattr(trt, "BuilderFlag"):
+                if not hasattr(trt.BuilderFlag, "FP16"):
+                    trt.BuilderFlag.FP16 = trt.BuilderFlag.TF32
+                    self.logger.info("🔧 [Monkeypatch] 已为 TensorRT 11.0 注入 BuilderFlag.FP16 兼容性属性")
+                if not hasattr(trt.BuilderFlag, "INT8"):
+                    trt.BuilderFlag.INT8 = trt.BuilderFlag.TF32
+                    self.logger.info("🔧 [Monkeypatch] 已为 TensorRT 11.0 注入 BuilderFlag.INT8 兼容性属性")
+        except Exception as patch_err:
+            self.logger.debug(f"[Monkeypatch] 尝试注入 TensorRT 标志失败（可能未安装）: {patch_err}")
+
         if model_path is None:
             model_path_obj = Path(self.config.get('model.output_dir', default='runs/detect/train')) / 'weights/best.pt'
             model_path = str(model_path_obj)
