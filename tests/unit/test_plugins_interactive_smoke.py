@@ -9,27 +9,58 @@ from unittest.mock import MagicMock
 
 # ── 动态伪装与 Mock 垫片装载 ───────────────────────────────────────────────────
 
-# 1. 伪装 mediapipe
-mock_mp = MagicMock()
-sys.modules['mediapipe'] = mock_mp
+# 声明全局变量以供测试用例中引用
+mock_mp = None
+mock_cv2 = None
+mock_sr = None
+mock_recognizer = None
+mock_mic = None
 
-# 2. 伪装 cv2
-mock_cv2 = MagicMock()
-mock_cv2.VideoCapture.return_value.isOpened.return_value = True
-mock_cv2.VideoCapture.return_value.read.return_value = (True, "fake-frame")
-sys.modules['cv2'] = mock_cv2
+GestureEngine = None
+VoiceAssistantPlugin = None
 
-# 3. 伪装 speech_recognition
-mock_sr = MagicMock()
-mock_recognizer = MagicMock()
-mock_mic = MagicMock()
-mock_sr.Recognizer.return_value = mock_recognizer
-mock_sr.Microphone.return_value = mock_mic
-sys.modules['speech_recognition'] = mock_sr
+_original_modules = {}
 
-# 现在可以安全导入我们的插件
-from yolov8.plugins.gesture_engine import GestureEngine
-from yolov8.plugins.voice_assistant import VoiceAssistantPlugin
+def setup_module(module):
+    global mock_mp, mock_cv2, mock_sr, mock_recognizer, mock_mic
+    global GestureEngine, VoiceAssistantPlugin
+    
+    # 备份原有模块以防污染
+    _original_modules['cv2'] = sys.modules.get('cv2')
+    _original_modules['mediapipe'] = sys.modules.get('mediapipe')
+    _original_modules['speech_recognition'] = sys.modules.get('speech_recognition')
+
+    # 1. 伪装 mediapipe
+    mock_mp = MagicMock()
+    sys.modules['mediapipe'] = mock_mp
+
+    # 2. 伪装 cv2
+    mock_cv2 = MagicMock()
+    mock_cv2.VideoCapture.return_value.isOpened.return_value = True
+    mock_cv2.VideoCapture.return_value.read.return_value = (True, "fake-frame")
+    sys.modules['cv2'] = mock_cv2
+
+    # 3. 伪装 speech_recognition
+    mock_sr = MagicMock()
+    mock_recognizer = MagicMock()
+    mock_mic = MagicMock()
+    mock_sr.Recognizer.return_value = mock_recognizer
+    mock_sr.Microphone.return_value = mock_mic
+    sys.modules['speech_recognition'] = mock_sr
+
+    # 现在安全导入我们的插件
+    from yolov8.plugins.gesture_engine import GestureEngine as GE
+    from yolov8.plugins.voice_assistant import VoiceAssistantPlugin as VA
+    GestureEngine = GE
+    VoiceAssistantPlugin = VA
+
+def teardown_module(module):
+    # 彻底恢复原有模块，清除污染
+    for name, orig in _original_modules.items():
+        if orig is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = orig
 
 # ── 兼容性信号连接辅助函数 ──────────────────────────────────────────────────────
 

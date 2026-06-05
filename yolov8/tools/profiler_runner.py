@@ -27,7 +27,7 @@ def run_stress_test(engine: InferenceEngine, duration: float, batch_size: int = 
     start_time = time.time()
     while time.time() - start_time < duration:
         source = [dummy_img] * batch_size if batch_size > 1 else dummy_img
-        engine.predict(source)
+        engine.predict(source, imgsz=640)
         count += 1
         
     elapsed = time.time() - start_time
@@ -52,7 +52,7 @@ def main():
     
     # 预热首帧
     print("[Info] 正在预热第一帧...")
-    engine.predict(np.zeros((640, 640, 3), dtype=np.uint8))
+    engine.predict(np.zeros((640, 640, 3), dtype=np.uint8), imgsz=640)
     
     # 开始 cProfile 监测
     prof = cProfile.Profile()

@@ -539,7 +539,7 @@ inference:
   rtsp_skip_outdated_frames: true
 api:
   host: 0.0.0.0
-  port: 8000
+  port: 8088
   max_concurrent_requests: 4
   oom_memory_threshold_gb: 1.0
   alert_history_max_limit: 2000
