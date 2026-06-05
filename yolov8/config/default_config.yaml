@@ -1,0 +1,501 @@
+version: 8.4.19
+model:
+  type: yolov8n.pt
+  path: yolov8/weights/yolov8n.pt
+  dir: yolov8/weights
+  search_paths:
+    - yolov8/weights
+prediction:
+  conf: 0.25
+  iou: 0.7
+  device: auto
+  sys_mem_yellow_pct: 80.0
+  sys_mem_orange_pct: 85.0
+  max_sys_mem_pct: 92.0
+  gpu_mem_yellow_pct: 80.0
+  gpu_mem_orange_pct: 85.0
+  max_gpu_mem_pct: 90.0
+  degradation_ratio: 0.7
+training:
+  epochs: 200
+  batch_size: 16
+  batch: 16
+  imgsz: 640
+  workers: 8
+  max_workers: 4
+  max_workers_windows: 2
+  cpu_count_fallback: 4
+  optimizer: SGD
+  learning_rate: 0.01
+  lr0: 0.01
+  name: train
+  save: true
+  save_period: -1
+  amp: true
+  early_stopping:
+    enabled: false
+    patience: 50
+  oom_retry:
+    max_retries: 3
+    release_delay_sec: 2.0
+  evolution:
+    generations: 5
+    population_size: 3
+    trial_epochs: 5
+validation:
+  imgsz: 640
+  batch: 16
+  device: auto
+  workers: 0
+  conf: 0.001
+  iou: 0.6
+  plots: true
+  save_json: true
+  hard_example_export:
+    iou_threshold: 0.3
+    conf_threshold: 0.25
+    max_export: 0
+tools:
+  auto_label:
+    default_input_dir: data/samples
+    default_output_dir: data/labels/auto_samples
+    default_model: yolov8/weights/yolov8n.pt
+    conf_threshold: 0.5
+    iou_threshold: 0.45
+    imgsz: 640
+    device: auto
+data_split:
+  images_dir: data/images
+  labels_dir: data/labels
+  output_dir: data/VOCdevkit
+  train_rate: 0.8
+  val_rate: 0.1
+  test_rate: 0.1
+  random_seed: 42
+  use_hardlinks: false
+  progress_interval: 100
+data_pipeline:
+  image:
+    extensions:
+      - .jpg
+      - .jpeg
+      - .png
+      - .bmp
+      - .webp
+nvr:
+  clip_dir: data/nvr_clips
+audit:
+  db_path: data/audit.db
+retention:
+  max_days: 30
+  min_free_gb: 10.0
+  check_interval_h: 1.0
+security:
+  trusted_model_dirs:
+    - yolov8/weights
+    - weights
+    - runs
+    - tests
+  governance:
+    check_interval_sec: 30.0
+workflow:
+  max_retries: 3
+  project_name: default_project
+  auto_data_prep: false
+  auto_train: true
+  auto_optimize: true
+  auto_deploy: true
+  state_ttl_days: 7
+  scripts:
+    python: sys.executable
+    main: main.py
+  timeout:
+    optimization: 600
+gui:
+  defaults:
+    alert_rules:
+      enabled: true
+      condition_min_count: 1
+      condition_min_conf: 0.4
+      conf_step: 0.05
+      cooldown_sec: 15.0
+      cooldown_step_sec: 5.0
+      test_conf: 0.85
+      replay_lookback_days: 7
+      log_action_enabled: true
+      modbus_default_value: 1
+      mqtt_topic: yolo/alerts
+    open_vocab:
+      conf: 0.25
+      conf_step: 0.05
+    rtsp_manager:
+      frame_refresh_interval_ms: 100
+      status_refresh_interval_ms: 2000
+      policy_conf: 0.25
+      policy_conf_step: 0.05
+      policy_enabled: true
+    dataset_curation:
+      autolabel_conf: 0.25
+      autolabel_conf_step: 0.05
+    api_server:
+      host: 127.0.0.1
+      port: 8000
+      grpc_enabled: false
+      health_check_interval_ms: 5000
+      health_timeout_sec: 2.0
+    automl:
+      max_trials: 10
+      epochs_per_trial: 30
+    calibration:
+      camera_index: 0
+      board_width: 9
+      board_height: 6
+      square_size_mm: 25.0
+      target_frames: 20
+      min_frames_to_calibrate: 5
+      recommended_frames: 10
+    audit_log:
+      nvr_refresh_interval_ms: 2000
+      storage_refresh_interval_ms: 5000
+      retention_max_days: 30
+      retention_min_free_gb: 10.0
+      retention_check_interval_h: 1.0
+    dataset_mix:
+      initial_source_weights:
+        - 0.8
+        - 0.2
+      source_default_weight: 1.0
+      weight_step: 0.1
+    dataset_augmentation:
+      copies_per_image: 3
+      copy_original: true
+      flip_h_enabled: true
+      flip_v_enabled: false
+      rotate_enabled: true
+      bright_enabled: true
+      hsv_enabled: true
+      noise_enabled: true
+      blur_enabled: false
+      scale_enabled: false
+      cutout_enabled: false
+      mosaic_enabled: true
+    protocol_hub:
+      modbus_host: 127.0.0.1
+      modbus_port: 502
+      modbus_unit_id: 1
+      modbus_timeout_sec: 3.0
+      modbus_read_count: 10
+      modbus_poll_interval_ms: 2000
+      modbus_write_value: "0"
+      mqtt_host: 127.0.0.1
+      mqtt_port: 1883
+      mqtt_client_id: yolov8_gui
+      mqtt_publish_topic: factory/alerts
+      mqtt_subscribe_topic: factory/#
+    notification_hub:
+      smtp_port: 465
+      cooldown_min: 5.0
+      wxwork_url_placeholder: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
+      dingtalk_url_placeholder: https://oapi.dingtalk.com/robot/send?access_token=...
+      smtp_host_placeholder: smtp.qq.com
+      smtp_user_placeholder: sender@example.com
+      smtp_to_placeholder: receiver@example.com
+    mlops:
+      refresh_interval_ms: 3000
+      drift_threshold_pct: 10.0
+      idle_start_hour: 2
+      idle_end_hour: 6
+      max_auto_train_count: 5
+      scheduler_interval_sec: 60.0
+      drift_cooldown_sec: 3600.0
+    model_library:
+      cleanup_keep_groups: 5
+      ab_candidate_ratio_pct: 30
+      ab_metric_step: 0.1
+      ab_stop_loss_step: 1.0
+      ab_stop_loss_alert_pct: 20.0
+      ab_stop_loss_fps_pct: 15.0
+      ab_stop_loss_hit_pct: 10.0
+    deploy:
+      platform: edge
+      export_onnx_enabled: true
+      trt_fp16_enabled: true
+      benchmark_runs: 50
+      restore_config_enabled: true
+      restore_ops_enabled: true
+      restore_weights_enabled: true
+    compression:
+      quantization_enabled: true
+      pruning_enabled: true
+      quant_type: int8
+      prune_ratio: 0.2
+      prune_step: 0.05
+      min_accuracy: 0.0
+      min_accuracy_step: 0.01
+    prune:
+      type: unstructured
+      ratio: 0.30
+      ratio_step: 0.05
+    profiler:
+      default_device: cpu
+      default_imgsz: 640
+      repeat_count: 10
+automl:
+  n_trials: 50
+  metric: map50
+  quantum:
+    initial_temperature: 1.0
+    cooling_rate: 0.95
+    max_iterations: 20
+    random_seed: null
+automl_agent:
+  enabled: true
+  max_trials: 50
+  optimization_target: map50-95
+  diminishing_returns_tolerance: 0.001
+  integer_params:
+    - batch
+  hyperparameter_space:
+    lr0:
+      - 0.001
+      - 0.01
+    batch:
+      - 8
+      - 32
+    momentum:
+      - 0.9
+      - 0.98
+    weight_decay:
+      - 0.0001
+      - 0.001
+cluster:
+  task_bind_host: 0.0.0.0
+  task_port: 57422
+  ha:
+    check_interval_sec: 5.0
+    max_load_threshold_pct: 90.0
+    reassign_cooldown_sec: 15.0
+    cpu_weight: 0.4
+    gpu_weight: 0.6
+    assigned_task_weight: 30.0
+    max_gpu_temp_limit: 85.0
+web_mirror:
+  host: 0.0.0.0
+  port: 5000
+twin_streamer:
+  host: 0.0.0.0
+  port: 8765
+  max_fps: 10.0
+  max_clients: 16
+  compress: false
+opcua:
+  endpoint: opc.tcp://127.0.0.1:4840
+  namespace: urn:factory:plc
+  timeout_sec: 10.0
+  reconnect_sec: 30.0
+  security_mode: None
+  username: null
+  password: null
+api:
+  host: 0.0.0.0
+  port: 8000
+  reload: false
+  inference_proxy:
+    url: http://127.0.0.1:8080/inference
+    timeout_sec: 2.0
+    redirect_levels:
+      - critical
+      - warning
+  grpc:
+    bind_host: "[::]"
+    port: 50051
+    max_workers: 10
+    max_batch_size: 8
+    device: auto
+paths:
+  outputs:
+    root: runs
+  reports:
+    root: runs/reports
+  specialized_data:
+    root: data/specialized
+  logs:
+    root: logs
+  dataset_versions: data/versions
+specialized_trainer:
+  data_root: data/specialized
+  min_samples_to_tune: 50
+performance_tracking:
+  enabled: false
+  history_dir: runs/reports/performance
+  alert_threshold: 0.05
+  min_fps: 10.0
+  max_latency: 0.2
+  min_precision: 0.5
+  min_recall: 0.5
+reid:
+  feature_dim: 32
+  match_threshold: 0.35
+  max_age_sec: 10.0
+  min_hits: 2
+  smooth_alpha: 0.7
+
+self_healing:
+  check_interval_sec: 10.0
+  disk:
+    enabled: true
+    paths:
+      - runs/logs
+      - screenshots
+    max_size_mb: 1024.0
+    min_free_gb: 5.0
+    cleanup_extensions:
+      - .log
+      - .txt
+      - .png
+      - .jpg
+      - .jpeg
+    cleanup_lower_threshold_ratio: 0.8
+    free_upper_threshold_ratio: 1.2
+  thread:
+    enabled: true
+    heartbeat_timeout_sec: 15.0
+    max_restarts_window_sec: 180.0
+    max_restarts_count: 3
+  alert:
+    enabled: true
+    webhook_url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=mock"
+    webhook_timeout_sec: 3.0
+    email_receiver: "admin@example.com"
+    cooldown_sec: 30.0
+
+benchmark_resilience:
+  duration_sec: 10.0
+  stuck_thread_count: 3
+  inference_fps_simulate: 30.0
+
+vision:
+  camera:
+    fx: 718.856
+    fy: 718.856
+    cx: 607.193
+    cy: 185.216
+    fov: 60.0
+  stereo:
+    enable: false
+    baseline_mm: 60.0
+    min_disparity: 0
+    num_disparities: 64
+    block_size: 9
+    uniqueness_ratio: 10
+    speckle_window_size: 100
+    speckle_range: 32
+    disp12_max_diff: 1
+    pre_filter_cap: 63
+    mode: 2
+    region_size: 5
+
+data:
+  deduplicate:
+    phash_threshold: 8
+    cosine_threshold: 0.96
+  drift:
+    bins: 64
+    max_samples: 2000
+    severe_threshold: 0.8
+    moderate_threshold: 0.35
+
+canary:
+  traffic_pct: 10.0
+  eval_window_frames: 500
+  eval_window_sec: 300.0
+  min_conf_delta: -2.0
+  auto_promote: true
+  auto_rollback: true
+
+optimization:
+  arbiter:
+    mem_threshold: 0.90
+    compute_threshold: 0.85
+    monitor_interval_sec: 1.0
+    min_fps: 5.0
+    throttle_factor: 0.5
+    recovery_step_fps: 5.0
+    offload_multiplier: 1.05
+
+vlm:
+  default_backend: gemini
+  timeout_seconds: 30
+  webhook_timeout_sec: 5.0
+  max_retries: 3
+  batch_size: 4
+  enable_cache: true
+  cache_dir: .cache/vlm
+  prompt: ''
+  retry_max_attempts: 3
+  retry_initial_delay_sec: 0.5
+  retry_backoff_factor: 2.0
+  heavy_model_gb: 6.0
+  api_timeout: 25.0
+  max_tokens: 500
+  semantic_cache_max_entries: 200
+  batch_timeout: 0.1
+  max_batch_size: 8
+  adaptive_precision:
+    threshold_int4: 6.0
+    threshold_int8: 12.0
+    cpu_precision: fp32
+    fallback: fp16
+  openai:
+    model: gpt-4o
+  gemini:
+    model: gemini-1.5-pro-vision
+  claude:
+    model: claude-3-opus-20240229
+  llava:
+    model_path: yolov8/weights/llava-v1.6
+    device: cuda
+    load_in_4bit: true
+    min_free_vram_gb: 2.0
+
+blackbox:
+  capacity: 300
+  output_dir: runs/blackbox_records
+  max_files: 50
+  max_size_mb: 500.0
+  jpeg_quality: 80
+  fps: 20.0
+
+modbus:
+  reconnect_sec: 5.0
+  reconnect_max_sec: 60.0
+  reconnect_exp_base: 2.0
+  reconnect_jitter_ratio: 0.2
+  reconnect_check_interval_sec: 2.0
+  queue_timeout_sec: 1.0
+  retries: 2
+
+mqtt:
+  offline_buffer_max_size: 100
+  reconnect_sec: 5.0
+  reconnect_max_sec: 60.0
+  reconnect_exp_base: 2.0
+  reconnect_jitter_ratio: 0.2
+  reconnect_check_interval_sec: 2.0
+  connect_timeout_sec: 5.0
+  connect_wait_sec: 3.0
+
+inference:
+  rtsp_backoff_base_sec: 2.0
+  rtsp_backoff_max_sec: 60.0
+  rtsp_reconnect_exp_base: 2.0
+  rtsp_reconnect_jitter_ratio: 0.2
+  rtsp_reconnect_check_interval_sec: 0.5
+  rtsp_outdated_period_multiplier: 2.5
+  rtsp_outdated_max_skip: 6
+  rtsp_read_fail_retry_interval_sec: 0.05
+  rtsp_fps_update_interval_frames: 60
+remote_sync:
+  allow_mock_fallback: false
+
+

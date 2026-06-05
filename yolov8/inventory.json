@@ -1,0 +1,8 @@
+{
+    "yolov8n_fp16_d4b2f538.engine": {
+        "format": "tensorrt",
+        "precision": "fp16",
+        "sha256": "d4b2f53897a937965a28bdd5f90694ff964300b448180af47c8717ae48d8ba1a",
+        "timestamp": "2026-06-05T17:54:54.071707"
+    }
+}
