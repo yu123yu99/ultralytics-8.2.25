@@ -71,7 +71,7 @@ class GestureEngine(QThread):
     def stop(self) -> None:
         """打断循环标签并等待引擎停转"""
         self._stop_flag = True
-        self.wait(timeout=3000)
+        self.wait(3000)
         self._enabled = False
 
     def run(self) -> None:

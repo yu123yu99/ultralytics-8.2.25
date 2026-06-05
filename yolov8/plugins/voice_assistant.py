@@ -92,7 +92,7 @@ class VoiceAssistantPlugin(BasePlugin, QThread, metaclass=VoiceAssistantMeta):
 
     def stop(self) -> None:
         self._stop_flag = True
-        self.wait(timeout=3000)
+        self.wait(3000)
         self._enabled = False
 
     def run(self) -> None:
