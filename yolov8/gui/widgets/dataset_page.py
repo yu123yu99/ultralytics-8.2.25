@@ -29,6 +29,9 @@ from yolov8.gui.widgets.dataset_page_data_ops_tabs import (
 from yolov8.gui.widgets.dataset_page_generic_registry_tab import (
     install_dataset_page_generic_registry_tab,
 )
+from yolov8.gui.widgets.dataset_page_industrial_experiment_tab import (
+    install_dataset_page_industrial_experiment_tab,
+)
 from yolov8.gui.widgets.dataset_page_sections import install_dataset_page_sections
 from yolov8.gui.widgets.dataset_page_traffic_intersection_tab import (
     install_dataset_page_traffic_intersection_tab,
@@ -551,5 +554,6 @@ install_dataset_page_advanced_tabs(DatasetPage)
 install_dataset_page_curation_tabs(DatasetPage)
 install_dataset_page_data_ops_tabs(DatasetPage)
 install_dataset_page_traffic_intersection_tab(DatasetPage)
+install_dataset_page_industrial_experiment_tab(DatasetPage)
 
 __all__ = ["DatasetPage"]

@@ -34,7 +34,7 @@ _LEGACY_MODE_ALIASES = {
     "--gui": "gui",
     "gui": "gui",
 }
-_CLI_COMMANDS = {"deploy", "doctor", "predict", "train", "video", "vlm", "webcam"}
+_CLI_COMMANDS = {"deploy", "doctor", "experiment", "predict", "train", "video", "vlm", "webcam"}
 _CLI_FLAGS = {"-h", "--help", "--version"}
 
 

@@ -173,6 +173,14 @@ MIGRATION_RULES = [
     },
 ]
 
+DEVICE_VALUE_PATHS = (
+    "model.device",
+    "prediction.device",
+    "training.device",
+    "validation.device",
+    "inference.device",
+)
+
 
 ALIAS_TO_CANONICAL = {}
 for rule in MIGRATION_RULES:
@@ -215,6 +223,13 @@ def _delete_nested(data: Dict[str, Any], path: str) -> None:
             parent.pop(key, None)
 
 
+def _coerce_device_values(data: Dict[str, Any]) -> None:
+    for path in DEVICE_VALUE_PATHS:
+        value = _get_nested(data, path)
+        if isinstance(value, int):
+            _set_nested(data, path, str(value))
+
+
 def canonicalize_config_key(key: str) -> str:
     return ALIAS_TO_CANONICAL.get(key, key)
 
@@ -246,4 +261,5 @@ def migrate_config_dict(
             for alias in rule["mirror_to"]:
                 _set_nested(migrated, alias, resolved)
 
+    _coerce_device_values(migrated)
     return migrated

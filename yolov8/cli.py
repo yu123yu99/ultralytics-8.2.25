@@ -11,6 +11,7 @@ import click
 
 from yolov8.commands.deploy import DeployCommand
 from yolov8.commands.doctor import DoctorCommand
+from yolov8.commands.experiment import ExperimentCommand
 from yolov8.commands.predict import PredictCommand
 from yolov8.commands.stream_check import StreamCheckCommand
 from yolov8.commands.train import TrainCommand
@@ -31,6 +32,7 @@ COMMANDS = {
     "predict": PredictCommand,
     "stream-check": StreamCheckCommand,
     "deploy": DeployCommand,
+    "experiment": ExperimentCommand,
     "vlm": VLMCommand,
     "webcam": WebcamCommand,
     "video": VideoCommand,

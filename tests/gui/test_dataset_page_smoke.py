@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QTabWidget
 
 from yolov8.gui.widgets import dataset_page as dataset_page_module
 from yolov8.gui.widgets import dataset_page_generic_registry_tab as generic_tab_module
+from yolov8.gui.widgets import dataset_page_industrial_experiment_tab as industrial_tab_module
 from yolov8.gui.widgets import dataset_page_traffic_intersection_tab as traffic_tab_module
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default
 from yolov8.utils.ops_feature_hub import DatasetQualityRecord, DatasetVersionSnapshot
@@ -56,13 +57,49 @@ def test_dataset_page_uses_extracted_worker_threads(qtbot):
     assert page._build_traffic_intersection_tab.__func__.__module__.endswith(
         "dataset_page_traffic_intersection_tab"
     )
+    assert page._build_industrial_experiment_tab.__func__.__module__.endswith(
+        "dataset_page_industrial_experiment_tab"
+    )
     assert page._al_conf.value() == get_gui_float_default("dataset_curation.autolabel_conf")
 
     tabs = page.findChild(QTabWidget, "DatasetPageTabs")
     assert tabs is not None
-    assert tabs.count() == 24
+    assert tabs.count() == 25
     assert "generic_dataset" in page._dataset_tab_ids
+    assert "industrial_experiment" in page._dataset_tab_ids
     assert "traffic_intersection" in page._dataset_tab_ids
+
+
+def test_dataset_page_industrial_experiment_tab_uses_service(qtbot, tmp_path, monkeypatch):
+    settings = SimpleNamespace(
+        dataset_root=tmp_path / "datasets",
+        reports_dir=tmp_path / "reports",
+        iou_threshold=0.55,
+    )
+    init_result = SimpleNamespace(
+        dataset_root=tmp_path / "datasets" / "industrial_defect_v1",
+        data_yaml=tmp_path / "datasets" / "industrial_defect_v1" / "data.yaml",
+        manifest=tmp_path / "datasets" / "industrial_defect_v1" / "manifest.yaml",
+    )
+    calls = []
+
+    class _Service:
+        def __init__(self):
+            self.settings = settings
+
+        def init_dataset(self, name):
+            calls.append(("init", name))
+            return init_result
+
+    monkeypatch.setattr(industrial_tab_module, "_industrial_service", _Service)
+    monkeypatch.setattr(industrial_tab_module, "_configured_dataset_name", lambda: "industrial_defect_v1")
+
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._industrial_init_dataset()
+
+    assert calls == [("init", "industrial_defect_v1")]
+    assert page._industrial_data_edit.text() == str(init_result.data_yaml)
 
 
 def test_dataset_page_generic_dataset_tab_registers_active_dataset(qtbot, tmp_path, monkeypatch):
