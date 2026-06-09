@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import yaml
-from PySide6.QtWidgets import QTabWidget
+from PySide6.QtWidgets import QLabel, QScrollArea, QTabWidget, QWidget
 
 from yolov8.gui.widgets import dataset_page as dataset_page_module
 from yolov8.gui.widgets import dataset_page_generic_registry_tab as generic_tab_module
@@ -93,13 +93,212 @@ def test_dataset_page_industrial_experiment_tab_uses_service(qtbot, tmp_path, mo
 
     monkeypatch.setattr(industrial_tab_module, "_industrial_service", _Service)
     monkeypatch.setattr(industrial_tab_module, "_configured_dataset_name", lambda: "industrial_defect_v1")
+    monkeypatch.setattr(industrial_tab_module.ToastNotification, "show_message", lambda *_args, **_kwargs: None)
 
     page = dataset_page_module.DatasetPage()
     qtbot.addWidget(page)
     page._industrial_init_dataset()
+    qtbot.waitUntil(lambda: calls == [("init", "industrial_defect_v1")], timeout=2000)
 
     assert calls == [("init", "industrial_defect_v1")]
     assert page._industrial_data_edit.text() == str(init_result.data_yaml)
+
+
+def test_dataset_page_industrial_experiment_tab_exposes_workbench_controls(qtbot):
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+
+    assert page._industrial_import_mvtec_button.text() == "导入 MVTec Smoke 数据"
+    assert page._industrial_import_mvtec_button.width() >= 170
+    assert page._industrial_send_train_button.text() == "发送到训练页"
+    assert page._industrial_eval_button.text() == "执行评估"
+    assert page._industrial_summarize_button.text() == "汇总实验"
+    assert page._industrial_report_table.columnCount() == 8
+    assert page._industrial_report_table.minimumHeight() >= 130
+    assert page.findChild(QScrollArea, "IndustrialExperimentScrollArea") is not None
+
+
+def test_dataset_page_industrial_experiment_actions_use_service(qtbot, tmp_path, monkeypatch):
+    settings = SimpleNamespace(
+        dataset_root=tmp_path / "datasets",
+        reports_dir=tmp_path / "reports",
+        iou_threshold=0.5,
+    )
+    data_yaml = tmp_path / "datasets" / "mvtec_gui" / "data.yaml"
+    model_path = tmp_path / "weights" / "best.pt"
+    labels_dir = tmp_path / "runs" / "predict" / "labels"
+    data_yaml.parent.mkdir(parents=True)
+    model_path.parent.mkdir(parents=True)
+    labels_dir.mkdir(parents=True)
+    data_yaml.write_text("names: ['scratch']\n", encoding="utf-8")
+    model_path.write_text("weights", encoding="utf-8")
+    calls = []
+
+    class _Validation:
+        def to_dict(self):
+            return {"usable": True, "total_images": 3}
+
+    class _Record:
+        def to_dict(self):
+            return {"run_name": "run_a", "metrics": {"mAP50": 0.25}}
+
+    class _Service:
+        def __init__(self):
+            self.settings = settings
+
+        def init_dataset(self, name):
+            calls.append(("init", name))
+            return SimpleNamespace(data_yaml=data_yaml)
+
+        def import_mvtec_dataset(self, *, dataset_name, source_root=None):
+            calls.append(("import", dataset_name, source_root))
+            return SimpleNamespace(to_dict=lambda: {"data_yaml": str(data_yaml)}, data_yaml=str(data_yaml))
+
+        def validate_dataset(self, data_config):
+            calls.append(("validate", data_config))
+            return _Validation()
+
+        def snapshot_dataset(self, data_config):
+            calls.append(("snapshot", data_config))
+            return {"version_id": "v1"}
+
+        def evaluate_run(self, *, run_name, model_path, data_config, prediction_labels_dir=None):
+            calls.append(("eval", run_name, model_path, data_config, prediction_labels_dir))
+            return _Record()
+
+        def summarize_runs(self, run_names, stem="industrial_summary"):
+            calls.append(("summarize", tuple(run_names), stem))
+            return SimpleNamespace(csv_path=str(settings.reports_dir / f"{stem}.csv"))
+
+    monkeypatch.setattr(industrial_tab_module, "_industrial_service", _Service)
+    monkeypatch.setattr(industrial_tab_module.ToastNotification, "show_message", lambda *_args, **_kwargs: None)
+
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._industrial_dataset_name_edit.setText("mvtec_gui")
+    page._industrial_source_root_edit.setText(str(tmp_path / "mvtec_source"))
+    page._industrial_data_edit.setText(str(data_yaml))
+    page._industrial_run_edit.setText("run_a")
+    page._industrial_model_edit.setText(str(model_path))
+    page._industrial_pred_labels_edit.setText(str(labels_dir))
+    page._industrial_summary_runs_edit.setText("run_a run_b")
+    page._industrial_summary_stem_edit.setText("summary_gui")
+
+    actions = [
+        (page._industrial_init_dataset, "init"),
+        (page._industrial_import_mvtec_dataset, "import"),
+        (page._industrial_validate_dataset, "validate"),
+        (page._industrial_snapshot_dataset, "snapshot"),
+        (page._industrial_eval_run, "eval"),
+        (page._industrial_summarize_runs, "summarize"),
+    ]
+    for action, expected_name in actions:
+        action()
+        qtbot.waitUntil(
+            lambda name=expected_name: any(call[0] == name for call in calls)
+            and getattr(page, "_industrial_worker", None) is None,
+            timeout=2000,
+        )
+
+    assert calls == [
+        ("init", "mvtec_gui"),
+        ("import", "mvtec_gui", str(tmp_path / "mvtec_source")),
+        ("validate", str(data_yaml)),
+        ("snapshot", str(data_yaml)),
+        ("eval", "run_a", str(model_path), str(data_yaml), str(labels_dir)),
+        ("summarize", ("run_a", "run_b"), "summary_gui"),
+    ]
+
+
+def test_dataset_page_industrial_experiment_can_send_to_train_page(qtbot, tmp_path, monkeypatch):
+    data_yaml = tmp_path / "datasets" / "industrial" / "data.yaml"
+    model_path = tmp_path / "weights" / "best.pt"
+    data_yaml.parent.mkdir(parents=True)
+    model_path.parent.mkdir(parents=True)
+    data_yaml.write_text("names: ['scratch']\n", encoding="utf-8")
+    model_path.write_text("weights", encoding="utf-8")
+    monkeypatch.setattr(industrial_tab_module.ToastNotification, "show_message", lambda *_args, **_kwargs: None)
+
+    class _TrainPage:
+        def __init__(self):
+            self._data_yaml_path = ""
+            self._model_pt_path = ""
+            self._dataset_lbl = QLabel()
+            self._model_lbl = QLabel()
+            self.started = False
+
+        def _start_train(self):
+            self.started = True
+
+    class _LayoutManager:
+        def __init__(self, train_page):
+            self.train_page = train_page
+            self.switched = ""
+
+        def _get_page(self, page_id):
+            return self.train_page if page_id == "train" else None
+
+        def switch_page(self, page_id):
+            self.switched = page_id
+
+    class _Nav:
+        def __init__(self):
+            self.current = ""
+
+        def set_page(self, page_id):
+            self.current = page_id
+
+    train_page = _TrainPage()
+    host = QWidget()
+    qtbot.addWidget(host)
+    host._layout_manager = _LayoutManager(train_page)
+    host.nav_bar = _Nav()
+
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._industrial_data_edit.setText(str(data_yaml))
+    page._industrial_model_edit.setText(str(model_path))
+
+    page._industrial_send_to_train_page()
+
+    assert train_page._data_yaml_path == str(data_yaml)
+    assert train_page._model_pt_path == str(model_path)
+    assert train_page._dataset_lbl.text() == "data.yaml"
+    assert train_page._model_lbl.text() == "best.pt"
+    assert host._layout_manager.switched == "train"
+    assert host.nav_bar.current == "train"
+    assert train_page.started is False
+
+
+def test_dataset_page_industrial_experiment_previews_latest_summary(qtbot, tmp_path, monkeypatch):
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    summary_csv = reports_dir / "industrial_summary.csv"
+    summary_csv.write_text(
+        "\n".join(
+            [
+                "run_name,Precision,Recall,mAP50,mAP50-95,false_positive,false_negative,fps",
+                "baseline,0.1,0.2,0.3,0.4,5,6,7.8",
+                "improved,0.2,0.3,0.4,0.5,3,4,9.1",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = SimpleNamespace(
+        dataset_root=tmp_path / "datasets",
+        reports_dir=reports_dir,
+        iou_threshold=0.5,
+    )
+    monkeypatch.setattr(industrial_tab_module, "_industrial_service", lambda: SimpleNamespace(settings=settings))
+
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+
+    assert page._industrial_report_table.rowCount() == 2
+    assert page._industrial_report_table.item(0, 0).text() == "baseline"
+    assert page._industrial_report_table.item(1, 3).text() == "0.4"
+    assert str(summary_csv) in page._industrial_report_status.text()
 
 
 def test_dataset_page_generic_dataset_tab_registers_active_dataset(qtbot, tmp_path, monkeypatch):
