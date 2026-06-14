@@ -262,8 +262,15 @@ def install_yolo_family_adapter_extensions(namespace: dict) -> None:
 
         _, registry = _load_ultralytics_registry()
         loader, loader_name = _select_loader(model_path, registry)
+        from yolov8.utils.yolo_model_cache import cache_yolo_model, get_cached_yolo_model
+
+        cached_model = get_cached_yolo_model(model_path)
+        if cached_model is not None:
+            return cached_model, describe_loaded_model(model_path, cached_model, loader_name=loader_name)
         try:
-            model = loader(str(model_path))
+            from yolov8.utils.inference_worker import run_on_inference_worker
+
+            model = cache_yolo_model(model_path, run_on_inference_worker(loader, str(model_path)))
         except Exception as exc:
             if is_legacy_yolo_family(family):
                 runtime = _adapter_attr("discover_legacy_runtime")(family)

@@ -152,11 +152,16 @@ class AuditLogger:
         )
         self._db_path = Path(path_str)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._sqlite_timeout_sec = float(self._get_cfg("audit.sqlite_timeout_sec", 5.0))
+        self._queue_get_timeout_sec = float(self._get_cfg("audit.queue_get_timeout_sec", 0.5))
+        self._batch_size = int(self._get_cfg("audit.batch_size", 50))
+        self._flush_interval_sec = float(self._get_cfg("audit.flush_interval_sec", 0.5))
+        self._writer_join_timeout_sec = float(self._get_cfg("audit.writer_join_timeout_sec", 5.0))
 
         # [修复并发竞态] 确保表结构在实例创建结束前同步初始化完毕
         # 否则如果读线程毕毕可先于写入线程执行，会导致 "no such table" 错误
         try:
-            with sqlite3.connect(str(self._db_path), timeout=5) as conn:
+            with sqlite3.connect(str(self._db_path), timeout=self._sqlite_timeout_sec) as conn:
                 conn.executescript(_DDL)
                 # 列迟展迁移：若旧库没有 clip_path 列，自动补入
                 try:
@@ -342,7 +347,7 @@ class AuditLogger:
         """优雅停止后台写入线程。"""
         self._running = False
         self._queue.put(None)  # 哨兵
-        self._writer_thread.join(timeout=5)
+        self._writer_thread.join(timeout=self._writer_join_timeout_sec)
         if self._read_conn:
             self._read_conn.close()
 
@@ -353,14 +358,18 @@ class AuditLogger:
     def _writer_loop(self) -> None:
         """后台写入线程：消费队列，批量提交到 SQLite。"""
         # 注意：不再这里执行 _DDL，改为在 __init__ 中同步执行以防止竞态条件
-        conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
+        conn = sqlite3.connect(
+            str(self._db_path),
+            check_same_thread=False,
+            timeout=self._sqlite_timeout_sec,
+        )
 
         batch: list = []
         last_commit = time.time()
 
         while self._running or not self._queue.empty():
             try:
-                item = self._queue.get(timeout=0.5)
+                item = self._queue.get(timeout=self._queue_get_timeout_sec)
                 if item is None:  # 哨兵：退出信号
                     break
                 batch.append(item)
@@ -369,7 +378,7 @@ class AuditLogger:
 
             now = time.time()
             # 每 0.5 秒或积累 50 条时批量提交
-            if batch and (len(batch) >= 50 or now - last_commit >= 0.5):
+            if batch and (len(batch) >= self._batch_size or now - last_commit >= self._flush_interval_sec):
                 self._flush(conn, batch)
                 batch.clear()
                 last_commit = now
@@ -441,7 +450,7 @@ class AuditLogger:
             self._read_conn = sqlite3.connect(
                 str(self._db_path),
                 check_same_thread=False,
-                timeout=5
+                timeout=self._sqlite_timeout_sec
             )
             self._read_conn.row_factory = sqlite3.Row
         return self._read_conn

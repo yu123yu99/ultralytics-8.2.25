@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
@@ -29,7 +29,7 @@ class TrackPage(QWidget):
         self._refresh_model_capability_state()
 
     def _resolve_model_path(self) -> str:
-        model_path = self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        model_path = self._config.get_model_path()
         try:
             from yolov8.utils.common.path import get_path_helper
 
@@ -117,7 +117,10 @@ class TrackPage(QWidget):
         if self._thread:
             self._thread.stop()
 
-    def _on_frame(self, pixmap: QPixmap) -> None:
+    def _on_frame(self, frame: QImage | QPixmap) -> None:
+        pixmap = QPixmap.fromImage(frame) if isinstance(frame, QImage) else frame
+        if pixmap is None or pixmap.isNull():
+            return
         scaled = pixmap.scaled(
             self._video_lbl.size(),
             Qt.AspectRatioMode.KeepAspectRatio,
@@ -138,6 +141,9 @@ class TrackPage(QWidget):
         self._reset_btn()
 
     def _on_finished(self) -> None:
+        thread = self.sender()
+        if thread is self._thread:
+            self._thread = None
         self._reset_btn()
         self._video_lbl.clear()
         self._video_lbl.setText("等待视频源...")

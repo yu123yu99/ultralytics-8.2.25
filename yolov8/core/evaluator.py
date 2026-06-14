@@ -40,6 +40,7 @@ from yolov8.utils.yolo_ecosystem_runtime import (
     discover_ecosystem_runtime,
 )
 from yolov8.utils.dataset_registry import resolve_active_dataset_config
+from yolov8.utils.device_resolution import resolve_validation_device
 from yolov8.core.evaluator_batch import install_model_evaluator_batch
 from yolov8.core.evaluator_metrics import (
     _build_metric_payload,
@@ -153,9 +154,10 @@ class ModelEvaluator:
             self.logger.error(f"数据集配置文件不存在: {data_config}")
             return {}
 
+        device = resolve_validation_device(device)
         self.logger.info(f"模型路径: {model_path}")
         self.logger.info(f"数据集配置: {data_config}")
-        self.logger.info(f"评估参数: imgsz={imgsz}, batch={batch}, conf={conf_threshold}, iou={iou_threshold}")
+        self.logger.info(f"评估参数: imgsz={imgsz}, batch={batch}, device={device}, conf={conf_threshold}, iou={iou_threshold}")
 
         import time
 

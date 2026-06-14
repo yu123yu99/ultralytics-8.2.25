@@ -71,6 +71,8 @@ def package():
         "yolov8.utils.ops_governance_followups",
         "yolov8.utils.ops_feature_hub_compat",
         "yolov8.utils.ops_asset_ab",
+        "yolov8.plugins.ocr_engine",
+        "yolov8.plugins.anomaly_detector",
     ]
 
     # 动态搜集所有可能被延迟/按需加载的 yolov8 子模块，确保 PyInstaller 不会漏掉它们

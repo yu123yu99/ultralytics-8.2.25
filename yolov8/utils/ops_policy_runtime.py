@@ -62,10 +62,6 @@ _FAILED_BATCH_ITEM_STATUSES = {
     "异常",
     "资源等待",
     "待重试",
-    "澶辫触",
-    "寮傚父",
-    "璧勬簮绛夊緟",
-    "寰呴噸璇?",
 }
 
 
@@ -73,14 +69,14 @@ def _normalize_ops_policy_source_type(value: str) -> str:
     text = str(value or "").strip()
     if text in _OPS_POLICY_SOURCE_NORMALIZATION:
         return _OPS_POLICY_SOURCE_NORMALIZATION[text]
-    if "收件箱" in text or "鏀朵欢绠" in text or "顐界紒" in text:
-        return "\u6536\u4ef6\u7bb1"
-    if "健康预测" in text or "棰勬祴" in text or "鍕골" in text or "鍕ゴ" in text:
-        return "\u5065\u5eb7\u9884\u6d4b"
-    if "批量任务失败" in text or "浠诲姟澶辫触" in text or "婢惰精瑙" in text:
-        return "\u6279\u91cf\u4efb\u52a1\u5931\u8d25"
-    if "上线观察" in text or "瑙傚療" in text or "鍌氱檪" in text:
-        return "\u4e0a\u7ebf\u89c2\u5bdf"
+    if "收件箱" in text:
+        return "收件箱"
+    if "健康预测" in text or "健康预警" in text or "健康趋势" in text or "风险预测" in text:
+        return "健康预测"
+    if "批量任务失败" in text or "批处理失败" in text or "任务失败" in text:
+        return "批量任务失败"
+    if "上线观察" in text or "模型上线观察" in text or "发布观察" in text:
+        return "上线观察"
     return text
 
 
@@ -88,16 +84,16 @@ def _normalize_ops_policy_action_name(value: str) -> str:
     text = str(value or "").strip()
     if text in _OPS_POLICY_ACTION_NORMALIZATION:
         return _OPS_POLICY_ACTION_NORMALIZATION[text]
-    if "生成巡检任务" in text or ("宸℃" in text and "浠诲姟" in text):
-        return "\u751f\u6210\u5de1\u68c0\u4efb\u52a1"
-    if "暂停站点同步" in text or "鍚屾" in text or "绔欑偣鍚" in text:
-        return "\u6682\u505c\u7ad9\u70b9\u540c\u6b65"
-    if "催办收件箱" in text or "鏀朵欢绠" in text:
-        return "\u50ac\u529e\u6536\u4ef6\u7bb1"
-    if "生成处置工单" in text or "澶勭疆宸ュ崟" in text:
-        return "\u751f\u6210\u5904\u7f6e\u5de5\u5355"
-    if "记录周报备注" in text or "鍛ㄦ姤澶囨敞" in text:
-        return "\u8bb0\u5f55\u5468\u62a5\u5907\u6ce8"
+    if "生成巡检任务" in text or "创建巡检任务" in text or "巡检任务" in text:
+        return "生成巡检任务"
+    if "暂停站点同步" in text or "暂停同步" in text:
+        return "暂停站点同步"
+    if "催办收件箱" in text or "催办消息" in text:
+        return "催办收件箱"
+    if "生成处置工单" in text or "创建处置工单" in text:
+        return "生成处置工单"
+    if "记录周报备注" in text or "周报备注" in text:
+        return "记录周报备注"
     return text
 
 
@@ -105,16 +101,16 @@ def _normalize_ops_policy_keyword(value: str) -> str:
     text = str(value or "").strip()
     if text in _OPS_POLICY_KEYWORD_NORMALIZATION:
         return _OPS_POLICY_KEYWORD_NORMALIZATION[text]
-    if "建议回滚" in text or ("鍥炴粴" in text and ("寤鸿" in text or "建议" in text)):
-        return "\u5efa\u8bae\u56de\u6eda"
-    if "建议降级" in text or ("闄嶇骇" in text and ("寤鸿" in text or "建议" in text)):
-        return "\u5efa\u8bae\u964d\u7ea7"
-    if "告警上升" in text or "涓婂崌" in text:
-        return "\u544a\u8b66\u4e0a\u5347"
-    if "高风险" in text or "楂橀" in text or "椋庨櫓" in text:
-        return "\u9ad8\u98ce\u9669"
-    if "回滚" in text or "鍥炴粴" in text:
-        return "\u56de\u6eda"
+    if "建议回滚" in text:
+        return "建议回滚"
+    if "建议降级" in text:
+        return "建议降级"
+    if "告警上升" in text or "告警增加" in text:
+        return "告警上升"
+    if "高风险" in text or "风险高" in text:
+        return "高风险"
+    if "回滚" in text:
+        return "回滚"
     return text
 
 

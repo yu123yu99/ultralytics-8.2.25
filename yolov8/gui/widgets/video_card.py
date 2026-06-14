@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime
 
 from PySide6.QtCore    import Qt, Signal, QPropertyAnimation, QEasingCurve, QPointF, QSize, QByteArray
-from PySide6.QtGui     import QPainter, QPen, QColor, QPixmap, QIcon
+from PySide6.QtGui     import QImage, QPainter, QPen, QColor, QPixmap, QIcon
 from PySide6.QtSvg     import QSvgRenderer
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout,
@@ -309,9 +309,10 @@ class VideoCard(QFrame):
     # 公有 API
     # ------------------------------------------------------------------
 
-    def update_frame(self, pixmap: QPixmap) -> None:
+    def update_frame(self, frame: QImage | QPixmap) -> None:
         """更新显示帧，隐藏占位层，显示 HUD 层。"""
-        if pixmap.isNull():
+        pixmap = QPixmap.fromImage(frame) if isinstance(frame, QImage) else frame
+        if pixmap is None or pixmap.isNull():
             return
         # 第一帧到达时切换到推理模式
         if not self._placeholder.isHidden():

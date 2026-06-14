@@ -7,6 +7,9 @@ from typing import Any, Dict, Optional
 from yolov8.utils.config_migration import migrate_config_dict
 
 
+DEFAULT_MODEL_PATH = "yolov8/weights/yolov8n.pt"
+
+
 def _get_nested_value(data: Dict[str, Any], key: str) -> Any:
     value: Any = data
     for part in key.split("."):
@@ -49,13 +52,17 @@ def _first_config_value(cfg: Any, *keys: str, default: Any = None) -> Any:
     return default
 
 
-def get_inference_model_path(cfg: Any, default: str = "yolov8/weights/yolov8n.pt") -> str:
+def get_inference_model_path(cfg: Any, default: str = DEFAULT_MODEL_PATH) -> str:
     return _first_config_value(
         cfg,
         "prediction.model_path",
         "model.weights_path",
         "model.path",
         "model.paths.predict",
+        "model.paths.default",
+        "model.paths.webcam",
+        "model.paths.video",
+        "model.paths.train",
         "training.model_path",
         "model.type",
         default=default,

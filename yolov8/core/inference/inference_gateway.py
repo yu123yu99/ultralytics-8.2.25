@@ -12,6 +12,7 @@ import numpy as np
 
 from yolov8.core.inference.result_schema import DetectionResult
 from yolov8.utils.config import ConfigManager
+from yolov8.utils.inference_worker import run_on_inference_worker
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,8 @@ class InferenceGateway:
         with cls._lock:
             if cls._instance is None:
                 cls._instance = cls(config_manager)
+            elif config_manager is not None:
+                cls._instance.update_config(config_manager)
             return cls._instance
 
     def __init__(self, config_manager: Any = None):
@@ -58,6 +61,22 @@ class InferenceGateway:
             f"橙线降级水位: GPU {self._gpu_mem_orange_pct}% / Sys {self._sys_mem_orange_pct}%, 降级缩放比: {self._degradation_ratio}; "
             f"回滞余量: {self._hysteresis_pct}%, 恢复冷却时长: {self._degradation_cooldown_sec}秒"
         )
+
+    def update_config(self, config_manager: Any) -> None:
+        if config_manager is self.config:
+            return
+        self.config = config_manager
+        self._max_gpu_mem_pct = self._float_config("prediction.max_gpu_mem_pct", 90.0)
+        self._max_sys_mem_pct = self._float_config("prediction.max_sys_mem_pct", 92.0)
+        self._sys_mem_yellow_pct = self._float_config("prediction.sys_mem_yellow_pct", 80.0)
+        self._sys_mem_orange_pct = self._float_config("prediction.sys_mem_orange_pct", 85.0)
+        self._gpu_mem_yellow_pct = self._float_config("prediction.gpu_mem_yellow_pct", 80.0)
+        self._gpu_mem_orange_pct = self._float_config("prediction.gpu_mem_orange_pct", 85.0)
+        self._degradation_ratio = self._float_config("prediction.degradation_ratio", 0.7)
+        self._hysteresis_pct = self._float_config("prediction.hysteresis_pct", 10.0)
+        self._degradation_cooldown_sec = self._float_config("prediction.degradation_cooldown_sec", 5.0)
+        self._is_degraded = False
+        self._below_recovery_since = 0.0
 
     def _float_config(self, key: str, default: float) -> float:
         try:
@@ -97,6 +116,9 @@ class InferenceGateway:
             except (ValueError, IndexError):
                 return 0
         return 0
+
+    def _is_cuda_device(self, device_key: str) -> bool:
+        return "cuda" in str(device_key).lower()
 
     def check_memory_breaker(self, device_key: Optional[str] = None) -> float:
         """
@@ -147,7 +169,7 @@ class InferenceGateway:
             )
             try:
                 import torch
-                if torch.cuda.is_available():
+                if torch.cuda.is_available() and self._is_cuda_device(device_key):
                     torch.cuda.empty_cache()
             except ImportError:
                 pass
@@ -255,7 +277,7 @@ class InferenceGateway:
                 
             while True:
                 try:
-                    result = engine._execute_predict_original(source, **kwargs)
+                    result = run_on_inference_worker(engine._execute_predict_original, source, **kwargs)
                     return result
                 except Exception as e:
                     import torch
@@ -276,7 +298,7 @@ class InferenceGateway:
                     )
                     
                     # 1. 回收资源
-                    if torch is not None and torch.cuda.is_available():
+                    if torch is not None and torch.cuda.is_available() and self._is_cuda_device(device_key):
                         torch.cuda.empty_cache()
                         
                     # 2. 如果不是静态硬件模型，才尝试降低分辨率

@@ -178,7 +178,7 @@ class ExportPage(QWidget):
         )
 
     def _refresh_model_capability_state(self) -> None:
-        model_path = self._model_path or self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        model_path = self._model_path or self._config.get_model_path()
         profile, can_export, hint = self._resolve_export_capability_state(model_path)
         if hasattr(self, "_btn_export"):
             self._btn_export.setEnabled(can_export)
@@ -207,7 +207,7 @@ class ExportPage(QWidget):
             from yolov8.utils.common.path import get_path_helper
 
             model_path = get_path_helper()._resolve_path(
-                self._config.get_model_path("yolov8/weights/yolov8n.pt"),
+                self._config.get_model_path(),
                 create=False,
             )
             self._model_lbl.setText(Path(model_path).name)

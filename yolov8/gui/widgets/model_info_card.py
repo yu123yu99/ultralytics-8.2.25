@@ -138,7 +138,7 @@ class ModelInfoCard(QFrame):
         from yolov8.utils.common.path import get_path_helper
 
         prediction = self._config.get_prediction_params()
-        model_rel: str = self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        model_rel: str = self._config.get_model_path()
         device: str = str(prediction["device"])
 
         self._rows["model_name"].setText(Path(model_rel).name)

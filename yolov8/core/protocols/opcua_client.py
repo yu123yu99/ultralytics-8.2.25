@@ -43,10 +43,12 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +256,18 @@ class OPCUAClient:
     # 连接管理
     # ------------------------------------------------------------------
 
+    def _preflight_tcp_endpoint(self) -> None:
+        timeout_sec = float(self._config.timeout_sec or 0.0)
+        if timeout_sec <= 0:
+            return
+        parsed = urlparse(self._config.endpoint)
+        host = parsed.hostname
+        port = parsed.port
+        if not host or port is None:
+            return
+        with socket.create_connection((host, port), timeout=timeout_sec):
+            return
+
     def connect(self, block: bool = True) -> bool:
         """
         建立 OPC-UA 连接并启动后台写入守护线程。
@@ -284,6 +298,7 @@ class OPCUAClient:
         # 在任何锁外部执行耗时的网络连接，绝不卡死主线程
         client = None
         try:
+            self._preflight_tcp_endpoint()
             if _BACKEND == "asyncua":
                 client = _AsyncuaClient(
                     self._config.endpoint,
@@ -791,10 +806,11 @@ class OPCUAClient:
     ) -> None:
         """
         将 YOLO 检测结果映射到 OPC-UA 节点并批量写入（默认异步队列化）。
+        支持字符提取写入：若映射键名以 '_ocr' 结尾，则写入该类别对应的文本内容。
 
         Args:
             detections: YOLO 检测结果列表，每项含 class_name / conf / count
-            node_map:   类名 → 节点ID 的映射，如 {"no_helmet": "ns=2;i=1001"}
+            node_map:   类名 → 节点ID 的映射，如 {"no_helmet": "ns=2;i=1001", "license_plate_ocr": "ns=2;s=PlateText"}
             cam_id:     摄像头 ID（写入对应节点时可用于区分来源）
             sync:       是否强制同步写入
         """
@@ -807,7 +823,18 @@ class OPCUAClient:
         # 按映射表批量写入
         pairs: Dict[str, Any] = {}
         for cls_name, node_id in node_map.items():
-            pairs[node_id] = count_map.get(cls_name, 0)
+            if cls_name.endswith("_ocr"):
+                # 获取真实的类别名称，例如 "license_plate"
+                base_cls = cls_name[:-4]
+                # 在结果列表中找到第一个对应类别且有识别文字的记录
+                ocr_value = ""
+                for det in detections:
+                    if det.get("class_name") == base_cls and "ocr_text" in det:
+                        ocr_value = det["ocr_text"]
+                        break
+                pairs[node_id] = ocr_value
+            else:
+                pairs[node_id] = count_map.get(cls_name, 0)
 
         if pairs:
             self.write_batch(pairs, sync=sync)

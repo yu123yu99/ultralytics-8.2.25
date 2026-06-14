@@ -1,4 +1,5 @@
 from yolov8.core.val import build_validation_params
+from yolov8.utils.device_resolution import resolve_validation_device
 
 
 class _Config:
@@ -131,3 +132,33 @@ def test_build_validation_params_ignores_none_overrides():
     assert params["iou"] == 0.55
     assert params["plots"] is False
     assert params["save_json"] is False
+
+
+def test_resolve_validation_device_auto_prefers_cuda_zero_when_available():
+    assert resolve_validation_device("auto", cuda_available=lambda: True) == "0"
+
+
+def test_resolve_validation_device_auto_falls_back_to_cpu_without_cuda():
+    assert resolve_validation_device("auto", cuda_available=lambda: False) == "cpu"
+
+
+def test_resolve_validation_device_preserves_explicit_devices():
+    assert resolve_validation_device(0, cuda_available=lambda: False) == "0"
+    assert resolve_validation_device("0", cuda_available=lambda: False) == "0"
+    assert resolve_validation_device("cuda:0", cuda_available=lambda: False) == "cuda:0"
+    assert resolve_validation_device("cpu", cuda_available=lambda: True) == "cpu"
+    assert resolve_validation_device("0,1", cuda_available=lambda: False) == "0,1"
+
+
+def test_build_validation_params_resolves_auto_device_from_config():
+    cfg = _Config(
+        {
+            "validation.device": "auto",
+            "validation.imgsz": 320,
+            "validation.batch": 8,
+        }
+    )
+
+    params = build_validation_params(cfg, "data.yaml", cuda_available=lambda: True)
+
+    assert params["device"] == "0"

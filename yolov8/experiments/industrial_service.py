@@ -34,6 +34,7 @@ from yolov8.experiments.industrial_smoke import (
     normalize_device,
 )
 from yolov8.utils.dataset_registry import validate_dataset_config
+from yolov8.utils.device_resolution import resolve_validation_device
 
 
 @dataclass(slots=True)
@@ -167,7 +168,7 @@ def _configured_eval_kwargs(config: Any) -> dict[str, Any]:
         value = _config_get(config, config_key, None)
         if value in (None, ""):
             continue
-        kwargs[arg_name] = caster(value)
+        kwargs[arg_name] = resolve_validation_device(value) if arg_name == "device" else caster(value)
     return kwargs
 
 

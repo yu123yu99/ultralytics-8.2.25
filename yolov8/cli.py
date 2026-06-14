@@ -18,6 +18,7 @@ from yolov8.commands.train import TrainCommand
 from yolov8.commands.video import VideoCommand
 from yolov8.commands.vlm import VLMCommand
 from yolov8.commands.webcam import WebcamCommand
+from yolov8.commands.system import SystemCommand
 
 
 VERSION = "8.4.19"
@@ -36,6 +37,7 @@ COMMANDS = {
     "vlm": VLMCommand,
     "webcam": WebcamCommand,
     "video": VideoCommand,
+    "system": SystemCommand,
 }
 
 

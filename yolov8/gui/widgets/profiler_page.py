@@ -70,7 +70,7 @@ class ProfilerPage(QWidget):
 
             path = str(
                 get_path_helper()._resolve_path(
-                    self._config.get_model_path("yolov8/weights/yolov8n.pt")
+                    self._config.get_model_path()
                 )
             )
             self._model_lbl.setText(Path(path).name)

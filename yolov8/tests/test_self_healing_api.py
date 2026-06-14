@@ -13,7 +13,16 @@ from yolov8.core.experimental.self_healing.self_healing import self_healing_mana
 @pytest.fixture
 def client():
     """获取 API 测试客户端"""
-    return TestClient(app, raise_server_exceptions=False)
+    test_client = TestClient(app, raise_server_exceptions=False)
+    api_middleware = app.state.api_middleware
+    if api_middleware and getattr(api_middleware, "auth_enabled", False):
+        api_key = api_middleware.authenticator.create_api_key(
+            key_id="pytest_self_healing",
+            permissions=["*"],
+            expires_in=None,
+        )
+        test_client.headers.update({"X-API-Key": api_key})
+    return test_client
 
 
 def test_get_self_healing_status_api(client):

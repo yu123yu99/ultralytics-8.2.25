@@ -13,6 +13,7 @@ from yolov8.api.route_utils import (
     require_permission,
     success_response,
 )
+from yolov8.utils.inference_config import get_inference_model_path
 
 
 _MODEL_ROOT_KEYS = ("paths.weights", "paths.models", "paths.checkpoints", "model.dir")
@@ -81,7 +82,7 @@ def register_model_routes(app, deps) -> None:
     async def list_models():
         try:
             config = deps.get_config()
-            default_model_path = config.get("model.paths.default", default="yolov8/weights/yolov8n.pt")
+            default_model_path = get_inference_model_path(config)
             model_paths = {
                 "train": config.get("model.paths.train", default=default_model_path),
                 "predict": config.get("model.paths.predict", default=default_model_path),

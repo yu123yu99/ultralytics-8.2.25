@@ -17,7 +17,7 @@ from queue import Queue, Empty
 import cv2
 import numpy as np
 from PySide6.QtCore  import QObject, Signal
-from PySide6.QtGui   import QPixmap
+from PySide6.QtGui   import QImage, QPixmap
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.utils.common.path   import get_path_helper
@@ -102,14 +102,14 @@ class VideoRecorder(QObject):
             self.recording_stopped.emit(str(self._out_path))
             logger.info("VideoRecorder: 录制完成 → %s", self._out_path)
 
-    def feed_pixmap(self, pixmap: QPixmap) -> None:
+    def feed_pixmap(self, frame: QImage | QPixmap) -> None:
         """
         将 QPixmap 传入录制队列（作为 VideoThread.frame_ready 的槽）。
         非录制状态下直接丢弃帧。
         """
         if not self._recording or self._queue.full():
             return
-        img = self._pixmap_to_ndarray(pixmap)
+        img = self._frame_to_ndarray(frame)
         if img is not None:
             self._queue.put_nowait(img)
 
@@ -131,11 +131,11 @@ class VideoRecorder(QObject):
                 self._writer.write(frame)
 
     @staticmethod
-    def _pixmap_to_ndarray(pixmap: QPixmap) -> np.ndarray | None:
+    def _frame_to_ndarray(frame: QImage | QPixmap) -> np.ndarray | None:
         """将 QPixmap 转换为 BGR ndarray（OpenCV 格式）。"""
         try:
-            image = pixmap.toImage()
-            image = image.convertToFormat(image.Format.Format_RGB888)
+            image = frame.toImage() if isinstance(frame, QPixmap) else frame
+            image = image.convertToFormat(QImage.Format.Format_RGB888)
             ptr   = image.bits()
             arr   = np.frombuffer(ptr, dtype=np.uint8).reshape(
                 image.height(), image.width(), 3

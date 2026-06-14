@@ -7,6 +7,8 @@ from pathlib import Path
 import logging
 import numpy as np
 
+from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
+
 logger = logging.getLogger(__name__)
 
 
@@ -267,7 +269,7 @@ def auto_int8_export(
 if __name__ == "__main__":
     # 使用示例
     success = auto_int8_export(
-        model_path="yolov8/weights/yolov8n.pt",
+        model_path=DEFAULT_MODEL_PATH,
         dataset_path="datasets/coco/images/val2017",
         num_calibration_samples=100
     )

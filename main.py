@@ -34,8 +34,13 @@ _LEGACY_MODE_ALIASES = {
     "--gui": "gui",
     "gui": "gui",
 }
-_CLI_COMMANDS = {"deploy", "doctor", "experiment", "predict", "train", "video", "vlm", "webcam"}
 _CLI_FLAGS = {"-h", "--help", "--version"}
+
+
+def _get_cli_commands():
+    from yolov8.cli import COMMANDS
+
+    return set(COMMANDS)
 
 
 def _should_dispatch_to_cli(args):
@@ -44,7 +49,7 @@ def _should_dispatch_to_cli(args):
     first = args[0].lower()
     if first in _CLI_FLAGS:
         return True
-    if first in _CLI_COMMANDS and (len(args) > 1 or first not in _LEGACY_MODE_ALIASES):
+    if first in _get_cli_commands() and (len(args) > 1 or first not in _LEGACY_MODE_ALIASES):
         return True
     return first.startswith("-") and first not in _LEGACY_MODE_ALIASES
 

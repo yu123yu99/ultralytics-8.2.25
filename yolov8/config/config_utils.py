@@ -13,7 +13,11 @@ GUI 配置管理器
 from typing import Any, Dict, Optional
 
 from yolov8.utils.config import get_config_manager
-from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.utils.inference_config import (
+    DEFAULT_MODEL_PATH,
+    build_inference_params,
+    get_inference_model_path,
+)
 
 
 class GUIConfigManager:
@@ -54,7 +58,7 @@ class GUIConfigManager:
         """持久化保存当前配置到磁盘（委托给 ConfigManager）。"""
         self._manager.save()
 
-    def get_model_path(self, default: str = "yolov8/weights/yolov8n.pt") -> str:
+    def get_model_path(self, default: str = DEFAULT_MODEL_PATH) -> str:
         """Return the preferred inference model path with legacy fallbacks."""
         return get_inference_model_path(self._manager, default=default)
 
@@ -62,7 +66,7 @@ class GUIConfigManager:
         """Persist the preferred inference model path using the canonical key."""
         self._manager.set("prediction.model_path", model_path)
 
-    def get_training_model_path(self, default: str = "yolov8/weights/yolov8n.pt") -> str:
+    def get_training_model_path(self, default: str = DEFAULT_MODEL_PATH) -> str:
         """Return the preferred training model path with a safe fallback to inference defaults."""
         value = self._manager.get("training.model_path", None)
         if value not in (None, ""):

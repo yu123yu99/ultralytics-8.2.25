@@ -135,7 +135,7 @@ class APIMiddleware:
         # 如果没有认证信息，检查是否允许匿名访问
         # 对于健康检查等公开端点，允许匿名访问
         # ✅ 性能优化：使用set替代list
-        if request.url.path in {"/", "/health", "/docs", "/openapi.json", "/redoc"}:
+        if request.url.path in {"/", "/health", "/healthz", "/docs", "/openapi.json", "/redoc"}:
             return {"user_id": "anonymous", "permissions": ["read"]}
 
         return None

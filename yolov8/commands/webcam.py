@@ -2,6 +2,7 @@
 import argparse
 from yolov8.commands.base import BaseCommand
 from yolov8.utils.config import get_config
+from yolov8.utils.inference_config import get_inference_model_path
 
 
 class WebcamCommand(BaseCommand):
@@ -28,10 +29,7 @@ class WebcamCommand(BaseCommand):
         print(f">> 取消可视绘图  = [{args.hide}]")
         
         engine = InferenceEngine(cfg)
-        model_path = cfg.get(
-            "model.paths.predict",
-            cfg.get("model.weights_path", "yolov8/weights/yolov8n.pt"),
-        )
+        model_path = get_inference_model_path(cfg)
         engine.load(model_path)
         
         import cv2

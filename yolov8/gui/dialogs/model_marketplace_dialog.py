@@ -142,7 +142,7 @@ class ModelMarketplaceDialog(QDialog):
         """扫描 weights/ 目录填充列表。"""
         self._list.clear()
 
-        current_model = self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        current_model = self._config.get_model_path()
         current_model_name = Path(current_model).name
         weights_dir = get_path_helper().get_gui_ptfiles_dir()
 

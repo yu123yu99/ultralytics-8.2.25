@@ -41,7 +41,7 @@ class IncrementalTrainPage(QWidget):
             return self._new_model
         if self._base_model:
             return self._base_model
-        return self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        return self._config.get_model_path()
 
     def _refresh_support_panel(self) -> None:
         profile = build_model_profile(
@@ -120,7 +120,7 @@ class IncrementalTrainPage(QWidget):
 
                 self._base_model = str(
                     get_path_helper()._resolve_path(
-                        self._config.get_training_model_path("yolov8/weights/yolov8n.pt")
+                        self._config.get_training_model_path()
                     )
                 )
                 self._set_file_label(self._base_lbl, self._base_model)

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from yolov8.commands.experiment import ExperimentCommand
-from yolov8.experiments.industrial_service import IndustrialExperimentService
+from yolov8.experiments.industrial_service import IndustrialExperimentService, _configured_eval_kwargs
 
 
 def test_experiment_init_creates_yolo_dataset_skeleton(tmp_path: Path):
@@ -214,3 +214,24 @@ experiments:
 
     assert exit_code == 0
     assert called["data_config"] == str(data_yaml)
+
+
+def test_industrial_eval_kwargs_resolves_auto_validation_device(monkeypatch):
+    class _Config:
+        def get(self, key, default=None):
+            return {
+                "validation.device": "auto",
+                "validation.imgsz": 320,
+                "validation.batch": 8,
+            }.get(key, default)
+
+    monkeypatch.setattr(
+        "yolov8.experiments.industrial_service.resolve_validation_device",
+        lambda value: "0" if value == "auto" else value,
+    )
+
+    kwargs = _configured_eval_kwargs(_Config())
+
+    assert kwargs["device"] == "0"
+    assert kwargs["imgsz"] == 320
+    assert kwargs["batch"] == 8

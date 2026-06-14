@@ -5,12 +5,17 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from PySide6.QtWidgets import QFileDialog
 
 from yolov8.utils.media_sources import is_image_source
 from yolov8.utils.common.path import get_path_helper
+
+if TYPE_CHECKING:
+    from yolov8.gui.core.video_thread import VideoThread
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +92,14 @@ class WindowInferenceRuntimeMixin:
 
         # 3D 全息雷达实景处理联动连接
         try:
-            radar_page = self._layout_manager.radar_3d_page
+            radar_page = None
+            get_loaded_tab = getattr(self._layout_manager, "get_loaded_center_tab", None)
+            if callable(get_loaded_tab):
+                radar_page = get_loaded_tab("industrial_access_center", "radar_3d")
+            if radar_page is None:
+                pages = getattr(self._layout_manager, "_pages", {})
+                if isinstance(pages, dict):
+                    radar_page = pages.get("radar_3d")
             if radar_page is not None:
                 thread.detections_ready.connect(radar_page.push_frame_and_detections)
         except Exception as exc:
@@ -136,7 +148,8 @@ class WindowInferenceRuntimeMixin:
         ToastNotification.show_message(f"推理出错: {msg[:40]}", level="ERROR")
 
     def _on_thread_finished(self) -> None:
-        source = getattr(self._video_thread, "source", "")
+        thread = self._video_thread
+        source = getattr(thread, "source", "")
         if is_image_source(source):
             self._layout_manager.log_card.append(f"图像推理完成: {source}", "OK")
         else:
@@ -153,6 +166,47 @@ class WindowInferenceRuntimeMixin:
         self._layout_manager.set_inference_mode(False)
         from yolov8.gui.main_window.window import ToastNotification
         ToastNotification.show_message("推理已停止", level="INFO")
+
+        self._cleanup_video_thread(thread)
+
+    def _cleanup_video_thread(self, thread: "VideoThread | None" = None) -> None:
+        thread = thread or self._video_thread
+        if thread is None:
+            return
+
+        if thread is self._video_thread:
+            self._video_thread = None
+
+        for signal_name in (
+            "frame_ready",
+            "stats_updated",
+            "error_occurred",
+            "status_changed",
+            "detections_ready",
+            "finished",
+        ):
+            signal = getattr(thread, signal_name, None)
+            disconnect = getattr(signal, "disconnect", None)
+            if not callable(disconnect):
+                continue
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    disconnect()
+            except (RuntimeError, TypeError):
+                pass
+
+        try:
+            is_running = bool(thread.isRunning())
+        except (RuntimeError, AttributeError):
+            return
+
+        delete_later = getattr(thread, "deleteLater", None)
+        if not is_running and callable(delete_later):
+            try:
+                delete_later()
+            except RuntimeError:
+                pass
 
     def _loaded_vlm_page(self):
         pages = getattr(self._layout_manager, "_pages", {})

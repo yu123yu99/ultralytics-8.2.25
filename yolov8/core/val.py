@@ -15,6 +15,7 @@ from yolov8.core.setup import get_config
 from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.dataset_registry import resolve_active_dataset_config
+from yolov8.utils.device_resolution import resolve_validation_device
 from yolov8.utils.yolo_family_adapter import (
     extract_validation_metrics,
     infer_model_family,
@@ -61,19 +62,20 @@ def _override_or_config(kwargs: dict[str, Any], key: str, config: Any, *config_k
 
 
 def build_validation_params(config: Any, eval_data: str, **kwargs) -> dict[str, Any]:
+    device = _override_or_config(
+        kwargs,
+        "device",
+        config,
+        "validation.device",
+        "training.device",
+        "prediction.device",
+        "system.device",
+    )
     return {
         "data": eval_data,
         "imgsz": _override_or_config(kwargs, "imgsz", config, "validation.imgsz", "training.imgsz"),
         "batch": _override_or_config(kwargs, "batch", config, "validation.batch", "training.batch_size", "training.batch"),
-        "device": _override_or_config(
-            kwargs,
-            "device",
-            config,
-            "validation.device",
-            "training.device",
-            "prediction.device",
-            "system.device",
-        ),
+        "device": resolve_validation_device(device, cuda_available=kwargs.get("cuda_available")),
         "conf": _override_or_config(kwargs, "conf", config, "validation.conf", "prediction.conf"),
         "iou": _override_or_config(kwargs, "iou", config, "validation.iou", "prediction.iou"),
         "plots": (

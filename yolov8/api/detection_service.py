@@ -151,13 +151,69 @@ class DetectionService:
                     }
                 )
 
-            return {
+            # 级联 OCR 识别 (由配置 plugins.ocr 控制，防硬编码且安全自愈)
+            config = self.runtime.config
+            if config.get("plugins.ocr.enabled", False):
+                try:
+                    from yolov8.plugins.ocr_engine import OCRPlugin
+                    ocr_plugin = OCRPlugin(config)
+                    ocr_plugin.start()
+
+                    # 兼容转换：YOLO 格式 'bbox' -> OCR 格式 'box'
+                    for det in detections:
+                        det["box"] = det["bbox"]
+
+                    detections = ocr_plugin.recognize(img, detections)
+                    ocr_plugin.stop()
+
+                    # 移除临时兼容键，避免污染输出
+                    for det in detections:
+                        det.pop("box", None)
+                except Exception as ocr_err:
+                    self.logger.error("OCR 插件级联执行异常: %s", ocr_err, exc_info=True)
+
+            # 级联无监督异常检测 (由配置 plugins.anomaly_detector 控制，安全自愈)
+            global_anomaly_result = None
+            if config.get("plugins.anomaly_detector.enabled", False):
+                try:
+                    from yolov8.plugins.anomaly_detector import AnomalyDetectorPlugin
+                    anomaly_detector = AnomalyDetectorPlugin(config)
+                    anomaly_detector.start()
+
+                    roi_classes = config.get("plugins.anomaly_detector.roi_classes", [])
+                    if not roi_classes:
+                        # 全局整图无监督异常检测
+                        global_anomaly_result = anomaly_detector.detect(img)
+                    else:
+                        # 针对特定检测目标的局部 ROI 异常检测
+                        h_max, w_max = img.shape[:2]
+                        for det in detections:
+                            cls_name = det.get("class_name", "")
+                            if cls_name in roi_classes:
+                                bbox = det.get("bbox", [0, 0, 0, 0])
+                                x1 = max(0, int(bbox[0]))
+                                y1 = max(0, int(bbox[1]))
+                                x2 = min(w_max, int(bbox[2]))
+                                y2 = min(h_max, int(bbox[3]))
+                                if x2 > x1 and y2 > y1:
+                                    roi = img[y1:y2, x1:x2]
+                                    det["anomaly_result"] = anomaly_detector.detect(roi)
+
+                    anomaly_detector.stop()
+                except Exception as anomaly_err:
+                    self.logger.error("异常检测插件执行异常: %s", anomaly_err, exc_info=True)
+
+            response_data = {
                 "success": True,
                 "detections": detections,
                 "processing_time": time.time() - start_time,
                 "model_path": self.runtime.current_model_path or "unknown",
                 "image_size": img.shape[:2],
             }
+            if global_anomaly_result is not None:
+                response_data["anomaly_result"] = global_anomaly_result
+
+            return response_data
         except self.http_exception_cls:
             raise
         except Exception as exc:

@@ -83,7 +83,7 @@ class CompareEvalPage(QWidget):
         scroll.setValue(scroll.maximum())
 
     def _refresh_support_panel(self) -> None:
-        current_model = self._model_paths[0] if self._model_paths else self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        current_model = self._model_paths[0] if self._model_paths else self._config.get_model_path()
         profile = build_model_profile(current_model, config=self._config)
         populate_yolo_support_panel(
             getattr(self, "_support_table", None),

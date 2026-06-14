@@ -14,7 +14,12 @@ from yolov8.core.interfaces import AbstractPredictor
 from yolov8.core.inference.result_schema import DetectionResult, DetectionBox
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.utils.inference_worker import run_on_inference_worker
 from yolov8.utils.model_loader import load_yolo_module_with_retry
+from yolov8.utils.yolo_model_cache import (
+    cache_yolo_model,
+    get_cached_yolo_model,
+)
 from yolov8.core.setup import get_config
 
 class InferenceEngine(AbstractPredictor):
@@ -61,6 +66,7 @@ class InferenceEngine(AbstractPredictor):
         self.config = config_manager or get_config()
         self.logger = get_logger(__name__)
         self._model = None
+        self._model_path: str | None = None
         self._lock = threading.Lock()
         with self._instances_lock:
             self._active_instances.add(self)
@@ -79,28 +85,42 @@ class InferenceEngine(AbstractPredictor):
     def _get_default_model_path(self) -> str:
         return get_inference_model_path(self.config)
 
+    @staticmethod
+    def _reset_model_runtime_state(model: Any) -> None:
+        predictor = getattr(model, "predictor", None)
+        if predictor is not None:
+            for attr in ("trackers", "vid_path", "dataset"):
+                if hasattr(predictor, attr):
+                    setattr(predictor, attr, None)
+        if hasattr(model, "predictor"):
+            model.predictor = None
+
     def load_model(self, model_path: Optional[str] = None) -> None:
         """
         加载模型权重并初始化 Ultralytics 类。
         """
-        model_path = model_path or self._get_default_model_path()
+        model_path = str(model_path or self._get_default_model_path())
         with self._lock:
             self.logger.info(f"Loading inference model from: {model_path}")
+            if self._model is not None and self._model_path == model_path:
+                return
+            cached_model = get_cached_yolo_model(model_path)
+            if cached_model is not None:
+                self._model = cached_model
+                self._model_path = model_path
+                return
             _, YOLO = load_yolo_module_with_retry(logger=self.logger)
             if YOLO is None:
                 raise RuntimeError("Could not import Ultralytics.")
             
             # 清理旧模型
             if self._model is not None:
-                del self._model
-                try:
-                    import torch
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                except ImportError:
-                    pass
+                self._reset_model_runtime_state(self._model)
+                self._model = None
+                self._model_path = None
                     
-            self._model = YOLO(model_path)
+            self._model = cache_yolo_model(model_path, run_on_inference_worker(YOLO, model_path))
+            self._model_path = model_path
             
     def load(self, model_path: Optional[str] = None) -> None:
         """兼容其他组件中使用的 load 接口命名"""
@@ -214,11 +234,5 @@ class InferenceEngine(AbstractPredictor):
         with self._lock:
             self.logger.info("Releasing inference engine resources.")
             if self._model:
-                del self._model
                 self._model = None
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except ImportError:
-                pass
+                self._model_path = None

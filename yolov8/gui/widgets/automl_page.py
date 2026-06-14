@@ -67,9 +67,7 @@ class AutoMLPage(QWidget):
 
                 model_path = str(
                     get_path_helper()._resolve_path(
-                        self._config.get_training_model_path(
-                            "yolov8/weights/yolov8n.pt"
-                        )
+                        self._config.get_training_model_path()
                     )
                 )
                 self._model_lbl.setText(Path(model_path).name)

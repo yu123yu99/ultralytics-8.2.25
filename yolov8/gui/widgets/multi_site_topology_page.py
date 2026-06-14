@@ -282,7 +282,7 @@ class MultiSiteTopologyPage(QWidget):
             model_path = str(_value(item, "model_path", "") or "").strip()
             if model_path:
                 return model_path
-        return self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        return self._config.get_model_path()
 
     def _refresh_support_panel(self) -> None:
         model_path = self._current_support_model_path()

@@ -15,7 +15,7 @@ def apply_navigation_context(self, context: dict | None) -> None:
 
 def _refresh_support_panel(self) -> None:
     profile = _page_attr("build_model_profile")(
-        self._config.get_model_path("yolov8/weights/yolov8n.pt"),
+        self._config.get_model_path(),
         config=self._config,
     )
     _page_attr("populate_yolo_support_panel")(

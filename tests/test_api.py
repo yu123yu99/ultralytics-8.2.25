@@ -51,7 +51,16 @@ def client(mock_cfg):
         mock_get_model.return_value = mock_engine
         
         # 拉起我们的 Fast API 并获取 Mock 测试终端
-        yield TestClient(api_server.app)
+        test_client = TestClient(api_server.app)
+        api_middleware = api_server.app.state.api_middleware
+        if api_middleware and getattr(api_middleware, "auth_enabled", False):
+            api_key = api_middleware.authenticator.create_api_key(
+                key_id="pytest",
+                permissions=["*"],
+                expires_in=None,
+            )
+            test_client.headers.update({"X-API-Key": api_key})
+        yield test_client
 
 
 def _make_image_bytes() -> bytes:
@@ -98,7 +107,7 @@ class TestDetectEndpoint:
         assert "cached_models" in data
 
     def test_healthz_endpoint_returns_200(self, client):
-        resp = client.get("/healthz")
+        resp = client.get("/healthz", headers={"X-API-Key": ""})
         assert resp.status_code == 200
         data = resp.json()
         assert data.get("status") == "healthy" or data.get("status") == "ok"

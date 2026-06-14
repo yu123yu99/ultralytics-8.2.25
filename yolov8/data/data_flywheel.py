@@ -27,6 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from yolov8.utils.inference_config import get_inference_model_path
+
 logger = logging.getLogger(__name__)
 
 
@@ -137,7 +139,7 @@ class DataFlywheel:
                 return default
 
         # 模型路径
-        self._teacher_model_path: str = _get("model.path", "yolov8/weights/yolov8n.pt")
+        self._teacher_model_path = str(get_inference_model_path(self._cfg))
         # 采样策略
         self._sampling_budget: int = int(_get("active_learning.budget", 100))
         self._conf_low: float = float(_get("active_learning.conf_low", 0.25))
@@ -348,8 +350,11 @@ class DataFlywheel:
             from yolov8.vlm.vlm_schema import VLMRequest
             router = VLMRouter(self._cfg)
         except Exception as exc:
-            self._logger.warning(f"[DataFlywheel] VLM验证器初始化失败，跳过验证: {exc}")
-            return samples
+            self._logger.warning(f"[DataFlywheel] VLM验证器初始化失败，阻止无验证入库: {exc}")
+            report.vlm_rejected += len(samples)
+            report.errors.append(f"vlm_unavailable: {exc}")
+            report.vlm_validated = 0
+            return []
 
         passed = []
         for sample in samples:
@@ -366,8 +371,10 @@ class DataFlywheel:
                     passed.append(sample)
                 else:
                     report.vlm_rejected += 1
-            except Exception:
-                passed.append(sample)  # 验证失败时保守处理：不丢弃
+            except Exception as exc:
+                report.vlm_rejected += 1
+                report.errors.append(f"vlm_query_error: {sample.get('image_path')}: {exc}")
+                self._logger.warning(f"[DataFlywheel] VLM验证异常，阻止样本入库: {sample.get('image_path')} — {exc}")
 
         report.vlm_validated = len(passed)
         return passed
@@ -392,8 +399,11 @@ class DataFlywheel:
             from yolov8.data.dataset_validator import DatasetPurityValidator
             validator = DatasetPurityValidator(self._cfg)
         except Exception as exc:
-            self._logger.warning(f"[DataFlywheel] 质量校验器加载失败，执行无校验入库: {exc}")
+            self._logger.warning(f"[DataFlywheel] 质量校验器加载失败，阻止无校验入库: {exc}")
+            report.failed_validation += len(verified_samples)
+            report.errors.append(f"validator_unavailable: {exc}")
             validator = None
+            return
 
         for sample in verified_samples:
             img_path = Path(sample["image_path"])
@@ -417,8 +427,11 @@ class DataFlywheel:
                         report.failed_validation += 1
                         self._logger.debug(f"[DataFlywheel] 校验拦截: {lbl_path.name} — {issues[:1]}")
                         continue
-                except Exception:
-                    pass  # 校验器异常时保守放行
+                except Exception as exc:
+                    report.failed_validation += 1
+                    report.errors.append(f"validation_error: {lbl_path.name}: {exc}")
+                    self._logger.warning(f"[DataFlywheel] 校验器异常，阻止入库: {lbl_path.name} — {exc}")
+                    continue
 
             # 通过校验，正式入库
             try:

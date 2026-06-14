@@ -65,7 +65,7 @@ class TrainPage(QWidget):
         self._data_yaml_path: str = resolve_active_dataset_config(config=self._config)
         self._model_pt_path: str = self._config.get_training_model_path("")
         self._capability_profile = build_model_profile(
-            self._model_pt_path or "yolov8/weights/yolov8n.pt",
+            self._model_pt_path or self._config.get_training_model_path(),
             config=self._config,
         )
         self._build_ui()
@@ -130,7 +130,7 @@ class TrainPage(QWidget):
 
     def _refresh_model_capability_state(self) -> None:
         self._capability_profile = build_model_profile(
-            self._model_pt_path or self._config.get_training_model_path("yolov8/weights/yolov8n.pt"),
+            self._model_pt_path or self._config.get_training_model_path(),
             config=self._config,
         )
         self._refresh_support_panel()

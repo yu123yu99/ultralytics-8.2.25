@@ -87,7 +87,7 @@ class ValidatePage(ValidatePageBehaviorMixin, QWidget):
         self._filtered_report_records = []
         self._report_record_lookup = {}
         self._navigation_context: dict = {}
-        self._capability_profile = build_model_profile(self._model_path or "yolov8/weights/yolov8n.pt", config=self._config)
+        self._capability_profile = build_model_profile(self._model_path or self._config.get_model_path(), config=self._config)
         self._build_ui()
         self._refresh_support_panel()
         self._refresh_model_capability_state()

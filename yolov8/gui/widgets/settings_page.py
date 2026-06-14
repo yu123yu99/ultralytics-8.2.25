@@ -61,7 +61,7 @@ class SettingsPage(QWidget):
             data_config="",
             device=config.get("training.device", "auto"),
         )
-        self._model_path_edit.setText(config.get_model_path("yolov8/weights/yolov8n.pt"))
+        self._model_path_edit.setText(config.get_model_path())
         self._set_combo(self._device_combo, str(prediction["device"]))
         self._imgsz_spin.setValue(int(prediction["imgsz"]))
         self._half_check.setChecked(bool(prediction["half"]))

@@ -15,8 +15,9 @@ from yolov8.gui.widgets.industrial_safety_model_encryption_tab import _ModelEncr
 from yolov8.gui.widgets.industrial_safety_opcua_tab import _OPCUATab
 from yolov8.gui.widgets.industrial_safety_thermal_tab import _ThermalWatchdogTab
 from yolov8.gui.widgets.industrial_safety_twin_streamer_tab import _TwinStreamerTab
+from yolov8.gui.widgets.industrial_safety_system_watchdog_tab import _SystemWatchdogTab
 
-for _tab_cls in (_ThermalWatchdogTab, _ModelEncryptionTab, _OPCUATab, _TwinStreamerTab):
+for _tab_cls in (_ThermalWatchdogTab, _ModelEncryptionTab, _OPCUATab, _TwinStreamerTab, _SystemWatchdogTab):
     _tab_cls.__module__ = __name__
 
 __all__ = [
@@ -29,4 +30,5 @@ __all__ = [
     "_ModelEncryptionTab",
     "_OPCUATab",
     "_TwinStreamerTab",
+    "_SystemWatchdogTab",
 ]

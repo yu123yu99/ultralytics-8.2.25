@@ -8,7 +8,7 @@ from typing import Any
 
 @dataclass(slots=True)
 class _LegacyModelReleaseRiskAssessment:
-    """妯″瀷鍙戝竷鍓?鍙戝竷鍚庣殑椋庨櫓璇勫垎璁板綍銆?"""
+    """模型发布前后风险评分记录。"""
 
     assessment_id: str
     generated_at: str
@@ -16,7 +16,7 @@ class _LegacyModelReleaseRiskAssessment:
     release_id: str = ""
     dataset_path: str = ""
     risk_score: float = 0.0
-    risk_level: str = "浣?"
+    risk_level: str = "低"
     validation_map50: float = 0.0
     dataset_score: float = 0.0
     open_ticket_total: int = 0

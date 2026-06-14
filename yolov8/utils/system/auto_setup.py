@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Optional, Dict, List, Union, Any
 
+from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
+
 # 延迟导入重量级模块
 try:
     from ultralytics import YOLO
@@ -70,7 +72,7 @@ class AutoSetup:
         self.logger.info(f"配置文件不存在，正在创建默认配置: {config_path}")
 
         # 创建默认配置文件
-        default_config = """# YOLOv8 轻量级配置文件
+        default_config = f"""# YOLOv8 轻量级配置文件
 # 修改此文件即可完成所有路径和参数配置
 
 # 路径配置
@@ -91,13 +93,13 @@ data:
 
 # 模型配置
 model:
-  type: yolov8/weights/yolov8n.pt
-  path: yolov8/weights/yolov8n.pt
+  type: {DEFAULT_MODEL_PATH}
+  path: {DEFAULT_MODEL_PATH}
   paths:
-    train: yolov8/weights/yolov8n.pt
-    predict: yolov8/weights/yolov8n.pt
-    webcam: yolov8/weights/yolov8n.pt
-    video: yolov8/weights/yolov8n.pt
+    train: {DEFAULT_MODEL_PATH}
+    predict: {DEFAULT_MODEL_PATH}
+    webcam: {DEFAULT_MODEL_PATH}
+    video: {DEFAULT_MODEL_PATH}
   device: auto
   imgsz: 640
 
@@ -633,9 +635,9 @@ names:
         if auto_download_models and self.config:
             self.logger.info("检查模型文件...")
             model_paths = [
-                self.config.get("model.paths.train", default="yolov8/weights/yolov8n.pt"),
-                self.config.get("model.paths.predict", default="yolov8/weights/yolov8n.pt"),
-                self.config.get("model.paths.webcam", default="yolov8/weights/yolov8n.pt"),
+                self.config.get("model.paths.train", default=DEFAULT_MODEL_PATH),
+                self.config.get("model.paths.predict", default=DEFAULT_MODEL_PATH),
+                self.config.get("model.paths.webcam", default=DEFAULT_MODEL_PATH),
             ]
             for model_path in set(model_paths):  # 去重
                 if model_path:

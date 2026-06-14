@@ -275,6 +275,19 @@ def test_create_app_isolation_and_backward_compatibility(monkeypatch):
     assert getattr(semaphore, "_value", None) == 7
 
 
+def test_create_app_defaults_to_authenticated_local_cors(monkeypatch):
+    module, cfg = _load_server_module(monkeypatch, {})
+
+    created_app = module.create_app(cfg)
+
+    assert created_app.state.api_middleware.auth_enabled is True
+    cors_kwargs = created_app.middlewares[0][1]
+    assert cors_kwargs["allow_origins"] == ["http://127.0.0.1", "http://localhost"]
+    assert cors_kwargs["allow_credentials"] is False
+    assert cors_kwargs["allow_methods"] == ["GET", "POST", "DELETE", "OPTIONS"]
+    assert cors_kwargs["allow_headers"] == ["Authorization", "Content-Type", "X-API-Key", "X-Session-ID"]
+
+
 def test_start_server_refreshes_runtime_and_forwards_host_port(monkeypatch):
     module, cfg = _load_server_module(
         monkeypatch,

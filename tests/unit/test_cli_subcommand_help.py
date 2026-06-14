@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from yolov8.cli import main
+from yolov8.cli import COMMANDS, main
 
 
 def test_top_level_help_stays_at_top_level(capsys):
@@ -10,7 +10,8 @@ def test_top_level_help_stays_at_top_level(capsys):
 
     output = capsys.readouterr().out
     assert "Ultralytics YOLOv8" in output
-    assert "{deploy,doctor,predict,stream-check,train,video,vlm,webcam}" in output
+    expected_choices = "{" + ",".join(sorted(COMMANDS)) + "}"
+    assert expected_choices in output
 
 
 def test_train_help_is_dispatched_to_train_command(capsys):
