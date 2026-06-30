@@ -20,6 +20,10 @@
 
 - [config.yaml](config.yaml)
 
+版本与变更记录：
+
+- [CHANGELOG.md](CHANGELOG.md)
+
 ## 2. 当前状态结论
 
 截至当前修订，项目已经达到：
@@ -35,6 +39,16 @@
 - 本项目对 `YOLOv4` 以上模型已经是 **高覆盖支持**
 - 但还不能机械地理解成“所有家族、所有任务、所有格式、所有深链路都完全等价”
 - GUI 的设计原则是：**能做的放开，不能做的灰置，并明确原因**
+
+### 2.1 2026-06-30 合并后的新增重点
+
+本轮合并把项目从“模型与运维平台”继续推进到更完整的工业缺陷实验闭环：
+
+- 新增 `yolov8 experiment` / `main.py experiment` 工业实验命令，覆盖 MVTec 数据导入、实验 manifest、smoke 执行、错误分析与报告生成。
+- 数据集页面新增“工业实验”工作流入口，工业安全页面新增系统 watchdog 面板，方便从 GUI 内直接触达实验与守护能力。
+- API 服务改为按需创建 FastAPI app，避免导入时副作用；watchdog daemon、端口清理和健康检查链路同步补强。
+- 新增 OCR、异常检测、VLM prompt 模板、共享内存回退、全局状态适配器与缓存边界测试，降低长期运行时的隐藏状态风险。
+- 仓库审计与编译检查工具已重写为可复用 CLI，避免依赖临时清单文件，并减少抽象类、协议类和模型权重路径的误报。
 
 ## 3. 快速启动
 
@@ -66,6 +80,18 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py infer
 
 ```powershell
 D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py api
+```
+
+### 3.6 工业缺陷实验
+
+```powershell
+D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py experiment --help
+```
+
+### 3.7 系统诊断与工具
+
+```powershell
+D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py system --help
 ```
 
 ## 4. 模型与 Runtime 目录约定
@@ -292,13 +318,15 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py api
 
 ## 11. 当前回归状态
 
-截至本 README 更新时，项目最新全量回归结果为：
+截至本 README 更新时，项目最新验证结果为：
 
 ```text
-574 passed in 47.08s
+本地全量 pytest：1987 passed, 6 warnings
+目标回归套件：42 passed, 1 warning
+合并后 main 远端 CI：Static Import Safety / Focused Smoke Tests 均通过
 ```
 
-这说明当前支持矩阵、GUI 能力门禁和本轮改动已经处于稳定状态。
+这说明当前支持矩阵、GUI 能力门禁、工业实验闭环、API/watchdog 加固和 VLM/插件边界已经过本轮验证。
 
 ## 12. 结论
 
