@@ -9,6 +9,7 @@
 import queue
 import random
 import threading
+from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
@@ -25,9 +26,10 @@ except ImportError:
     ALBUMENTATIONS_AVAILABLE = False
 
 
-class AugmentationStrategy:
+class AugmentationStrategy(ABC):
     """增强策略基类。"""
 
+    @abstractmethod
     def apply(self, image: np.ndarray) -> np.ndarray:
         raise NotImplementedError
 

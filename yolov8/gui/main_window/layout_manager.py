@@ -17,9 +17,18 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from PySide6.QtWidgets import (
-    QGridLayout, QWidget, QSizePolicy, QStackedWidget, QGraphicsOpacityEffect
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QGraphicsOpacityEffect,
+    QWidget,
+    QVBoxLayout,
 )
-from PySide6.QtCore import QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import QPropertyAnimation, QEasingCurve, Qt
 
 # 仅导入 Dashboard 卡片（启动必需）
 from yolov8.gui.widgets import (
@@ -70,16 +79,26 @@ class LayoutManager:
 
         # Dashboard 页面（启动必需，窳途展展唡始化）
         self._dashboard_page = QWidget()
-        from PySide6.QtWidgets import QVBoxLayout
-
         dashboard_layout = QVBoxLayout(self._dashboard_page)
         dashboard_layout.setContentsMargins(8, 8, 8, 8)
         dashboard_layout.setSpacing(8)
         self.quick_action_panel = QuickActionPanel(self._dashboard_page)
         dashboard_layout.addWidget(self.quick_action_panel)
+        self.home_empty_state = self._create_home_empty_state(self._dashboard_page)
+        dashboard_layout.addWidget(self.home_empty_state)
 
-        grid_host = QWidget(self._dashboard_page)
-        dashboard_layout.addWidget(grid_host, 1)
+        self._grid_scroll = QScrollArea(self._dashboard_page)
+        self._grid_scroll.setObjectName("DashboardScrollArea")
+        self._grid_scroll.setWidgetResizable(True)
+        self._grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        dashboard_layout.addWidget(self._grid_scroll, 1)
+
+        grid_host = QWidget()
+        grid_host.setObjectName("DashboardGridHost")
+        grid_host.setMinimumHeight(600)
+        self._grid_host = grid_host
+        self._grid_scroll.setWidget(grid_host)
         self._grid = QGridLayout(grid_host)
         self._grid.setContentsMargins(8, 8, 8, 8)
         self._grid.setSpacing(8)
@@ -96,6 +115,35 @@ class LayoutManager:
         outer.addWidget(self._stacked)
 
         self.switch_page("home")
+
+    @staticmethod
+    def _create_home_empty_state(parent: QWidget) -> QFrame:
+        panel = QFrame(parent)
+        panel.setObjectName("EmptyStatePanel")
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+
+        badge = QLabel("READY", panel)
+        badge.setObjectName("EmptyStateBadge")
+        layout.addWidget(badge, 0)
+
+        text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(2)
+
+        title = QLabel("待机 · 当前没有活动推理流", panel)
+        title.setObjectName("HomeEmptyStateTitle")
+        detail = QLabel("实时画面、统计和日志将在任务启动后同步更新。", panel)
+        detail.setObjectName("HomeEmptyStateDetail")
+        detail.setWordWrap(True)
+
+        text_layout.addWidget(title)
+        text_layout.addWidget(detail)
+        layout.addLayout(text_layout, 1)
+        return panel
 
     @staticmethod
     def _build_page_aliases() -> dict[str, tuple[str, dict[str, Any]]]:
@@ -215,6 +263,7 @@ class LayoutManager:
 
     def _create_widgets(self) -> None:
         self.video_card         = VideoCard("实时推理画面")
+        self.video_card.setMinimumSize(420, 320)
         self.stats_card         = StatsCard()
         self.chart_card         = ChartCard("训练进度")
         self.hardware_card      = HardwareCard()
@@ -234,9 +283,15 @@ class LayoutManager:
         # 4 列密度比：视频 > 统计 > 硬件 > 过滤
         for col, s in enumerate(self._COL_STRETCH_NORMAL):
             g.setColumnStretch(col, s)
+        g.setColumnMinimumWidth(0, 420)
+        g.setColumnMinimumWidth(1, 220)
+        g.setColumnMinimumWidth(2, 220)
+        g.setColumnMinimumWidth(3, 240)
 
         for row, s in enumerate(self._ROW_STRETCH_NORMAL):
             g.setRowStretch(row, s)
+        g.setRowMinimumHeight(0, 320)
+        g.setRowMinimumHeight(1, 216)
 
         # 主控台卡片排列
         g.addWidget(self.video_card,        0, 0, 1, 1)

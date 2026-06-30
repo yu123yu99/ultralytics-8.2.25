@@ -254,7 +254,7 @@ class DetectMultiBackend_YOLOv5(nn.Module):
                     meta = ast.literal_eval(model.read(meta_file).decode("utf-8"))
                     stride, names = int(meta["stride"]), meta["names"]
         elif tfjs:  # TF.js
-            raise NotImplementedError("ERROR: YOLOv5 TF.js inference is not supported")
+            raise RuntimeError("ERROR: YOLOv5 TF.js inference is not supported")
         elif paddle:  # PaddlePaddle
             LOGGER.info(f"Loading {w} for PaddlePaddle inference...")
             check_requirements("paddlepaddle-gpu" if cuda else "paddlepaddle")
@@ -277,7 +277,7 @@ class DetectMultiBackend_YOLOv5(nn.Module):
             model = TritonRemoteModel(url=w)
             nhwc = model.runtime.startswith("tensorflow")
         else:
-            raise NotImplementedError(f"ERROR: {w} is not a supported format")
+            raise ValueError(f"ERROR: {w} is not a supported format")
 
         # class names
         if "names" not in locals():

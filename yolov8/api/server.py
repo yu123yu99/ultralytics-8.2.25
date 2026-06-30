@@ -91,7 +91,7 @@ except Exception:
 # 初始化通用模块
 config, logger, path_helper = init_common_modules()
 
-# 全局状态占位符，将在模块末尾通过 create_app() 自动初始化
+# 全局状态占位符，在 create_app()/run_api_server() 首次调用时初始化
 app = None
 api_middleware = None
 _api_runtime = None
@@ -199,7 +199,7 @@ def create_app(cfg=None) -> Optional[FastAPI]:
     """
     FastAPI 应用工厂函数（供测试和生产调用）。
     """
-    global app, api_middleware, _api_runtime, _model_cache, _detection_service
+    global app, api_middleware, config, _api_runtime, _model_cache, _detection_service
 
     if not FASTAPI_AVAILABLE:
         raise ImportError("FastAPI 未安装，请运行: pip install fastapi uvicorn")
@@ -253,6 +253,7 @@ def create_app(cfg=None) -> Optional[FastAPI]:
     # 5. 回填到模块级全局变量中（主要用于外界或测试以模块属性方式导入访问）
     if app is None:
         app = local_app
+        config = cfg
         api_middleware = local_runtime.api_middleware
         _api_runtime = local_runtime
         _model_cache = local_runtime.model_cache
@@ -288,7 +289,7 @@ def create_app(cfg=None) -> Optional[FastAPI]:
         model_info_response_model=ModelInfoResponse,
         build_inference_params=build_inference_params,
         get_api_middleware=lambda: local_runtime.api_middleware,
-        get_config=lambda: config,
+        get_config=lambda: cfg,
         get_detect_semaphore=lambda: local_runtime.get_detect_semaphore(),
         get_model=get_local_model,
         process_image=process_local_image,
@@ -344,11 +345,6 @@ def create_app(cfg=None) -> Optional[FastAPI]:
             logger.error(f"SelfHealingManager (local) 停止失败: {e}")
 
     return local_app
-
-
-# 自动初始化默认全局应用实例
-if FASTAPI_AVAILABLE:
-    create_app(config)
 
 
 # 提供模块级方法封装，直接指向并解耦全局服务
@@ -426,16 +422,20 @@ def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = Fal
     """
     运行API服务器
     """
-    if not FASTAPI_AVAILABLE or app is None:
+    if not FASTAPI_AVAILABLE:
         logger.error("FastAPI未安装，无法启动API服务器")
         logger.error("安装命令: pip install fastapi uvicorn python-multipart")
         return
 
     try:
         import uvicorn
+        server_app = app or create_app()
+        if server_app is None:
+            logger.error("API应用初始化失败，无法启动API服务器")
+            return
         logger.info(f"启动API服务器: http://{host}:{port}")
         logger.info(f"API文档: http://{host}:{port}/docs")
-        uvicorn.run(app, host=host, port=port, reload=reload)
+        uvicorn.run(server_app, host=host, port=port, reload=reload)
     except ImportError:
         logger.error("uvicorn未安装，无法启动API服务器")
         logger.error("安装命令: pip install uvicorn")
@@ -450,7 +450,10 @@ def start_server(cfg=None):
     reload = False
 
     if cfg is not None:
-        _refresh_api_runtime(cfg)
+        if app is None:
+            create_app(cfg)
+        else:
+            _refresh_api_runtime(cfg)
         host = cfg.get("api.host", host)
         port = int(cfg.get("api.port", port))
         reload = bool(cfg.get("api.reload", reload))
@@ -588,8 +591,11 @@ def init_api() -> bool:
     """
     初始化 API（依赖检查 + 运行前提示）。
     """
-    if not FASTAPI_AVAILABLE or app is None:
+    if not FASTAPI_AVAILABLE:
         return False
+
+    if app is None:
+        create_app()
 
     if not _INFERENCE_DEPS_AVAILABLE:
         logger.warning("API 将启动，但检测相关依赖缺失：请安装 ultralytics opencv-python numpy pillow")

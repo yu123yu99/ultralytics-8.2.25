@@ -86,3 +86,16 @@ def test_canonical_trainer_uses_unified_training_mainline(monkeypatch):
     assert successes == [True]
     assert failures == []
     assert len(stats_updates) == 1
+
+
+def test_trainer_stop_forwards_to_model_stop_hook():
+    module = importlib.import_module("yolov8.core.training.yolo_trainer")
+    trainer = module.YOLOTrainer(DummyConfig({}))
+    stop_calls = []
+
+    trainer.model = SimpleNamespace(stop=lambda: stop_calls.append("stop"))
+
+    trainer.stop()
+
+    assert trainer._is_stopped is True
+    assert stop_calls == ["stop"]

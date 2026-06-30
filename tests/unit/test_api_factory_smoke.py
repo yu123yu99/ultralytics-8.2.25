@@ -41,6 +41,7 @@ class FakeFastAPI:
         self.args = args
         self.kwargs = kwargs
         self.routes = []
+        self.route_handlers = {}
         self.middlewares = []
         self.exception_handlers = {}
         self.state = types.SimpleNamespace()
@@ -70,6 +71,7 @@ class FakeFastAPI:
     def _route(self, method, path, *args, **kwargs):
         def decorator(func):
             self.routes.append((method, path, func.__name__, kwargs))
+            self.route_handlers[(method, path)] = func
             return func
 
         return decorator
@@ -275,6 +277,14 @@ def test_create_app_isolation_and_backward_compatibility(monkeypatch):
     assert getattr(semaphore, "_value", None) == 7
 
 
+def test_importing_api_server_does_not_create_app(monkeypatch):
+    module, _cfg = _load_server_module(monkeypatch, {})
+
+    assert module.app is None
+    assert module._api_runtime is None
+    assert module._detection_service is None
+
+
 def test_create_app_defaults_to_authenticated_local_cors(monkeypatch):
     module, cfg = _load_server_module(monkeypatch, {})
 
@@ -286,6 +296,23 @@ def test_create_app_defaults_to_authenticated_local_cors(monkeypatch):
     assert cors_kwargs["allow_credentials"] is False
     assert cors_kwargs["allow_methods"] == ["GET", "POST", "DELETE", "OPTIONS"]
     assert cors_kwargs["allow_headers"] == ["Authorization", "Content-Type", "X-API-Key", "X-Session-ID"]
+
+
+def test_isolated_app_routes_use_isolated_config(monkeypatch):
+    module, _cfg = _load_server_module(monkeypatch, {})
+
+    module.create_app()
+    isolated_cfg = DummyConfig({"api.max_concurrent_requests": 11})
+    isolated_app = module.create_app(isolated_cfg)
+    detect_handler = isolated_app.route_handlers[("POST", "/api/v1/detect/image")]
+    deps = next(
+        cell.cell_contents
+        for cell in detect_handler.__closure__ or ()
+        if isinstance(cell.cell_contents, types.SimpleNamespace)
+        and hasattr(cell.cell_contents, "get_config")
+    )
+
+    assert deps.get_config() is isolated_cfg
 
 
 def test_start_server_refreshes_runtime_and_forwards_host_port(monkeypatch):

@@ -2,6 +2,7 @@
 
 import contextlib
 import sys
+from abc import abstractmethod
 from copy import deepcopy
 from pathlib import Path
 
@@ -282,6 +283,7 @@ class WorldModel(BaseModel):  # Placeholder - will be replaced at end of file
         self.txt_feats = txt_feats.reshape(-1, len(text), txt_feats.shape[-1])
         self.model[-1].nc = len(text)
 
+    @abstractmethod
     def init_criterion(self):
         """Initialize the loss criterion for the model."""
         raise NotImplementedError

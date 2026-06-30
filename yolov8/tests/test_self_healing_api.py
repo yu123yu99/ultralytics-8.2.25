@@ -6,15 +6,16 @@ import pytest
 import time
 from fastapi.testclient import TestClient
 
-from yolov8.api.server import app
+from yolov8.api import server as api_server
 from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
 
 
 @pytest.fixture
 def client():
     """获取 API 测试客户端"""
-    test_client = TestClient(app, raise_server_exceptions=False)
-    api_middleware = app.state.api_middleware
+    test_app = api_server.create_app()
+    test_client = TestClient(test_app, raise_server_exceptions=False)
+    api_middleware = test_app.state.api_middleware
     if api_middleware and getattr(api_middleware, "auth_enabled", False):
         api_key = api_middleware.authenticator.create_api_key(
             key_id="pytest_self_healing",

@@ -4,6 +4,7 @@ import tempfile
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yolov8.api.watchdog_daemon as watchdog_daemon
 from yolov8.apps.vlm_rule_engine import VLMRule, VLMRuleEngine
 from yolov8.data.data_flywheel import DataFlywheel, FlywheelReport
@@ -251,6 +252,26 @@ def test_watchdog_daemon_main_builds_health_url_from_api_config(tmp_path):
         watchdog_daemon.main()
 
     assert run_daemon.call_args.kwargs["health_url"] == "http://192.168.0.12:9014/health"
+
+
+def test_watchdog_daemon_cleans_port_from_health_url():
+    cleaned_ports = []
+
+    with patch.object(watchdog_daemon, "check_api_health", return_value=False), \
+         patch.object(watchdog_daemon, "clean_port_occupation", side_effect=cleaned_ports.append), \
+         patch.object(watchdog_daemon, "trigger_recovery"), \
+         pytest.raises(SystemExit):
+        watchdog_daemon.run_daemon(
+            config_path="config.yaml",
+            parent_pid=None,
+            check_interval=0,
+            health_url="http://192.168.0.12:9014/health",
+            max_failures=1,
+            timeout=0.01,
+            restart_cmd="",
+        )
+
+    assert cleaned_ports == [9014]
 
 
 def test_system_command_reset_cam_uses_configured_camera_values():

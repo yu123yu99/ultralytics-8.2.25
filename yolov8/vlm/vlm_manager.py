@@ -645,9 +645,13 @@ class VLMManager:
                     buf = self.shm_buffer.buffer
                     frame_copy = buf.copy() if hasattr(buf, "copy") else buf
                 
-                import cv2
-                os.makedirs(os.path.dirname(os.path.abspath(image_path)), exist_ok=True)
-                cv2.imwrite(image_path, frame_copy)
+                if hasattr(frame_copy, "shape") and hasattr(frame_copy, "dtype"):
+                    import cv2
+                    os.makedirs(os.path.dirname(os.path.abspath(image_path)), exist_ok=True)
+                    if not cv2.imwrite(image_path, frame_copy):
+                        raise RuntimeError(f"failed to write shared-memory frame to {image_path}")
+                else:
+                    self.logger.debug("VLM shared-memory buffer is not an image array; falling back to image path")
                 
                 result = self._coerce_backend_text(
                     self.backend.analyze_image(image_path, prompt),
@@ -836,7 +840,10 @@ class MockBackend(VLMBackend):
     """Mock 后端（用于测试）"""
     
     def load_model(self, *args, **kwargs):
-        pass
+        self.model = "mock"
+        self.tokenizer = None
+        self._warmup_complete = True
+        return self.model
     
     def analyze_image(self, image_path: str, prompt: str) -> str:
         return f"[Mock] 图像分析结果 (提示: {prompt[:50]}...)"

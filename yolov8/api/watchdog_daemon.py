@@ -14,6 +14,7 @@ import argparse
 import subprocess
 import urllib.request
 import urllib.error
+from urllib.parse import urlparse
 import logging
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,21 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger("WatchdogDaemon")
+
+
+def _port_from_health_url(health_url: str) -> Optional[int]:
+    parsed = urlparse(health_url)
+    try:
+        if parsed.port is not None:
+            return parsed.port
+    except ValueError:
+        logger.warning(f"无法从健康检查地址解析端口: {health_url}")
+        return None
+    if parsed.scheme == "https":
+        return 443
+    if parsed.scheme == "http":
+        return 80
+    return None
 
 
 def _kill_process_and_children(pid: int):
@@ -134,8 +150,12 @@ def run_daemon(
                 if parent_pid is not None:
                     _kill_process_and_children(parent_pid)
                 
-                # 额外防范端口占用：强杀所有占用 8000 端口的残余
-                clean_port_occupation(8000)
+                # 额外防范端口占用：强杀所有占用健康检查端口的残余
+                cleanup_port = _port_from_health_url(health_url)
+                if cleanup_port is not None:
+                    clean_port_occupation(cleanup_port)
+                else:
+                    logger.warning(f"跳过端口清理，健康检查地址未包含可识别端口: {health_url}")
                 
                 # 拉起新服务并交接
                 trigger_recovery(config_path, parent_pid, restart_cmd)

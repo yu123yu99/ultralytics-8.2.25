@@ -1,5 +1,8 @@
 from types import SimpleNamespace
 
+from PySide6.QtCore import QPoint, QRect
+from PySide6.QtWidgets import QLabel
+
 from yolov8.gui.main_window import window as main_window_module
 from yolov8.gui.widgets import project_health_page as health_page_module
 from yolov8.gui.widgets.project_health_page_checks import (
@@ -179,6 +182,55 @@ def test_main_window_startup_health_ok_stays_on_home(qtbot, monkeypatch):
 
     assert notifications == []
     assert window._layout_manager._stacked.currentWidget() is window._layout_manager._dashboard_page
+    window.close()
+
+
+def test_main_window_home_shows_empty_state_guidance(qtbot, monkeypatch):
+    _stub_health_page(monkeypatch)
+
+    window = main_window_module.MainWindow()
+    qtbot.addWidget(window)
+
+    title = window.findChild(QLabel, "HomeEmptyStateTitle")
+    detail = window.findChild(QLabel, "HomeEmptyStateDetail")
+
+    assert title is not None
+    assert title.text()
+    assert detail is not None
+    assert detail.text()
+    window.close()
+
+
+def test_main_window_home_cards_do_not_overlap_at_minimum_size(qtbot, monkeypatch):
+    _stub_health_page(monkeypatch)
+
+    window = main_window_module.MainWindow()
+    qtbot.addWidget(window)
+    window.resize(1280, 820)
+    window.show()
+    qtbot.wait(300)
+
+    layout_manager = window._layout_manager
+    cards = {
+        "video": layout_manager.video_card,
+        "stats": layout_manager.stats_card,
+        "hardware": layout_manager.hardware_card,
+        "class_filter": layout_manager.class_filter_card,
+        "chart": layout_manager.chart_card,
+        "log": layout_manager.log_card,
+        "model_info": layout_manager.model_info_card,
+    }
+    rects = {
+        name: QRect(card.mapTo(window, QPoint(0, 0)), card.size())
+        for name, card in cards.items()
+    }
+
+    for left_name, left_rect in rects.items():
+        for right_name, right_rect in rects.items():
+            if left_name >= right_name:
+                continue
+            assert not left_rect.intersects(right_rect), f"{left_name} overlaps {right_name}"
+
     window.close()
 
 
