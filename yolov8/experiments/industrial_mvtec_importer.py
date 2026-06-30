@@ -278,7 +278,12 @@ class MvtecImporter:
             raise ValueError("source file path must not be empty")
         normalized = relative_path.replace("\\", "/")
         if self.settings.source_root is not None:
-            path = self.settings.source_root / normalized
+            root = self.settings.source_root.resolve()
+            path = (root / normalized).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError as exc:
+                raise ValueError(f"MVTec source file is outside source_root: {relative_path}") from exc
             if not path.is_file():
                 raise FileNotFoundError(f"MVTec source file not found: {path}")
             return path
