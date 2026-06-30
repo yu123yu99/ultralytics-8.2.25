@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.utils.yolo_family_adapter import build_yolo_support_matrix
 
 _CYAN = "#00E5FF"
@@ -64,6 +65,7 @@ def create_yolo_support_panel(
 
     refresh_btn = QPushButton(button_text)
     refresh_btn.setObjectName("BtnSecondary")
+    apply_action_button_metrics(refresh_btn)
     refresh_btn.clicked.connect(refresh_slot)
     header_row.addWidget(refresh_btn, alignment=Qt.AlignmentFlag.AlignRight)
     layout.addLayout(header_row)
@@ -164,4 +166,3 @@ def populate_yolo_support_panel(
         summary_label.setText(
             f"{summary_prefix} {len(profiles)} 个家族 / 任务条目，已开放能力 {enabled_count}/{total_count}。{current_suffix}".strip()
         )
-
