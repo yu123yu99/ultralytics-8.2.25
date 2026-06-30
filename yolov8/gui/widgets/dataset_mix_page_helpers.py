@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,8 @@ _PRI = "#E2E8F0"
 def _btn_style(color: str) -> str:
     return (
         f"QPushButton {{ background: {color}22; border: 1px solid {color}55; "
-        f"border-radius: 4px; color: {color}; font-size: 11px; font-weight: 600; }}"
+        f"border-radius: 4px; color: {color}; font-size: 11px; font-weight: 600; "
+        "padding: 6px 12px; min-height: 18px; }}"
         f"QPushButton:hover {{ background: {color}44; }}"
     )
 
@@ -155,7 +157,7 @@ class _SourceRow(QFrame):
         layout.addWidget(self._path_lbl, 1)
 
         btn_pick = QPushButton("浏览")
-        btn_pick.setFixedSize(70, 28)
+        apply_action_button_metrics(btn_pick, fixed_width=80)
         btn_pick.setStyleSheet(_btn_style(_CYAN))
         btn_pick.clicked.connect(self._on_pick)
         layout.addWidget(btn_pick)
@@ -182,8 +184,8 @@ class _SourceRow(QFrame):
         )
         layout.addWidget(self._weight_spin)
 
-        btn_remove = QPushButton("删")
-        btn_remove.setFixedSize(28, 28)
+        btn_remove = QPushButton("移除")
+        apply_action_button_metrics(btn_remove, fixed_width=60)
         btn_remove.setStyleSheet(_btn_style(_ERROR))
         btn_remove.setToolTip("移除这个数据源")
         btn_remove.clicked.connect(lambda: self.remove_requested.emit(self))

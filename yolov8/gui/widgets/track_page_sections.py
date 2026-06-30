@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel
 
 
@@ -68,13 +69,13 @@ def _build_ui(self) -> None:
 
     btn_file = QPushButton("选择文件")
     btn_file.setObjectName("BtnSecondary")
-    btn_file.setFixedSize(86, 26)
+    apply_action_button_metrics(btn_file, fixed_width=90)
     btn_file.clicked.connect(self._on_choose_file)
     param_row.addWidget(btn_file)
 
     btn_cam = QPushButton("摄像头 0")
     btn_cam.setObjectName("BtnSecondary")
-    btn_cam.setFixedSize(82, 26)
+    apply_action_button_metrics(btn_cam, fixed_width=86)
     btn_cam.clicked.connect(self._on_use_cam)
     param_row.addWidget(btn_cam)
 
@@ -82,7 +83,7 @@ def _build_ui(self) -> None:
 
     self._btn_run = QPushButton("开始跟踪")
     self._btn_run.setObjectName("BtnPrimary")
-    self._btn_run.setFixedWidth(120)
+    apply_action_button_metrics(self._btn_run, fixed_width=120)
     self._btn_run.clicked.connect(self._on_toggle)
     param_row.addWidget(self._btn_run)
 

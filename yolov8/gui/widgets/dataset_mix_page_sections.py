@@ -23,6 +23,7 @@ from yolov8.gui.widgets.dataset_mix_page_helpers import (
     _group_style,
     _spin_style,
 )
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 _CYAN = "#00E5FF"
 _SUCCESS = "#10B981"
@@ -47,7 +48,7 @@ def _build_ui(self) -> None:
 
     btn_add = QPushButton("+ 添加数据集")
     btn_add.setStyleSheet(_btn_style(_SUCCESS))
-    btn_add.setFixedHeight(30)
+    apply_action_button_metrics(btn_add, min_width=112)
     btn_add.clicked.connect(lambda: self._add_source_row())
     header.addWidget(btn_add)
     root.addLayout(header)
@@ -92,7 +93,7 @@ def _build_ui(self) -> None:
     )
     out_row.addWidget(self._out_lbl, 1)
     btn_pick_out = QPushButton("浏览")
-    btn_pick_out.setFixedSize(70, 26)
+    apply_action_button_metrics(btn_pick_out, fixed_width=80)
     btn_pick_out.setStyleSheet(_btn_style(_INDIGO))
     btn_pick_out.clicked.connect(self._on_pick_output)
     out_row.addWidget(btn_pick_out)
