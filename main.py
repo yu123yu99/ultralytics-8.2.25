@@ -35,6 +35,14 @@ _LEGACY_MODE_ALIASES = {
     "gui": "gui",
 }
 _CLI_FLAGS = {"-h", "--help", "--version"}
+_HELP_FLAGS = {"-h", "--help"}
+_LEGACY_MODE_HELP = {
+    "api": "启动 REST API 服务",
+    "gui": "启动 PySide6 GUI 客户端",
+    "infer": "按 config.yaml 中的推理配置启动推理流程",
+    "train": "按 config.yaml 中的训练配置启动训练流程",
+    "val": "按 config.yaml 中的验证配置启动验证流程",
+}
 
 
 def _get_cli_commands():
@@ -54,6 +62,28 @@ def _should_dispatch_to_cli(args):
     return first.startswith("-") and first not in _LEGACY_MODE_ALIASES
 
 
+def _legacy_mode_from_args(args):
+    if not args:
+        return None
+    return _LEGACY_MODE_ALIASES.get(args[0].lower())
+
+
+def _should_show_legacy_mode_help(args):
+    return _legacy_mode_from_args(args) is not None and any(arg in _HELP_FLAGS for arg in args[1:])
+
+
+def _print_legacy_mode_help(args):
+    mode = _legacy_mode_from_args(args)
+    invocation = args[0] if args else "mode"
+    description = _LEGACY_MODE_HELP.get(mode, "启动指定运行模式")
+    print(f"usage: main.py {invocation} [--help]")
+    print()
+    print(description)
+    print()
+    print("options:")
+    print("  -h, --help    show this help message and exit")
+
+
 def main():
     cfg = ConfigManager("config.yaml")
 
@@ -66,6 +96,9 @@ def main():
     if _should_dispatch_to_cli(cli_args):
         from yolov8.cli import main as cli_main
         sys.exit(cli_main(cli_args))
+    if _should_show_legacy_mode_help(cli_args):
+        _print_legacy_mode_help(cli_args)
+        sys.exit(0)
 
     if cli_args:
         mode = _LEGACY_MODE_ALIASES.get(cli_args[0].lower(), mode)
