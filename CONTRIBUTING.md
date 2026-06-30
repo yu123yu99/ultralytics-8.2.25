@@ -103,23 +103,21 @@ def example_function(param1: str, param2: int) -> bool:
 
 **单元测试**：
 ```python
-# yolov8/tests/unit_tests/test_your_feature.py
-import unittest
+# tests/unit/test_your_feature.py
 
-class TestYourFeature(unittest.TestCase):
-    def test_basic_functionality(self):
-        """测试基本功能"""
-        result = your_function()
-        self.assertEqual(result, expected_value)
+def test_basic_functionality():
+    """测试基本功能"""
+    result = your_function()
+    assert result == expected_value
 ```
 
 **运行测试**：
 ```bash
 # 运行所有测试
-pytest
+pytest tests
 
 # 运行特定测试
-pytest yolov8/tests/unit_tests/test_your_feature.py
+pytest tests/unit/test_your_feature.py
 
 # 检查覆盖率
 pytest --cov=yolov8 --cov-report=html
@@ -219,10 +217,10 @@ Closes #issue_number
 # 1. 确保所有测试通过
 pytest --cov=yolov8
 
-# 2. 更新版本号
-python scripts/bump_version.py [major|minor|patch]
+# 2. 更新版本号与 CHANGELOG
+python scripts/bump_version.py [major|minor|patch] --no-git
 
-# 3. 更新CHANGELOG.md
+# 3. 复核 CHANGELOG.md，确认新条目覆盖实际变更
 
 # 4. 创建Release
 git push origin main
@@ -283,9 +281,9 @@ isort yolov8/
 
 ## 资源
 
-- [项目架构](developer/architecture.md)
-- [测试规范](developer/testing.md)
-- [API文档](api/)
+- [项目总览](README.md)
+- [使用说明文档](使用说明文档.md)
+- [更新日志](CHANGELOG.md)
 
 ---
 
