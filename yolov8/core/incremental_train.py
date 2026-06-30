@@ -6,6 +6,7 @@
 """
 
 import logging
+import os
 import torch
 import torch.nn as nn
 from typing import Dict, Optional, Any, List
@@ -79,8 +80,74 @@ class IncrementalTrainer:
         # ✅ 新增：增量训练统计
         self._total_incremental_trains = 0
         self._baseline_performance = None
+        self._current_performance = None
         self._forgetting_detected_count = 0
         self._total_training_time = 0.0
+
+    @property
+    def baseline_performance(self) -> Optional[Dict[str, Any]]:
+        """Backward-compatible access to the baseline performance snapshot."""
+        return self._baseline_performance
+
+    @baseline_performance.setter
+    def baseline_performance(self, value: Optional[Dict[str, Any]]) -> None:
+        self._baseline_performance = value
+
+    @property
+    def current_performance(self) -> Optional[Dict[str, Any]]:
+        """Backward-compatible access to the latest performance snapshot."""
+        return self._current_performance
+
+    @current_performance.setter
+    def current_performance(self, value: Optional[Dict[str, Any]]) -> None:
+        self._current_performance = value
+
+    def _read_config_value(self, key_path: str, default: Any = None) -> Any:
+        try:
+            if self.config is not None and hasattr(self.config, "get"):
+                return self.config.get(key_path, default)
+        except Exception:
+            return default
+        return default
+
+    def _forgetting_threshold_pct(self) -> float:
+        raw_value = self._read_config_value("incremental_training.forgetting_threshold_pct")
+        if raw_value is None:
+            env_value = os.getenv("YOLOV8_INCREMENTAL_FORGETTING_THRESHOLD_PCT")
+            raw_value = env_value if env_value not in (None, "") else None
+        if raw_value is None:
+            alert_threshold = self._read_config_value("performance_tracking.alert_threshold")
+            if alert_threshold is not None:
+                try:
+                    return float(alert_threshold) * 100.0
+                except (TypeError, ValueError):
+                    pass
+            return float("inf")
+        try:
+            return float(raw_value)
+        except (TypeError, ValueError):
+            return float("inf")
+
+    @staticmethod
+    def _extract_map50(metrics: Optional[Dict[str, Any]]) -> Optional[float]:
+        if not metrics:
+            return None
+        for key in ("mAP50", "metrics/mAP50(B)", "metrics/mAP50"):
+            value = metrics.get(key)
+            if value is not None:
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    def _detect_forgetting(self) -> bool:
+        baseline_map = self._extract_map50(self._baseline_performance)
+        current_map = self._extract_map50(self._current_performance)
+        if baseline_map is None or current_map is None or baseline_map <= 0:
+            return False
+        forgetting_rate = (baseline_map - current_map) / baseline_map * 100.0
+        return forgetting_rate >= self._forgetting_threshold_pct()
 
     def train_incremental(
         self,
@@ -201,11 +268,12 @@ class IncrementalTrainer:
 
                 forgetting_rate = (base_map - current_map) / base_map * 100 if base_map > 0 else 0
 
+                forgetting_threshold = self._forgetting_threshold_pct()
                 result = {
                     "base_map50": base_map,
                     "current_map50": current_map,
                     "forgetting_rate": forgetting_rate,
-                    "performance_maintained": forgetting_rate < 5.0,  # 性能下降小于5%认为保持良好
+                    "performance_maintained": forgetting_rate < forgetting_threshold,
                 }
 
                 # ✅ 增强：保存遗忘信息用于后续分析
@@ -260,6 +328,7 @@ class IncrementalTrainer:
         """重置统计信息（增强版：新增功能）"""
         self._total_incremental_trains = 0
         self._baseline_performance = None
+        self._current_performance = None
         self._forgetting_detected_count = 0
         self._total_training_time = 0.0
 
