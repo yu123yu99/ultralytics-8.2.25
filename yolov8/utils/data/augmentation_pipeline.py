@@ -108,7 +108,11 @@ class AugmentationPipeline:
 
         for name in strategies:
             if name in mapping:
-                params = self.config.get(f"{name}_params", {})
+                nested_params = self.config.get("params", {})
+                params = self.config.get(f"{name}_params")
+                if params is None and isinstance(nested_params, dict):
+                    params = nested_params.get(f"{name}_params")
+                params = params or {}
                 self.pipeline.append(mapping[name](**params))
                 self.logger.info(f"[Augmentation] 已启用策略: {name}, 参数: {params}")
 

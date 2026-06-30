@@ -16,6 +16,22 @@ def test_create_augmentation_pipeline_accepts_none_config():
     assert pipeline.to_json_config()["strategies"] == ["flip", "brightness", "noise", "blur"]
 
 
+def test_augmentation_pipeline_exported_config_round_trips_strategy_params():
+    pipeline = AugmentationPipeline(
+        {
+            "strategies": ["noise"],
+            "noise_params": {"std_dev": 7.0, "prob": 0.8},
+        }
+    )
+
+    rebuilt = AugmentationPipeline(pipeline.to_json_config())
+    [strategy] = rebuilt.pipeline
+
+    assert isinstance(strategy, NoiseStrategy)
+    assert strategy.std_dev == 7.0
+    assert strategy.prob == 0.8
+
+
 def test_augmentation_pipeline_process_none_and_feedback_defaults():
     pipeline = AugmentationPipeline()
 
