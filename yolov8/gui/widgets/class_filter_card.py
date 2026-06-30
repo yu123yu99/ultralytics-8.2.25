@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QWidget, QCheckBox, QSpacerItem, QSizePolicy, QLineEdit
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 
 # COCO 80 类默认标签（当模型信息不可用时的后备）
 _COCO_NAMES: dict[int, str] = {
@@ -79,7 +81,7 @@ class ClassFilterCard(QFrame):
         btn_none = QPushButton("清空")
         for btn in (btn_all, btn_none):
             btn.setObjectName("BtnSecondary")
-            btn.setFixedSize(56, 22)   # 加宽至 56px 确保汉字显示完整
+            apply_action_button_metrics(btn, fixed_width=64)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_all.clicked.connect(self._select_all)
         btn_none.clicked.connect(self._select_none)

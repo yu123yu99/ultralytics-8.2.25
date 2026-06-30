@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.protocol_hub_page_helpers import (
     _BG_PRIMARY,
     _BG_SURFACE,
@@ -117,7 +118,7 @@ def _apply_input_style(self, widget) -> None:
 
 def _btn(self, text: str, color: str) -> QPushButton:
     button = QPushButton(text)
-    button.setMinimumHeight(28)
+    apply_action_button_metrics(button)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setStyleSheet(
         f"""

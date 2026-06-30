@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 
 class _CamScanThread(QThread):
@@ -131,7 +132,7 @@ class ControlBar(QFrame):
         # 摄像头刷新按鈕（点击后才扫描实际可用摄像头）
         self._btn_refresh_cam = QPushButton("刷新")
         self._btn_refresh_cam.setObjectName("BtnRefreshCam")
-        self._btn_refresh_cam.setFixedSize(44, 28)
+        apply_action_button_metrics(self._btn_refresh_cam, fixed_width=60)
         self._btn_refresh_cam.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_refresh_cam.setToolTip("重新扫描可用摄像头（热插拔摄像头后点击刷新）")
         self._btn_refresh_cam.clicked.connect(self._scan_cameras)

@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
     QGridLayout
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 logger = logging.getLogger(__name__)
 
 # scripts/ 根目录（相对于项目根，使用 __file__ 定位）
@@ -192,7 +194,7 @@ class DatasetFactoryDialog(QDialog):
         out_row.addWidget(self._out_edit, 1)
         btn_browse = QPushButton("浏览")
         btn_browse.setObjectName("BtnSecondary")
-        btn_browse.setFixedWidth(60)
+        apply_action_button_metrics(btn_browse, fixed_width=60)
         btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_browse.clicked.connect(self._on_browse)
         out_row.addWidget(btn_browse)
@@ -228,7 +230,7 @@ class DatasetFactoryDialog(QDialog):
         bg_row.addWidget(self._bg_edit, 1)
         btn_bg = QPushButton("浏览")
         btn_bg.setObjectName("BtnSecondary")
-        btn_bg.setFixedWidth(60)
+        apply_action_button_metrics(btn_bg, fixed_width=60)
         btn_bg.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_bg.clicked.connect(self._on_browse_bg)
         bg_row.addWidget(btn_bg)
@@ -245,14 +247,14 @@ class DatasetFactoryDialog(QDialog):
 
         btn_all = QPushButton("全选")
         btn_all.setObjectName("BtnSecondary")
-        btn_all.setFixedSize(48, 22)
+        apply_action_button_metrics(btn_all, fixed_width=64)
         btn_all.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_all.clicked.connect(self._on_select_all)
         cls_hdr.addWidget(btn_all)
 
         btn_none = QPushButton("全不选")
         btn_none.setObjectName("BtnSecondary")
-        btn_none.setFixedSize(60, 22)
+        apply_action_button_metrics(btn_none, fixed_width=76)
         btn_none.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_none.clicked.connect(self._on_select_none)
         cls_hdr.addWidget(btn_none)
@@ -479,4 +481,3 @@ class DatasetFactoryDialog(QDialog):
         """取消勾选所有类别复选框。"""
         for cb in self._cls_checks:
             cb.setChecked(False)
-
