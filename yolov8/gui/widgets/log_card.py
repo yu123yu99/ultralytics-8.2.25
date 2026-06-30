@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QTextEdit, QPushButton, QStackedWidget, QWidget
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 
 class LogCard(QFrame):
     """彩色日志滚动卡片组件（含空状态引导 + 流式 stdout 捕获）。"""
@@ -63,7 +65,7 @@ class LogCard(QFrame):
 
         btn_clear = QPushButton("清空")
         btn_clear.setObjectName("BtnSecondary")
-        btn_clear.setFixedSize(54, 22)
+        apply_action_button_metrics(btn_clear, min_width=54)
         btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clear.clicked.connect(self.clear)
         title_row.addWidget(btn_clear)

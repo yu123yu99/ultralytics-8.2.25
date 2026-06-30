@@ -20,6 +20,7 @@ from yolov8.gui.widgets.api_server_page_helpers import (
     SECONDARY_LABEL_STYLE,
     URL_LABEL_STYLE,
 )
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import (
     get_gui_bool_default,
     get_gui_default,
@@ -70,13 +71,13 @@ def _build_config_panel(self) -> QFrame:
 
     self._btn_start = QPushButton("启动服务")
     self._btn_start.setObjectName("BtnPrimary")
-    self._btn_start.setFixedWidth(100)
+    apply_action_button_metrics(self._btn_start, fixed_width=100)
     self._btn_start.clicked.connect(self._on_start)
     layout.addWidget(self._btn_start)
 
     self._btn_stop = QPushButton("停止服务")
     self._btn_stop.setObjectName("BtnSecondary")
-    self._btn_stop.setFixedWidth(100)
+    apply_action_button_metrics(self._btn_stop, fixed_width=100)
     self._btn_stop.setEnabled(False)
     self._btn_stop.clicked.connect(self._on_stop)
     layout.addWidget(self._btn_stop)
@@ -119,7 +120,7 @@ def _build_log_panel(self) -> QFrame:
     clear_row.addStretch()
     btn_clear = QPushButton("清空日志")
     btn_clear.setObjectName("BtnSecondary")
-    btn_clear.setFixedWidth(90)
+    apply_action_button_metrics(btn_clear, fixed_width=90)
     btn_clear.clicked.connect(self._log_edit.clear)
     clear_row.addWidget(btn_clear)
     layout.addLayout(clear_row)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.chart_card import ChartCard
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.log_card import LogCard
 from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel
 from yolov8.gui.widgets.train_page_helpers import (
@@ -63,7 +64,7 @@ def _build_dataset_row(self) -> QHBoxLayout:
 
     button = QPushButton("选择 YAML...")
     button.setObjectName("BtnSecondary")
-    button.setFixedSize(96, 24)
+    apply_action_button_metrics(button, fixed_width=150)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setToolTip("选择包含 train/val/nc 字段的 YOLO data.yaml 文件。")
     button.clicked.connect(self._on_select_dataset)
@@ -81,7 +82,7 @@ def _build_model_row(self) -> QHBoxLayout:
 
     button = QPushButton("选择权重...")
     button.setObjectName("BtnSecondary")
-    button.setFixedSize(110, 24)
+    apply_action_button_metrics(button, fixed_width=124)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setToolTip("选择预训练权重或历史检查点，例如 last.pt。")
     button.clicked.connect(self._on_select_model)
@@ -189,6 +190,7 @@ def _build_control_group(self) -> QGroupBox:
 
     self._btn_start = QPushButton("开始训练")
     self._btn_start.setObjectName("BtnPrimary")
+    apply_action_button_metrics(self._btn_start)
     self._btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
     self._btn_start.clicked.connect(self._on_start_or_stop)
     layout.addWidget(self._btn_start)
