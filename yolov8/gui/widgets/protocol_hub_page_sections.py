@@ -100,13 +100,30 @@ def _make_header(self) -> QWidget:
 
 
 def _group_style(self) -> str:
-    return (
-        f"QGroupBox {{ color: {_TEXT_MUTED}; border: 1px solid {_BORDER}; "
-        "border-radius: 8px; margin-top: 6px; padding: 10px 12px 8px 12px; "
-        "font-size: 10px; font-weight: bold; }}"
-        "QGroupBox::title { subcontrol-origin: margin; left: 8px; }"
-        f"QLabel {{ color: {_TEXT_MUTED}; font-size: 11px; background: transparent; }}"
-    )
+    return f"""
+        QGroupBox {{
+            color: {_TEXT_MUTED};
+            border: 1px solid {_BORDER};
+            border-radius: 8px;
+            margin-top: 6px;
+            padding-top: 10px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            padding-left: 12px;
+            font-size: 10px;
+            font-weight: bold;
+        }}
+        QGroupBox::title {{
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 8px;
+        }}
+        QGroupBox QLabel {{
+            color: {_TEXT_MUTED};
+            font-size: 11px;
+            background: transparent;
+        }}
+    """
 
 
 def _apply_input_style(self, widget) -> None:
