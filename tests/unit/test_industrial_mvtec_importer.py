@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 from PIL import Image
 
@@ -69,3 +70,43 @@ def test_mvtec_importer_converts_local_masks_to_yolo_dataset(tmp_path: Path):
     assert manifest.dataset_name == "mvtec_unit"
     assert len(manifest.samples) == 3
     assert "real_mvtec" in manifest.samples[0].conditions
+
+
+def test_mvtec_importer_rejects_source_paths_outside_source_root(tmp_path: Path):
+    source_root = tmp_path / "source"
+    outside_root = tmp_path / "outside"
+    image_rel = "../outside/escaped.png"
+    mask_rel = "../outside/escaped_mask.png"
+    _save_rgb(outside_root / "escaped.png")
+    _save_mask(outside_root / "escaped_mask.png")
+    source_root.mkdir()
+    (source_root / "samples.json").write_text(
+        yaml.safe_dump(
+            {
+                "samples": [
+                    {
+                        "filepath": image_rel,
+                        "category": {"label": "capsule"},
+                        "defect": {"label": "scratch"},
+                        "split": "test",
+                        "defect_mask": {"mask_path": mask_rel},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    settings = MvtecImportSettings(
+        dataset_name="mvtec_escape",
+        output_dir=tmp_path / "datasets" / "mvtec_escape",
+        source_root=source_root,
+        repo_id="local/mvtec",
+        classes=["scratch"],
+        condition_tags=["real_mvtec"],
+        split_counts={"train": 1, "val": 0, "test": 0},
+        random_seed=7,
+    )
+
+    with pytest.raises(ValueError, match="outside source_root"):
+        MvtecImporter(settings).run()

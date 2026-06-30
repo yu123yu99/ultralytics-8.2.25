@@ -1,4 +1,5 @@
 import builtins
+import threading
 
 import pytest
 
@@ -152,6 +153,57 @@ def test_serve_uses_config_without_printing(monkeypatch):
         "max_batch_size": 5,
         "config_manager": cfg,
     }
+
+
+def test_serve_accepts_gui_stop_event_and_stops_server(monkeypatch):
+    fake_server = _FakeGrpcServer()
+    fake_server.wait_calls = 0
+    stop_event = threading.Event()
+    constructed = {}
+
+    def fake_grpc_server(executor):
+        constructed["executor"] = executor
+        return fake_server
+
+    def fake_wait_for_termination(timeout=None):
+        fake_server.waited = True
+        fake_server.wait_calls += 1
+        fake_server.wait_timeout = timeout
+        stop_event.set()
+        return False
+
+    class FakeServicer:
+        def __init__(self, model_path, *, device, max_batch_size, config_manager):
+            constructed["servicer"] = {
+                "model_path": model_path,
+                "device": device,
+                "max_batch_size": max_batch_size,
+                "config_manager": config_manager,
+            }
+
+    cfg = _Config(
+        {
+            "prediction.model_path": "weights/grpc.pt",
+            "api.grpc.bind_host": "127.0.0.1",
+            "api.grpc.port": 61000,
+            "api.grpc.max_workers": 2,
+            "api.grpc.max_batch_size": 5,
+            "api.grpc.device": "cpu",
+            "api.grpc.stop_poll_interval_sec": 0.05,
+        }
+    )
+
+    fake_server.wait_for_termination = fake_wait_for_termination
+    monkeypatch.setattr(grpc_server.grpc, "server", fake_grpc_server)
+    monkeypatch.setattr(grpc_server, "ModelServicer", FakeServicer)
+
+    grpc_server.serve(config_manager=cfg, stop_event=stop_event)
+
+    assert fake_server.started is True
+    assert fake_server.waited is True
+    assert fake_server.wait_calls == 1
+    assert fake_server.wait_timeout == pytest.approx(0.05)
+    assert fake_server.stopped_with == 0
 
 
 def test_model_servicer_only_requires_model_service_config(monkeypatch):

@@ -1,4 +1,5 @@
 import urllib.error
+from types import SimpleNamespace
 
 from yolov8.gui.widgets import api_server_page as api_server_page_module
 from yolov8.gui.widgets.gui_defaults import get_gui_default, get_gui_int_default
@@ -84,3 +85,34 @@ def test_api_server_page_health_check_updates_label(qtbot, monkeypatch):
     )
     page._check_health()
     assert page._health_lbl.text() == "健康检查超时。"
+
+
+def test_uvicorn_thread_creates_api_app_when_module_global_is_uninitialized(monkeypatch):
+    import uvicorn
+    from yolov8.api import server as api_server_module
+
+    captured = {}
+    created_app = SimpleNamespace(name="created-api-app")
+
+    class _FakeConfig:
+        def __init__(self, **kwargs):
+            captured["config"] = kwargs
+
+    class _FakeServer:
+        def __init__(self, config):
+            captured["server_config"] = config
+            self.should_exit = False
+
+        def run(self):
+            captured["server_ran"] = True
+
+    monkeypatch.setattr(api_server_module, "app", None)
+    monkeypatch.setattr(api_server_module, "create_app", lambda: created_app)
+    monkeypatch.setattr(uvicorn, "Config", _FakeConfig)
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
+
+    thread = api_server_page_module._UvicornThread("127.0.0.1", 8123)
+    thread.run()
+
+    assert captured["config"]["app"] is created_app
+    assert captured["server_ran"] is True
