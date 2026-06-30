@@ -273,7 +273,7 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         try:
             self.nav_bar.set_page(page_id)
         except Exception as exc:
-            logger.warning("鍏ㄥ眬鎼滅储閫変腑瀵艰埅澶辫触: %s", exc)
+            logger.warning("全局搜索选中导航失败: %s", exc)
         finally:
             self.nav_bar.blockSignals(signals_were_blocked)
 
