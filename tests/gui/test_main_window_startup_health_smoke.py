@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 from PySide6.QtCore import QPoint, QRect
@@ -26,6 +27,41 @@ def _stub_health_page(monkeypatch):
         "find_missing_config_paths",
         lambda project_root=None: [],
     )
+
+
+def test_open_command_target_logs_readable_chinese_when_nav_sync_fails(caplog):
+    class _FailingNavBar:
+        def blockSignals(self, blocked):
+            return False
+
+        def set_page(self, page_id):
+            raise RuntimeError("nav boom")
+
+    class _LayoutManager:
+        def __init__(self):
+            self.switched = []
+
+        def _resolve_page_alias(self, page_id):
+            return page_id, {}
+
+        def switch_page_with_context(self, page_id, context):
+            self.switched.append((page_id, context))
+
+    class _Window:
+        def __init__(self):
+            self.nav_bar = _FailingNavBar()
+            self._layout_manager = _LayoutManager()
+
+        def open_quick_action(self, page_id):
+            return False
+
+    window = _Window()
+
+    with caplog.at_level(logging.WARNING, logger=main_window_module.__name__):
+        main_window_module.MainWindow._open_command_target(window, "train")
+
+    assert caplog.messages == ["全局搜索选中导航失败: nav boom"]
+    assert window._layout_manager.switched == [("train", {})]
 
 
 def test_main_window_close_releases_tray_manager(qtbot, monkeypatch):
