@@ -84,6 +84,37 @@ def test_main_api_dispatches_to_start_server(monkeypatch):
     assert calls["api"] is cfg
 
 
+@pytest.mark.parametrize(
+    ("argv", "expected_text"),
+    [
+        (["main.py", "api", "--help"], "REST API"),
+        (["main.py", "--api", "--help"], "REST API"),
+        (["main.py", "gui", "--help"], "PySide6 GUI"),
+        (["main.py", "--gui", "--help"], "PySide6 GUI"),
+        (["main.py", "infer", "--help"], "config.yaml"),
+        (["main.py", "--infer", "--help"], "config.yaml"),
+        (["main.py", "val", "--help"], "config.yaml"),
+        (["main.py", "--val", "--help"], "config.yaml"),
+        (["main.py", "--train", "--help"], "config.yaml"),
+    ],
+)
+def test_main_legacy_mode_help_exits_without_starting_runtime(monkeypatch, capsys, argv, expected_text):
+    cfg = DummyConfig({"app.mode": None})
+    calls = {}
+    module = _load_main_module(monkeypatch, cfg, calls)
+
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit) as exc_info:
+        module.main()
+
+    output = capsys.readouterr().out
+    assert exc_info.value.code == 0
+    assert "usage: main.py" in output
+    assert expected_text in output
+    assert calls == {}
+
+
 def test_main_train_dispatches_to_trainer(monkeypatch):
     cfg = DummyConfig({"app.mode": "train"})
     calls = {}
