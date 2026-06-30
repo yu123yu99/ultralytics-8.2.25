@@ -142,8 +142,8 @@ def _read_markdown_report(self, path_like, report_label: str) -> str | None:
         try:
             return path.read_text(encoding="utf-8")
         except OSError as exc:
-            logger.exception("%s 璇诲彇澶辫触", report_label)
-            _project_health_facade().ToastNotification.show_message(f"{report_label}璇诲彇澶辫触: {exc}", level="ERROR")
+            logger.exception("%s 读取失败", report_label)
+            _project_health_facade().ToastNotification.show_message(f"{report_label}读取失败: {exc}", level="ERROR")
             return None
 
 

@@ -336,6 +336,29 @@ def test_project_health_page_exports_yolo_support_report(qtbot, monkeypatch, tmp
     assert notifications[-1][1] == "OK"
 
 
+def test_project_health_page_read_markdown_report_failure_uses_readable_chinese(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _stub_results(),
+    )
+    notifications = []
+    monkeypatch.setattr(
+        health_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO": notifications.append((message, level)),
+    )
+
+    page = health_page_module.ProjectHealthPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    result = page._read_markdown_report(tmp_path / "missing.md", "YOLO 支持报告")
+
+    assert result is None
+    assert notifications[-1][0].startswith("YOLO 支持报告读取失败: ")
+    assert notifications[-1][1] == "ERROR"
+
+
 def test_project_health_page_runs_gui_localization_and_acceptance_reports(qtbot, monkeypatch, tmp_path):
     monkeypatch.setattr(
         health_page_module,
