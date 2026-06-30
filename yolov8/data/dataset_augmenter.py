@@ -19,6 +19,9 @@ from yolov8.utils.data.augmentation_pipeline import (
 )
 
 
+SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
+
+
 def _flip_yolo_labels_horizontally(labels_raw: str) -> str:
     """Horizontally flip normalized YOLO labels."""
     flipped_lines: List[str] = []
@@ -107,7 +110,11 @@ class DatasetAugmenter:
         if num_augmentations_per_image < 0:
             raise ValueError("num_augmentations_per_image must be non-negative")
 
-        image_files = list(self.images_dir.glob('*.jpg')) + list(self.images_dir.glob('*.png'))
+        image_files = sorted(
+            path
+            for path in self.images_dir.iterdir()
+            if path.is_file() and path.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
+        )
         total_images = len(image_files)
         
         augmented_count = 0
