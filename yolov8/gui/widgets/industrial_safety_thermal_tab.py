@@ -21,7 +21,7 @@ class _ThermalWatchdogTab(QWidget):
         root.setSpacing(10)
 
         # ── 顶部：实时温度仪表盘 ──────────────────────────────────────────────
-        dash_box = QGroupBox("📊 实时温度仪表盘")
+        dash_box = QGroupBox("实时温度仪表盘")
         dash_box.setStyleSheet(_group_style())
         dh = QHBoxLayout(dash_box)
         dh.setSpacing(24)
@@ -44,7 +44,7 @@ class _ThermalWatchdogTab(QWidget):
         splitter.setStyleSheet(f"QSplitter::handle {{ background: {_BORDER}; }}")
 
         # ── 阈值配置面板 ─────────────────────────────────────────────────────
-        cfg_box = QGroupBox("⚙️ 温度阈值配置")
+        cfg_box = QGroupBox("温度阈值配置")
         cfg_box.setStyleSheet(_group_style())
         cf = QFormLayout(cfg_box)
         cf.setSpacing(8)
@@ -63,10 +63,10 @@ class _ThermalWatchdogTab(QWidget):
         self._hyst_count  = QSpinBox(); self._hyst_count.setRange(1, 10); self._hyst_count.setValue(2)
         _apply_input(self._hyst_count)
 
-        cf.addRow("🟡 黄色警戒线:", self._temp_yellow)
-        cf.addRow("🔴 红色危险线:", self._temp_red)
-        cf.addRow("🚨 临界紧急线:", self._temp_crit)
-        cf.addRow("❄️ 恢复全速温度:", self._temp_cool)
+        cf.addRow("黄色警戒线:", self._temp_yellow)
+        cf.addRow("红色危险线:", self._temp_red)
+        cf.addRow("临界紧急线:", self._temp_crit)
+        cf.addRow("恢复全速温度:", self._temp_cool)
         cf.addRow("", QLabel(""))
         cf.addRow("FPS 全速:", self._fps_full)
         cf.addRow("FPS 中速:", self._fps_mid)
@@ -77,9 +77,9 @@ class _ThermalWatchdogTab(QWidget):
         cf.addRow("防抖次数:", self._hyst_count)
 
         btn_row = QHBoxLayout()
-        self._wd_enable_btn = _btn("🚀 启动看门狗", _SUCCESS)
-        self._wd_stop_btn   = _btn("⏹ 停止",        _ERROR)
-        self._wd_save_btn   = _btn("💾 保存配置",    _INDIGO)
+        self._wd_enable_btn = _btn("启动看门狗", _SUCCESS)
+        self._wd_stop_btn   = _btn("停止",        _ERROR)
+        self._wd_save_btn   = _btn("保存配置",    _INDIGO)
         self._wd_enable_btn.clicked.connect(self._on_start)
         self._wd_stop_btn.clicked.connect(self._on_stop)
         self._wd_save_btn.clicked.connect(self._on_save)
@@ -95,13 +95,13 @@ class _ThermalWatchdogTab(QWidget):
         splitter.addWidget(cfg_wrap)
 
         # ── 状态日志 ─────────────────────────────────────────────────────────
-        log_box = QGroupBox("📋 热管控事件日志")
+        log_box = QGroupBox("热管控事件日志")
         log_box.setStyleSheet(_group_style())
         ll = QVBoxLayout(log_box)
         self._wd_log = QTextEdit()
         self._wd_log.setReadOnly(True)
         self._wd_log.setStyleSheet(_log_style())
-        clear_btn = _btn("🗑 清空日志", _TEXT_DIM)
+        clear_btn = _btn("清空日志", _TEXT_DIM)
         clear_btn.clicked.connect(self._wd_log.clear)
         ll.addWidget(self._wd_log, 1)
         ll.addWidget(clear_btn)
@@ -133,15 +133,15 @@ class _ThermalWatchdogTab(QWidget):
             self._watchdog._config = cfg
             self._watchdog.on_state_change(self._on_state_change)
             self._watchdog.start()
-            self._log("✅ 热管控看门狗已启动")
+            self._log("[OK] 热管控看门狗已启动")
         except Exception as e:
-            self._log(f"❌ 启动失败: {e}")
+            self._log(f"[ERROR] 启动失败: {e}")
 
     def _on_stop(self):
         if self._watchdog:
             self._watchdog.stop()
             self._watchdog = None
-            self._log("⏹ 热管控看门狗已停止")
+            self._log("[STOP] 热管控看门狗已停止")
 
     def _on_save(self):
         try:
@@ -162,16 +162,20 @@ class _ThermalWatchdogTab(QWidget):
             for k, v in mapping.items():
                 cfg.set(k, v)
             cfg.save()
-            self._log("💾 配置已保存到 config.yaml")
+            self._log("[OK] 配置已保存到 config.yaml")
         except Exception as e:
-            self._log(f"⚠️ 保存失败: {e}")
+            self._log(f"[WARN] 保存失败: {e}")
 
     def _on_state_change(self, status):
         from PySide6.QtCore import QMetaObject, Qt, Q_ARG
-        icon = {"normal": "✅ 正常", "yellow": "⚠️ 黄色警告",
-                "red": "🔴 红色危险", "critical": "🚨 临界紧急"}.get(status.state.value, "?")
+        state_label = {
+            "normal": "正常",
+            "yellow": "黄色警告",
+            "red": "红色危险",
+            "critical": "临界紧急",
+        }.get(status.state.value, "?")
         msg = (
-            f"[{_ts()}] 热状态变更 → {icon} | "
+            f"[{_ts()}] 热状态变更 -> {state_label} | "
             f"GPU={status.gpu_temp}°C | "
             f"FPS限速={status.fps_limit} | 模型={status.model_hint.value}"
         )

@@ -41,7 +41,7 @@ class IndustrialSafetyPage(QWidget):
         hh = QHBoxLayout(header)
         hh.setContentsMargins(16, 10, 16, 10)
 
-        icon = QLabel("🏭")
+        icon = QLabel("安")
         icon.setFixedSize(36, 36)
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon.setStyleSheet(
@@ -89,11 +89,11 @@ class IndustrialSafetyPage(QWidget):
             QTabBar::tab:hover {{ color: {_TEXT_PRIMARY}; }}
         """
         )
-        tabs.addTab(_SystemWatchdogTab(), "🛡️  容灾守护与校准")
-        tabs.addTab(_ThermalWatchdogTab(), "🌡️  热管控看门狗")
-        tabs.addTab(_ModelEncryptionTab(), "🔒  模型资产加密")
-        tabs.addTab(_OPCUATab(), "⚙️  OPC-UA 工业协议")
-        tabs.addTab(_TwinStreamerTab(), "🌐  3D 数字孪生推流")
+        tabs.addTab(_SystemWatchdogTab(), "容灾守护与校准")
+        tabs.addTab(_ThermalWatchdogTab(), "热管控看门狗")
+        tabs.addTab(_ModelEncryptionTab(), "模型资产加密")
+        tabs.addTab(_OPCUATab(), "OPC-UA 工业协议")
+        tabs.addTab(_TwinStreamerTab(), "3D 数字孪生推流")
         root.addWidget(tabs, 1)
 
 

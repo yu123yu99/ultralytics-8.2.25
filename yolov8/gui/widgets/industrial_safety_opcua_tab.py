@@ -19,7 +19,7 @@ class _OPCUATab(QWidget):
         root.setSpacing(10)
 
         # ── 连接配置 ─────────────────────────────────────────────────────────
-        conn_box = QGroupBox("🔌 OPC-UA 服务端连接配置")
+        conn_box = QGroupBox("OPC-UA 服务端连接配置")
         conn_box.setStyleSheet(_group_style())
         ch = QHBoxLayout(conn_box)
         ch.setSpacing(8)
@@ -45,7 +45,7 @@ class _OPCUATab(QWidget):
             ch.addWidget(QLabel(lbl))
             ch.addWidget(w)
 
-        self._opc_status_lbl = QLabel("● 未连接")
+        self._opc_status_lbl = QLabel("未连接")
         self._opc_status_lbl.setStyleSheet(f"color: {_ERROR}; font-size: 11px; font-weight: 600;")
         connect_btn    = _btn("连接",   _SUCCESS)
         disconnect_btn = _btn("断开",   _ERROR)
@@ -63,7 +63,7 @@ class _OPCUATab(QWidget):
         splitter.setStyleSheet(f"QSplitter::handle {{ background: {_BORDER}; }}")
 
         # ── 读写节点面板 ─────────────────────────────────────────────────────
-        rw_box = QGroupBox("📡 节点读写操作")
+        rw_box = QGroupBox("节点读写操作")
         rw_box.setStyleSheet(_group_style())
         rl = QVBoxLayout(rw_box)
         rf = QFormLayout(); rf.setSpacing(8)
@@ -84,9 +84,9 @@ class _OPCUATab(QWidget):
         rl.addLayout(rf)
 
         btn_row = QHBoxLayout()
-        read_btn  = _btn("📖 读取节点", _CYAN)
-        write_btn = _btn("✏️ 写入节点", _WARN)
-        sub_btn   = _btn("🔔 订阅变更", _ORANGE)
+        read_btn  = _btn("读取节点", _CYAN)
+        write_btn = _btn("写入节点", _WARN)
+        sub_btn   = _btn("订阅变更", _ORANGE)
         read_btn.clicked.connect(self._on_read)
         write_btn.clicked.connect(self._on_write)
         sub_btn.clicked.connect(self._on_subscribe)
@@ -103,12 +103,12 @@ class _OPCUATab(QWidget):
         splitter.addWidget(rw_box)
 
         # ── 事件日志 ─────────────────────────────────────────────────────────
-        log_box = QGroupBox("📋 OPC-UA 操作日志")
+        log_box = QGroupBox("OPC-UA 操作日志")
         log_box.setStyleSheet(_group_style())
         ll = QVBoxLayout(log_box)
         self._opc_log = QTextEdit(); self._opc_log.setReadOnly(True)
         self._opc_log.setStyleSheet(_log_style())
-        clear_btn = _btn("🗑 清空", _TEXT_DIM)
+        clear_btn = _btn("清空", _TEXT_DIM)
         clear_btn.clicked.connect(self._opc_log.clear)
         ll.addWidget(self._opc_log, 1); ll.addWidget(clear_btn)
         splitter.addWidget(log_box)
@@ -130,25 +130,25 @@ class _OPCUATab(QWidget):
             self._client._config = cfg
             ok = self._client.connect()
             if ok:
-                self._opc_status_lbl.setText("● 已连接")
+                self._opc_status_lbl.setText("已连接")
                 self._opc_status_lbl.setStyleSheet(f"color: {_SUCCESS}; font-size: 11px; font-weight: 600;")
-                self._opc_log.append(f"[{_ts()}] ✅ 已连接: {cfg.endpoint}")
+                self._opc_log.append(f"[{_ts()}] [OK] 已连接: {cfg.endpoint}")
             else:
-                self._opc_log.append(f"[{_ts()}] ❌ 连接失败（检查端点地址和 asyncua 安装）")
+                self._opc_log.append(f"[{_ts()}] [ERROR] 连接失败（检查端点地址和 asyncua 安装）")
         except Exception as e:
-            self._opc_log.append(f"[{_ts()}] ❌ 异常: {e}")
+            self._opc_log.append(f"[{_ts()}] [ERROR] 异常: {e}")
 
     def _on_disconnect(self):
         if self._client:
             self._client.disconnect()
             self._client = None
-        self._opc_status_lbl.setText("● 已断开")
+        self._opc_status_lbl.setText("已断开")
         self._opc_status_lbl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 11px; font-weight: 600;")
         self._opc_log.append(f"[{_ts()}] 已断开连接")
 
     def _on_read(self):
         if not self._client:
-            self._opc_log.append(f"[{_ts()}] ❌ 请先连接 OPC-UA 服务端"); return
+            self._opc_log.append(f"[{_ts()}] [ERROR] 请先连接 OPC-UA 服务端"); return
         node_id = self._opc_node_id.text().strip()
         val = self._client.read_node(node_id)
         self._opc_result_lbl.setText(f"节点 {node_id} = {val}")
@@ -156,7 +156,7 @@ class _OPCUATab(QWidget):
 
     def _on_write(self):
         if not self._client:
-            self._opc_log.append(f"[{_ts()}] ❌ 请先连接 OPC-UA 服务端"); return
+            self._opc_log.append(f"[{_ts()}] [ERROR] 请先连接 OPC-UA 服务端"); return
         node_id = self._opc_node_id.text().strip()
         raw = self._opc_write_val.text().strip()
         try:
@@ -164,16 +164,17 @@ class _OPCUATab(QWidget):
         except Exception:
             val = raw
         ok = self._client.write_node(node_id, val)
-        self._opc_log.append(f"[{_ts()}] {'✅' if ok else '❌'} 写入 {node_id} = {val}")
+        status = "[OK]" if ok else "[ERROR]"
+        self._opc_log.append(f"[{_ts()}] {status} 写入 {node_id} = {val}")
 
     def _on_subscribe(self):
         if not self._client:
-            self._opc_log.append(f"[{_ts()}] ❌ 请先连接 OPC-UA 服务端"); return
+            self._opc_log.append(f"[{_ts()}] [ERROR] 请先连接 OPC-UA 服务端"); return
         node_id = self._opc_node_id.text().strip()
 
         def on_change(val):
             from PySide6.QtCore import QMetaObject, Qt, Q_ARG
-            msg = f"[{_ts()}] 🔔 订阅回调 {node_id} → {val}"
+            msg = f"[{_ts()}] [EVENT] 订阅回调 {node_id} -> {val}"
             QMetaObject.invokeMethod(
                 self._opc_log, "append",
                 Qt.ConnectionType.QueuedConnection,
@@ -181,7 +182,8 @@ class _OPCUATab(QWidget):
             )
 
         ok = self._client.subscribe(node_id, on_change, self._opc_period.value())
-        self._opc_log.append(f"[{_ts()}] {'✅ 已订阅' if ok else '❌ 订阅失败'}: {node_id}")
+        status = "[OK] 已订阅" if ok else "[ERROR] 订阅失败"
+        self._opc_log.append(f"[{_ts()}] {status}: {node_id}")
 
 
 __all__ = ['_OPCUATab']

@@ -17,13 +17,13 @@ class _ModelEncryptionTab(QWidget):
         root.setSpacing(10)
 
         # ── 机器指纹卡片 ──────────────────────────────────────────────────────
-        fp_box = QGroupBox("🖥️ 机器硬件指纹")
+        fp_box = QGroupBox("机器硬件指纹")
         fp_box.setStyleSheet(_group_style())
         fh = QHBoxLayout(fp_box)
         self._fp_lbl = QLineEdit("（点击右侧按钮生成）")
         self._fp_lbl.setReadOnly(True)
         _apply_input(self._fp_lbl)
-        fp_btn = _btn("🔍 生成指纹", _CYAN)
+        fp_btn = _btn("生成指纹", _CYAN)
         fp_btn.clicked.connect(self._on_gen_fingerprint)
         fh.addWidget(QLabel("SHA-256 指纹:"))
         fh.addWidget(self._fp_lbl, 1)
@@ -34,7 +34,7 @@ class _ModelEncryptionTab(QWidget):
         splitter.setStyleSheet(f"QSplitter::handle {{ background: {_BORDER}; }}")
 
         # ── 加密面板 ──────────────────────────────────────────────────────────
-        enc_box = QGroupBox("🔒 模型加密")
+        enc_box = QGroupBox("模型加密")
         enc_box.setStyleSheet(_group_style())
         el = QVBoxLayout(enc_box)
         ef = QFormLayout()
@@ -49,9 +49,9 @@ class _ModelEncryptionTab(QWidget):
         self._bind_machine_cb = QCheckBox("绑定机器指纹（防密钥跨机复制）")
         self._bind_machine_cb.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 11px;")
 
-        self._enc_src_btn = _btn("📂 浏览", _TEXT_MUTED)
+        self._enc_src_btn = _btn("浏览", _TEXT_MUTED)
         self._enc_src_btn.clicked.connect(lambda: self._browse(self._enc_src, "model"))
-        self._enc_dst_btn = _btn("📂 浏览", _TEXT_MUTED)
+        self._enc_dst_btn = _btn("浏览", _TEXT_MUTED)
         self._enc_dst_btn.clicked.connect(lambda: self._browse(self._enc_dst, "enc"))
 
         src_row = QHBoxLayout(); src_row.addWidget(self._enc_src, 1); src_row.addWidget(self._enc_src_btn)
@@ -65,7 +65,7 @@ class _ModelEncryptionTab(QWidget):
         ef.addRow("", self._bind_machine_cb)
         el.addLayout(ef)
 
-        enc_btn = _btn("🔐 立即加密", _WARN)
+        enc_btn = _btn("立即加密", _WARN)
         enc_btn.clicked.connect(self._on_encrypt)
         el.addWidget(enc_btn)
 
@@ -75,7 +75,7 @@ class _ModelEncryptionTab(QWidget):
         splitter.addWidget(enc_box)
 
         # ── 解密/加载面板 ─────────────────────────────────────────────────────
-        dec_box = QGroupBox("🔓 模型解密 / 内存加载测试")
+        dec_box = QGroupBox("模型解密 / 内存加载测试")
         dec_box.setStyleSheet(_group_style())
         dl = QVBoxLayout(dec_box)
         df = QFormLayout()
@@ -93,9 +93,9 @@ class _ModelEncryptionTab(QWidget):
         self._backend_sel.addItems(["Ultralytics（推荐）", "PyTorch", "ONNX Runtime"])
         _apply_input(self._backend_sel)
 
-        self._dec_src_btn = _btn("📂 浏览", _TEXT_MUTED)
+        self._dec_src_btn = _btn("浏览", _TEXT_MUTED)
         self._dec_src_btn.clicked.connect(lambda: self._browse(self._dec_src, "enc_r"))
-        self._dec_dst_btn = _btn("📂 浏览", _TEXT_MUTED)
+        self._dec_dst_btn = _btn("浏览", _TEXT_MUTED)
         self._dec_dst_btn.clicked.connect(lambda: self._browse(self._dec_dst, "model_save"))
 
         dec_src_row = QHBoxLayout(); dec_src_row.addWidget(self._dec_src, 1); dec_src_row.addWidget(self._dec_src_btn)
@@ -111,10 +111,10 @@ class _ModelEncryptionTab(QWidget):
         dl.addLayout(df)
 
         dec_row = QHBoxLayout()
-        mem_load_btn = _btn("💾 内存加载测试", _SUCCESS)
+        mem_load_btn = _btn("内存加载测试", _SUCCESS)
         mem_load_btn.setToolTip("在内存中直接解密并加载，不写入磁盘")
         mem_load_btn.clicked.connect(self._on_mem_load)
-        to_file_btn  = _btn("📄 解密到文件",   _ORANGE)
+        to_file_btn  = _btn("解密到文件",   _ORANGE)
         to_file_btn.clicked.connect(self._on_decrypt_to_file)
         dec_row.addWidget(mem_load_btn); dec_row.addWidget(to_file_btn); dec_row.addStretch()
         dl.addLayout(dec_row)
@@ -141,16 +141,16 @@ class _ModelEncryptionTab(QWidget):
         pwd  = self._enc_pass.text().strip()
         bind = self._bind_machine_cb.isChecked()
         if not src or not dst or not pwd:
-            self._enc_log.append("❌ 请填写源模型路径、输出路径和密码短语")
+            self._enc_log.append("[ERROR] 请填写源模型路径、输出路径和密码短语")
             return
         try:
             from yolov8.deployment.model_encryption import ModelEncryption
-            self._enc_log.append(f"🔐 加密中... {src}")
+            self._enc_log.append(f"[RUN] 加密中... {src}")
             enc = ModelEncryption(passphrase=pwd, bind_machine=bind)
             result = enc.encrypt_file(src, dst)
-            self._enc_log.append(f"✅ 加密完成: {result}")
+            self._enc_log.append(f"[OK] 加密完成: {result}")
         except Exception as e:
-            self._enc_log.append(f"❌ 加密失败: {e}")
+            self._enc_log.append(f"[ERROR] 加密失败: {e}")
 
     def _on_mem_load(self):
         src  = self._dec_src.text().strip()
@@ -159,29 +159,29 @@ class _ModelEncryptionTab(QWidget):
         backend_map = {0: "ultralytics", 1: "torch", 2: "onnx"}
         backend = backend_map.get(self._backend_sel.currentIndex(), "ultralytics")
         if not src or not pwd:
-            self._dec_log.append("❌ 请填写加密文件路径和密码短语"); return
+            self._dec_log.append("[ERROR] 请填写加密文件路径和密码短语"); return
         try:
             from yolov8.deployment.model_encryption import load_encrypted_model
-            self._dec_log.append(f"💾 内存加载中... backend={backend}")
+            self._dec_log.append(f"[RUN] 内存加载中... backend={backend}")
             t0 = time.time()
             _ = load_encrypted_model(src, pwd, backend=backend, bind_machine=bind)
-            self._dec_log.append(f"✅ 内存加载成功（耗时={time.time()-t0:.2f}s，明文未落盘）")
+            self._dec_log.append(f"[OK] 内存加载成功（耗时={time.time()-t0:.2f}s，明文未落盘）")
         except Exception as e:
-            self._dec_log.append(f"❌ 加载失败: {e}")
+            self._dec_log.append(f"[ERROR] 加载失败: {e}")
 
     def _on_decrypt_to_file(self):
         src = self._dec_src.text().strip()
         dst = self._dec_dst.text().strip()
         pwd = self._dec_pass.text().strip()
         if not src or not dst or not pwd:
-            self._dec_log.append("❌ 请填写所有字段"); return
+            self._dec_log.append("[ERROR] 请填写所有字段"); return
         try:
             from yolov8.deployment.model_encryption import ModelEncryption
             enc = ModelEncryption(passphrase=pwd)
             enc.decrypt_file(src, dst)
-            self._dec_log.append(f"✅ 解密完成: {dst}")
+            self._dec_log.append(f"[OK] 解密完成: {dst}")
         except Exception as e:
-            self._dec_log.append(f"❌ 解密失败: {e}")
+            self._dec_log.append(f"[ERROR] 解密失败: {e}")
 
     def _browse(self, edit: QLineEdit, mode: str):
         if mode == "model":

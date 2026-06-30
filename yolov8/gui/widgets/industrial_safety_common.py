@@ -53,13 +53,13 @@ def _apply_input(w) -> None:
 
 def _btn(text: str, color: str) -> QPushButton:
     btn = QPushButton(text)
-    btn.setMinimumHeight(28)
+    btn.setMinimumHeight(32)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setStyleSheet(f"""
         QPushButton {{
             background: {color}22; border: 1px solid {color}55;
             border-radius: 6px; color: {color};
-            font-size: 11px; font-weight: 600; padding: 3px 12px;
+            font-size: 11px; font-weight: 600; padding: 4px 12px;
         }}
         QPushButton:hover {{ background: {color}33; border: 1px solid {color}; }}
     """)
