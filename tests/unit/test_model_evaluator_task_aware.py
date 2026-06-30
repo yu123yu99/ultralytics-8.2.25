@@ -139,3 +139,57 @@ def test_model_evaluator_resolves_auto_device_before_model_val(tmp_path, monkeyp
 
     assert captured["device"] == "0"
     assert result["metrics"]["mAP50"] == 0.1
+
+
+def test_model_evaluator_logs_readable_chinese_when_external_validation_fails(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.pt"
+    data_yaml = tmp_path / "data.yaml"
+    model_path.write_text("weights", encoding="utf-8")
+    data_yaml.write_text("path: .\nnames: {0: scratch}\n", encoding="utf-8")
+    errors = []
+
+    class _Logger:
+        def info(self, *args, **kwargs):
+            pass
+
+        def error(self, message):
+            errors.append(message)
+
+        def debug(self, *args, **kwargs):
+            pass
+
+    runtime = SimpleNamespace(
+        can_val=True,
+        display_name="ExternalYOLO",
+        describe=lambda: "ExternalYOLO runtime",
+    )
+
+    monkeypatch.setattr(evaluator_module, "validate_model_path", lambda _path: None)
+    monkeypatch.setattr(evaluator_module, "infer_model_family", lambda _path: "external-yolo")
+    monkeypatch.setattr(evaluator_module, "infer_model_task_type", lambda _path: "detect")
+    monkeypatch.setattr(evaluator_module, "EXTERNAL_YOLO_FAMILIES", {"external-yolo"})
+    monkeypatch.setattr(evaluator_module, "discover_ecosystem_runtime", lambda *_args, **_kwargs: runtime)
+    monkeypatch.setattr(evaluator_module, "resolve_validation_device", lambda value: value)
+    monkeypatch.setattr(
+        evaluator_module,
+        "run_ecosystem_validation",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("external boom")),
+    )
+    monkeypatch.setattr(
+        "yolov8.utils.model_loader.load_yolo_module_with_retry",
+        lambda logger=None: (object(), object()),
+    )
+
+    evaluator = ModelEvaluator()
+    evaluator.logger = _Logger()
+
+    result = evaluator.evaluate_model(
+        model_path=str(model_path),
+        data_config=str(data_yaml),
+        device="cpu",
+        plots=False,
+    )
+
+    assert result == {}
+    assert errors[-1] == "评估失败: external boom"
+    assert evaluator._failed_evaluations == 1

@@ -186,7 +186,7 @@ class ModelEvaluator:
                 )
                 self._successful_evaluations += 1
             except Exception as e:
-                self.logger.error(f"璇勪及澶辫触: {e}")
+                self.logger.error(f"评估失败: {e}")
                 self._failed_evaluations += 1
                 self._total_evaluation_time += time.time() - evaluation_start
                 return {}
