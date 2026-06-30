@@ -24,7 +24,7 @@ class _SystemWatchdogTab(QWidget):
         root.setSpacing(10)
 
         # ── 顶部：实时监测仪表盘 ──────────────────────────────────────────────
-        dash_box = QGroupBox("📊 容灾自愈与相机外参实时监测")
+        dash_box = QGroupBox("容灾自愈与相机外参实时监测")
         dash_box.setStyleSheet(_group_style())
         dh = QHBoxLayout(dash_box)
         dh.setSpacing(24)
@@ -50,7 +50,7 @@ class _SystemWatchdogTab(QWidget):
         cfg_layout.setSpacing(10)
 
         # 1. 看门狗配置 Box
-        wd_box = QGroupBox("🛡️ 容灾看门狗守护配置")
+        wd_box = QGroupBox("容灾看门狗守护配置")
         wd_box.setStyleSheet(_group_style())
         wd_form = QFormLayout(wd_box)
         wd_form.setSpacing(8)
@@ -85,7 +85,7 @@ class _SystemWatchdogTab(QWidget):
         cfg_layout.addWidget(wd_box)
 
         # 2. 相机在线校准 Box
-        cal_box = QGroupBox("📐 相机在线自校准算子配置")
+        cal_box = QGroupBox("相机在线自校准算子配置")
         cal_box.setStyleSheet(_group_style())
         cal_form = QFormLayout(cal_box)
         cal_form.setSpacing(8)
@@ -113,9 +113,9 @@ class _SystemWatchdogTab(QWidget):
 
         # 动作按钮
         btn_layout = QHBoxLayout()
-        self._btn_save = _btn("💾 保存系统配置", _INDIGO)
-        self._btn_test_url = _btn("🔍 诊断健康 URL", _CYAN)
-        self._btn_reset_cam = _btn("🔄 重置相机外参", _WARN)
+        self._btn_save = _btn("保存系统配置", _INDIGO)
+        self._btn_test_url = _btn("诊断健康 URL", _CYAN)
+        self._btn_reset_cam = _btn("重置相机外参", _WARN)
 
         self._btn_save.clicked.connect(self._on_save)
         self._btn_test_url.clicked.connect(self._on_test_url)
@@ -130,7 +130,7 @@ class _SystemWatchdogTab(QWidget):
         splitter.addWidget(cfg_scroll)
 
         # ── 右侧：日志与事件输出 ─────────────────────────────────────────────
-        log_box = QGroupBox("📋 容灾守护与外参校准系统日志")
+        log_box = QGroupBox("容灾守护与外参校准系统日志")
         log_box.setStyleSheet(_group_style())
         ll = QVBoxLayout(log_box)
         
@@ -138,7 +138,7 @@ class _SystemWatchdogTab(QWidget):
         self._log_edit.setReadOnly(True)
         self._log_edit.setStyleSheet(_log_style())
         
-        clear_btn = _btn("🗑 清空日志", _TEXT_DIM)
+        clear_btn = _btn("清空日志", _TEXT_DIM)
         clear_btn.clicked.connect(self._log_edit.clear)
 
         ll.addWidget(self._log_edit, 1)
@@ -166,9 +166,9 @@ class _SystemWatchdogTab(QWidget):
             self._cal_max_depth.setValue(float(cm.get("online_calibration.max_depth_m", 10.0)))
             self._cal_smoothing.setValue(float(cm.get("online_calibration.smoothing_alpha", 0.1)))
             
-            self._log("✓ 配置数据已成功载入")
+            self._log("[OK] 配置数据已成功载入")
         except Exception as e:
-            self._log(f"❌ 载入配置数据失败: {e}")
+            self._log(f"[ERROR] 载入配置数据失败: {e}")
 
     def _on_save(self):
         try:
@@ -188,31 +188,31 @@ class _SystemWatchdogTab(QWidget):
             cm.set("online_calibration.smoothing_alpha", self._cal_smoothing.value())
             cm.save()
             
-            self._log("💾 全局配置已成功保存到 config.yaml")
+            self._log("[OK] 全局配置已成功保存到 config.yaml")
             QMessageBox.information(self, "保存成功", "系统配置已保存成功！看门狗的配置修改在下一次启动 API 时生效。")
         except Exception as e:
-            self._log(f"❌ 保存配置失败: {e}")
+            self._log(f"[ERROR] 保存配置失败: {e}")
             QMessageBox.critical(self, "错误", f"保存配置失败: {e}")
 
     def _on_test_url(self):
         url = self._wd_url.text().strip()
         if not url:
-            self._log("❌ 诊断失败: 检查 URL 不能为空")
+            self._log("[ERROR] 诊断失败: 检查 URL 不能为空")
             return
-        
-        self._log(f"⚡ 开始对健康 URL [{url}] 进行瞬时连接测试...")
+
+        self._log(f"[RUN] 开始对健康 URL [{url}] 进行瞬时连接测试...")
         try:
             req = urllib.request.Request(url, method="GET")
             req.add_header("User-Agent", "YOLOv8-Watchdog-Diag/1.0")
             with urllib.request.urlopen(req, timeout=self._wd_timeout.value()) as response:
                 status = response.status
-                self._log(f"✓ 诊断成功! HTTP Response Code: {status}")
+                self._log(f"[OK] 诊断成功! HTTP Response Code: {status}")
         except urllib.error.HTTPError as he:
-            self._log(f"❌ 诊断失败! HTTP 异常状态码: {he.code}")
+            self._log(f"[ERROR] 诊断失败! HTTP 异常状态码: {he.code}")
         except urllib.error.URLError as ue:
-            self._log(f"❌ 诊断失败! 网络连接异常: {ue.reason}")
+            self._log(f"[ERROR] 诊断失败! 网络连接异常: {ue.reason}")
         except Exception as e:
-            self._log(f"❌ 诊断失败! 捕获到未知异常: {e}")
+            self._log(f"[ERROR] 诊断失败! 捕获到未知异常: {e}")
 
     def _on_reset_cam(self):
         try:
@@ -222,9 +222,9 @@ class _SystemWatchdogTab(QWidget):
             cm.set("vision.camera.pitch_degrees", 10.0)
             cm.set("vision.camera.height_m", 1.0)
             cm.save()
-            self._log("🔄 相机初始物理外参已成功重置 (Pitch: 10.0°, Height: 1.0m)")
+            self._log("[RESET] 相机初始物理外参已成功重置 (Pitch: 10.0°, Height: 1.0m)")
         except Exception as e:
-            self._log(f"❌ 重置外参失败: {e}")
+            self._log(f"[ERROR] 重置外参失败: {e}")
 
     def _refresh_status(self):
         try:

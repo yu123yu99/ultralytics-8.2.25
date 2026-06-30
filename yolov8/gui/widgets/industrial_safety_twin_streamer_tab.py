@@ -22,7 +22,7 @@ class _TwinStreamerTab(QWidget):
         root.setSpacing(10)
 
         # ── 顶部状态栏 ────────────────────────────────────────────────────────
-        status_box = QGroupBox("📡 WebSocket 推流状态")
+        status_box = QGroupBox("WebSocket 推流状态")
         status_box.setStyleSheet(_group_style())
         sh = QHBoxLayout(status_box)
 
@@ -41,7 +41,7 @@ class _TwinStreamerTab(QWidget):
         splitter.setStyleSheet(f"QSplitter::handle {{ background: {_BORDER}; }}")
 
         # ── 推流器配置面板 ────────────────────────────────────────────────────
-        cfg_box = QGroupBox("⚙️ 推流器配置")
+        cfg_box = QGroupBox("推流器配置")
         cfg_box.setStyleSheet(_group_style())
         cf = QFormLayout(cfg_box)
         cf.setSpacing(8)
@@ -66,9 +66,9 @@ class _TwinStreamerTab(QWidget):
         cf.addRow("", self._ws_compress_cb)
 
         btn_row = QHBoxLayout()
-        start_btn = _btn("▶ 启动推流服务",  _SUCCESS)
-        stop_btn  = _btn("⏹ 停止",          _ERROR)
-        save_btn  = _btn("💾 保存配置",      _INDIGO)
+        start_btn = _btn("启动推流服务",  _SUCCESS)
+        stop_btn  = _btn("停止",          _ERROR)
+        save_btn  = _btn("保存配置",      _INDIGO)
         start_btn.clicked.connect(self._on_start)
         stop_btn.clicked.connect(self._on_stop)
         save_btn.clicked.connect(self._on_save)
@@ -82,7 +82,7 @@ class _TwinStreamerTab(QWidget):
         splitter.addWidget(cfg_wrap)
 
         # ── 摄像头标定参数面板 ────────────────────────────────────────────────
-        calib_box = QGroupBox("📐 摄像头标定参数（3D 坐标精度）")
+        calib_box = QGroupBox("摄像头标定参数（3D 坐标精度）")
         calib_box.setStyleSheet(_group_style())
         cal = QFormLayout(calib_box)
         cal.setSpacing(8)
@@ -104,12 +104,12 @@ class _TwinStreamerTab(QWidget):
         cal.addRow("地面深度:", self._calib_gd)
 
         hint = QLabel(
-            "💡 提示：提供完整标定参数（K/rvec/tvec）时使用透视反投影；\n"
+            "提示：提供完整标定参数（K/rvec/tvec）时使用透视反投影；\n"
             "   未配置时使用比例估算模式（仍可驱动 3D 引擎）"
         )
         hint.setStyleSheet(f"color: {_TEXT_DIM}; font-size: 10px;")
 
-        apply_calib_btn = _btn("✅ 应用标定参数", _CYAN)
+        apply_calib_btn = _btn("应用标定参数", _CYAN)
         apply_calib_btn.clicked.connect(self._on_apply_calib)
 
         calib_vbox = QVBoxLayout()
@@ -118,7 +118,7 @@ class _TwinStreamerTab(QWidget):
         calib_vbox.addWidget(apply_calib_btn)
         calib_vbox.addStretch()
 
-        calib_log_box = QGroupBox("📋 推流事件日志")
+        calib_log_box = QGroupBox("推流事件日志")
         calib_log_box.setStyleSheet(_group_style())
         ll = QVBoxLayout(calib_log_box)
         self._ws_log = QTextEdit(); self._ws_log.setReadOnly(True)
@@ -150,7 +150,7 @@ class _TwinStreamerTab(QWidget):
             ok = self._streamer.start()
             if ok:
                 self._ws_log.append(
-                    f"[{_ts()}] ✅ 推流服务已启动 "
+                    f"[{_ts()}] [OK] 推流服务已启动 "
                     f"ws://{cfg.host}:{cfg.port}"
                 )
                 self._ws_status_lbl.findChild(QLabel, "value").setText("运行中")
@@ -158,15 +158,15 @@ class _TwinStreamerTab(QWidget):
                     f"color: {_SUCCESS}; font-size: 22px; font-weight: 700;"
                 )
             else:
-                self._ws_log.append(f"[{_ts()}] ❌ 启动失败（请安装 websockets: pip install websockets）")
+                self._ws_log.append(f"[{_ts()}] [ERROR] 启动失败（请安装 websockets: pip install websockets）")
         except Exception as e:
-            self._ws_log.append(f"[{_ts()}] ❌ 异常: {e}")
+            self._ws_log.append(f"[{_ts()}] [ERROR] 异常: {e}")
 
     def _on_stop(self):
         if self._streamer:
             self._streamer.stop()
             self._streamer = None
-        self._ws_log.append(f"[{_ts()}] ⏹ 推流服务已停止")
+        self._ws_log.append(f"[{_ts()}] [STOP] 推流服务已停止")
         self._ws_status_lbl.findChild(QLabel, "value").setText("已停止")
 
     def _on_save(self):
@@ -179,13 +179,13 @@ class _TwinStreamerTab(QWidget):
             cfg.set("twin_streamer.max_clients",  self._ws_maxcli.value())
             cfg.set("twin_streamer.compress",     self._ws_compress_cb.isChecked())
             cfg.save()
-            self._ws_log.append(f"[{_ts()}] 💾 配置已保存到 config.yaml")
+            self._ws_log.append(f"[{_ts()}] [OK] 配置已保存到 config.yaml")
         except Exception as e:
-            self._ws_log.append(f"[{_ts()}] ⚠️ 保存失败: {e}")
+            self._ws_log.append(f"[{_ts()}] [WARN] 保存失败: {e}")
 
     def _on_apply_calib(self):
         if not self._streamer:
-            self._ws_log.append(f"[{_ts()}] ⚠️ 请先启动推流服务"); return
+            self._ws_log.append(f"[{_ts()}] [WARN] 请先启动推流服务"); return
         try:
             from yolov8.core.twin_websocket_streamer import CameraCalibration
             calib = CameraCalibration(
@@ -197,10 +197,10 @@ class _TwinStreamerTab(QWidget):
             )
             self._streamer.set_calibration(self._calib_cam_id.value(), calib)
             self._ws_log.append(
-                f"[{_ts()}] ✅ 摄像头 {self._calib_cam_id.value()} 标定参数已应用"
+                f"[{_ts()}] [OK] 摄像头 {self._calib_cam_id.value()} 标定参数已应用"
             )
         except Exception as e:
-            self._ws_log.append(f"[{_ts()}] ❌ 应用标定失败: {e}")
+            self._ws_log.append(f"[{_ts()}] [ERROR] 应用标定失败: {e}")
 
     def _refresh_status(self):
         if not self._streamer:
