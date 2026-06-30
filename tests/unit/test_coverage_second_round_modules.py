@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -303,6 +304,57 @@ def test_asset_hub_inventory_update_and_hot_sync(monkeypatch, tmp_path) -> None:
     hub.hot_sync(["yolov8s.pt"])
     assert calls == [("yolov8s.pt", weights)]
     assert Path.cwd() == cwd_before
+
+
+def test_asset_hub_uses_configured_manifest_and_hashes(monkeypatch, tmp_path) -> None:
+    from yolov8.deployment import asset_hub
+
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    current = weights / "current.pt"
+    stale = weights / "stale.pt"
+    current.write_bytes(b"current")
+    stale.write_bytes(b"old")
+
+    current_hash = hashlib.sha256(b"current").hexdigest()
+    captured = {}
+
+    class Response:
+        def raise_for_status(self) -> None:
+            captured["raised"] = True
+
+        @staticmethod
+        def json():
+            return {
+                "models": [
+                    {"name": "current.pt", "sha256": current_hash},
+                    {"name": "stale.pt", "sha256": "different"},
+                    {"name": "missing.pt", "sha256": "abc123"},
+                ]
+            }
+
+    def fake_get(url, timeout):
+        captured["url"] = url
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr(asset_hub.requests, "get", fake_get)
+    hub = asset_hub.AssetHub(
+        str(weights),
+        config_manager=DictConfig(
+            {
+                "asset_hub.cloud_manifest_url": "https://example.test/manifest.json",
+                "asset_hub.request_timeout_sec": 2.5,
+            }
+        ),
+    )
+
+    assert hub.check_for_updates() == ["stale.pt", "missing.pt"]
+    assert captured == {
+        "url": "https://example.test/manifest.json",
+        "timeout": 2.5,
+        "raised": True,
+    }
 
 
 def test_data_governance_dedup_drift_and_dataset_versions(tmp_path) -> None:

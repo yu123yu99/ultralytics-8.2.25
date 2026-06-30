@@ -10,8 +10,9 @@ import os
 import sys
 import importlib
 import logging
-from typing import List, Dict, Type, Any, Optional
-from yolov8.api.base import BasePlugin, DetectionHook, UIPlugin
+from typing import List, Dict, Any, Optional
+from yolov8.api.base import DetectionHook, UIPlugin
+from yolov8.plugins import BasePlugin
 
 class PluginManager:
     """插件核心调度引擎"""
@@ -80,7 +81,7 @@ class PluginManager:
                 try:
                     # 🔴 在替换前，安全卸载同名旧插件，解脱总线绑定
                     # 由于实例化前我们无法知道组件名，采用类名模拟防御清理
-                    temp_instance = attr()
+                    temp_instance = self._instantiate_plugin(attr)
                     self.unload_plugin(temp_instance.name)
                     
                     instance = temp_instance
@@ -113,6 +114,14 @@ class PluginManager:
                 self.logger.info(f"🗑️ Plugin Unloaded cleanly: {name}")
             except Exception as e:
                 self.logger.error(f"Error unloading plugin {name}: {e}")
+
+    def _instantiate_plugin(self, plugin_cls: type[BasePlugin]) -> BasePlugin:
+        try:
+            return plugin_cls()
+        except TypeError:
+            if self.cfg is not None:
+                return plugin_cls(self.cfg)
+            raise
 
     def enable_all(self):
         """启用所有插件"""

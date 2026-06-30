@@ -9,7 +9,7 @@ import time
 import cv2
 
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.utils.inference_config import build_inference_params
 from yolov8.utils.yolo_family_adapter import load_yolo_family_model
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 class _TrackThread(QThread):
-    frame_ready = Signal(QPixmap)
+    frame_ready = Signal(object)
     stats_updated = Signal(dict)
     status_changed = Signal(str)
     error_occurred = Signal(str)
@@ -40,13 +40,22 @@ class _TrackThread(QThread):
         self.iou = iou
         self._running = False
         self._config = GUIConfigManager()
+        self.finished.connect(self._detach_from_parent)
 
     def stop(self) -> None:
         self._running = False
         self.wait(3000)
 
+    def _detach_from_parent(self) -> None:
+        try:
+            self.setParent(None)
+        except RuntimeError:
+            pass
+
     def run(self) -> None:
         self._running = True
+        capture = None
+        model = None
         self.status_changed.emit("跟踪中")
         try:
             params = build_inference_params(self._config)
@@ -127,13 +136,28 @@ class _TrackThread(QThread):
                     channels * width,
                     QImage.Format.Format_RGB888,
                 )
-                self.frame_ready.emit(QPixmap.fromImage(image))
+                self.frame_ready.emit(image.copy())
 
-            capture.release()
         except Exception as exc:
             logger.error("TrackThread error: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
         finally:
+            if capture is not None:
+                try:
+                    capture.release()
+                except Exception:
+                    pass
+            if model is not None:
+                try:
+                    predictor = getattr(model, "predictor", None)
+                    if predictor is not None:
+                        for attr in ("trackers", "vid_path", "dataset"):
+                            if hasattr(predictor, attr):
+                                setattr(predictor, attr, None)
+                    if hasattr(model, "predictor"):
+                        model.predictor = None
+                except Exception:
+                    logger.debug("TrackThread model cleanup failed", exc_info=True)
             self._running = False
             self.status_changed.emit("已停止")
 

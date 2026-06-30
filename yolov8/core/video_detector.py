@@ -16,6 +16,7 @@ from threading import Lock
 # 统一日志系统
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.common.event_bus import event_bus
+from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
 
 # ✅ 新增：状态管理器与错误服务
 from yolov8.core.detector_state import DetectorStateManager
@@ -178,7 +179,7 @@ class VideoDetector(BaseVideoDetector):
 
 # 向后兼容的函数接口
 def detect_video(video_path, **kwargs):
-    detector = VideoDetector(kwargs.get("model_path", "yolov8/weights/yolov8n.pt"), **kwargs)
+    detector = VideoDetector(kwargs.get("model_path", DEFAULT_MODEL_PATH), **kwargs)
     detector.detect_video(video_path, **kwargs)
 
 def run_video_detection(*args, **kwargs):

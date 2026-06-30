@@ -92,6 +92,28 @@ nvr:
   clip_dir: data/nvr_clips
 audit:
   db_path: data/audit.db
+  sqlite_timeout_sec: 5.0
+  queue_get_timeout_sec: 0.5
+  batch_size: 50
+  flush_interval_sec: 0.5
+  writer_join_timeout_sec: 5.0
+alert:
+  rules_file: yolov8/config/alert_rules.json
+  serial_port: ''
+  serial_baud: 9600
+  serial_timeout_sec: 1.0
+  webhook_timeout_sec: 3.0
+blackbox:
+  capacity: 300
+  output_dir: runs/blackbox_records
+  max_files: 50
+  max_size_mb: 500.0
+  jpeg_quality: 80
+  fps: 20.0
+  vlm_report:
+    enabled: true
+    backend: mock
+    timeout_sec: 5.0
 retention:
   max_days: 30
   min_free_gb: 10.0
@@ -105,9 +127,34 @@ security:
 prediction:
   conf: 0.34
   iou: 0.55
+asset_hub:
+  target_path: yolov8/weights
+  cloud_manifest_url: ''
+  request_timeout_sec: 5.0
+  core_models:
+  - yolov8n.pt
+  - yolov8s.pt
 api:
   host: 0.0.0.0
   port: 8000
+  auth_enabled: true
+  auth_method: api_key
+  rate_limit_enabled: true
+  cors:
+    allow_origins:
+    - http://127.0.0.1
+    - http://localhost
+    allow_credentials: false
+    allow_methods:
+    - GET
+    - POST
+    - DELETE
+    - OPTIONS
+    allow_headers:
+    - Authorization
+    - Content-Type
+    - X-API-Key
+    - X-Session-ID
   alert_history_max_limit: 2000
   max_detection_upload_bytes: 52428800
   allowed_model_extensions:
@@ -563,6 +610,3 @@ plugins:
     warning_classes: ["person", "forklift"]  # 触发警戒的危险目标类别
     tts_cooldown_sec: 5.0          # TTS 报警播报最小冷却时间（秒）
     mute_gesture: "open_palm"      # 触发消音的手势指令
-
-
-

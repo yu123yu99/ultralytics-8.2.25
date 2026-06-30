@@ -267,9 +267,7 @@ class ProductionDashboardPage(QWidget):
         self._status_lbl.setText(f"生产驾驶舱已刷新：{snapshot.generated_at}")
 
     def _refresh_support_panel(self, model_path: str = "") -> None:
-        current_model = str(model_path or "").strip() or self._config.get_model_path(
-            "yolov8/weights/yolov8n.pt"
-        )
+        current_model = str(model_path or "").strip() or self._config.get_model_path()
         profile = build_model_profile(current_model, config=self._config)
         populate_yolo_support_panel(
             getattr(self, "_support_table", None),

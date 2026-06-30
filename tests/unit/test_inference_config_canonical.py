@@ -1,4 +1,5 @@
 from yolov8.utils.inference_config import (
+    DEFAULT_MODEL_PATH,
     build_inference_params,
     get_inference_model_path,
     get_inference_output_dir,
@@ -57,3 +58,7 @@ def test_inference_helpers_prefer_canonical_prediction_keys():
         "imgsz": 960,
         "half": False,
     }
+
+
+def test_inference_helpers_expose_single_default_model_path():
+    assert get_inference_model_path({}) == DEFAULT_MODEL_PATH

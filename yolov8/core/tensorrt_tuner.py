@@ -8,6 +8,8 @@ import logging
 import json
 import time
 
+from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
+
 logger = logging.getLogger(__name__)
 
 
@@ -251,7 +253,7 @@ class TensorRTTuner:
 
 if __name__ == "__main__":
     # 使用示例
-    tuner = TensorRTTuner("yolov8/weights/yolov8n.pt")
+    tuner = TensorRTTuner(DEFAULT_MODEL_PATH)
     best = tuner.auto_tune(test_image="test.jpg")
     tuner.print_results()
     tuner.save_recommendations("tensorrt_recommendations.json")

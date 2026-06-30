@@ -34,7 +34,7 @@ import logging
 import numpy as np
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Any
 
@@ -67,6 +67,9 @@ class VLMRule:
     vlm_prompt: str = "描述图中的异常情况。"
     expected_keyword: str = "是"   # VLM 回答中必须包含的关键词（大小写不敏感）
 
+    # ── 提示词动态参数 ──────────────────────────────────────────────
+    prompt_kwargs: Dict[str, Any] = field(default_factory=dict)
+
     # ── 命中后执行的工业动作 ──────────────────────────────────────
     # 格式示例:
     # {"type": "modbus", "host": "192.168.1.200", "port": 502,
@@ -81,15 +84,16 @@ class VLMRule:
 
     def to_dict(self) -> dict:
         return {
-            "rule_id":           self.rule_id,
-            "name":              self.name,
-            "enabled":           self.enabled,
-            "base_class":        self.base_class,
-            "base_min_conf":     self.base_min_conf,
-            "vlm_prompt":        self.vlm_prompt,
-            "expected_keyword":  self.expected_keyword,
+            "rule_id":            self.rule_id,
+            "name":               self.name,
+            "enabled":            self.enabled,
+            "base_class":         self.base_class,
+            "base_min_conf":      self.base_min_conf,
+            "vlm_prompt":         self.vlm_prompt,
+            "prompt_kwargs":      self.prompt_kwargs,
+            "expected_keyword":   self.expected_keyword,
             "industrial_actions": self.industrial_actions,
-            "cooldown_sec":      self.cooldown_sec,
+            "cooldown_sec":       self.cooldown_sec,
         }
 
     @classmethod
@@ -130,6 +134,7 @@ class VLMRule:
             base_class=d.get("base_class", ""),
             base_min_conf=float(d.get("base_min_conf", default_min_conf)),
             vlm_prompt=d.get("vlm_prompt", default_prompt),
+            prompt_kwargs=d.get("prompt_kwargs", {}),
             expected_keyword=d.get("expected_keyword", default_keyword),
             industrial_actions=d.get("industrial_actions", []),
             cooldown_sec=float(d.get("cooldown_sec", default_cooldown)),
@@ -197,7 +202,7 @@ class VLMRuleEngine:
         # 并发队列任务控制
         self._pending_tasks_count = 0
         self._pending_tasks_lock = threading.Lock()
-        
+
         # 决策去重缓存与锁，防止高并发下对同一摄像头和规则发起重复调用
         self._decision_cache: Dict[str, tuple[float, bool, str]] = {}
         self._cache_lock = threading.Lock()
@@ -302,7 +307,7 @@ class VLMRuleEngine:
         # 并发任务提交
         for rule in rules_to_run:
             rule._last_trigger = now  # 乐观锁定冷却
-            
+
             with self._pending_tasks_lock:
                 self._pending_tasks_count += 1
 
@@ -350,7 +355,7 @@ class VLMRuleEngine:
         vlm_response = ""
         keyword_matched = False
         actions_done: List[str] = []
-        
+
         # 检查决策去重缓存，在进入磁盘和API网络层之前先进行拦截
         cache_key = f"{cam_id}_{rule.rule_id}"
         dedup_sec = 5.0
@@ -359,7 +364,7 @@ class VLMRuleEngine:
                 dedup_sec = float(self._cfg.get("vlm.deduplication_cooldown_sec", 5.0))
             except Exception:
                 pass
-                
+
         with self._cache_lock:
             if cache_key in self._decision_cache:
                 last_time, last_matched, last_response = self._decision_cache[cache_key]
@@ -370,14 +375,14 @@ class VLMRuleEngine:
                     )
                     vlm_response = last_response + " (复用去重缓存决策)"
                     keyword_matched = last_matched
-                    
+
                     # 释放挂起任务数
                     with self._pending_tasks_lock:
                         self._pending_tasks_count = max(0, self._pending_tasks_count - 1)
-                        
+
                     if keyword_matched:
                         actions_done = self._execute_industrial_actions(rule)
-                        
+
                     # 通知监听器并直接返回
                     result = VLMEvalResult(
                         rule_id=rule.rule_id,
@@ -401,6 +406,7 @@ class VLMRuleEngine:
         retry_max_attempts = 3
         retry_initial_delay_sec = 0.5
         retry_backoff_factor = 2.0
+        fallback_triggered = False
 
         if self._cfg:
             try:
@@ -423,7 +429,7 @@ class VLMRuleEngine:
                 temp_dir.mkdir(parents=True, exist_ok=True)
                 unique_name = f"vlm_verify_{uuid.uuid4().hex}.jpg"
                 target_path = str((temp_dir / unique_name).resolve())
-                
+
                 success = cv2.imwrite(target_path, frame_image)
                 if not success:
                     raise RuntimeError(f"无法将内存图像写入临时路径: {target_path}")
@@ -433,15 +439,21 @@ class VLMRuleEngine:
                 logger.debug(f"[VLMRuleEngine] 截图路径不存在: {target_path}")
                 return
 
+            # 引入并使用 VLM 提示词模板管理器渲染 Prompt
+            from yolov8.vlm.prompt_templates import VLMPromptTemplateManager
+            rendered_prompt = VLMPromptTemplateManager.instance(self._cfg).render(
+                rule.vlm_prompt, **rule.prompt_kwargs
+            )
+
             logger.info(
                 f"[VLMRuleEngine] 规则 {rule.rule_id} 触发 VLM 核验: "
-                f"prompt='{rule.vlm_prompt[:40]}...'"
+                f"prompt='{rendered_prompt[:40]}...'"
             )
             event_bus.publish("SYSTEM_OP", {
                 "action": "VLM_TRIGGER",
                 "status": "triggered",
-                "message": f"VLM: Rule {rule.rule_id} triggered. Prompt: {rule.vlm_prompt[:40]}...",
-                "params": {"rule_id": rule.rule_id, "prompt": rule.vlm_prompt, "cam_id": cam_id}
+                "message": f"VLM: Rule {rule.rule_id} triggered. Prompt: {rendered_prompt[:40]}...",
+                "params": {"rule_id": rule.rule_id, "prompt": rendered_prompt, "cam_id": cam_id}
             }, sender="VLMRuleEngine")
 
             # 懒加载 VLM 管理器
@@ -455,12 +467,13 @@ class VLMRuleEngine:
             if is_mock and conservative_fallback:
                 vlm_response = "[网络不可达/本地VLM不可用] 拒绝使用 Mock 模拟，触发保守型安全报警兜底。"
                 keyword_matched = True
+                fallback_triggered = True
                 logger.warning(f"[VLMRuleEngine] {vlm_response}")
             else:
                 last_err_msg = ""
                 for attempt in range(retry_max_attempts):
                     try:
-                        vlm_response = vlm.analyze(target_path, rule.vlm_prompt)
+                        vlm_response = vlm.analyze(target_path, rendered_prompt)
 
                         # 判断返回结果中是否包含失败标识
                         is_failed = "API 调用失败" in vlm_response or "Error" in vlm_response or "[Mock]" in vlm_response
@@ -479,7 +492,7 @@ class VLMRuleEngine:
                             raise RuntimeError(f"VLM 请求在重试 {retry_max_attempts} 次后依然失败。最后一次错误: {last_err_msg}")
 
                 keyword_matched = rule.expected_keyword.lower() in vlm_response.lower()
-            
+
             # 写入决策缓存
             with self._cache_lock:
                 self._decision_cache[f"{cam_id}_{rule.rule_id}"] = (time.time(), keyword_matched, vlm_response)
@@ -488,6 +501,12 @@ class VLMRuleEngine:
                 f"[VLMRuleEngine] 规则 {rule.rule_id} VLM 结果: "
                 f"response='{vlm_response[:60]}...', matched={keyword_matched}"
             )
+            if keyword_matched:
+                if fallback_triggered:
+                    actions_done = self._execute_fallback_actions(rule)
+                else:
+                    actions_done = self._execute_industrial_actions(rule)
+
             event_bus.publish("DETECTION_OP", {
                 "action": "VLM_DECISION",
                 "status": "success",
@@ -501,25 +520,22 @@ class VLMRuleEngine:
                 }
             }, sender="VLMRuleEngine")
 
-            if keyword_matched:
-                actions_done = self._execute_industrial_actions(rule)
-
         except Exception as exc:
             logger.error(f"[VLMRuleEngine] 规则 {rule.rule_id} VLM 核验异常: {exc}", exc_info=True)
             if conservative_fallback:
                 vlm_response = f"[网络与模型异常/VLM核验崩溃] 触发保守型安全报警兜底。异常信息: {exc}"
                 keyword_matched = True
                 logger.warning(f"[VLMRuleEngine] {vlm_response}")
+                try:
+                    actions_done = self._execute_fallback_actions(rule)
+                except Exception as act_exc:
+                    logger.error(f"[VLMRuleEngine] 兜底报警动作执行失败: {act_exc}")
                 event_bus.publish("SECURITY_ALERT", {
                     "action": "VLM_FALLBACK_TRIGGERED",
                     "severity": "CRITICAL",
                     "message": f"VLM: Rule {rule.rule_id} fallback triggered. Error: {exc}",
                     "params": {"rule_id": rule.rule_id, "error": str(exc), "actions_executed": actions_done}
                 }, sender="VLMRuleEngine")
-                try:
-                    actions_done = self._execute_industrial_actions(rule)
-                except Exception as act_exc:
-                    logger.error(f"[VLMRuleEngine] 兜底报警动作执行失败: {act_exc}")
 
         finally:
             # 释放挂起任务数
@@ -581,6 +597,41 @@ class VLMRuleEngine:
                 logger.error(f"[VLMRuleEngine] 动作 {atype} 执行失败: {exc}")
         logger.info(f"[VLMRuleEngine] 规则 {rule.rule_id} 工业动作已执行: {done}")
         return done
+
+    def _fallback_allowed_action_types(self) -> set[str]:
+        raw = None
+        if self._cfg:
+            try:
+                raw = self._cfg.get("vlm.fallback_allowed_action_types", None)
+            except Exception:
+                raw = None
+        if raw is None:
+            return {"tts", "webhook"}
+        if isinstance(raw, str):
+            return {item.strip().lower() for item in raw.split(",") if item.strip()}
+        try:
+            return {str(item).strip().lower() for item in raw if str(item).strip()}
+        except TypeError:
+            return {"tts", "webhook"}
+
+    def _fallback_safe_rule(self, rule: VLMRule) -> VLMRule:
+        allowed = self._fallback_allowed_action_types()
+        safe_actions = [
+            action
+            for action in rule.industrial_actions
+            if str(action.get("type", "")).strip().lower() in allowed
+        ]
+        if len(safe_actions) != len(rule.industrial_actions):
+            logger.warning(
+                "[VLMRuleEngine] Conservative fallback filtered unsafe industrial actions: "
+                "allowed=%s dropped=%s",
+                sorted(allowed),
+                len(rule.industrial_actions) - len(safe_actions),
+            )
+        return replace(rule, industrial_actions=safe_actions)
+
+    def _execute_fallback_actions(self, rule: VLMRule) -> List[str]:
+        return self._execute_industrial_actions(self._fallback_safe_rule(rule))
 
     def _do_modbus(self, action: dict) -> None:
         try:

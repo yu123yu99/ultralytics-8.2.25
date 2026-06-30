@@ -150,7 +150,7 @@ def main() -> int:
         if model_pt:
             model_path = Path(model_pt)
         else:
-            model_path = Path(config.get_training_model_path("yolov8/weights/yolov8n.pt"))
+            model_path = Path(config.get_training_model_path())
 
         train_params = build_training_params(
             config,

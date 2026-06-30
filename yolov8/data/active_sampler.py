@@ -16,6 +16,8 @@ from typing import List, Dict, Any, Optional, Tuple
 import cv2
 import numpy as np
 
+from yolov8.utils.inference_config import get_inference_model_path
+
 logger = logging.getLogger(__name__)
 
 
@@ -102,7 +104,7 @@ class ActiveSampler:
         if conf_low > conf_high:
             conf_low, conf_high = conf_high, conf_low
 
-        model_path = self.cfg.get("model.path", "yolov8/weights/yolov8n.pt")
+        model_path = str(get_inference_model_path(self.cfg))
 
         candidate_paths = self._candidate_image_paths()
 

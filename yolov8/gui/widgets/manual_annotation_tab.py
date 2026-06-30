@@ -14,6 +14,7 @@ from yolov8.gui.widgets.manual_annotation_tab_sections import (
     install_manual_annotation_tab_sections,
 )
 from yolov8.utils.config_manager import ConfigManager
+from yolov8.utils.inference_config import get_inference_model_path
 
 
 class ManualAnnotationTab(QWidget):
@@ -206,10 +207,7 @@ class ManualAnnotationTab(QWidget):
             from ultralytics import YOLO
 
             cfg = ConfigManager()
-            model_path = cfg.get(
-                "prediction.model_path",
-                cfg.get("model.path", "yolov8/weights/yolov8n.pt"),
-            )
+            model_path = get_inference_model_path(cfg)
 
             if not os.path.exists(model_path):
                 QMessageBox.warning(

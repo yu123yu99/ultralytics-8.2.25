@@ -192,7 +192,7 @@ class ControlBar(QFrame):
         """公开接口：同步扫描模型列表（文件系统 glob 暂不到 1ms，无需后台线程）。"""
         from yolov8.utils.common.path import get_path_helper
         
-        default_model: str = self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        default_model: str = self._config.get_model_path()
         default_name = Path(default_model).name
         prev_text = self._model_combo.currentText() or default_name
         prev_data = self._model_combo.currentData() or default_model

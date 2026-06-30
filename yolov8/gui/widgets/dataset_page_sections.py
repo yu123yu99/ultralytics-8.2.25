@@ -72,6 +72,7 @@ def _build_ui(self) -> None:
     add_tab(self._build_convert_tab(), "格式转换", "convert")
     add_tab(self._build_factory_tab(), "数据集生成", "factory")
     add_tab(self._build_generic_dataset_tab(), "通用数据集", "generic_dataset")
+    add_tab(self._build_industrial_experiment_tab(), "工业缺陷实验", "industrial_experiment")
     add_tab(self._build_traffic_intersection_tab(), "交通路口源", "traffic_intersection")
     add_tab(self._build_reorder_tab(), "类别重排", "reorder")
     add_tab(self._build_autolabel_tab(), "自动标注", "autolabel")

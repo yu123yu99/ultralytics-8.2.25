@@ -8,7 +8,7 @@ import time
 
 import cv2
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 class _MultiCamThread(QThread):
     """Background thread for multi-camera inference and event aggregation."""
 
-    frame_ready = Signal(int, QPixmap)
+    frame_ready = Signal(int, QImage)
     stats_updated = Signal(dict)
     reid_event = Signal(int, int, str, int)
     error_occurred = Signal(str)
@@ -49,6 +49,8 @@ class _MultiCamThread(QThread):
 
     def run(self) -> None:
         self._running = True
+        caps = []
+        nvr_started = False
         try:
             from ultralytics import YOLO
             import torch
@@ -69,12 +71,14 @@ class _MultiCamThread(QThread):
             self._alert_engine = AlertRuleEngine()
             self._alert_engine.load_rules()
 
-            from yolov8.core.nvr_clipper import NVRClipper
+            if self.enable_nvr:
+                from yolov8.core.nvr_clipper import NVRClipper
 
-            self._nvr = NVRClipper.instance() if self.enable_nvr else None
-            if self._nvr:
-                self._nvr.start()
-                logger.info("[MultiCamThread] NVR clipper started")
+                self._nvr = NVRClipper.instance()
+                if self._nvr:
+                    self._nvr.start()
+                    nvr_started = True
+                    logger.info("[MultiCamThread] NVR clipper started")
 
             caps = [cv2.VideoCapture(index) for index in range(self.cam_count)]
             fps_timer = time.time()
@@ -172,8 +176,8 @@ class _MultiCamThread(QThread):
                             h,
                             ch * w,
                             QImage.Format.Format_RGB888,
-                        )
-                        self.frame_ready.emit(cam_id, QPixmap.fromImage(image))
+                        ).copy()
+                        self.frame_ready.emit(cam_id, image)
 
                 fps_counter += 1
                 elapsed = time.time() - fps_timer
@@ -196,12 +200,23 @@ class _MultiCamThread(QThread):
                     )
                     total_dets = 0
 
-            for cap in caps:
-                cap.release()
-
         except Exception as exc:
             logger.error("MultiCamThread error: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
+        finally:
+            self._running = False
+            for cap in caps:
+                try:
+                    cap.release()
+                except Exception as exc:
+                    logger.debug("MultiCamThread failed to release camera: %s", exc)
+            if nvr_started and self._nvr is not None:
+                stop = getattr(self._nvr, "stop", None)
+                if callable(stop):
+                    try:
+                        stop()
+                    except Exception as exc:
+                        logger.debug("MultiCamThread failed to stop NVR clipper: %s", exc)
 
 
 __all__ = ["_MultiCamThread"]

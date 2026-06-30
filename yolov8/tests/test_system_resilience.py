@@ -138,8 +138,11 @@ def test_vlm_engine_conservative_fallback():
         # 触发 VLM 验证
         engine._vlm_verify_and_act(rule, "dummy.jpg", cam_id=0)
 
-        # 验证是否触发了兜底执行
-        mock_actions.assert_called_once_with(rule)
+        # 验证兜底执行仍被触发，但不再把未显式允许的动作直接下发到工业执行。
+        mock_actions.assert_called_once()
+        fallback_rule = mock_actions.call_args.args[0]
+        assert fallback_rule.rule_id == rule.rule_id
+        assert fallback_rule.industrial_actions == []
 
 
 def test_self_healing_circuit_breaker():
@@ -291,4 +294,3 @@ def test_cluster_ha_failover_limits():
         # 状态应该仍被重置为 None / False (即表示分发失败)
         assert task_info["assigned_ip"] is None
         assert task_info["is_active"] is False
-

@@ -411,7 +411,7 @@ class MultiSiteBatchReportPage(QWidget):
             self._status_lbl.setText(f"批量任务汇总已生成：{self._summary.task_count} 条任务记录。")
 
     def _refresh_support_panel(self) -> None:
-        model_path = self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        model_path = self._config.get_model_path()
         profile = build_model_profile(model_path, config=self._config)
         populate_yolo_support_panel(
             getattr(self, "_support_table", None),

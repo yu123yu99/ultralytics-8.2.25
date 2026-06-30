@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore    import Qt, Signal
-from PySide6.QtGui     import QPixmap, QKeyEvent
+from PySide6.QtGui     import QImage, QPixmap, QKeyEvent
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel
 
 
@@ -45,8 +45,11 @@ class FullscreenVideo(QWidget):
     # 公有 API
     # ------------------------------------------------------------------
 
-    def update_frame(self, pixmap: QPixmap) -> None:
+    def update_frame(self, frame: QImage | QPixmap) -> None:
         """接收与 VideoCard.update_frame 相同格式的帧信号。"""
+        pixmap = QPixmap.fromImage(frame) if isinstance(frame, QImage) else frame
+        if pixmap is None or pixmap.isNull():
+            return
         scaled = pixmap.scaled(
             self._label.size(),
             Qt.AspectRatioMode.KeepAspectRatio,

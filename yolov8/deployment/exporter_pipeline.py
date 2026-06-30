@@ -125,7 +125,7 @@ if __name__ == "__main__":
     
     # 模拟环境运行 (打桩 export 以免在测试机器上真去跑复杂的底层编译)
     try:
-        from unittest.mock import MagicMock
+        from unittest.mock import MagicMock, patch
         with patch("ultralytics.YOLO") as mock_yolo:
             mock_inst = MagicMock()
             mock_inst.export.side_effect = lambda format, **kw: f"mock_model.{format}"

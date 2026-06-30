@@ -23,6 +23,8 @@ from yolov8.utils.common.event_bus import event_bus
 class VisionBlackbox:
     """全时段录影与回溯引擎"""
 
+    _MISSING = object()
+
     def __init__(
         self,
         capacity: Optional[int] = None,
@@ -36,15 +38,10 @@ class VisionBlackbox:
         from yolov8.utils.common.env_config import get_config_manager
         self.cfg = cfg or get_config_manager()
 
-        config_capacity = 600
-        config_output_dir = "blackbox_records"
-        config_max_files = 50
-        config_max_size_mb = 500.0
-        if self.cfg:
-            config_capacity = int(self.cfg.get("blackbox.capacity", 600))
-            config_output_dir = str(self.cfg.get("blackbox.output_dir", "blackbox_records"))
-            config_max_files = int(self.cfg.get("blackbox.max_files", 50))
-            config_max_size_mb = float(self.cfg.get("blackbox.max_size_mb", 500.0))
+        config_capacity = int(self._cfg_get("blackbox.capacity", 600))
+        config_output_dir = str(self._cfg_get("blackbox.output_dir", "blackbox_records"))
+        config_max_files = int(self._cfg_get("blackbox.max_files", 50))
+        config_max_size_mb = float(self._cfg_get("blackbox.max_size_mb", 500.0))
 
         capacity_val = capacity if capacity is not None else config_capacity
         self.buffer = deque(maxlen=capacity_val)  # 约 20-30 秒视频 (存储的是 JPEG 字节流)
@@ -61,12 +58,37 @@ class VisionBlackbox:
             self.max_size_mb,
         )
 
+    def _cfg_get(self, key: str, default: Any) -> Any:
+        if not self.cfg:
+            return default
+        legacy_key = f"vision.{key}" if key.startswith("blackbox.") else key
+        for candidate in (key, legacy_key):
+            try:
+                value = self.cfg.get(candidate, self._MISSING)
+            except Exception:
+                continue
+            if value not in (self._MISSING, None, ""):
+                return value
+        return default
+
+    def _cfg_bool(self, key: str, default: bool) -> bool:
+        value = self._cfg_get(key, default)
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+
+    def _vlm_report_config(self) -> Optional[dict]:
+        if not self._cfg_bool("blackbox.vlm_report.enabled", True):
+            return None
+        return {
+            "backend": str(self._cfg_get("blackbox.vlm_report.backend", "mock")),
+            "timeout_sec": float(self._cfg_get("blackbox.vlm_report.timeout_sec", 5.0)),
+        }
+
     def record_frame(self, frame: np.ndarray):
         """压入实时帧 (实时 JPEG 压缩以节省 90% 内存)"""
         try:
-            jpeg_quality = 80
-            if self.cfg:
-                jpeg_quality = int(self.cfg.get("blackbox.jpeg_quality", 80))
+            jpeg_quality = int(self._cfg_get("blackbox.jpeg_quality", 80))
             # 压缩质量设定, 兼顾清晰度与体积
             _, img_encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
             self.buffer.append(img_encoded.tobytes())
@@ -102,9 +124,7 @@ class VisionBlackbox:
             first_frame = cv2.imdecode(np.frombuffer(snapshot[0], np.uint8), cv2.IMREAD_COLOR)
             h, w = first_frame.shape[:2]
             
-            fps = 20.0
-            if self.cfg:
-                fps = float(self.cfg.get("blackbox.fps", 20.0))
+            fps = float(self._cfg_get("blackbox.fps", 20.0))
 
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             out = cv2.VideoWriter(save_path, fourcc, fps, (w, h))
@@ -120,12 +140,14 @@ class VisionBlackbox:
             try:
                 from yolov8.utils.ai.vlm_reasoning import create_vlm_reasoner
 
-                vlm = create_vlm_reasoner(config={"backend": "mock"})  # 演示模式使用 Mock 以防延迟
-                # 使用最后一帧作为描述基准
-                report = vlm.reason_scene(first_frame)
-                report_path = self.output_dir / f"{filename}.report.txt"
-                with open(report_path, "w", encoding="utf-8") as f:
-                    f.write(f"--- 异常回溯报告 ({timestamp}) ---\n触发原因: {reason}\n结论: {report}")
+                report_config = self._vlm_report_config()
+                if report_config:
+                    vlm = create_vlm_reasoner(config=report_config)
+                    # 使用最后一帧作为描述基准
+                    report = vlm.reason_scene(first_frame)
+                    report_path = self.output_dir / f"{filename}.report.txt"
+                    with open(report_path, "w", encoding="utf-8") as f:
+                        f.write(f"--- 异常回溯报告 ({timestamp}) ---\n触发原因: {reason}\n结论: {report}")
             except Exception as _e:
                 self.logger.debug("Vision blackbox VLM report generation failed: %s", _e, exc_info=True)
             self.logger.info("[VisionBlackbox] Work completed: %s", save_path)

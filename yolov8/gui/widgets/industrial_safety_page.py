@@ -18,6 +18,7 @@ from yolov8.gui.widgets.industrial_safety_tabs import (
     _OPCUATab,
     _ThermalWatchdogTab,
     _TwinStreamerTab,
+    _SystemWatchdogTab,
 )
 
 
@@ -53,7 +54,7 @@ class IndustrialSafetyPage(QWidget):
         title = QLabel("工业安全控制中心")
         title.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 15px; font-weight: 700;")
         sub = QLabel(
-            "热管控看门狗 · 模型资产加密 · OPC-UA 工业协议（工业 4.0） · 3D 数字孪生 WebSocket 推流"
+            "系统级守护看门狗 · 在线相机自校准 · 热管控看门狗 · 模型资产加密 · OPC-UA 工业协议 · 3D 数字孪生推流"
         )
         sub.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 11px;")
         col.addWidget(title)
@@ -88,6 +89,7 @@ class IndustrialSafetyPage(QWidget):
             QTabBar::tab:hover {{ color: {_TEXT_PRIMARY}; }}
         """
         )
+        tabs.addTab(_SystemWatchdogTab(), "🛡️  容灾守护与校准")
         tabs.addTab(_ThermalWatchdogTab(), "🌡️  热管控看门狗")
         tabs.addTab(_ModelEncryptionTab(), "🔒  模型资产加密")
         tabs.addTab(_OPCUATab(), "⚙️  OPC-UA 工业协议")

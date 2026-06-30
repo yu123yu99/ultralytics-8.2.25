@@ -546,9 +546,10 @@ class AlertRuleEngine:
         }).encode()
         req = urllib.request.Request(url, data=payload,
                                      headers={"Content-Type": "application/json"})
+        timeout = float(self._get_cfg("alert.webhook_timeout_sec", 3.0))
         def _post():
             try:
-                urllib.request.urlopen(req, timeout=3)
+                urllib.request.urlopen(req, timeout=timeout)
             except Exception as exc:
                 logger.debug(f"[AlertEngine] Webhook 请求失败: {exc}")
         threading.Thread(target=_post, daemon=True).start()
@@ -559,10 +560,14 @@ class AlertRuleEngine:
             return
         try:
             import serial
-            port = self._get_cfg("alert.serial_port", "COM3")
+            port = str(self._get_cfg("alert.serial_port", "") or "")
             baud  = int(self._get_cfg("alert.serial_baud", 9600))
+            timeout = float(self._get_cfg("alert.serial_timeout_sec", 1.0))
+            if not port:
+                logger.debug("[AlertEngine] serial action skipped because alert.serial_port is empty")
+                return
             if self._serial is None or not self._serial.is_open:
-                self._serial = serial.Serial(port, baud, timeout=1)
+                self._serial = serial.Serial(port, baud, timeout=timeout)
             cmd = bytes.fromhex(hex_cmd.replace(" ", ""))
             self._serial.write(cmd)
         except Exception as exc:

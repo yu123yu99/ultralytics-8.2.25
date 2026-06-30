@@ -133,6 +133,10 @@ class YOLOTrainer(AbstractTrainer):
         """安全终止训练。"""
         self.logger.info("Stopping training...")
         self._is_stopped = True
+        if self.model is not None:
+            stop_hook = getattr(self.model, "stop", None)
+            if callable(stop_hook):
+                stop_hook()
         # Ultralytics 内部通常需要通过信号或在回调中抛出异常来停止，
         # 这里记录状态位。
 
@@ -296,6 +300,10 @@ class _CanonicalYOLOTrainer(AbstractTrainer):
     def stop(self) -> None:
         self.logger.info("Stopping training...")
         self._is_stopped = True
+        if self.model is not None:
+            stop_hook = getattr(self.model, "stop", None)
+            if callable(stop_hook):
+                stop_hook()
 
 
 YOLOTrainer = _CanonicalYOLOTrainer

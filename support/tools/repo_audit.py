@@ -16,10 +16,12 @@ This script is intentionally conservative: it never imports project code.
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
 import re
 import sys
+import tokenize
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -66,30 +68,63 @@ def iter_files(root: Path) -> Iterable[Path]:
         ".ini",
         ".cfg",
         ".toml",
-        ".md",  # docs presence & TODO markers
+        ".md",  # docs presence and task markers
         ".ui",
         ".qrc",
         ".sh",
     }
 
-    skip_dirs = {
+    skip_anywhere_dirs = {
         ".git",
         "__pycache__",
-        "cache",
-        "runs",
-        "temp",
-        "logs",
         ".venv",
         "venv",
         "env",
-        "dist",
+    }
+    skip_root_dirs = {
+        ".agent",
+        ".cache",
+        ".codegraph",
+        ".idea",
+        ".pytest_cache",
+        ".vscode",
+        "blackbox_records",
         "build",
+        "cache",
+        "datasets",
+        "deploy_package",
+        "dist",
+        "ecosystem_runtimes",
+        "htmlcov",
+        "legacy_runtimes",
+        "runs",
+        "temp",
+        "logs",
+        "models",
+        "scratch",
+        "weights",
+        "workspace",
+    }
+    skip_prefixes = {
+        ("tests", ".pytest_basetemp"),
+        ("tests", ".pytest_tmp"),
+        ("tests", "pytest_tmp"),
+        ("yolov8", "runs"),
+        ("yolov8", "temp"),
+        ("yolov8", "test_assets"),
+        ("yolov8", "test_data"),
+        ("yolov8", "weights"),
     }
 
     for p in root.rglob("*"):
         if p.is_dir():
             continue
-        if any(part in skip_dirs for part in p.parts):
+        rel_parts = p.relative_to(root).parts
+        if any(part in skip_anywhere_dirs for part in rel_parts):
+            continue
+        if rel_parts and rel_parts[0] in skip_root_dirs:
+            continue
+        if any(rel_parts[: len(prefix)] == prefix for prefix in skip_prefixes):
             continue
         if p.suffix.lower() in exts:
             yield p
@@ -97,10 +132,10 @@ def iter_files(root: Path) -> Iterable[Path]:
 
 def read_text(p: Path) -> str | None:
     try:
-        return p.read_text(encoding="utf-8")
+        return p.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         try:
-            return p.read_text(encoding="utf-8-sig")
+            return p.read_text(encoding="utf-8")
         except Exception:
             return None
     except Exception:
@@ -116,6 +151,73 @@ def add_regex_findings(text: str, report: FileReport) -> None:
             col = start - (text.rfind("\n", 0, start) + 1)
             excerpt = text.splitlines()[line - 1].strip() if 0 <= line - 1 < len(text.splitlines()) else None
             report.findings.append(Finding(kind=kind, message=f"Matched pattern: {pat}", line=line, column=col, excerpt=excerpt))
+
+
+def _name_of(node: ast.AST | None) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _name_of(node.value)
+        return f"{parent}.{node.attr}" if parent else node.attr
+    return ""
+
+
+def _has_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    return any(_name_of(decorator) == name or _name_of(decorator).endswith(f".{name}") for decorator in node.decorator_list)
+
+
+def _is_protocol_class(node: ast.ClassDef) -> bool:
+    return any(_name_of(base) == "Protocol" or _name_of(base).endswith(".Protocol") for base in node.bases)
+
+
+def _is_not_implemented_raise(node: ast.Raise) -> bool:
+    exc = node.exc
+    if isinstance(exc, ast.Name):
+        return exc.id == "NotImplementedError"
+    if isinstance(exc, ast.Call):
+        return _name_of(exc.func) == "NotImplementedError"
+    return False
+
+
+def _is_debug_breakpoint_call(node: ast.Call) -> bool:
+    return _name_of(node.func) in {"breakpoint", "pdb.set_trace"}
+
+
+def _enclosing_function(
+    node: ast.AST,
+    parent_by_id: dict[int, ast.AST],
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    current = parent_by_id.get(id(node))
+    while current is not None:
+        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef):
+            return current
+        current = parent_by_id.get(id(current))
+    return None
+
+
+def _add_python_comment_findings(text: str, report: FileReport) -> None:
+    todo_fixme_pattern = re.compile(r"\b(?:TODO|FIXME)\b", flags=re.IGNORECASE)
+    xxx_pattern = re.compile(r"\bXXX\b")
+
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+        for token in tokens:
+            if token.type != tokenize.COMMENT:
+                continue
+            matches = list(todo_fixme_pattern.finditer(token.string)) + list(xxx_pattern.finditer(token.string))
+            for match in sorted(matches, key=lambda item: item.start()):
+                line, column = token.start[0], token.start[1] + match.start()
+                report.findings.append(
+                    Finding(
+                        kind="TODO/FIXME",
+                        message="Matched TODO/FIXME marker in Python comment",
+                        line=line,
+                        column=column,
+                        excerpt=token.line.strip(),
+                    )
+                )
+    except tokenize.TokenError:
+        return
 
 
 def audit_python(p: Path, text: str, report: FileReport) -> None:
@@ -143,6 +245,10 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
     class_count = 0
     pass_count = 0
     raise_count = 0
+    parent_by_id: dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parent_by_id[id(child)] = parent
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -155,7 +261,11 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
             func_count += 1
             # flag "empty" function bodies that are only `pass` or `...`
             body = node.body or []
-            if len(body) == 1 and isinstance(body[0], ast.Pass):
+            parent = parent_by_id.get(id(node))
+            is_protocol_method = isinstance(parent, ast.ClassDef) and _is_protocol_class(parent)
+            is_abstract_method = _has_decorator(node, "abstractmethod")
+            is_contract_method = is_protocol_method or is_abstract_method
+            if len(body) == 1 and isinstance(body[0], ast.Pass) and not is_contract_method:
                 report.findings.append(
                     Finding(
                         kind="IncompleteImplementation",
@@ -164,7 +274,13 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
                         column=node.col_offset,
                     )
                 )
-            if len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) and body[0].value.value is Ellipsis:
+            if (
+                len(body) == 1
+                and isinstance(body[0], ast.Expr)
+                and isinstance(getattr(body[0], "value", None), ast.Constant)
+                and body[0].value.value is Ellipsis
+                and not is_contract_method
+            ):
                 report.findings.append(
                     Finding(
                         kind="IncompleteImplementation",
@@ -179,6 +295,26 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
             pass_count += 1
         elif isinstance(node, ast.Raise):
             raise_count += 1
+            enclosing_function = _enclosing_function(node, parent_by_id)
+            is_abstract_raise = enclosing_function is not None and _has_decorator(enclosing_function, "abstractmethod")
+            if _is_not_implemented_raise(node) and not is_abstract_raise:
+                report.findings.append(
+                    Finding(
+                        kind="NotImplementedError",
+                        message="Raises NotImplementedError",
+                        line=getattr(node, "lineno", None),
+                        column=getattr(node, "col_offset", None),
+                    )
+                )
+        elif isinstance(node, ast.Call) and _is_debug_breakpoint_call(node):
+            report.findings.append(
+                Finding(
+                    kind="debug breakpoint",
+                    message="Debug breakpoint call left in Python code",
+                    line=getattr(node, "lineno", None),
+                    column=getattr(node, "col_offset", None),
+                )
+            )
 
         # More reliable "incomplete / risky" checks
         if isinstance(node, ast.ExceptHandler) and node.type is None:
@@ -190,17 +326,6 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
                     column=getattr(node, "col_offset", None),
                 )
             )
-        if isinstance(node, ast.Raise) and node.exc is None:
-            # This is typically re-raising an active exception; it's valid, but often worth a note.
-            report.findings.append(
-                Finding(
-                    kind="Reraise",
-                    message="Bare 'raise' (re-raise). Ensure it occurs inside an except block and is intentional.",
-                    line=getattr(node, "lineno", None),
-                    column=getattr(node, "col_offset", None),
-                )
-            )
-
     report.stats.update(
         {
             "imports": sorted(set(imports)),
@@ -212,8 +337,7 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
         }
     )
 
-    # Regex findings for Python only for patterns that are safe and useful
-    add_regex_findings(text, report)
+    _add_python_comment_findings(text, report)
 
 
 def audit_textual(p: Path, text: str, report: FileReport) -> None:
@@ -254,7 +378,7 @@ def severity_score(rep: FileReport) -> int:
             score += 50
         elif f.kind in {"NotImplementedError"}:
             score += 40
-        elif f.kind in {"bare except"}:
+        elif f.kind == "BareExcept":
             score += 20
         elif f.kind in {"debug breakpoint"}:
             score += 20
@@ -338,4 +462,3 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
-

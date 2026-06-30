@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from yolov8.cli import COMMANDS
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAIN_PATH = PROJECT_ROOT / "main.py"
@@ -119,6 +121,7 @@ def test_main_help_dispatches_to_cli(monkeypatch):
         return 0
 
     cli_module.main = fake_cli
+    cli_module.COMMANDS = COMMANDS
     monkeypatch.setitem(sys.modules, "yolov8.cli", cli_module)
     monkeypatch.setattr(sys, "argv", ["main.py", "--help"])
 
@@ -141,6 +144,7 @@ def test_main_regular_cli_subcommand_dispatches_to_cli(monkeypatch):
         return 0
 
     cli_module.main = fake_cli
+    cli_module.COMMANDS = COMMANDS
     monkeypatch.setitem(sys.modules, "yolov8.cli", cli_module)
     monkeypatch.setattr(sys, "argv", ["main.py", "doctor"])
 
@@ -149,3 +153,27 @@ def test_main_regular_cli_subcommand_dispatches_to_cli(monkeypatch):
 
     assert exc_info.value.code == 0
     assert calls["cli"] == ["doctor"]
+
+
+@pytest.mark.parametrize("command", sorted(COMMANDS))
+def test_main_public_cli_help_subcommands_dispatch_to_cli(monkeypatch, command):
+    cfg = DummyConfig({"app.mode": None})
+    calls = {}
+    module = _load_main_module(monkeypatch, cfg, calls)
+
+    cli_module = types.ModuleType("yolov8.cli")
+
+    def fake_cli(argv):
+        calls["cli"] = list(argv)
+        return 0
+
+    cli_module.main = fake_cli
+    cli_module.COMMANDS = COMMANDS
+    monkeypatch.setitem(sys.modules, "yolov8.cli", cli_module)
+    monkeypatch.setattr(sys, "argv", ["main.py", command, "--help"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        module.main()
+
+    assert exc_info.value.code == 0
+    assert calls["cli"] == [command, "--help"]

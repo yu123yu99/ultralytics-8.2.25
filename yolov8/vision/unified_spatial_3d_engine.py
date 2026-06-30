@@ -23,6 +23,9 @@ class UnifiedSpatial3DEngine:
         self._depth_estimator: Optional[DepthEstimator] = None
         self._stereo_estimator: Optional[StereoDepthEstimator] = None
 
+        from yolov8.vision.online_calibration import OnlineCameraCalibrator
+        self._online_calibrator = OnlineCameraCalibrator(cfg)
+
     def _get_bool_config(self, key: str, default: bool = False) -> bool:
         if self.cfg is None or not hasattr(self.cfg, "get"):
             return default
@@ -39,12 +42,12 @@ class UnifiedSpatial3DEngine:
     ) -> List[Dict]:
         """
         输入单/双目帧以及 2D 检测框，自适应计算并生成包含 3D 世界坐标的丰富检测结果。
-        
+
         Args:
             left_frame: 单目图像或双目左图像
             right_frame: 双目右图像 (可选)
             detections_2d: 2D YOLO 目标检测输出 (格式: List[Dict])
-            
+
         Returns:
             富集后的目标检测列表，追加了 "depth" 和 "position_3d" 字典字段
         """
@@ -67,11 +70,14 @@ class UnifiedSpatial3DEngine:
                         if not isinstance(config_dict, dict):
                             config_dict = {}
                     self._stereo_estimator = StereoDepthEstimator(config_dict)
-                
+
                 # 双目计算视差与深度图
                 disparity = self._stereo_estimator.compute_disparity(left_frame, right_frame)
                 depth_map = self._stereo_estimator.compute_depth(disparity)
-                
+
+                # 在线相机外参校准自愈
+                self._online_calibrator.update(depth_map)
+
                 # 融合 3D 坐标
                 return enrich_detections_with_3d(
                     detections_2d,
@@ -86,10 +92,13 @@ class UnifiedSpatial3DEngine:
         try:
             if self._depth_estimator is None:
                 self._depth_estimator = DepthEstimator(self.cfg)
-            
+
             # 单目预测深度图
             depth_map = self._depth_estimator.estimate(left_frame)
-            
+
+            # 在线相机外参校准自愈
+            self._online_calibrator.update(depth_map)
+
             # 融合 3D 坐标
             return enrich_detections_with_3d(
                 detections_2d,

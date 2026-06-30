@@ -129,8 +129,15 @@ class LLaVABackend(VLMBackend):
             self.load_model()
 
             if self.model == "MockLocalLLaVAInstance":
-                result_text = f"[LLaVA 本地响应] 我看到了目标。Prompt: {request.prompt[:10]}..."
-                time.sleep(1.0)
+                result_text = f"[LLaVA 本地响应] Mock fallback active. Prompt: {request.prompt[:10]}..."
+                return VLMResponse(
+                    success=False,
+                    backend=VLMBackendEnum.LLAVA,
+                    raw_text="",
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                    error_message=result_text,
+                    is_mocked=True,
+                )
             else:
                 from PIL import Image
                 import torch

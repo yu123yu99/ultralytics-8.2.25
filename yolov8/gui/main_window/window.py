@@ -476,9 +476,49 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
             self._recorder.stop_recording()
 
         # 2. 安全停止推理线程
-        if self._video_thread and self._video_thread.isRunning():
-            self._video_thread.stop()
-            self._video_thread.wait(2000)
+        video_thread = self._video_thread
+        if video_thread is not None:
+            try:
+                if video_thread.isRunning():
+                    video_thread.stop()
+                    video_thread.wait(2000)
+            finally:
+                try:
+                    still_running = bool(video_thread.isRunning())
+                except RuntimeError:
+                    still_running = False
+                if still_running:
+                    logger.warning("VideoThread did not stop within close timeout")
+                else:
+                    self._cleanup_video_thread(video_thread)
+
+        alert_overlay = getattr(self, "_alert", None)
+        if alert_overlay is not None:
+            try:
+                clear = getattr(alert_overlay, "_clear", None)
+                if callable(clear):
+                    clear()
+                alert_overlay.deleteLater()
+            except Exception as exc:
+                logger.debug("清理告警覆盖层失败: %s", exc)
+            finally:
+                self._alert = None
+
+        try:
+            get_loaded_tab = getattr(self._layout_manager, "get_loaded_center_tab", None)
+            radar_page = get_loaded_tab("industrial_access_center", "radar_3d") if callable(get_loaded_tab) else None
+            if radar_page is not None:
+                stop_sources = getattr(radar_page, "_stop_sources", None)
+                if callable(stop_sources):
+                    stop_sources()
+                proc_thread = getattr(radar_page, "_proc_thread", None)
+                if proc_thread is not None and proc_thread.isRunning():
+                    proc_thread.wait(2000)
+                cleanup = getattr(radar_page, "_cleanup_resources", None)
+                if callable(cleanup):
+                    cleanup()
+        except Exception as exc:
+            logger.warning("清理 3D 雷达页面后台资源失败: %s", exc)
 
         # 3. 等待启动健康检查线程收尾，避免窗口销毁时后台线程仍在发信号
         if self._startup_health_thread and self._startup_health_thread.isRunning():
@@ -524,6 +564,7 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
                     self._tray.hide()
                 except Exception as hide_exc:
                     logger.debug("隐藏系统托盘失败: %s", hide_exc)
+            finally:
                 self._tray = None
 
         # 9. 停止全局看门狗与推流器，确保测试间清理干净

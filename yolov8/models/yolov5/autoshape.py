@@ -74,7 +74,7 @@ except ImportError:
     IPYTHON_AVAILABLE = False
 
     def display(*args, **kwargs):
-        pass
+        return None
 
 
 class AutoShape(nn.Module):

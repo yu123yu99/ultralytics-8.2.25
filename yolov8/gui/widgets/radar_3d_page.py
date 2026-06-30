@@ -102,10 +102,10 @@ class Radar3DPage(QWidget):
         # 4. 初始化视觉黑匣子回溯录影系统
         try:
             from yolov8.utils.vision.vision_blackbox import VisionBlackbox
-            bb_capacity = self._cfg_proxy.get("vision.blackbox.capacity", 300)
-            bb_dir = self._cfg_proxy.get("vision.blackbox.output_dir", "runs/blackbox_records")
-            bb_max_files = self._cfg_proxy.get("vision.blackbox.max_files", 50)
-            bb_max_size_mb = self._cfg_proxy.get("vision.blackbox.max_size_mb", 500.0)
+            bb_capacity = self._cfg_proxy.get("blackbox.capacity", 300)
+            bb_dir = self._cfg_proxy.get("blackbox.output_dir", "runs/blackbox_records")
+            bb_max_files = self._cfg_proxy.get("blackbox.max_files", 50)
+            bb_max_size_mb = self._cfg_proxy.get("blackbox.max_size_mb", 500.0)
             self._blackbox = VisionBlackbox(
                 capacity=bb_capacity,
                 output_dir=bb_dir,
@@ -360,10 +360,10 @@ class _DummyCfg:
                 "vision.radar.assoc_dist_m": global_config.get("vision.radar.assoc_dist_m", 2.0),
                 "vision.radar.alert_distance_m": global_config.get("vision.radar.alert_distance_m", 3.0),
                 "vision.radar.alert_cooldown_sec": global_config.get("vision.radar.alert_cooldown_sec", 5.0),
-                "vision.blackbox.capacity": global_config.get("vision.blackbox.capacity", 300),
-                "vision.blackbox.output_dir": global_config.get("vision.blackbox.output_dir", "runs/blackbox_records"),
-                "vision.blackbox.max_files": global_config.get("vision.blackbox.max_files", 50),
-                "vision.blackbox.max_size_mb": global_config.get("vision.blackbox.max_size_mb", 500.0),
+                "blackbox.capacity": global_config.get("blackbox.capacity", 300),
+                "blackbox.output_dir": global_config.get("blackbox.output_dir", "runs/blackbox_records"),
+                "blackbox.max_files": global_config.get("blackbox.max_files", 50),
+                "blackbox.max_size_mb": global_config.get("blackbox.max_size_mb", 500.0),
                 "vision.radar.radar_bg_color_bgr": global_config.get("vision.radar.radar_bg_color_bgr", [26, 16, 10]),
                 "vision.radar.grid_color_bgr": global_config.get("vision.radar.grid_color_bgr", [70, 80, 0]),
                 "vision.radar.safe_color_bgr": global_config.get("vision.radar.safe_color_bgr", [200, 255, 0]),
@@ -442,10 +442,10 @@ class _DummyCfg:
                 "vision.radar.assoc_dist_m": 2.0,
                 "vision.radar.alert_distance_m": 3.0,
                 "vision.radar.alert_cooldown_sec": 5.0,
-                "vision.blackbox.capacity": 300,
-                "vision.blackbox.output_dir": "runs/blackbox_records",
-                "vision.blackbox.max_files": 50,
-                "vision.blackbox.max_size_mb": 500.0,
+                "blackbox.capacity": 300,
+                "blackbox.output_dir": "runs/blackbox_records",
+                "blackbox.max_files": 50,
+                "blackbox.max_size_mb": 500.0,
                 "vision.radar.radar_bg_color_bgr": [26, 16, 10],
                 "vision.radar.grid_color_bgr": [70, 80, 0],
                 "vision.radar.safe_color_bgr": [200, 255, 0],

@@ -9,6 +9,8 @@ from typing import Optional, Dict, Any, List, Union
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 
+from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
+
 
 class PathsConfig(BaseModel):
     """路径配置"""
@@ -30,8 +32,8 @@ class PathsConfig(BaseModel):
 class ModelConfig(BaseModel):
     """模型配置"""
 
-    type: str = Field(default="yolov8/weights/yolov8n.pt", description="模型类型")
-    path: str = Field(default="yolov8/weights/yolov8n.pt", description="模型路径")
+    type: str = Field(default=DEFAULT_MODEL_PATH, description="模型类型")
+    path: str = Field(default=DEFAULT_MODEL_PATH, description="模型路径")
     device: str = Field(default="auto", description="设备类型")
     imgsz: int = Field(default=640, ge=32, le=1280, description="图像尺寸")
     # ✅ 专家级优化：自动导出配置
@@ -171,6 +173,165 @@ class VisualizationConfig(BaseModel):
     model_config = {"extra": "allow", "validate_assignment": True}
 
 
+class OCRPluginConfig(BaseModel):
+    """OCR 插件配置"""
+
+    enabled: bool = Field(default=False, description="启用 OCR 插件")
+    lang: str = Field(default="ch", description="识别语言")
+    use_angle_cls: bool = Field(default=True, description="启用文字方向分类")
+    use_gpu: bool = Field(default=True, description="是否使用 GPU")
+    fallback_mode: str = Field(default="vlm", description="降级模式 (vlm, mock)")
+    roi_classes: List[str] = Field(default_factory=list, description="需要 OCR 的 YOLO 类别")
+    conf_threshold: float = Field(default=0.5, ge=0.0, le=1.0, description="置信度阈值")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class AnomalyDetectorPluginConfig(BaseModel):
+    """无监督异常检测插件配置"""
+
+    enabled: bool = Field(default=False, description="启用无监督异常检测插件")
+    backend: str = Field(default="statistical", description="异常检测后端 (statistical, vlm, model, mock)")
+    roi_classes: List[str] = Field(default_factory=list, description="需要异常检测的特定 ROI 类别（为空则对整图进行检测）")
+    anomaly_threshold: float = Field(default=0.5, ge=0.0, le=1.0, description="异常判定阈值")
+    vlm_prompt: str = Field(
+        default="请仔细观察此工业工件图像，是否存在划痕、污迹、裂纹、凹坑、变形等物理表面缺陷或装配缺陷？只回答'是'或'否'。",
+        description="VLM 后端的提示词"
+    )
+    statistical_method: str = Field(default="contrast", description="统计学方法的类型 (contrast, edge)")
+    model_path: str = Field(default="", description="外部无监督模型路径（ONNX/PT，当 backend 为 model 时使用）")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class OPCUAHandshakeConfig(BaseModel):
+    """OPC-UA 双向握手配置"""
+
+    enabled: bool = Field(default=False, description="是否启用双向握手")
+    trigger_node: str = Field(default="ns=2;s=Handshake_Trigger", description="触发检测的PLC节点ID")
+    done_node: str = Field(default="ns=2;s=Handshake_Done", description="通知PLC检测完成的AI节点ID")
+    result_node: str = Field(default="ns=2;s=Handshake_Result", description="存放检测结果的AI节点ID")
+
+
+class OPCUAGatewayConfig(BaseModel):
+    """OPC-UA 全局配置"""
+
+    reconnect_sec: float = Field(default=5.0)
+    reconnect_max_sec: float = 60.0
+    reconnect_exp_base: float = 2.0
+    reconnect_jitter_ratio: float = 0.2
+    reconnect_check_interval_sec: float = 2.0
+    queue_timeout_sec: float = 1.0
+    retry_delay_sec: float = 0.05
+    offline_buffer_batch_size: int = 1
+    offline_buffer_flush_interval: float = 0.0
+    endpoint: str = Field(default="opc.tcp://localhost:4840")
+    namespace: str = Field(default="urn:free:opcua:server")
+    heartbeat_node: str = Field(default="", description="心跳节点")
+    heartbeat_interval_sec: float = Field(default=5.0)
+    handshake: OPCUAHandshakeConfig = Field(default_factory=OPCUAHandshakeConfig)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class AutoFinetuneConfig(BaseModel):
+    """数据飞轮无人值守增量微调执行器配置"""
+
+    enabled: bool = Field(default=False, description="是否启用无人值守增量微调")
+    execution_hour: int = Field(default=2, description="执行小时（24小时制，默认凌晨2点）")
+    check_interval_sec: int = Field(default=60, description="轮询检测时间间隔（秒）")
+    max_gpu_util: float = Field(default=20.0, description="允许触发微调的最大GPU使用率")
+    epochs: int = Field(default=5, description="增量微调 Epoch 数")
+    batch_size: int = Field(default=8, description="Batch Size")
+    imgsz: int = Field(default=640, description="输入图像尺寸")
+    test_mode: bool = Field(default=False, description="测试模式（无视时间与负载轮询即触发）")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class AlertConfig(BaseModel):
+    """告警规则运行配置"""
+
+    rules_file: str = Field(default="yolov8/config/alert_rules.json")
+    serial_port: str = Field(default="")
+    serial_baud: int = Field(default=9600)
+    serial_timeout_sec: float = Field(default=1.0)
+    webhook_timeout_sec: float = Field(default=3.0)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class AuditConfig(BaseModel):
+    """审计日志运行配置"""
+
+    db_path: str = Field(default="data/audit.db")
+    sqlite_timeout_sec: float = Field(default=5.0)
+    queue_get_timeout_sec: float = Field(default=0.5)
+    batch_size: int = Field(default=50)
+    flush_interval_sec: float = Field(default=0.5)
+    writer_join_timeout_sec: float = Field(default=5.0)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class BlackboxVLMReportConfig(BaseModel):
+    """视觉黑盒 VLM 复盘报告配置"""
+
+    enabled: bool = Field(default=True)
+    backend: str = Field(default="mock")
+    timeout_sec: float = Field(default=5.0)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class BlackboxConfig(BaseModel):
+    """视觉黑盒运行配置"""
+
+    capacity: int = Field(default=300)
+    output_dir: str = Field(default="runs/blackbox_records")
+    max_files: int = Field(default=50)
+    max_size_mb: float = Field(default=500.0)
+    jpeg_quality: int = Field(default=80)
+    fps: float = Field(default=20.0)
+    vlm_report: BlackboxVLMReportConfig = Field(default_factory=BlackboxVLMReportConfig)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class WatchdogConfig(BaseModel):
+    """系统级看门狗守护配置"""
+
+    enabled: bool = Field(default=False, description="是否启用看门狗")
+    check_interval_sec: float = Field(default=10.0, description="健康检查间隔秒数")
+    health_url: str = Field(default="http://127.0.0.1:8000/health", description="健康检查URL")
+    max_failures: int = Field(default=3, description="最大允许连续失败次数")
+    timeout_sec: float = Field(default=5.0, description="请求超时时间秒数")
+    restart_command: str = Field(default="", description="自定义重启命令，为空时自动解析拉起")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class OnlineCalibrationConfig(BaseModel):
+    """在线相机外参自校准配置"""
+
+    enabled: bool = Field(default=False, description="是否启用相机外参在线自校准")
+    calibration_interval_frames: int = Field(default=100, description="自校准的帧率间隔，避免每帧都算消耗算力")
+    min_depth_m: float = Field(default=0.5, description="有效平面拟合的最小深度（米）")
+    max_depth_m: float = Field(default=10.0, description="有效平面拟合的最大深度（米）")
+    smoothing_alpha: float = Field(default=0.1, description="新外参更新时的平滑滤波指数系数（指数移动平均 EMA）")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class PluginsConfig(BaseModel):
+    """插件全局配置"""
+
+    ocr: OCRPluginConfig = Field(default_factory=OCRPluginConfig)
+    anomaly_detector: AnomalyDetectorPluginConfig = Field(default_factory=AnomalyDetectorPluginConfig)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
 class YOLOConfig(BaseModel):
     """YOLOv8 完整配置"""
 
@@ -183,6 +344,14 @@ class YOLOConfig(BaseModel):
     vlm: VLMConfig = Field(default_factory=VLMConfig)
     cluster: ClusterConfig = Field(default_factory=ClusterConfig)
     visualization: VisualizationConfig = Field(default_factory=VisualizationConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    opcua: OPCUAGatewayConfig = Field(default_factory=OPCUAGatewayConfig)
+    auto_finetune: AutoFinetuneConfig = Field(default_factory=AutoFinetuneConfig)
+    alert: AlertConfig = Field(default_factory=AlertConfig)
+    audit: AuditConfig = Field(default_factory=AuditConfig)
+    blackbox: BlackboxConfig = Field(default_factory=BlackboxConfig)
+    watchdog: WatchdogConfig = Field(default_factory=WatchdogConfig)
+    online_calibration: OnlineCalibrationConfig = Field(default_factory=OnlineCalibrationConfig)
 
     model_config = {
         "extra": "allow",

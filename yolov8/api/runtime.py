@@ -8,6 +8,8 @@ import asyncio
 import threading
 from typing import Any, Callable, Dict, Optional
 
+_MISSING = object()
+
 
 class ApiRuntime:
     """Holds mutable API runtime state outside the route module."""
@@ -66,13 +68,26 @@ class ApiRuntime:
         auth_method_str = current_config.get("api.auth_method", default="api_key")
         auth_method = self._resolve_auth_method(auth_method_str)
         return self._create_api_middleware(
-            auth_enabled=current_config.get("api.auth_enabled", default=False),
+            auth_enabled=self._resolve_auth_enabled(current_config),
             rate_limit_enabled=current_config.get("api.rate_limit_enabled", default=True),
             auth_method=auth_method,
             max_requests=current_config.get("api.max_requests", default=100),
             time_window=current_config.get("api.time_window", default=60.0),
             logger=self.logger,
         )
+
+    def _resolve_auth_enabled(self, current_config: Any) -> bool:
+        try:
+            value = current_config.get("api.auth_enabled", default=_MISSING)
+        except TypeError:
+            value = current_config.get("api.auth_enabled", _MISSING)
+
+        if value is _MISSING:
+            return True
+
+        if isinstance(value, str):
+            return value.strip().lower() not in {"0", "false", "no", "off", "none"}
+        return bool(value)
 
     def refresh(self, cfg: Any = None, *, clear_model_cache: bool = False) -> None:
         if cfg is not None:

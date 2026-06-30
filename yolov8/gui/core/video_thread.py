@@ -22,11 +22,12 @@ import cv2
 import numpy as np
 
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.core.inference.inference_engine import InferenceEngine as UnifiedInferenceEngine
 from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.utils.media_sources import is_image_source
 from yolov8.core.alert_rule_engine import AlertRuleEngine
 from yolov8.core.vlm_rule_engine import VLMRuleEngine
 from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
@@ -45,7 +46,7 @@ class VideoThread(QThread):
         status_changed (str):    线程状态文本变化（"Running" / "Stopped" 等）。
     """
 
-    frame_ready    = Signal(QPixmap)
+    frame_ready    = Signal(object)
     stats_updated  = Signal(dict)
     error_occurred = Signal(str)
     status_changed = Signal(str)
@@ -127,7 +128,7 @@ class VideoThread(QThread):
         按统一推理配置加载 YOLO 模型权重。
         必须在 start() 之前调用，或在子线程内部调用（本实现在 run() 内调用）。
         """
-        model_path = get_inference_model_path(self._config, self._config.get_model_path("yolov8/weights/yolov8n.pt"))
+        model_path = get_inference_model_path(self._config, self._config.get_model_path())
         params = build_inference_params(self._config)
         self._engine = UnifiedInferenceEngine(self._config)
         self._engine.load_model(model_path)
@@ -148,6 +149,28 @@ class VideoThread(QThread):
         # 1. 开启热温看门狗监控
         from yolov8.core.hardware_watchdog import HardwareWatchdog
         HardwareWatchdog.instance().start()
+
+        source = self._source if self._source is not None else 0
+        if isinstance(source, str) and source.isdigit():
+            source = int(source)
+
+        inference_params = build_inference_params(self._config)
+        conf_thresh: float = float(inference_params["conf"])
+        iou_thresh:  float = float(inference_params["iou"])
+        imgsz:       int   = int(inference_params["imgsz"])
+        frame_skip:  int   = self._config.get("video.frame_skip", 0)
+
+        if is_image_source(source):
+            try:
+                self._run_single_image_source(str(source), conf_thresh, iou_thresh, imgsz)
+            finally:
+                if self._engine is not None:
+                    self._engine.release()
+                    self._engine = None
+                    self._model = None
+                self._running = False
+                self.status_changed.emit("Stopped")
+            return
 
         # 2. 加载模型
         try:
@@ -385,8 +408,8 @@ class VideoThread(QThread):
                 # 仅在需要显示时才渲染带注释帧（set_show_frames(False) 可跳过 plot()）
                 if self._show_frames:
                     annotated = result.plot()
-                    pixmap = self._bgr_to_pixmap(annotated)
-                    self.frame_ready.emit(pixmap)
+                    image = self._bgr_to_qimage(annotated)
+                    self.frame_ready.emit(image)
 
                 # FPS 上限控制：若当帧耗时短于最小帧间隔，则 sleep 补齐
                 elapsed_frame = time.time() - _frame_start
@@ -438,10 +461,52 @@ class VideoThread(QThread):
     # 私有工具方法
     # ------------------------------------------------------------------
 
+    def _run_single_image_source(self, source: str, conf_thresh: float, iou_thresh: float, imgsz: int) -> None:
+        if self._engine is None:
+            self.load_model()
+
+        frame = cv2.imread(source)
+        if frame is None:
+            raise FileNotFoundError(f"Unable to read image source: {source}")
+
+        _conf = self._dyn_conf if self._dyn_conf is not None else conf_thresh
+        _iou = self._dyn_iou if self._dyn_iou is not None else iou_thresh
+        results = self._engine.predict_raw(
+            frame,
+            conf=_conf,
+            iou=_iou,
+            imgsz=imgsz,
+            classes=self._filter_classes,
+            verbose=False,
+        )
+        result = results[0] if results else None
+        boxes = result.boxes if result is not None else None
+        names = result.names if result is not None and result.names else {}
+        n_dets = len(boxes) if boxes is not None else 0
+        class_counts: dict[str, int] = {}
+        if boxes is not None and boxes.cls is not None:
+            for cls_id in boxes.cls.tolist():
+                label = names.get(int(cls_id), str(int(cls_id)))
+                class_counts[label] = class_counts.get(label, 0) + 1
+
+        self.stats_updated.emit(
+            {
+                "fps": 0.0,
+                "count": n_dets,
+                "class_counts": class_counts,
+                "frame_idx": 1,
+                "timestamp": time.time(),
+                "model_names": names,
+            }
+        )
+
+        if result is not None and self._show_frames:
+            self.frame_ready.emit(self._bgr_to_qimage(result.plot()))
+
     @staticmethod
-    def _bgr_to_pixmap(bgr_frame: np.ndarray) -> QPixmap:
+    def _bgr_to_qimage(bgr_frame: np.ndarray) -> QImage:
         """将 OpenCV BGR 帧转换为 PySide6 QPixmap。"""
         rgb  = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
         h, w, ch = rgb.shape
         img  = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888)
-        return QPixmap.fromImage(img)
+        return img.copy()

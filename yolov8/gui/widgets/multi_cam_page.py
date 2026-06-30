@@ -8,7 +8,7 @@ import time
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
@@ -86,7 +86,7 @@ class MultiCamPage(QWidget):
         count = self._cam_spin.value()
         self._rebuild_grid(count)
 
-        model_path = self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        model_path = self._config.get_model_path()
         try:
             from yolov8.utils.common.path import get_path_helper
 
@@ -126,7 +126,8 @@ class MultiCamPage(QWidget):
             level="OK",
         )
 
-    def _on_frame(self, cam_id: int, pixmap: QPixmap) -> None:
+    def _on_frame(self, cam_id: int, frame: QImage | QPixmap) -> None:
+        pixmap = frame if isinstance(frame, QPixmap) else QPixmap.fromImage(frame)
         self._latest_frames[cam_id] = pixmap
         if cam_id < len(self._displays):
             label = self._displays[cam_id]

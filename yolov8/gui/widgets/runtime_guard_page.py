@@ -226,7 +226,7 @@ class RuntimeGuardPage(QWidget):
 
     def _refresh_support_panel(self) -> None:
         profile = build_model_profile(
-            self._config.get_model_path("yolov8/weights/yolov8n.pt"),
+            self._config.get_model_path(),
             config=self._config,
         )
         populate_yolo_support_panel(

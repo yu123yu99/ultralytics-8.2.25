@@ -58,7 +58,7 @@ class _TrainWorker(QObject):
             else:
                 from yolov8.utils.common.path import get_path_helper
                 model_path = get_path_helper()._resolve_path(
-                    self._config.get_training_model_path("yolov8/weights/yolov8n.pt"),
+                    self._config.get_training_model_path(),
                     create=False,
                 )
 
@@ -493,7 +493,7 @@ def _train_worker_run_v2(self: "_TrainWorker") -> None:
             from yolov8.utils.common.path import get_path_helper
 
             model_path = get_path_helper()._resolve_path(
-                self._config.get_training_model_path("yolov8/weights/yolov8n.pt"),
+                self._config.get_training_model_path(),
                 create=False,
             )
 

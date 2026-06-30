@@ -1,6 +1,22 @@
 from yolov8.utils import ops_policy_runtime
 
 
+MOJIBAKE_MARKERS = (
+    "鏀",
+    "宸",
+    "浠",
+    "鍚",
+    "绔",
+    "椋",
+    "妯",
+    "寰",
+    "澶",
+    "璧",
+    "娴?",
+    "浣?",
+)
+
+
 def test_ops_policy_runtime_normalization_tables_are_readable_chinese():
     mappings = (
         ops_policy_runtime._OPS_POLICY_SOURCE_NORMALIZATION,
@@ -12,6 +28,8 @@ def test_ops_policy_runtime_normalization_tables_are_readable_chinese():
         for key, value in mapping.items():
             assert "??" not in key
             assert "??" not in value
+            assert not any(marker in key for marker in MOJIBAKE_MARKERS)
+            assert not any(marker in value for marker in MOJIBAKE_MARKERS)
 
 
 def test_ops_policy_runtime_normalizes_common_aliases():

@@ -86,3 +86,15 @@ def test_gui_config_manager_prefers_training_model_path_when_available(monkeypat
     gui_cfg = config_utils.GUIConfigManager()
 
     assert gui_cfg.get_training_model_path("fallback.pt") == "weights/train.pt"
+
+
+def test_gui_config_manager_uses_shared_default_model_path(monkeypatch):
+    import yolov8.config.config_utils as config_utils
+
+    dummy = _DummyConfigManager({})
+    monkeypatch.setattr(config_utils, "get_config_manager", lambda: dummy)
+
+    gui_cfg = config_utils.GUIConfigManager()
+
+    assert gui_cfg.get_model_path() == config_utils.DEFAULT_MODEL_PATH
+    assert gui_cfg.get_training_model_path() == config_utils.DEFAULT_MODEL_PATH

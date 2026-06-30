@@ -63,7 +63,7 @@ class QuantizePage(QWidget):
             from yolov8.utils.common.path import get_path_helper
 
             model_path = get_path_helper()._resolve_path(
-                self._config.get_model_path("yolov8/weights/yolov8n.pt")
+                self._config.get_model_path()
             )
             self._model_path = str(model_path)
             self._model_lbl.setText(Path(self._model_path).name)

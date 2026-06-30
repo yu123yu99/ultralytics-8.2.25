@@ -69,6 +69,17 @@ nvr:
   clip_dir: data/nvr_clips
 audit:
   db_path: data/audit.db
+  sqlite_timeout_sec: 5.0
+  queue_get_timeout_sec: 0.5
+  batch_size: 50
+  flush_interval_sec: 0.5
+  writer_join_timeout_sec: 5.0
+alert:
+  rules_file: yolov8/config/alert_rules.json
+  serial_port: ''
+  serial_baud: 9600
+  serial_timeout_sec: 1.0
+  webhook_timeout_sec: 3.0
 retention:
   max_days: 30
   min_free_gb: 10.0
@@ -285,6 +296,75 @@ data:
     max_samples: 2000
     severe_threshold: 0.8
     moderate_threshold: 0.35
+experiments:
+  industrial_defect:
+    dataset_root: datasets
+    default_dataset_name: industrial_defect_v1
+    reports_dir: runs/reports/industrial_defect
+    dataset_versions_dir: data/versions
+    manifest_filename: manifest.yaml
+    default_classes:
+    - scratch
+    - crack
+    - burr
+    - stain
+    - missing_edge
+    condition_tags:
+    - normal
+    - glare
+    - reflection
+    - dark
+    - blur
+    - stain
+    default_condition: normal
+    evaluation_split: test
+    iou_threshold: 0.5
+    random_seed: 42
+    mvtec:
+      repo_id: Voxel51/mvtec-ad
+      source_cache_dir: cache/mvtec_ad
+      source_split: test
+      classes:
+      - scratch
+      - crack
+      - bent
+      - damaged_case
+      - color
+      class_map: {}
+      condition_tags:
+      - real_mvtec
+      - mask_to_bbox
+      - controlled_lighting
+      - public_dataset
+      split_counts:
+        train: 4
+        val: 1
+        test: 1
+    smoke:
+      dataset_name: industrial_defect_mvtec_smoke
+      data_config: datasets/industrial_defect_mvtec_smoke/data.yaml
+      reports_dir: runs/reports/industrial_defect_mvtec_smoke
+      train_project: runs/train
+      predict_project: runs/predict
+      summary_stem: mvtec_three_run_gpu_smoke_summary
+      device: 0
+      imgsz: 320
+      batch: 8
+      fallback_batch: 4
+      amp: true
+      optimizer: auto
+      predict_conf: 0.001
+      predict_iou: 0.6
+      runs:
+      - name: smoke_mvtec_yolov8n_e3_gpu
+        model_path: yolov8n.pt
+        epochs: 3
+      - name: smoke_mvtec_yolov8n_e5_gpu
+        model_path: yolov8n.pt
+        epochs: 5
+      - name: smoke_mvtec_yolov8s_e3_gpu
+        model_path: yolov8s.pt
+        epochs: 3
 tools:
   auto_label:
     default_input_dir: data/samples
@@ -537,9 +617,34 @@ inference:
   rtsp_shm_size_bytes: 25165888
   rtsp_disconnect_timeout_sec: 5.0
   rtsp_skip_outdated_frames: true
+asset_hub:
+  target_path: yolov8/weights
+  cloud_manifest_url: ''
+  request_timeout_sec: 5.0
+  core_models:
+  - yolov8n.pt
+  - yolov8s.pt
 api:
   host: 0.0.0.0
   port: 8088
+  auth_enabled: true
+  auth_method: api_key
+  rate_limit_enabled: true
+  cors:
+    allow_origins:
+    - http://127.0.0.1
+    - http://localhost
+    allow_credentials: false
+    allow_methods:
+    - GET
+    - POST
+    - DELETE
+    - OPTIONS
+    allow_headers:
+    - Authorization
+    - Content-Type
+    - X-API-Key
+    - X-Session-ID
   max_concurrent_requests: 4
   oom_memory_threshold_gb: 1.0
   alert_history_max_limit: 2000
@@ -835,6 +940,17 @@ vlm:
   webhook_timeout_sec: 5.0
   max_retries: 3
   batch_size: 4
+blackbox:
+  capacity: 300
+  output_dir: runs/blackbox_records
+  max_files: 50
+  max_size_mb: 500.0
+  jpeg_quality: 80
+  fps: 20.0
+  vlm_report:
+    enabled: true
+    backend: mock
+    timeout_sec: 5.0
   enable_cache: true
   cache_dir: .cache/vlm
   prompt: ''
@@ -928,3 +1044,25 @@ stress_test:
   video_source: tests/pytest_tmp/test_realtime_stream_local_vid0/short_bus.mp4
 remote_sync:
   allow_mock_fallback: false
+auto_finetune:
+  enabled: false
+  execution_hour: 2
+  check_interval_sec: 60
+  max_gpu_util: 20.0
+  epochs: 5
+  batch_size: 8
+  imgsz: 640
+  test_mode: false
+watchdog:
+  enabled: false
+  check_interval_sec: 10.0
+  health_url: http://127.0.0.1:8000/health
+  max_failures: 3
+  timeout_sec: 5.0
+  restart_command: ''
+online_calibration:
+  enabled: false
+  calibration_interval_frames: 100
+  min_depth_m: 0.5
+  max_depth_m: 10.0
+  smoothing_alpha: 0.1

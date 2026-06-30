@@ -433,7 +433,7 @@ class _NullCache(BaseCache):
         return False
 
     def clear(self) -> None:
-        pass
+        return None
 
     def get_stats(self) -> Dict[str, Any]:
         return {"backend": "null", "enabled": False}

@@ -1,5 +1,7 @@
 from pathlib import Path
+from types import SimpleNamespace
 
+from yolov8.core import evaluator as evaluator_module
 from yolov8.core.evaluator import ModelEvaluator
 
 
@@ -76,3 +78,64 @@ def test_model_evaluator_exports_comparison_markdown_with_dynamic_metric_table(t
     assert "| 模型 | Top1 | Top5 | 推理(ms) |" in text
     assert "cls_b.pt" in text
     assert "0.9456" in text
+
+
+def test_model_evaluator_resolves_auto_device_before_model_val(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.pt"
+    data_yaml = tmp_path / "data.yaml"
+    model_path.write_text("weights", encoding="utf-8")
+    data_yaml.write_text("path: .\nnames: {0: scratch}\n", encoding="utf-8")
+    captured = {}
+
+    class _FakeModel:
+        def val(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                box=SimpleNamespace(map50=0.1, map=0.01, mp=0.2, mr=0.3),
+                speed={"preprocess": 1.0, "inference": 2.0, "postprocess": 3.0},
+            )
+
+    profile = SimpleNamespace(
+        supports_val=True,
+        task_type="detect",
+        task_label="目标检测",
+        family="yolov8",
+        version="YOLOv8",
+        capability_reason=lambda _capability: "",
+    )
+
+    monkeypatch.setattr(evaluator_module, "validate_model_path", lambda _path: None)
+    monkeypatch.setattr(evaluator_module, "load_yolo_family_model", lambda _path: (_FakeModel(), profile))
+    monkeypatch.setattr(evaluator_module, "infer_model_family", lambda _path: "yolov8")
+    monkeypatch.setattr(evaluator_module, "infer_model_task_type", lambda _path: "detect")
+    monkeypatch.setattr(
+        evaluator_module,
+        "extract_validation_metrics",
+        lambda *_args, **_kwargs: {
+            "mAP50": 0.1,
+            "mAP50-95": 0.01,
+            "Precision": 0.2,
+            "Recall": 0.3,
+            "primary_metric_label": "mAP50",
+            "display_metrics": [],
+        },
+    )
+    monkeypatch.setattr(
+        "yolov8.utils.model_loader.load_yolo_module_with_retry",
+        lambda logger=None: (object(), object()),
+    )
+    monkeypatch.setattr(
+        evaluator_module,
+        "resolve_validation_device",
+        lambda value: "0" if value == "auto" else value,
+    )
+
+    result = ModelEvaluator().evaluate_model(
+        model_path=str(model_path),
+        data_config=str(data_yaml),
+        device="auto",
+        plots=False,
+    )
+
+    assert captured["device"] == "0"
+    assert result["metrics"]["mAP50"] == 0.1

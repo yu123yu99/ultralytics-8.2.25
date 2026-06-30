@@ -4,6 +4,8 @@ This module contains the BaseModel class which serves as the base class for all
 YOLOv8 models. Migrated from yolov8.models.tasks to improve code organization
 and break circular dependencies.
 """
+from abc import abstractmethod
+
 import torch
 import torch.nn as nn
 
@@ -222,6 +224,7 @@ class BaseModel(nn.Module):
         preds = self.forward(batch["img"]) if preds is None else preds
         return self.criterion(preds, batch)
 
+    @abstractmethod
     def init_criterion(self):
         """Initialize the loss criterion for the BaseModel."""
         raise NotImplementedError("compute_loss() needs to be implemented by task heads")

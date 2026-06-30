@@ -13,7 +13,7 @@ class ValidatePageStateMixin:
         trained_model = _page_attr("find_preferred_trained_model")(self._config)
         if trained_model:
             return trained_model
-        return self._config.get_model_path("yolov8/weights/yolov8n.pt")
+        return self._config.get_model_path()
 
     def _apply_model_path(self, model_path: str) -> None:
         self._model_path = model_path

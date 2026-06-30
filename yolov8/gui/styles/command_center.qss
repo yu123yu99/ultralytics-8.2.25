@@ -803,6 +803,15 @@ QFrame#ErrorStatePanel {
     border-radius: 8px;
 }
 
+QScrollArea#DashboardScrollArea {
+    background: transparent;
+    border: none;
+}
+
+QScrollArea#DashboardScrollArea > QWidget > QWidget {
+    background: transparent;
+}
+
 QFrame#ErrorStatePanel {
     border-color: rgba(255, 68, 68, 0.42);
 }
@@ -824,6 +833,17 @@ QLabel#EmptyStateBadge {
     color: #22D3EE;
     background: rgba(8, 145, 178, 0.14);
     border: 1px solid rgba(34, 211, 238, 0.26);
+}
+
+QLabel#HomeEmptyStateTitle {
+    color: #F9FAFB;
+    font-size: 14px;
+    font-weight: 800;
+}
+
+QLabel#HomeEmptyStateDetail {
+    color: #9CA3AF;
+    font-size: 12px;
 }
 
 QLabel#LoadingStateBadge {

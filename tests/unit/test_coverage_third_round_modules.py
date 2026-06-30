@@ -786,7 +786,9 @@ def test_vlm_structured_failure_mock_and_api_basics(monkeypatch) -> None:
     assert any("Schema" in message for message in manager.logger.warning_messages)
 
     mock_backend = object.__new__(module.MockBackend)
-    assert module.MockBackend.load_model(mock_backend) is None
+    assert module.MockBackend.load_model(mock_backend) == "mock"
+    assert mock_backend.model == "mock"
+    assert mock_backend._warmup_complete is True
     assert "[Mock]" in module.MockBackend.analyze_image(mock_backend, "frame.jpg", "prompt")
     assert "[Mock]" in module.MockBackend.generate_report(mock_backend, ["a.jpg", "b.jpg"], {})
 
