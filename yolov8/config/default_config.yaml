@@ -348,6 +348,7 @@ api:
     max_workers: 10
     max_batch_size: 8
     device: auto
+    stop_poll_interval_sec: 0.2
 paths:
   outputs:
     root: runs

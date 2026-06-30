@@ -36,7 +36,7 @@ class _UvicornThread(QThread):
     def run(self) -> None:
         try:
             import uvicorn
-            from yolov8.api.server import app
+            from yolov8.api import server as api_server_module
 
             class _Handler(logging.Handler):
                 def __init__(self, sig: Signal) -> None:
@@ -56,8 +56,12 @@ class _UvicornThread(QThread):
                 target_logger.addHandler(handler)
                 self._handlers.append((target_logger, handler))
 
+            server_app = api_server_module.app or api_server_module.create_app()
+            if server_app is None:
+                raise RuntimeError("API application is not available")
+
             config = uvicorn.Config(
-                app=app,
+                app=server_app,
                 host=self._host,
                 port=self._port,
                 log_level="info",

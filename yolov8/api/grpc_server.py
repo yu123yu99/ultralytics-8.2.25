@@ -91,6 +91,16 @@ def resolve_grpc_server_config(
     )
 
 
+def _resolve_stop_poll_interval(config_manager: Any) -> float:
+    raw_value = _configured_value(config_manager, "api.grpc.stop_poll_interval_sec")
+    if raw_value in (None, ""):
+        raise ValueError("Missing gRPC server configuration: stop_poll_interval_sec")
+    interval = float(raw_value)
+    if interval <= 0:
+        raise ValueError("api.grpc.stop_poll_interval_sec must be positive")
+    return interval
+
+
 class ModelServicer:
     """gRPC模型服务实现"""
     
@@ -256,6 +266,7 @@ def serve(
     bind_host: Optional[str] = None,
     max_batch_size: Optional[int] = None,
     config_manager: Any = None,
+    stop_event: Any = None,
 ):
     """
     启动gRPC服务器
@@ -265,8 +276,9 @@ def serve(
         max_workers: 最大工作线程数
         device: 推理设备
     """
+    cfg = config_manager or get_config_manager()
     server_config = resolve_grpc_server_config(
-        config_manager=config_manager,
+        config_manager=cfg,
         model_path=model_path,
         bind_host=bind_host,
         port=port,
@@ -279,7 +291,7 @@ def serve(
         server_config.model_path,
         device=server_config.device,
         max_batch_size=server_config.max_batch_size,
-        config_manager=config_manager,
+        config_manager=cfg,
     )
     
     # 注册服务（需要先定义.proto文件并生成代码）
@@ -295,7 +307,16 @@ def serve(
     logger.info("  device: %s", server_config.device)
     
     try:
-        server.wait_for_termination()
+        if stop_event is None:
+            server.wait_for_termination()
+        else:
+            stop_poll_interval = _resolve_stop_poll_interval(cfg)
+            while not stop_event.is_set():
+                if server.wait_for_termination(timeout=stop_poll_interval):
+                    return
+            logger.info("gRPC server stop event received")
+            server.stop(0)
+            logger.info("gRPC server stopped")
     except KeyboardInterrupt:
         logger.info("gRPC server shutting down")
         server.stop(0)
