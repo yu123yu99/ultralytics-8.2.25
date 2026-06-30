@@ -12,7 +12,30 @@ from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
 import shutil
 import random
-from yolov8.utils.data.augmentation_pipeline import AugmentationPipeline, create_augmentation_pipeline
+from yolov8.utils.data.augmentation_pipeline import (
+    AugmentationPipeline,
+    FlipStrategy,
+    create_augmentation_pipeline,
+)
+
+
+def _flip_yolo_labels_horizontally(labels_raw: str) -> str:
+    """Horizontally flip normalized YOLO labels."""
+    flipped_lines: List[str] = []
+    for line in labels_raw.splitlines():
+        parts = line.strip().split()
+        if len(parts) < 5:
+            if line.strip():
+                flipped_lines.append(line)
+            continue
+        try:
+            center_x = 1.0 - float(parts[1])
+        except ValueError:
+            flipped_lines.append(line)
+            continue
+        parts[1] = f"{max(0.0, min(1.0, center_x)):.6f}"
+        flipped_lines.append(" ".join(parts))
+    return "\n".join(flipped_lines)
 
 
 class DatasetAugmenter:
@@ -101,17 +124,17 @@ class DatasetAugmenter:
                 
                 # 增强图像
                 for i in range(num_augmentations_per_image):
-                    augmented_img = self._augment_image(img_file)
+                    augmented_img, augmented_labels = self._augment_image_and_labels(img_file)
                     if augmented_img is not None:
                         aug_name = f"{img_file.stem}_aug{i}{img_file.suffix}"
                         aug_path = self.output_images_dir / aug_name
                         cv2.imwrite(str(aug_path), augmented_img)
                         
-                        # 复制标签（增强不改变标注位置）
+                        # 写出与图像几何变换同步后的标签。
                         label_file = self.labels_dir / f"{img_file.stem}.txt"
                         if label_file.exists():
                             aug_label_path = self.output_labels_dir / f"{Path(aug_name).stem}.txt"  # ✅ 修复：使用 Path() 包装
-                            shutil.copy2(label_file, aug_label_path)
+                            aug_label_path.write_text(augmented_labels, encoding="utf-8")
                         
                         augmented_count += 1
                         self._successful_augmentations += 1
@@ -149,18 +172,42 @@ class DatasetAugmenter:
         Returns:
             增强后的图像或None
         """
+        augmented, _labels = self._augment_image_and_labels(image_path)
+        return augmented
+
+    def _augment_image_and_labels(self, image_path: Path) -> Tuple[Optional[np.ndarray], str]:
+        """
+        增强单张图像，并同步更新会受几何增强影响的 YOLO 标签。
+
+        Args:
+            image_path: 图像路径
+
+        Returns:
+            增强后的图像和标签文本；读取失败时返回 (None, "")。
+        """
         try:
             image = cv2.imread(str(image_path))
             if image is None:
-                return None
-            
-            # 使用增强管道处理
-            augmented = self.augmentation_pipeline.process(image)
-            return augmented
-            
+                return None, ""
+
+            label_file = self.labels_dir / f"{image_path.stem}.txt"
+            labels_raw = label_file.read_text(encoding="utf-8").strip() if label_file.exists() else ""
+            augmented = image.copy()
+            labels_text = labels_raw
+
+            for strategy in self.augmentation_pipeline.pipeline:
+                if isinstance(strategy, FlipStrategy):
+                    if random.random() < 0.5:
+                        augmented = cv2.flip(augmented, 1)
+                        labels_text = _flip_yolo_labels_horizontally(labels_text)
+                    continue
+                augmented = strategy.apply(augmented)
+
+            return augmented, labels_text
+
         except Exception as e:
             self.logger.error(f"增强图像失败 {image_path}: {e}")
-            return None
+            return None, ""
     
     def get_statistics(self) -> Dict[str, Any]:
         """
