@@ -579,6 +579,9 @@ camera_calibration:
 experimental:
   twin_sync_url: "127.0.0.1:8211"
 
+incremental_training:
+  forgetting_threshold_pct: 5.0
+
 reid:
   feature_dim: 32            # 外观特征向量维度（颜色直方图分箱数）
   match_threshold: 0.35      # 余弦距离阈值（< 此值认为是同一人）
