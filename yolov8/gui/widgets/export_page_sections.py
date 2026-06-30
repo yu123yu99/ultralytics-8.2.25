@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel
 
 _EXPORT_FORMATS = ["onnx", "torchscript", "native_bundle", "openvino", "coreml", "tflite"]
@@ -45,7 +46,7 @@ def _build_ui(self) -> None:
     model_row.addWidget(self._model_lbl, 1)
     btn_browse = QPushButton("浏览")
     btn_browse.setObjectName("BtnSecondary")
-    btn_browse.setFixedSize(70, 26)
+    apply_action_button_metrics(btn_browse, fixed_width=78)
     btn_browse.clicked.connect(self._on_choose_model)
     model_row.addWidget(btn_browse)
     select_layout.addLayout(model_row)
@@ -83,7 +84,7 @@ def _build_ui(self) -> None:
 
     self._btn_export = QPushButton("开始导出")
     self._btn_export.setObjectName("BtnPrimary")
-    self._btn_export.setFixedWidth(130)
+    apply_action_button_metrics(self._btn_export, fixed_width=130)
     self._btn_export.clicked.connect(self._on_export)
     root.addWidget(self._btn_export, alignment=Qt.AlignmentFlag.AlignLeft)
 
@@ -109,7 +110,7 @@ def _build_ui(self) -> None:
     self._btn_open = QPushButton("打开目录")
     self._btn_open.setObjectName("BtnSecondary")
     self._btn_open.setEnabled(False)
-    self._btn_open.setFixedWidth(140)
+    apply_action_button_metrics(self._btn_open, fixed_width=140)
     self._btn_open.clicked.connect(self._on_open_dir)
     result_layout.addWidget(self._btn_open)
 

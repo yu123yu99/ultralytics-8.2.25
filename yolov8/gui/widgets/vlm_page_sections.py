@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.vlm_page_helpers import _BACKENDS, _PROMPT_PRESETS
 
 _BG_PRIMARY = "#0A0E1A"
@@ -85,7 +86,7 @@ def _build_left_panel(self) -> QFrame:
     row_img.addWidget(self._img_lbl, 1)
     btn_img = QPushButton("浏览")
     btn_img.setObjectName("BtnSecondary")
-    btn_img.setFixedWidth(64)
+    apply_action_button_metrics(btn_img, fixed_width=78)
     btn_img.clicked.connect(self._on_choose_image)
     row_img.addWidget(btn_img)
     layout.addLayout(row_img)
@@ -105,7 +106,7 @@ def _build_left_panel(self) -> QFrame:
     for label, prompt in _PROMPT_PRESETS:
         btn = QPushButton(label)
         btn.setObjectName("BtnSecondary")
-        btn.setFixedHeight(24)
+        apply_action_button_metrics(btn)
         btn.clicked.connect(lambda _, p=prompt: self._prompt_edit.setPlainText(p))
         prompts_row.addWidget(btn)
     layout.addLayout(prompts_row)
@@ -138,12 +139,13 @@ def _build_left_panel(self) -> QFrame:
     frame_status_row.addStretch()
     btn_clear_ctx = QPushButton("清空")
     btn_clear_ctx.setObjectName("BtnSecondary")
-    btn_clear_ctx.setFixedSize(52, 22)
+    apply_action_button_metrics(btn_clear_ctx, fixed_width=60)
     btn_clear_ctx.clicked.connect(self._on_clear_context)
     frame_status_row.addWidget(btn_clear_ctx)
     temporal_layout.addLayout(frame_status_row)
 
     self._btn_temporal = QPushButton("分析时序上下文")
+    apply_action_button_metrics(self._btn_temporal)
     self._btn_temporal.setStyleSheet(
         "background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7C3AED, stop:1 #2563EB);"
         "color:#FFF; border-radius:6px; padding:6px 10px; font-weight:bold; font-size:11px;"

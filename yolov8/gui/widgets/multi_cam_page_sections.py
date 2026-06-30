@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 
 def _build_ui(self) -> None:
     root = QVBoxLayout(self)
@@ -99,7 +101,7 @@ def _build_header(self) -> QHBoxLayout:
 
     self._btn_run = QPushButton("开始")
     self._btn_run.setObjectName("BtnPrimary")
-    self._btn_run.setFixedWidth(100)
+    apply_action_button_metrics(self._btn_run, fixed_width=100)
     self._btn_run.clicked.connect(self._on_toggle)
     header.addWidget(self._btn_run)
 
@@ -137,7 +139,7 @@ def _build_reid_panel(self) -> QFrame:
 
     btn_clear = QPushButton("清空")
     btn_clear.setObjectName("BtnSecondary")
-    btn_clear.setFixedSize(48, 24)
+    apply_action_button_metrics(btn_clear, fixed_width=56)
     btn_clear.clicked.connect(self._reid_log.clear)
     stat_row.addWidget(btn_clear)
     layout.addLayout(stat_row)
@@ -162,7 +164,7 @@ def _build_stats_bar(self) -> QHBoxLayout:
 
     self._nvr_dir_btn = QPushButton("剪辑目录")
     self._nvr_dir_btn.setObjectName("BtnSecondary")
-    self._nvr_dir_btn.setFixedSize(72, 24)
+    apply_action_button_metrics(self._nvr_dir_btn, fixed_width=88)
     self._nvr_dir_btn.setToolTip("打开 NVR 取证剪辑目录")
     self._nvr_dir_btn.clicked.connect(self._on_open_nvr_dir)
     stats_row.addWidget(self._nvr_dir_btn)
