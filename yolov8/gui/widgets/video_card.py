@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 from yolov8.gui.utils.font_manager import make_mono_font
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 
 # ─── SVG 图标常量（stroke=currentColor 占位符）────────────────────────────
@@ -163,7 +164,7 @@ class VideoCard(QFrame):
         self._btn_shot.setIcon(_make_svg_icon(_SVG_CAMERA, gray_color, 14))
         self._btn_shot.setIconSize(QSize(14, 14))
         self._btn_shot.setToolTip("截取当前帧 (快捷键: S)")
-        self._btn_shot.setFixedSize(26, 22)
+        apply_action_button_metrics(self._btn_shot, fixed_width=34)
         self._btn_shot.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_shot.setObjectName("BtnSecondary")
         self._btn_shot.clicked.connect(self.screenshot_requested.emit)
@@ -173,7 +174,7 @@ class VideoCard(QFrame):
         self._btn_full.setIcon(_make_svg_icon(_SVG_FULLSCREEN, gray_color, 14))
         self._btn_full.setIconSize(QSize(14, 14))
         self._btn_full.setToolTip("全屏显示 (快捷键: F / 双击画面)")
-        self._btn_full.setFixedSize(26, 22)
+        apply_action_button_metrics(self._btn_full, fixed_width=34)
         self._btn_full.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_full.setObjectName("BtnSecondary")
         self._btn_full.clicked.connect(self.fullscreen_requested.emit)

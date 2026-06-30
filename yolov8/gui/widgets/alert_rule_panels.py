@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
 
 _BG_PRIMARY = "#0A0E1A"
@@ -262,6 +263,7 @@ def _make_event_panel(self) -> QWidget:
         """
     )
     clear_btn.clicked.connect(self._clear_events)
+    apply_action_button_metrics(clear_btn)
     hdr.addWidget(clear_btn)
     layout.addLayout(hdr)
 
@@ -318,7 +320,7 @@ def _stat_card(self, title: str, value: str, color: str) -> QFrame:
 
 def _btn(self, text: str, color: str) -> QPushButton:
     btn = QPushButton(text)
-    btn.setMinimumHeight(28)
+    apply_action_button_metrics(btn)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setStyleSheet(
         f"""

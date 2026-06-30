@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QSpacerItem, QSizePolicy, QLabel
 )
 from yolov8.gui.widgets.nav_icons import SVG_ICONS as _SVG_ICONS
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 
 class _NavButton(QPushButton):
@@ -129,7 +130,7 @@ class _NavSection(QFrame):
         self._header.setFlat(True)
         self._header.setCheckable(False)
         self._header.clicked.connect(self._toggle)
-        self._header.setFixedHeight(22)
+        apply_action_button_metrics(self._header)
         outer.addWidget(self._header)
 
         # ── 按钮容器 ──────────────────────────────────
@@ -315,7 +316,7 @@ class NavBar(QFrame):
         # ≡ 展开/收缩按钮
         self._toggle_btn = QPushButton("≡")
         self._toggle_btn.setObjectName("NavToggleBtn")
-        self._toggle_btn.setFixedSize(26, 26)
+        apply_action_button_metrics(self._toggle_btn, fixed_width=32)
         self._toggle_btn.setFlat(True)
         self._toggle_btn.setToolTip("收缩导航栏")
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)

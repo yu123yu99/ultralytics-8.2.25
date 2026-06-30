@@ -25,6 +25,7 @@ from yolov8.gui.widgets.rtsp_manager_page_helpers import (
     _StreamView,
     _button_style,
 )
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import get_gui_bool_default, get_gui_float_default
 
 _BG_PRIMARY = "#0A0E1A"
@@ -274,7 +275,7 @@ def _make_control_area(self) -> QWidget:
 
 def _btn(self, text: str, color: str) -> QPushButton:
     btn = QPushButton(text)
-    btn.setMinimumHeight(28)
+    apply_action_button_metrics(btn)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setStyleSheet(_button_style(color))
     return btn

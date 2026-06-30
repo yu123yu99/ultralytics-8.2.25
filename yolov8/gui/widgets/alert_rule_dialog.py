@@ -21,6 +21,7 @@ from yolov8.gui.widgets.gui_defaults import (
     get_gui_float_default,
     get_gui_int_default,
 )
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +211,7 @@ class _RuleEditDialog(QDialog):
             btn = QPushButton(icon)
             btn.setCheckable(True)
             btn.setToolTip(tip)
-            btn.setFixedHeight(28)
+            apply_action_button_metrics(btn)
             btn.setStyleSheet(
                 f"QPushButton {{ background: {_BG_PRIMARY}; border: 1px solid {_BORDER};"
                 f" border-radius: 4px; color: {_TEXT_MUTED}; padding: 0 8px; }}"
@@ -224,7 +225,7 @@ class _RuleEditDialog(QDialog):
         ctrl_row.addStretch()
 
         self._btn_capture = QPushButton("📷 抓取当前帧")
-        self._btn_capture.setFixedHeight(28)
+        apply_action_button_metrics(self._btn_capture)
         self._btn_capture.setStyleSheet(
             f"QPushButton {{ background: rgba(16,185,129,0.15);"
             f" border: 1px solid #10B981; border-radius: 4px;"
@@ -235,7 +236,7 @@ class _RuleEditDialog(QDialog):
         ctrl_row.addWidget(self._btn_capture)
 
         btn_clear_roi = QPushButton("🗑 清空全部")
-        btn_clear_roi.setFixedHeight(28)
+        apply_action_button_metrics(btn_clear_roi)
         btn_clear_roi.setStyleSheet(
             f"QPushButton {{ background: rgba(239,68,68,0.12);"
             f" border: 1px solid {_ERROR}; border-radius: 4px;"
@@ -266,6 +267,8 @@ class _RuleEditDialog(QDialog):
         btns = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        for button in btns.buttons():
+            apply_action_button_metrics(button, min_width=80)
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)

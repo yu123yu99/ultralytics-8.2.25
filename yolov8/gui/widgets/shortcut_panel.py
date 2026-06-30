@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QGridLayout, QPushButton, QGraphicsOpacityEffect, QWidget
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 
 class ShortcutPanel(QFrame):
     """
@@ -72,7 +74,9 @@ class ShortcutPanel(QFrame):
         title_row.addStretch()
 
         close_btn = QPushButton("✕")
-        close_btn.setFixedSize(24, 24)
+        close_btn.setObjectName("ShortcutPanelCloseBtn")
+        close_btn.setToolTip("关闭快捷键面板")
+        apply_action_button_metrics(close_btn, fixed_width=32)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setStyleSheet(
             "QPushButton { color:#4B5563; background:transparent; border:none; font-size:14px; }"

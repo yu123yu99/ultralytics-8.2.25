@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.radar_3d_page_helpers import _ImageCanvas
 
 _BG_PRIMARY = "#0A0E1A"
@@ -216,7 +217,7 @@ def _make_param_panel(self) -> QWidget:
 
 def _btn(self, text: str, color: str) -> QPushButton:
     btn = QPushButton(text)
-    btn.setMinimumHeight(28)
+    apply_action_button_metrics(btn)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     btn.setStyleSheet(
         f"""
