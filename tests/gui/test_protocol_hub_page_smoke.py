@@ -1,3 +1,4 @@
+from PySide6.QtCore import qInstallMessageHandler
 from PySide6.QtWidgets import QTabWidget
 
 from yolov8.gui.widgets import protocol_hub_page as protocol_hub_page_module
@@ -42,6 +43,29 @@ def test_protocol_hub_page_uses_extracted_helpers_tabs_and_sections(qtbot):
     assert page._make_header.__module__.endswith("protocol_hub_page_sections")
     assert page._make_modbus_tab.__func__.__module__.endswith("protocol_hub_page_tabs")
     assert page._make_mqtt_tab.__func__.__module__.endswith("protocol_hub_page_tabs")
+
+
+def test_protocol_hub_page_stylesheets_parse_without_qt_warnings(qtbot, qapp):
+    messages = []
+
+    def _capture_message(mode, context, message):
+        messages.append(message)
+
+    previous_handler = qInstallMessageHandler(_capture_message)
+    try:
+        page = protocol_hub_page_module.ProtocolHubPage()
+        qtbot.addWidget(page)
+        page.resize(1280, 860)
+        page.show()
+        qtbot.wait(50)
+        qapp.processEvents()
+    finally:
+        qInstallMessageHandler(previous_handler)
+
+    parse_warnings = [
+        message for message in messages if "Could not parse stylesheet" in message
+    ]
+    assert parse_warnings == []
 
 
 def test_protocol_hub_page_modbus_read_uses_selected_function_code(qtbot, monkeypatch):
