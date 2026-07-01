@@ -22,14 +22,23 @@ class DatasetVersionManager:
         self.root_data = Path(root_dataset_path)
         self.repo_dir = Path(snapshot_repo_dir)
         self.repo_dir.mkdir(parents=True, exist_ok=True)
+
+    def _new_version_id(self) -> str:
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        base_id = f"v_{timestamp}"
+        version_id = base_id
+        suffix = 1
+        while (self.repo_dir / f"{version_id}.zip").exists() or (self.repo_dir / f"{version_id}.json").exists():
+            version_id = f"{base_id}_{suffix}"
+            suffix += 1
+        return version_id
         
     def create_snapshot(self, message: str = "Auto-snapshot"):
         """将当前目录压成 zip，并记录 Meta"""
         if not self.root_data.exists():
             return {"error": f"底层图库 {self.root_data} 不存在。"}
             
-        timestamp = time.strftime("%Y%m%d_%H%M%S")
-        version_id = f"v_{timestamp}"
+        version_id = self._new_version_id()
         
         zip_path = self.repo_dir / f"{version_id}.zip"
         meta_path = self.repo_dir / f"{version_id}.json"
