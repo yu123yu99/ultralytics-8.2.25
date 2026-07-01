@@ -119,22 +119,6 @@ class DatasetVersionManager:
         """
         hasher = hashlib.md5()
         
-        # 计算图像文件哈希
-        images_path = Path(images_dir)
-        if images_path.exists():
-            image_files = iter_image_files(images_path)
-            for img_file in image_files:
-                hasher.update(str(img_file.name).encode())
-                hasher.update(str(img_file.stat().st_size).encode())
-        
-        # 计算标签文件哈希
-        labels_path = Path(labels_dir)
-        if labels_path.exists():
-            label_files = sorted(labels_path.glob('*.txt'))
-            for label_file in label_files:
-                hasher.update(str(label_file.name).encode())
-                hasher.update(str(label_file.stat().st_size).encode())
-        
         images_root = Path(images_dir)
         if images_root.exists():
             for file_path in iter_image_files(images_root, recursive=True):
