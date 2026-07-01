@@ -10,6 +10,8 @@ from pathlib import Path
 import torch
 from ultralytics import YOLO
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 
 class AutoLabeler:
     """自动化标注器"""
@@ -26,8 +28,7 @@ class AutoLabeler:
         output_path.mkdir(parents=True, exist_ok=True)
 
         # 支持的图片格式
-        valid_formats = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
-        img_files = [f for f in input_path.iterdir() if f.suffix.lower() in valid_formats]
+        img_files = iter_image_files(input_path)
 
         print(f"🚀 开始自动标注 {len(img_files)} 张图片...")
 

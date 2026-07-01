@@ -16,6 +16,7 @@ from typing import List, Dict, Any, Optional, Tuple
 import cv2
 import numpy as np
 
+from yolov8.utils.data.image_extensions import iter_image_files
 from yolov8.utils.inference_config import get_inference_model_path
 
 logger = logging.getLogger(__name__)
@@ -61,13 +62,7 @@ class ActiveSampler:
         return number if math.isfinite(number) else default
 
     def _candidate_image_paths(self) -> List[Path]:
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-        if not self.images_dir.exists() or not self.images_dir.is_dir():
-            return []
-        return sorted([
-            p for p in self.images_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in valid_exts
-        ])
+        return iter_image_files(self.images_dir, config=self.cfg)
 
     @staticmethod
     def _empty_result(strategy: str, score_key: str = "scores") -> Dict[str, Any]:
@@ -182,8 +177,6 @@ class ActiveSampler:
         if budget <= 0:
             return self._empty_result("diversity", score_key="diversity_scores")
 
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-
         def _get_features(paths: List[Path]) -> np.ndarray:
             feats = []
             for p in paths:
@@ -205,10 +198,7 @@ class ActiveSampler:
 
         labeled_root = Path(labeled_images_dir) if labeled_images_dir else None
         if labeled_root and labeled_root.is_dir():
-            labeled_paths = sorted([
-                p for p in labeled_root.iterdir()
-                if p.is_file() and p.suffix.lower() in valid_exts
-            ])
+            labeled_paths = iter_image_files(labeled_root, config=self.cfg)
             labeled_feats = _get_features(labeled_paths)
         else:
             labeled_feats = np.zeros((0, cand_feats.shape[1]))

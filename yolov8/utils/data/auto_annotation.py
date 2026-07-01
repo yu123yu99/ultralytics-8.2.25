@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -275,7 +277,7 @@ class AutoAnnotation:
             output_dir.mkdir(parents=True, exist_ok=True)
 
         results = {"total": 0, "success": 0, "failed": 0, "annotations": []}
-        image_files = list(image_dir.glob("*.jpg")) + list(image_dir.glob("*.png"))
+        image_files = iter_image_files(image_dir)
         results["total"] = len(image_files)
 
         import torch # 动态导入用于清理

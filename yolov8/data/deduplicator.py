@@ -15,6 +15,8 @@ from typing import List, Tuple, Dict, Any, Optional
 import cv2
 import numpy as np
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -99,11 +101,7 @@ class Deduplicator:
             self.cfg.get("data.deduplicate.cosine_threshold")
             if cosine_threshold is None else cosine_threshold
         )
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-        image_paths = sorted([
-            p for p in self.images_dir.iterdir()
-            if p.suffix.lower() in valid_exts
-        ])
+        image_paths = iter_image_files(self.images_dir, config=self.cfg)
 
         if not image_paths:
             return {"duplicate_groups": [], "total_duplicates": 0, "suggested_remove": []}

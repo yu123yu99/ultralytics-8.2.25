@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import List, Dict, Optional
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 # import ultralytics only when needed to save initial load time
 try:
     from ultralytics import YOLO
@@ -66,8 +68,7 @@ class PseudoLabeler:
             
         out_path.mkdir(parents=True, exist_ok=True)
         
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp"}
-        image_files = [f for f in input_path.glob("**/*") if f.is_file() and f.suffix.lower() in valid_exts]
+        image_files = iter_image_files(input_path, recursive=True)
         
         logger.info(f"[PseudoLabeler] 开始执行，共发现未标注素材: {len(image_files)} 张图，准备强力洗刷...")
         

@@ -15,6 +15,8 @@ from pathlib import Path
 from datetime import datetime
 from dataclasses import dataclass, asdict, field
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 
 @dataclass
 class DatasetVersion:
@@ -120,7 +122,7 @@ class DatasetVersionManager:
         # 计算图像文件哈希
         images_path = Path(images_dir)
         if images_path.exists():
-            image_files = sorted(images_path.glob('*.jpg')) + sorted(images_path.glob('*.png'))
+            image_files = iter_image_files(images_path)
             for img_file in image_files:
                 hasher.update(str(img_file.name).encode())
                 hasher.update(str(img_file.stat().st_size).encode())
@@ -133,17 +135,19 @@ class DatasetVersionManager:
                 hasher.update(str(label_file.name).encode())
                 hasher.update(str(label_file.stat().st_size).encode())
         
-        for root_dir, patterns in (
-            (Path(images_dir), ("*.jpg", "*.jpeg", "*.png")),
-            (Path(labels_dir), ("*.txt",)),
-        ):
-            if not root_dir.exists():
-                continue
-            files = []
-            for pattern in patterns:
-                files.extend(root_dir.rglob(pattern))
-            for file_path in sorted(files, key=lambda p: p.relative_to(root_dir).as_posix()):
-                hasher.update(file_path.relative_to(root_dir).as_posix().encode("utf-8", errors="ignore"))
+        images_root = Path(images_dir)
+        if images_root.exists():
+            for file_path in iter_image_files(images_root, recursive=True):
+                hasher.update(file_path.relative_to(images_root).as_posix().encode("utf-8", errors="ignore"))
+                with open(file_path, "rb") as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        hasher.update(chunk)
+
+        labels_root = Path(labels_dir)
+        if labels_root.exists():
+            label_files = sorted(labels_root.rglob("*.txt"), key=lambda p: p.relative_to(labels_root).as_posix())
+            for file_path in label_files:
+                hasher.update(file_path.relative_to(labels_root).as_posix().encode("utf-8", errors="ignore"))
                 with open(file_path, "rb") as f:
                     for chunk in iter(lambda: f.read(1024 * 1024), b""):
                         hasher.update(chunk)

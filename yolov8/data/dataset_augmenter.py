@@ -17,9 +17,7 @@ from yolov8.utils.data.augmentation_pipeline import (
     FlipStrategy,
     create_augmentation_pipeline,
 )
-
-
-SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
+from yolov8.utils.data.image_extensions import iter_image_files
 
 
 def _flip_yolo_labels_horizontally(labels_raw: str) -> str:
@@ -110,11 +108,7 @@ class DatasetAugmenter:
         if num_augmentations_per_image < 0:
             raise ValueError("num_augmentations_per_image must be non-negative")
 
-        image_files = sorted(
-            path
-            for path in self.images_dir.iterdir()
-            if path.is_file() and path.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
-        )
+        image_files = iter_image_files(self.images_dir)
         total_images = len(image_files)
         
         augmented_count = 0

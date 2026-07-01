@@ -14,6 +14,8 @@ import logging
 import math
 from pathlib import Path
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 logger = logging.getLogger(__name__)
 
 class DriftTracker:
@@ -79,8 +81,7 @@ class DriftTracker:
         if self.cfg:
             config_max_samples = int(self.cfg.get("data.drift.max_samples", 2000))
         max_samples = self._normalize_max_samples(max_samples if max_samples is not None else config_max_samples)
-        valid_exts = {".jpg", ".png", ".jpeg", ".bmp"}
-        files = [f for f in p.glob("**/*") if f.is_file() and f.suffix.lower() in valid_exts]
+        files = iter_image_files(p, recursive=True, config=self.cfg)
         
         if not files:
             raise ValueError(f"目录 {dir_path} 中没有找到支持的图像。")
