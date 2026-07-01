@@ -185,6 +185,47 @@ def test_dataset_version_hash_tracks_configured_extension_content(monkeypatch, t
     assert first_hash != second_hash
 
 
+def test_dataset_version_creates_new_version_when_classes_file_changes(monkeypatch, tmp_path) -> None:
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    images.mkdir()
+    labels.mkdir()
+    (images / "sample.RAWIMG").write_bytes(b"raw")
+    (labels / "sample.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    classes = tmp_path / "classes.txt"
+    classes.write_text("cat\n", encoding="utf-8")
+
+    manager = DatasetVersionManager(
+        datasets_dir=str(tmp_path),
+        versions_dir=str(tmp_path / "versions"),
+    )
+    first = manager.create_version(
+        "classes-v1",
+        images_dir=str(images),
+        labels_dir=str(labels),
+        classes_file=str(classes),
+        create_snapshot=False,
+    )
+
+    classes.write_text("dog\n", encoding="utf-8")
+    second = manager.create_version(
+        "classes-v2",
+        images_dir=str(images),
+        labels_dir=str(labels),
+        classes_file=str(classes),
+        create_snapshot=False,
+    )
+
+    assert second.version_id != first.version_id
+    assert first.classes == ["cat"]
+    assert second.classes == ["dog"]
+    assert second.dataset_hash != first.dataset_hash
+
+
 def test_dataset_version_hash_uses_recursive_paths_and_content_once(monkeypatch, tmp_path) -> None:
     import hashlib
 

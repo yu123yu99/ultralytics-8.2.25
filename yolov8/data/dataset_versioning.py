@@ -106,13 +106,19 @@ class DatasetVersionManager:
         except Exception as e:
             self.logger.error(f"保存版本元数据失败: {e}")
     
-    def _calculate_dataset_hash(self, images_dir: str, labels_dir: str) -> str:
+    def _calculate_dataset_hash(
+        self,
+        images_dir: str,
+        labels_dir: str,
+        classes_file: Optional[str] = None,
+    ) -> str:
         """
         计算数据集哈希值
         
         Args:
             images_dir: 图像目录
             labels_dir: 标签目录
+            classes_file: 类别文件
             
         Returns:
             数据集哈希值
@@ -134,6 +140,13 @@ class DatasetVersionManager:
                 with open(file_path, "rb") as f:
                     for chunk in iter(lambda: f.read(1024 * 1024), b""):
                         hasher.update(chunk)
+
+        classes_path = Path(classes_file) if classes_file else None
+        if classes_path and classes_path.is_file():
+            hasher.update(b"classes_file")
+            with open(classes_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    hasher.update(chunk)
 
         return hasher.hexdigest()
     
@@ -234,7 +247,7 @@ class DatasetVersionManager:
             labels_dir = str(self.datasets_dir / 'labels')
         
         # 计算数据集哈希
-        dataset_hash = self._calculate_dataset_hash(images_dir, labels_dir)
+        dataset_hash = self._calculate_dataset_hash(images_dir, labels_dir, classes_file)
         
         # 检查是否已存在相同版本
         for version in self.versions.values():
