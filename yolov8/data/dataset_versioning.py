@@ -425,9 +425,11 @@ class DatasetVersionManager:
             
             # 恢复类别文件
             snapshot_classes = snapshot_path / 'classes.txt'
+            classes_target = Path(target_labels_dir).parent / 'classes.txt'
             if snapshot_classes.exists():
-                classes_target = Path(target_labels_dir).parent / 'classes.txt'
                 shutil.copy2(snapshot_classes, classes_target)
+            elif classes_target.exists():
+                classes_target.unlink()
             
             self._total_rollbacks += 1
             self.logger.info(f"已回滚到版本: {version_id} - {version.name}")

@@ -301,6 +301,57 @@ def test_dataset_version_snapshot_contains_only_tracked_files(monkeypatch, tmp_p
     assert (snapshot_path / "classes.txt").read_text(encoding="utf-8") == "object\n"
 
 
+def test_dataset_version_rollback_restores_only_snapshot_state(monkeypatch, tmp_path) -> None:
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
+
+    source_images = tmp_path / "source_images"
+    source_labels = tmp_path / "source_labels"
+    source_images.mkdir()
+    source_labels.mkdir()
+    (source_images / "tracked.RAWIMG").write_bytes(b"tracked-image")
+    (source_images / "notes.txt").write_text("source noise", encoding="utf-8")
+    (source_labels / "tracked.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    (source_labels / "cache.json").write_text("{}", encoding="utf-8")
+
+    manager = DatasetVersionManager(
+        datasets_dir=str(tmp_path),
+        versions_dir=str(tmp_path / "versions"),
+    )
+    version = manager.create_version(
+        "no-classes",
+        images_dir=str(source_images),
+        labels_dir=str(source_labels),
+        create_snapshot=True,
+    )
+
+    target_images = tmp_path / "target_images"
+    target_labels = tmp_path / "target_labels"
+    target_images.mkdir()
+    target_labels.mkdir()
+    (target_images / "old.RAWIMG").write_bytes(b"old-image")
+    (target_images / "notes.txt").write_text("old noise", encoding="utf-8")
+    (target_labels / "old.txt").write_text("old-label\n", encoding="utf-8")
+    (target_labels / "cache.json").write_text("old cache", encoding="utf-8")
+    (target_labels.parent / "classes.txt").write_text("stale-class\n", encoding="utf-8")
+
+    assert manager.rollback_to_version(
+        version.version_id,
+        target_images_dir=str(target_images),
+        target_labels_dir=str(target_labels),
+        backup_current=False,
+    ) is True
+
+    assert (target_images / "tracked.RAWIMG").read_bytes() == b"tracked-image"
+    assert not (target_images / "old.RAWIMG").exists()
+    assert not (target_images / "notes.txt").exists()
+    assert (target_labels / "tracked.txt").read_text(encoding="utf-8") == "0 0.5 0.5 0.2 0.2\n"
+    assert not (target_labels / "old.txt").exists()
+    assert not (target_labels / "cache.json").exists()
+    assert not (target_labels.parent / "classes.txt").exists()
+
+
 def test_dataset_augmenter_counts_configured_extension_images(monkeypatch, tmp_path) -> None:
     from yolov8.data.dataset_augmenter import DatasetAugmenter
 
