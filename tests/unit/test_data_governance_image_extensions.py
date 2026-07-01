@@ -185,6 +185,38 @@ def test_dataset_version_hash_tracks_configured_extension_content(monkeypatch, t
     assert first_hash != second_hash
 
 
+def test_dataset_version_hash_uses_recursive_paths_and_content_once(monkeypatch, tmp_path) -> None:
+    import hashlib
+
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+    from yolov8.utils.data.image_extensions import iter_image_files
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    nested_images = images / "nested"
+    nested_labels = labels / "nested"
+    nested_images.mkdir(parents=True)
+    nested_labels.mkdir(parents=True)
+    (images / "root.RAWIMG").write_bytes(b"image-root")
+    (nested_images / "nested.RAWIMG").write_bytes(b"image-nested")
+    (labels / "root.txt").write_text("root-label\n", encoding="utf-8")
+    (nested_labels / "nested.txt").write_text("nested-label\n", encoding="utf-8")
+
+    manager = object.__new__(DatasetVersionManager)
+
+    expected = hashlib.md5()
+    for image_path in iter_image_files(images, recursive=True):
+        expected.update(image_path.relative_to(images).as_posix().encode("utf-8", errors="ignore"))
+        expected.update(image_path.read_bytes())
+    for label_path in sorted(labels.rglob("*.txt"), key=lambda p: p.relative_to(labels).as_posix()):
+        expected.update(label_path.relative_to(labels).as_posix().encode("utf-8", errors="ignore"))
+        expected.update(label_path.read_bytes())
+
+    assert manager._calculate_dataset_hash(str(images), str(labels)) == expected.hexdigest()
+
+
 def test_dataset_version_metadata_counts_configured_extension_images(monkeypatch, tmp_path) -> None:
     from yolov8.data.dataset_versioning import DatasetVersionManager
 
