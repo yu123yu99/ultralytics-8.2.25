@@ -201,6 +201,9 @@ def test_dataset_version_metadata_counts_configured_extension_images(monkeypatch
         split_dir = images / split
         split_dir.mkdir()
         (split_dir / f"{split}.RAWIMG").write_bytes(split.encode("utf-8"))
+        label_split_dir = labels / split
+        label_split_dir.mkdir()
+        (label_split_dir / f"{split}.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
 
     manager = DatasetVersionManager(
         datasets_dir=str(tmp_path),
@@ -215,7 +218,7 @@ def test_dataset_version_metadata_counts_configured_extension_images(monkeypatch
     )
 
     assert version.images_count == 4
-    assert version.labels_count == 1
+    assert version.labels_count == 4
     assert version.train_count == 1
     assert version.val_count == 1
     assert version.test_count == 1
