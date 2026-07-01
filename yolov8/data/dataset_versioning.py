@@ -168,6 +168,15 @@ class DatasetVersionManager:
     def _count_image_files(self, directory: str, recursive: bool = False) -> int:
         """Count files recognized by the shared image-extension configuration."""
         return len(iter_image_files(directory, recursive=recursive))
+
+    def _count_label_files(self, directory: str, recursive: bool = False) -> int:
+        """Count YOLO label files without counting directories."""
+        dir_path = Path(directory)
+        if not dir_path.exists():
+            return 0
+
+        paths = dir_path.rglob("*.txt") if recursive else dir_path.glob("*.txt")
+        return sum(1 for path in paths if path.is_file())
     
     def _load_classes(self, classes_file: Optional[str] = None) -> List[str]:
         """加载类别列表"""
@@ -233,7 +242,7 @@ class DatasetVersionManager:
         
         # 统计信息
         images_count = self._count_image_files(images_dir, recursive=True)
-        labels_count = self._count_files(labels_dir, 'txt')
+        labels_count = self._count_label_files(labels_dir, recursive=True)
         classes = self._load_classes(classes_file)
         
         # 统计训练/验证/测试集
