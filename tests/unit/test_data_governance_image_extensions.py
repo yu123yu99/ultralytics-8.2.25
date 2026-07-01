@@ -185,6 +185,42 @@ def test_dataset_version_hash_tracks_configured_extension_content(monkeypatch, t
     assert first_hash != second_hash
 
 
+def test_dataset_version_metadata_counts_configured_extension_images(monkeypatch, tmp_path) -> None:
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    images.mkdir()
+    labels.mkdir()
+    (images / "root.RAWIMG").write_bytes(b"root")
+    (images / "notes.txt").write_text("not an image", encoding="utf-8")
+    (labels / "root.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    for split in ("train", "val", "test"):
+        split_dir = images / split
+        split_dir.mkdir()
+        (split_dir / f"{split}.RAWIMG").write_bytes(split.encode("utf-8"))
+
+    manager = DatasetVersionManager(
+        datasets_dir=str(tmp_path),
+        versions_dir=str(tmp_path / "versions"),
+    )
+
+    version = manager.create_version(
+        "configured-extension-counts",
+        images_dir=str(images),
+        labels_dir=str(labels),
+        create_snapshot=False,
+    )
+
+    assert version.images_count == 4
+    assert version.labels_count == 1
+    assert version.train_count == 1
+    assert version.val_count == 1
+    assert version.test_count == 1
+
+
 def test_dataset_augmenter_counts_configured_extension_images(monkeypatch, tmp_path) -> None:
     from yolov8.data.dataset_augmenter import DatasetAugmenter
 

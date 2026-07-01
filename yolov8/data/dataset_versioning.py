@@ -164,6 +164,10 @@ class DatasetVersionManager:
             return len(list(dir_path.glob('*')))
         else:
             return len(list(dir_path.glob(f'*.{extension}')))
+
+    def _count_image_files(self, directory: str, recursive: bool = False) -> int:
+        """Count files recognized by the shared image-extension configuration."""
+        return len(iter_image_files(directory, recursive=recursive))
     
     def _load_classes(self, classes_file: Optional[str] = None) -> List[str]:
         """加载类别列表"""
@@ -228,14 +232,14 @@ class DatasetVersionManager:
         version_id = self._new_version_id()
         
         # 统计信息
-        images_count = self._count_files(images_dir, 'jpg') + self._count_files(images_dir, 'png')
+        images_count = self._count_image_files(images_dir, recursive=True)
         labels_count = self._count_files(labels_dir, 'txt')
         classes = self._load_classes(classes_file)
         
         # 统计训练/验证/测试集
-        train_count = self._count_files(str(Path(images_dir) / 'train'), 'jpg')
-        val_count = self._count_files(str(Path(images_dir) / 'val'), 'jpg')
-        test_count = self._count_files(str(Path(images_dir) / 'test'), 'jpg')
+        train_count = self._count_image_files(str(Path(images_dir) / 'train'))
+        val_count = self._count_image_files(str(Path(images_dir) / 'val'))
+        test_count = self._count_image_files(str(Path(images_dir) / 'test'))
         
         # 创建快照
         snapshot_path = ""
