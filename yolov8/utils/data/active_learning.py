@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from collections import defaultdict
 import cv2
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 
 @dataclass
 class SampleScore:
@@ -93,7 +95,7 @@ class ActiveLearningSelector:
         self.logger.info(f"初始化样本池: {images_dir}")
 
         images_path = Path(images_dir)
-        image_files = list(images_path.glob("*.jpg")) + list(images_path.glob("*.png"))
+        image_files = iter_image_files(images_path)
 
         if labels_dir:
             labels_path = Path(labels_dir)

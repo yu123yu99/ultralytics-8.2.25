@@ -13,6 +13,8 @@ import numpy as np
 from pathlib import Path
 from typing import List, Dict
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 try:
     from ultralytics import YOLO
 except ImportError:
@@ -74,8 +76,7 @@ class LabelCleaner:
         p_img = Path(img_dir)
         p_lbl = Path(label_dir)
         
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp"}
-        images = [f for f in p_img.glob("**/*") if f.is_file() and f.suffix.lower() in valid_exts]
+        images = iter_image_files(p_img, recursive=True)
         
         logger.info(f"[LabelCleaner] 收到 {len(images)} 张审计请求，开始自动化交叉比对...")
         

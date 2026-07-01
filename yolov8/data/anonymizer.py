@@ -12,6 +12,8 @@ import math
 from pathlib import Path
 from typing import List, Optional
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 logger = logging.getLogger(__name__)
 
 class DataAnonymizer:
@@ -117,11 +119,10 @@ class DataAnonymizer:
     def batch_process(self, dir_path: str, model, conf=0.5):
         """批量对目录下的所有图片进行敏感信息审计并脱敏"""
         p = Path(dir_path)
-        exts = {'.jpg', '.jpeg', '.png', '.bmp'}
         if not p.exists() or not p.is_dir():
             logger.warning("[Anonymizer] Directory not found: %s", dir_path)
             return {"processed": 0, "failed": 0, "total": 0}
-        files = [f for f in p.glob("**/*") if f.suffix.lower() in exts]
+        files = iter_image_files(p, recursive=True)
         
         logger.info(f"[Anonymizer] 启动大规模脱敏扫描: {dir_path}")
         

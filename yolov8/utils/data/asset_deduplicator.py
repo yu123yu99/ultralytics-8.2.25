@@ -12,6 +12,8 @@ from pathlib import Path
 from dataclasses import dataclass
 from collections import defaultdict
 
+from yolov8.utils.data.image_extensions import get_configured_image_extensions
+
 try:
     from utils.common_init import init_common_modules
 
@@ -78,6 +80,11 @@ class AssetDeduplicator:
         """
         if file_extensions is None:
             file_extensions = [".pt", ".onnx", ".engine", ".pth"]
+        normalized_extensions = {
+            extension if extension.startswith(".") else f".{extension}"
+            for extension in (str(value).strip().lower() for value in file_extensions)
+            if extension
+        } if file_extensions else None
 
         # 按哈希值分组文件
         hash_to_files: Dict[str, List[Path]] = defaultdict(list)
@@ -89,7 +96,7 @@ class AssetDeduplicator:
 
             for file_path in directory.rglob("*"):
                 if file_path.is_file():
-                    if file_extensions and file_path.suffix not in file_extensions:
+                    if normalized_extensions is not None and file_path.suffix.lower() not in normalized_extensions:
                         continue
 
                     self._total_files_scanned += 1
@@ -139,7 +146,7 @@ class AssetDeduplicator:
                 base = Path(".")
             data_dirs = [base / "data/images", base / "data/JPEGImages"]
 
-        return self.find_duplicates(data_dirs, [".jpg", ".jpeg", ".png", ".bmp"])
+        return self.find_duplicates(data_dirs, list(get_configured_image_extensions()))
 
     def remove_duplicates(self, duplicate_groups: List[DuplicateGroup], dry_run: bool = True) -> Tuple[int, int]:
         """

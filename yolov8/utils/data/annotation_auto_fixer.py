@@ -13,6 +13,8 @@ import logging
 import shutil
 from dataclasses import dataclass
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 try:
     from ultralytics import YOLO
 except ImportError:
@@ -108,7 +110,7 @@ class AnnotationAutoFixer:
         result = FixResult()
 
         # 获取所有图像文件
-        image_files = list(images_dir.glob("*.jpg")) + list(images_dir.glob("*.png"))
+        image_files = iter_image_files(images_dir)
 
         for image_file in image_files:
             label_file = labels_dir / f"{image_file.stem}.txt"

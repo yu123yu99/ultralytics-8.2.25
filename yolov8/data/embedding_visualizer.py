@@ -15,6 +15,8 @@ from typing import Optional, List, Dict, Any, Tuple
 import cv2
 import numpy as np
 
+from yolov8.utils.data.image_extensions import iter_image_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -205,13 +207,9 @@ class EmbeddingVisualizer:
               - embeddings_2d: np.ndarray shape (N, 2)
               - outlier_mask: np.ndarray of bool
         """
-        valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
         if not self.images_dir.exists() or not self.images_dir.is_dir():
             return {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
-        image_paths = sorted(
-            [str(p) for p in self.images_dir.iterdir()
-             if p.is_file() and p.suffix.lower() in valid_exts]
-        )
+        image_paths = [str(path) for path in iter_image_files(self.images_dir, config=self.cfg)]
 
         if not image_paths:
             return {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
