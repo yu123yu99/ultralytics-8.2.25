@@ -23,12 +23,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 
 from yolov8.utils.config import ConfigManager
+from yolov8.utils.data.image_extensions import get_configured_image_extensions
 
 logger = logging.getLogger(__name__)
 
 # 校验结果项类型
 _IssueItem = Dict[str, str]  # {"file": str, "issue": str}
-_DEFAULT_IMG_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"]
 
 
 def _positive_int(value: Any, default: int) -> int:
@@ -55,23 +55,6 @@ def _cfg_bool(value: Any, default: bool = True) -> bool:
     if text in {"0", "false", "no", "n", "off", ""}:
         return False
     return default
-
-
-def _normalize_extensions(value: Any) -> set:
-    if isinstance(value, str):
-        for separator in [";", "\n", "\t", " "]:
-            value = value.replace(separator, ",")
-        value = value.split(",")
-    if not isinstance(value, (list, tuple, set)):
-        value = _DEFAULT_IMG_EXTS
-
-    normalized = set()
-    for ext in value:
-        ext = str(ext).strip().lower()
-        if not ext:
-            continue
-        normalized.add(ext if ext.startswith(".") else f".{ext}")
-    return normalized or set(_DEFAULT_IMG_EXTS)
 
 
 def _iter_issue_items(report: Dict[str, Any], section: str) -> List[_IssueItem]:
@@ -131,12 +114,7 @@ class DatasetValidator:
             cfg.get("data_pipeline.dataset_validation.max_workers", default=4),
             4,
         )
-        self._img_exts: set = _normalize_extensions(
-            cfg.get(
-                "data_pipeline.dataset_validation.image_extensions",
-                default=_DEFAULT_IMG_EXTS,
-            )
-        )
+        self._img_exts: set = set(get_configured_image_extensions(cfg))
         self._min_image_size_bytes: int = _positive_int(
             cfg.get(
                 "data_pipeline.dataset_validation.min_image_size_bytes",

@@ -111,7 +111,7 @@ def test_dataset_validator_falls_back_for_bad_config_values(tmp_path):
         DictConfig(
             {
                 "data_pipeline.dataset_validation.max_workers": 0,
-                "data_pipeline.dataset_validation.image_extensions": "jpg",
+                "data_pipeline.image.extensions": "jpg",
                 "data_pipeline.dataset_validation.check_empty_images": False,
                 "data.num_classes": "bad",
             }

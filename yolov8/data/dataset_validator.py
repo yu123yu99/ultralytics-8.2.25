@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Set
 # 向后兼容：保留原始 DatasetValidator 的代理导出
 # --------------------------------------------------------------------------
 from yolov8.data.validators.dataset_validator import DatasetValidator  # noqa: F401
+from yolov8.utils.data.image_extensions import get_configured_image_extensions
 
 __all__ = ["DatasetValidator", "DatasetPurityValidator"]
 
@@ -81,25 +82,6 @@ def _positive_int(value: Any, default: int) -> int:
     return number if number > 0 else default
 
 
-def _normalize_extensions(value: Any) -> frozenset:
-    if isinstance(value, str):
-        for separator in [";", "\n", "\t", " "]:
-            value = value.replace(separator, ",")
-        values = value.split(",")
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        values = value
-    else:
-        values = DatasetPurityValidator._IMG_EXTS
-
-    normalized = set()
-    for item in values:
-        text = str(item).strip().lower()
-        if not text:
-            continue
-        normalized.add(text if text.startswith(".") else f".{text}")
-    return frozenset(normalized or DatasetPurityValidator._IMG_EXTS)
-
-
 # ---------------------------------------------------------------------------
 # 类型别名
 # ---------------------------------------------------------------------------
@@ -132,9 +114,6 @@ class DatasetPurityValidator:
     """
 
     # 支持的图片扩展名
-    _IMG_EXTS: frozenset = frozenset(
-        {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
-    )
     # 最小合法图片文件大小（字节）
     _MIN_IMG_BYTES: int = 512
 
@@ -182,12 +161,7 @@ class DatasetPurityValidator:
             ),
             self._MIN_IMG_BYTES,
         )
-        img_exts = _cfg_get(
-            self._cfg,
-            "data_pipeline.dataset_validation.image_extensions",
-            default=list(self._IMG_EXTS),
-        )
-        self._img_exts: frozenset = _normalize_extensions(img_exts)
+        self._img_exts: frozenset = frozenset(get_configured_image_extensions(self._cfg))
 
         logger.info(
             f"[DatasetPurityValidator] 初始化: "

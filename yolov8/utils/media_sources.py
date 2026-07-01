@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
 
-IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"})
+from yolov8.utils.data.image_extensions import (
+    get_configured_image_extensions,
+    iter_image_files as iter_configured_image_files,
+)
+
+IMAGE_EXTENSIONS = frozenset(get_configured_image_extensions())
 VIDEO_EXTENSIONS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm", ".ts"})
 
 
@@ -22,7 +26,7 @@ def source_suffix(source: object) -> str:
 
 def is_image_source(source: object) -> bool:
     """Return True when source points to a supported still-image file."""
-    return source_suffix(source) in IMAGE_EXTENSIONS
+    return source_suffix(source) in get_configured_image_extensions()
 
 
 def is_video_source(source: object) -> bool:
@@ -32,17 +36,7 @@ def is_video_source(source: object) -> bool:
 
 def iter_image_files(root: str | Path, *, recursive: bool = True) -> list[Path]:
     """Collect supported image files from a file or directory."""
-    path = Path(root)
-    if path.is_file():
-        return [path] if path.suffix.lower() in IMAGE_EXTENSIONS else []
-    if not path.is_dir():
-        return []
-    iterator: Iterable[Path] = path.rglob("*") if recursive else path.iterdir()
-    return sorted(
-        candidate
-        for candidate in iterator
-        if candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS
-    )
+    return iter_configured_image_files(root, recursive=recursive)
 
 
 def _relative_parent(input_path: Path, relative_to: str | Path | None) -> Path:
@@ -77,7 +71,8 @@ def result_image_path(
     relative_parent = _relative_parent(source, relative_to) if preserve_tree else Path()
     output = Path(output_dir) / relative_parent
     safe_suffix = suffix if suffix is not None else "_pred"
-    extension = source.suffix if source.suffix else ".jpg"
+    configured_extensions = get_configured_image_extensions()
+    extension = source.suffix or (configured_extensions[0] if configured_extensions else "")
     return _avoid_existing_path(output / f"{source.stem}{safe_suffix}{extension}")
 
 
