@@ -81,6 +81,8 @@ data_pipeline:
       - .jpeg
       - .png
       - .bmp
+      - .tiff
+      - .tif
       - .webp
 nvr:
   clip_dir: data/nvr_clips

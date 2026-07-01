@@ -119,6 +119,72 @@ def test_quality_checker_reports_annotations_distribution_anomalies_and_report(t
     assert sampled
 
 
+def test_image_extension_config_normalizes_values_and_prefers_env(monkeypatch) -> None:
+    from yolov8.utils.data.image_extensions import get_configured_image_extensions
+
+    config = {"data_pipeline": {"image": {"extensions": ["JPEG", " .TIF", "jpeg"]}}}
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", "JPG; .BMP jpg WEBP")
+    assert get_configured_image_extensions(config) == (".jpg", ".bmp", ".webp")
+
+    monkeypatch.delenv("YOLOV8_IMAGE_EXTENSIONS")
+    assert get_configured_image_extensions(config) == (".jpeg", ".tif")
+
+
+def test_quality_checker_matches_non_jpg_png_image_suffixes(tmp_path) -> None:
+    from yolov8.data.quality_checker import DatasetQualityChecker
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    images.mkdir()
+    labels.mkdir()
+
+    cv2.imwrite(str(images / "jpeg_sample.jpeg"), np.full((20, 20, 3), 64, dtype=np.uint8))
+    cv2.imwrite(str(images / "bmp_sample.bmp"), np.full((24, 16, 3), 96, dtype=np.uint8))
+    (images / "webp_sample.webp").write_bytes(b"placeholder")
+    for name in ("jpeg_sample", "bmp_sample", "webp_sample"):
+        (labels / f"{name}.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+
+    checker = DatasetQualityChecker(str(images), str(labels))
+    annotation_result = checker._check_annotation_consistency()
+    image_result = checker._check_image_quality(parallel=False)
+    full_result = checker.check_dataset_quality(
+        check_annotations=True,
+        check_images=False,
+        check_distribution=False,
+        check_anomalies=False,
+    )
+
+    assert annotation_result["matched_pairs"] == 3
+    assert annotation_result["unmatched_labels"] == 0
+    assert image_result["total_images"] == 3
+    assert image_result["checked_images"] == 3
+    assert full_result["statistics"]["total_images"] == 3
+
+
+def test_dataset_statistics_counts_configured_image_suffixes(tmp_path) -> None:
+    from yolov8.utils.data.dataset_statistics import DatasetStatisticsAnalyzer
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    images.mkdir()
+    labels.mkdir()
+
+    cv2.imwrite(str(images / "jpeg_sample.jpeg"), np.full((20, 20, 3), 64, dtype=np.uint8))
+    cv2.imwrite(str(images / "bmp_sample.bmp"), np.full((24, 16, 3), 96, dtype=np.uint8))
+    (images / "webp_sample.webp").write_bytes(b"placeholder")
+    for name in ("jpeg_sample", "bmp_sample", "webp_sample"):
+        (labels / f"{name}.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+
+    stats = DatasetStatisticsAnalyzer().analyze_dataset(str(images), str(labels), classes=["defect"])
+
+    assert stats.total_images == 3
+    assert stats.total_annotations == 3
+    assert stats.average_objects_per_image == 1.0
+    assert stats.class_distribution == {"defect": 3}
+    assert sorted(stats.image_sizes) == [(16, 24), (20, 20)]
+
+
 def test_label_cleaner_skips_invalid_yolo_label_rows(tmp_path) -> None:
     from yolov8.data.label_cleaner import LabelCleaner
 

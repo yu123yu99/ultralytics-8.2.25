@@ -88,6 +88,16 @@ paths:
   train: data/images/train
   val: data/images/val
   videos: data/videos
+data_pipeline:
+  image:
+    extensions:
+    - .jpg
+    - .jpeg
+    - .png
+    - .bmp
+    - .tiff
+    - .tif
+    - .webp
 nvr:
   clip_dir: data/nvr_clips
 audit:
