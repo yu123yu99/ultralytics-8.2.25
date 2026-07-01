@@ -1129,6 +1129,28 @@ def test_dataset_version_manager_snapshot_list_and_rollback(tmp_path, monkeypatc
     assert DatasetVersionManager(str(tmp_path / "missing"), str(repo)).create_snapshot()["error"]
 
 
+def test_dataset_version_manager_keeps_same_second_snapshots(tmp_path, monkeypatch) -> None:
+    from yolov8.data.version_manager import DatasetVersionManager
+
+    dataset = tmp_path / "dataset"
+    repo = tmp_path / "snapshots"
+    dataset.mkdir()
+    payload = dataset / "sample.txt"
+    payload.write_text("first", encoding="utf-8")
+    monkeypatch.setattr(time, "strftime", lambda fmt: "20260527_121500" if "%H" in fmt else "2026-05-27 12:15:00")
+
+    manager = DatasetVersionManager(str(dataset), str(repo))
+    first = manager.create_snapshot("first")
+    payload.write_text("second", encoding="utf-8")
+    second = manager.create_snapshot("second")
+
+    snapshot_ids = [snapshot["version_id"] for snapshot in manager.list_snapshots()]
+    assert second["version_id"] != first["version_id"]
+    assert snapshot_ids == [second["version_id"], first["version_id"]]
+    assert (repo / f"{first['version_id']}.zip").exists()
+    assert (repo / f"{second['version_id']}.zip").exists()
+
+
 def test_dataset_version_manager_error_tolerance_paths(monkeypatch, tmp_path) -> None:
     from yolov8.data import version_manager as module
 
