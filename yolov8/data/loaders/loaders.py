@@ -27,17 +27,14 @@ import numpy as np
 
 from yolov8.core.interfaces import AbstractDataLoader
 from yolov8.utils.config import ConfigManager, get_config
+from yolov8.utils.data.image_extensions import get_configured_image_extensions
 
 logger = logging.getLogger(__name__)
 
-# 支持的图片扩展名（从 config 读取；此处作为静态后备）
-_DEFAULT_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
-
-
+# 支持的图片扩展名统一从配置或环境变量读取。
 def _get_image_extensions(cfg: ConfigManager) -> set:
     """从配置读取支持的图片扩展名集合。"""
-    exts = cfg.get("data_pipeline.image.extensions", default=list(_DEFAULT_IMAGE_EXTENSIONS))
-    return {e.lower() for e in exts}
+    return set(get_configured_image_extensions(cfg))
 
 
 # =============================================================================

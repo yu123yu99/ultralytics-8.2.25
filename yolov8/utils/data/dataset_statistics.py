@@ -14,6 +14,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
 
+from yolov8.utils.data.image_extensions import index_image_files_by_stem, iter_image_files
+
 try:
     import matplotlib
 
@@ -67,7 +69,8 @@ class DatasetStatisticsAnalyzer:
             labels_dir = Path(labels_dir)
 
             # 统计图像
-            image_files = list(images_dir.glob("*.jpg")) + list(images_dir.glob("*.png"))
+            image_files = iter_image_files(images_dir)
+            image_files_by_stem = index_image_files_by_stem(images_dir)
             total_images = len(image_files)
 
             # 统计标注
@@ -78,11 +81,9 @@ class DatasetStatisticsAnalyzer:
             aspect_ratios = []
 
             for label_file in label_files:
-                image_file = images_dir / f"{label_file.stem}.jpg"
-                if not image_file.exists():
-                    image_file = images_dir / f"{label_file.stem}.png"
+                image_file = image_files_by_stem.get(label_file.stem)
 
-                if image_file.exists():
+                if image_file and image_file.exists():
                     img = cv2.imread(str(image_file))
                     if img is not None:
                         h, w = img.shape[:2]
@@ -111,16 +112,15 @@ class DatasetStatisticsAnalyzer:
             # ✅ 新增：小目标与标注密度分析
             all_areas = []
             for label_file in label_files:
-                img_file = images_dir / f"{label_file.stem}.jpg"
-                if not img_file.exists(): img_file = images_dir / f"{label_file.stem}.png"
-                if not img_file.exists(): continue
+                img_file = image_files_by_stem.get(label_file.stem)
+                if not img_file or not img_file.exists(): continue
                 
                 img = cv2.imread(str(img_file))
                 if img is None: continue
                 h, w = img.shape[:2]
                 img_area = w * h
                 
-                with open(label_file, "r") as f:
+                with open(label_file, "r", encoding="utf-8") as f:
                     for line in f:
                         parts = line.strip().split()
                         if len(parts) >= 5:

@@ -18,6 +18,8 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from functools import partial
 from tqdm import tqdm
 
+from yolov8.utils.data.image_extensions import index_image_files_by_stem, iter_image_files
+
 
 class DatasetQualityChecker:
     """
@@ -58,6 +60,12 @@ class DatasetQualityChecker:
         self._total_checks = 0
         self._total_errors_found = 0
         self._total_warnings_found = 0
+
+    def _image_files(self) -> List[Path]:
+        return iter_image_files(self.images_dir)
+
+    def _image_files_by_stem(self) -> Dict[str, Path]:
+        return index_image_files_by_stem(self.images_dir)
     
     def check_dataset_quality(
         self,
@@ -145,7 +153,8 @@ class DatasetQualityChecker:
             self._total_warnings_found += len(anomaly_result.get('warnings', []))
         
         # 重构计算总体评分的逻辑：防止警告数量过多直接变 0 分
-        total_items = max(1, len(list(self.images_dir.glob('*.jpg'))) + len(list(self.images_dir.glob('*.png'))))
+        image_count = len(self._image_files())
+        total_items = max(1, image_count)
         error_ratio = min(1.0, len(results['errors']) / total_items)
         warning_ratio = min(1.0, len(results['warnings']) / total_items)
         
@@ -159,7 +168,7 @@ class DatasetQualityChecker:
         
         # 生成统计信息
         results['statistics'].update({
-            'total_images': len(list(self.images_dir.glob('*.jpg'))) + len(list(self.images_dir.glob('*.png'))),
+            'total_images': image_count,
             'total_labels': len(list(self.labels_dir.glob('*.txt'))),
             'total_errors': len(results['errors']),
             'total_warnings': len(results['warnings']),
@@ -185,8 +194,7 @@ class DatasetQualityChecker:
         unmatched_images = []
         
         # 检查图像和标签匹配
-        image_files = {f.stem: f for f in self.images_dir.glob('*.jpg')}
-        image_files.update({f.stem: f for f in self.images_dir.glob('*.png')})
+        image_files = self._image_files_by_stem()
         
         for label_file in label_files:
             if label_file.stem not in image_files:
@@ -310,7 +318,7 @@ class DatasetQualityChecker:
         warnings = []
         
         # 获取所有图像文件
-        image_files = list(self.images_dir.glob('*.jpg')) + list(self.images_dir.glob('*.png'))
+        image_files = self._image_files()
         total_images = len(image_files)
         sampled_images = image_files
         
@@ -529,15 +537,11 @@ class DatasetQualityChecker:
         }
         
         label_files = list(self.labels_dir.glob('*.txt'))
+        image_files = self._image_files_by_stem()
         
         for label_file in label_files:
             # 检查对应的图像
-            img_file = None
-            for ext in ['.jpg', '.png', '.jpeg']:
-                test_file = self.images_dir / f"{label_file.stem}{ext}"
-                if test_file.exists():
-                    img_file = test_file
-                    break
+            img_file = image_files.get(label_file.stem)
             
             if not img_file:
                 continue
