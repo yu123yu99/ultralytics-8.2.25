@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from yolov8.utils.data.image_extensions import find_image_for_stem, iter_image_files
 from yolov8.utils.inference_config import get_inference_model_path
 
 logger = logging.getLogger(__name__)
@@ -251,7 +252,7 @@ class DataFlywheel:
             )
 
         hard_samples = result.get("sampled_paths", [])
-        report.total_candidates = len(list(Path(candidate_dir).glob("*")))
+        report.total_candidates = len(iter_image_files(candidate_dir, config=self._cfg))
         report.sampled_hard = len(hard_samples)
         self._logger.info(f"[DataFlywheel] 步骤1 挖掘: {report.sampled_hard} 张难样本")
         return hard_samples
@@ -310,15 +311,8 @@ class DataFlywheel:
         # 收集已标注的样本对
         verified = []
         for label_file in tmp_labels.glob("*.txt"):
-            img_file = tmp_images / (label_file.stem + ".jpg")
-            if not img_file.exists():
-                for ext in [".png", ".bmp", ".jpeg", ".webp"]:
-                    candidate = tmp_images / (label_file.stem + ext)
-                    if candidate.exists():
-                        img_file = candidate
-                        break
-
-            if img_file.exists():
+            img_file = find_image_for_stem(tmp_images, label_file.stem, config=self._cfg)
+            if img_file is not None:
                 verified.append({
                     "image_path": str(img_file),
                     "label_path": str(label_file),
