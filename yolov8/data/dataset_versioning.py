@@ -129,8 +129,7 @@ class DatasetVersionManager:
 
         labels_root = Path(labels_dir)
         if labels_root.exists():
-            label_files = sorted(labels_root.rglob("*.txt"), key=lambda p: p.relative_to(labels_root).as_posix())
-            for file_path in label_files:
+            for file_path in self._iter_label_files(str(labels_root)):
                 hasher.update(file_path.relative_to(labels_root).as_posix().encode("utf-8", errors="ignore"))
                 with open(file_path, "rb") as f:
                     for chunk in iter(lambda: f.read(1024 * 1024), b""):
@@ -155,12 +154,34 @@ class DatasetVersionManager:
 
     def _count_label_files(self, directory: str, recursive: bool = False) -> int:
         """Count YOLO label files without counting directories."""
+        if recursive:
+            return len(self._iter_label_files(directory))
+
         dir_path = Path(directory)
         if not dir_path.exists():
             return 0
 
-        paths = dir_path.rglob("*.txt") if recursive else dir_path.glob("*.txt")
+        paths = dir_path.glob("*.txt")
         return sum(1 for path in paths if path.is_file())
+
+    def _iter_label_files(self, directory: str) -> List[Path]:
+        """Return YOLO label files in deterministic relative-path order."""
+        labels_root = Path(directory)
+        if not labels_root.exists():
+            return []
+
+        return sorted(
+            (path for path in labels_root.rglob("*.txt") if path.is_file()),
+            key=lambda path: path.relative_to(labels_root).as_posix(),
+        )
+
+    def _copy_snapshot_files(self, source_root: Path, target_root: Path, files: List[Path]) -> None:
+        """Copy selected snapshot files while preserving relative paths."""
+        target_root.mkdir(parents=True, exist_ok=True)
+        for file_path in files:
+            target_path = target_root / file_path.relative_to(source_root)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file_path, target_path)
     
     def _load_classes(self, classes_file: Optional[str] = None) -> List[str]:
         """加载类别列表"""
@@ -294,13 +315,23 @@ class DatasetVersionManager:
         try:
             # 复制图像目录
             images_snapshot = snapshot_dir / 'images'
-            if Path(images_dir).exists():
-                shutil.copytree(images_dir, images_snapshot, dirs_exist_ok=True)
+            images_root = Path(images_dir)
+            if images_root.exists():
+                self._copy_snapshot_files(
+                    images_root,
+                    images_snapshot,
+                    iter_image_files(images_root, recursive=True),
+                )
             
             # 复制标签目录
             labels_snapshot = snapshot_dir / 'labels'
-            if Path(labels_dir).exists():
-                shutil.copytree(labels_dir, labels_snapshot, dirs_exist_ok=True)
+            labels_root = Path(labels_dir)
+            if labels_root.exists():
+                self._copy_snapshot_files(
+                    labels_root,
+                    labels_snapshot,
+                    self._iter_label_files(str(labels_root)),
+                )
             
             # 复制类别文件
             if classes_file and Path(classes_file).exists():

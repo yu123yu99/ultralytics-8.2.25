@@ -256,6 +256,51 @@ def test_dataset_version_metadata_counts_configured_extension_images(monkeypatch
     assert version.test_count == 1
 
 
+def test_dataset_version_snapshot_contains_only_tracked_files(monkeypatch, tmp_path) -> None:
+    from pathlib import Path
+
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    (images / "nested").mkdir(parents=True)
+    (labels / "nested").mkdir(parents=True)
+    (images / "root.RAWIMG").write_bytes(b"image-root")
+    (images / "nested" / "nested.RAWIMG").write_bytes(b"image-nested")
+    (images / "notes.txt").write_text("not tracked as an image", encoding="utf-8")
+    (images / "preview.jpg").write_bytes(b"disabled-extension")
+    (labels / "root.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    (labels / "nested" / "nested.txt").write_text("0 0.4 0.4 0.1 0.1\n", encoding="utf-8")
+    (labels / "cache.json").write_text("{}", encoding="utf-8")
+    classes = tmp_path / "classes.txt"
+    classes.write_text("object\n", encoding="utf-8")
+
+    manager = DatasetVersionManager(
+        datasets_dir=str(tmp_path),
+        versions_dir=str(tmp_path / "versions"),
+    )
+
+    version = manager.create_version(
+        "filtered-snapshot",
+        images_dir=str(images),
+        labels_dir=str(labels),
+        classes_file=str(classes),
+        create_snapshot=True,
+    )
+    snapshot_path = Path(version.snapshot_path)
+
+    assert (snapshot_path / "images" / "root.RAWIMG").read_bytes() == b"image-root"
+    assert (snapshot_path / "images" / "nested" / "nested.RAWIMG").read_bytes() == b"image-nested"
+    assert not (snapshot_path / "images" / "notes.txt").exists()
+    assert not (snapshot_path / "images" / "preview.jpg").exists()
+    assert (snapshot_path / "labels" / "root.txt").exists()
+    assert (snapshot_path / "labels" / "nested" / "nested.txt").exists()
+    assert not (snapshot_path / "labels" / "cache.json").exists()
+    assert (snapshot_path / "classes.txt").read_text(encoding="utf-8") == "object\n"
+
+
 def test_dataset_augmenter_counts_configured_extension_images(monkeypatch, tmp_path) -> None:
     from yolov8.data.dataset_augmenter import DatasetAugmenter
 
