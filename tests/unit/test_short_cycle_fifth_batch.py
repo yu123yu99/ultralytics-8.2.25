@@ -224,6 +224,56 @@ def test_data_flywheel_no_hard_samples_still_saves_audit_report(monkeypatch, tmp
     assert list((tmp_path / "runs" / "flywheel").glob("report_*.json"))
 
 
+def test_data_flywheel_counts_only_configured_images_and_matches_labels(monkeypatch, tmp_path) -> None:
+    from yolov8.data.data_flywheel import DataFlywheel
+
+    monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
+
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    image_path = candidates / "frame.RAWIMG"
+    image_path.write_bytes(b"image")
+    (candidates / "notes.txt").write_text("not an image", encoding="utf-8")
+    (candidates / "nested").mkdir()
+
+    _install_active_sampler(monkeypatch, [str(image_path)])
+    _install_validator(monkeypatch)
+
+    pseudo_module = ModuleType("yolov8.data.pseudo_labeler")
+
+    class FakePseudoLabeler:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def generate_yolo_labels(self, unlabeled_dir, output_labels_dir, **_kwargs) -> None:
+            for copied_image in Path(unlabeled_dir).iterdir():
+                if copied_image.is_file():
+                    Path(output_labels_dir, f"{copied_image.stem}.txt").write_text(
+                        "0 0.5 0.5 0.2 0.2\n",
+                        encoding="utf-8",
+                    )
+
+    pseudo_module.PseudoLabeler = FakePseudoLabeler
+    monkeypatch.setitem(sys.modules, "yolov8.data.pseudo_labeler", pseudo_module)
+
+    output_dataset = tmp_path / "curated"
+    report = DataFlywheel(
+        cfg=DictConfig(
+            {
+                "active_learning.budget": 1,
+                "active_learning.finetune_threshold": 99,
+                "paths.runs_dir": str(tmp_path / "runs"),
+            }
+        )
+    ).run_cycle(str(candidates), str(output_dataset))
+
+    assert report.total_candidates == 1
+    assert report.pseudo_labeled == 1
+    assert report.passed_validation == 1
+    assert (output_dataset / "images" / image_path.name).exists()
+    assert (output_dataset / "labels" / "frame.txt").exists()
+
+
 def test_data_flywheel_records_pseudo_label_failure(monkeypatch, tmp_path) -> None:
     from yolov8.data.data_flywheel import DataFlywheel
 
