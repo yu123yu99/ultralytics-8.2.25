@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from yolov8.utils.common.event_bus import event_bus
+from yolov8.utils.media_sources import is_image_source
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +40,7 @@ def _load_unified_config():
         return None
 
 def _is_static_image(source: object) -> bool:
-    try:
-        from pathlib import Path
-        src_str = str(source).strip().lower()
-        if Path(src_str).suffix in ('.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif', '.webp'):
-            return True
-    except Exception:
-        pass
-    return False
+    return is_image_source(source)
 
 def _is_local_video(source: object) -> bool:
     try:

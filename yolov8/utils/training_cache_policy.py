@@ -10,8 +10,7 @@ from typing import Any
 
 import yaml
 
-
-_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
+from yolov8.utils.data.image_extensions import iter_image_files
 
 
 @dataclass(frozen=True)
@@ -68,7 +67,7 @@ def _count_images(train_dir: Path, data_yaml_path: Path) -> int:
                 return train_count
         except Exception:
             pass
-    return sum(1 for p in train_dir.rglob("*") if p.suffix.lower() in _IMAGE_EXTS)
+    return len(iter_image_files(train_dir, recursive=True))
 
 
 def analyze_disk_cache_policy(

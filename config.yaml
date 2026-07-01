@@ -588,14 +588,6 @@ data_pipeline:
     check_empty_images: true
     check_orphan_files: true
     max_workers: 4
-    image_extensions:
-    - .jpg
-    - .jpeg
-    - .png
-    - .bmp
-    - .tiff
-    - .tif
-    - .webp
 inference:
   record_path: runs/recordings
   enable_cache: true

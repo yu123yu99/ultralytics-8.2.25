@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional, Set, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
+from yolov8.utils.data.image_extensions import get_configured_image_extensions
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,7 +68,7 @@ class DatasetValidator:
         self._check_empty: bool = config.get(dp_val + "check_empty_images", True)
         self._check_orphans: bool = config.get(dp_val + "check_orphan_files", True)
         self._max_workers: int = config.get(dp_val + "max_workers", 4)
-        self._img_extensions: Set[str] = set(config.get(dp_val + "image_extensions", [".jpg", ".png"]))
+        self._img_extensions: Set[str] = set(get_configured_image_extensions(config))
 
     def validate_dataset(self, dataset_dir: str) -> ValidationReport:
         """

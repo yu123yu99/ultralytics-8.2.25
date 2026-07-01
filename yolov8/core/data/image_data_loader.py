@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import List, Iterator, Optional, Union
 
 from yolov8.core.interfaces import AbstractDataLoader
+from yolov8.utils.data.image_extensions import get_configured_image_extensions
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +54,7 @@ class ImageDataLoader(AbstractDataLoader):
         self._config = config
 
         # 读取配置
-        self._extensions: List[str] = config.get(
-            "data_pipeline.image.extensions",
-            [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"],
-        )
+        self._extensions: List[str] = list(get_configured_image_extensions(config))
         self._recursive: bool = config.get("data_pipeline.image.recursive_scan", True)
 
         # 构建文件列表

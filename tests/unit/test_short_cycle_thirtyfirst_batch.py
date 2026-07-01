@@ -62,7 +62,7 @@ def test_dataset_validators_coerce_config_strings_and_nonfinite_values(
                 "data_pipeline.dataset_validation.check_empty_images": "off",
                 "data_pipeline.dataset_validation.check_orphan_files": "no",
                 "data_pipeline.dataset_validation.max_workers": "inf",
-                "data_pipeline.dataset_validation.image_extensions": (
+                "data_pipeline.image.extensions": (
                     "jpg,png;webp"
                 ),
                 "data_pipeline.dataset_validation.min_image_size_bytes": "1",
@@ -83,7 +83,7 @@ def test_dataset_validators_coerce_config_strings_and_nonfinite_values(
             {
                 "data.num_classes": "nan",
                 "data_pipeline.dataset_validation.min_image_size_bytes": "8",
-                "data_pipeline.dataset_validation.image_extensions": "jpg png",
+                "data_pipeline.image.extensions": "jpg png",
             }
         )
     )

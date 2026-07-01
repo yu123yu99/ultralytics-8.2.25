@@ -150,7 +150,7 @@ def test_dataset_purity_validator_normalizes_config_and_disabled_orphans(
             {
                 "data_pipeline.dataset_validation.check_label_bounds": "yes",
                 "data_pipeline.dataset_validation.check_orphan_files": "false",
-                "data_pipeline.dataset_validation.image_extensions": "jpg,png",
+                "data_pipeline.image.extensions": "jpg,png",
                 "data.num_classes": "bad",
             }
         )

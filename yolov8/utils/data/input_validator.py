@@ -13,6 +13,11 @@ import logging
 import cv2
 import numpy as np
 
+from yolov8.utils.data.image_extensions import (
+    get_configured_image_extensions,
+    iter_image_files,
+)
+
 # 尝试导入python-magic（可选）
 try:
     import magic
@@ -30,7 +35,7 @@ class InputValidator:
     """
 
     # 允许的图像扩展名
-    ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
+    ALLOWED_IMAGE_EXTENSIONS = frozenset(get_configured_image_extensions())
 
     # 允许的视频扩展名
     ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm"}
@@ -50,6 +55,7 @@ class InputValidator:
         """
         self.logger = logger or logging.getLogger(__name__)
         self._magic = None
+        self._allowed_image_extensions = frozenset(get_configured_image_extensions())
 
         # ✅ 新增：验证统计
         self._total_validations = 0
@@ -181,7 +187,7 @@ class InputValidator:
         max_size = max_size or self.MAX_FILE_SIZE
 
         # 检查扩展名
-        if check_format and image_path.suffix.lower() not in self.ALLOWED_IMAGE_EXTENSIONS:
+        if check_format and image_path.suffix.lower() not in self._allowed_image_extensions:
             self._update_validation_stats("image", False)
             return False, f"不支持的图像格式: {image_path.suffix}"
 
@@ -456,7 +462,7 @@ class InputValidator:
             return False, errors
 
         # 检查图像和标签文件匹配
-        image_files = set(f.stem for f in images_dir.glob("*.jpg")) | set(f.stem for f in images_dir.glob("*.png"))
+        image_files = {f.stem for f in iter_image_files(images_dir)}
         label_files = set(f.stem for f in labels_dir.glob("*.txt"))
 
         # 检查是否有图像没有对应的标签
