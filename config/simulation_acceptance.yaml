@@ -35,7 +35,7 @@ environment:
 
 suites:
   - id: export_deploy
-    description: Real ONNX and OpenVINO export, package launch, package verification, and GUI deploy threads.
+    description: 真实 ONNX/OpenVINO 导出、部署包启动校验与界面部署线程。
     minimum_tests: 15
     targets:
       - tests/integration/test_real_export_deploy_smoke.py
@@ -48,7 +48,7 @@ suites:
         - data/samples/bus.jpg
 
   - id: model_hot_switch
-    description: Real CUDA video inference, successful and failed model switching, recovery, and audit events.
+    description: 真实 CUDA 视频推理、模型热切换、失败恢复与审计事件。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_model_hot_switch.py
@@ -60,7 +60,7 @@ suites:
         - data/samples/bus.mp4
 
   - id: multicam_rtsp_gui
-    description: Two local RTSP publishers drive the real multi-camera PySide6 page through disconnect recovery.
+    description: 两路本地 RTSP 推流驱动真实多摄像头 PySide6 页面并验证断流恢复。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_multicam_gui_smoke.py
@@ -71,7 +71,7 @@ suites:
         - data/samples/bus.jpg
 
   - id: multistream_rtsp_soak
-    description: Local multi-stream RTSP inference, outage recovery, and process/resource accounting.
+    description: 本地多路 RTSP 推理、断流恢复与进程资源核算。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_multistream_rtsp_soak.py
@@ -82,7 +82,7 @@ suites:
         - data/samples/bus.jpg
 
   - id: plugin_paddleocr
-    description: PaddleOCR GPU recognition on a generated synthetic image.
+    description: PaddleOCR GPU 对合成图像执行真实文字识别。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_plugin_backends.py::test_real_paddleocr_gpu_recognizes_synthetic_text
@@ -91,7 +91,7 @@ suites:
       capabilities: [cuda]
 
   - id: plugin_mediapipe
-    description: MediaPipe hand backend processing and resource release with a synthetic frame.
+    description: MediaPipe 手势后端处理合成帧并释放资源。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_plugin_backends.py::test_real_mediapipe_hand_backend_processes_and_closes
@@ -99,14 +99,14 @@ suites:
       modules: [mediapipe]
 
   - id: plugin_anomaly
-    description: Statistical anomaly backend separates generated uniform and noisy frames.
+    description: 统计异常检测后端区分合成纯色帧与噪声帧。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_plugin_backends.py::test_real_statistical_anomaly_backend_separates_uniform_and_noise
     requires: {}
 
   - id: plugin_tts
-    description: Silent pyttsx3 queue startup and shutdown without requiring an audio output device.
+    description: 无音频输出设备时启动并停止静默 pyttsx3 队列。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_plugin_backends.py::test_real_pyttsx3_backend_runs_silent_queue_and_stops
@@ -114,7 +114,7 @@ suites:
       modules: [pyttsx3]
 
   - id: training_validation
-    description: Real CUDA GUI training, validation, inference, graceful stop, and hard-example export.
+    description: 真实 CUDA 界面训练、验证、推理、优雅停止与困难样本导出。
     minimum_tests: 3
     targets:
       - tests/integration/test_real_training_validation_cycle.py
@@ -126,7 +126,7 @@ suites:
         - data/samples/bus.jpg
 
   - id: video_resource_soak
-    description: Real CUDA video inference with short, repeated resource samples and leak bounds.
+    description: 真实 CUDA 视频推理、短周期资源采样与泄漏边界验证。
     minimum_tests: 1
     targets:
       - tests/integration/test_real_video_resource_soak.py
@@ -138,7 +138,7 @@ suites:
         - data/samples/bus.mp4
 
   - id: model_optimizer
-    description: Model optimizer initialization, size inspection, ONNX export, and CPU optimization.
+    description: 模型优化器初始化、尺寸检查、ONNX 导出与 CPU 优化。
     minimum_tests: 4
     targets:
       - yolov8/tests/integration_tests/test_model_optimizer.py
@@ -150,25 +150,25 @@ suites:
 retained_gaps:
   - id: tensorrt_export
     category: external_runtime
-    reason: TensorRT export requires a separately supported TensorRT runtime and driver combination.
+    reason: TensorRT 导出需要另行适配的 TensorRT 运行时与驱动组合。
     targets:
       - tests/integration/test_real_export_deploy_smoke.py::test_unified_deployer_exports_real_tensorrt_and_packages_artifact
 
   - id: physical_camera
     category: physical_hardware
-    reason: Sensor capture, camera driver, exposure, and cable stability cannot be proven with a file or RTSP fixture.
+    reason: 文件或 RTSP 样例无法证明传感器采集、摄像头驱动、曝光与线缆稳定性。
     targets:
       - tests/integration/test_real_physical_camera_gui.py::test_real_physical_camera_cuda_main_window_pipeline
 
   - id: physical_microphone
     category: physical_hardware
-    reason: Microphone enumeration and acoustic capture require a real input device; voice logic remains unit tested.
+    reason: 麦克风枚举与声学采集需要真实输入设备，语音逻辑仍由单元测试覆盖。
     targets:
       - tests/integration/test_real_plugin_backends.py::test_real_microphone_whisper_thread_opens_and_stops
 
   - id: ppyoloe_bootstrap
     category: external_source_runtime
-    reason: The PP-YOLOE source runtime is intentionally not checked into this repository.
+    reason: PP-YOLOE 源码运行时未随项目仓库分发，需要外部运行时后续验证。
     targets:
       - tests/unit/test_runtime_bootstrap.py::test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order
       - tests/unit/test_runtime_bootstrap.py::test_ext_op_bootstrap_unblocks_paddle_then_torch_import_order

@@ -25,6 +25,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.project_health_page_simulation_sections import (
+    build_simulation_acceptance_panel,
+)
+
 def _build_ui(self) -> None:
     self.setObjectName("ProjectHealthPage")
 
@@ -57,6 +61,7 @@ def _build_main_tabs(self) -> QTabWidget:
     )
     self._diagnostic_tabs.addTab(overview_page, "诊断总览")
     self._diagnostic_tabs.addTab(_make_tab_page((_build_support_panel(self), 1)), "YOLO 能力")
+    self._diagnostic_tabs.addTab(_make_tab_page((build_simulation_acceptance_panel(self), 1)), "无硬件验收")
     self._diagnostic_tabs.addTab(_make_tab_page((_build_acceptance_center_panel(self), 1)), "验收报告")
     self._diagnostic_tabs.addTab(_make_tab_page((_build_gui_fix_panel(self), 1)), "中文化修复")
     return self._diagnostic_tabs

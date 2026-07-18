@@ -97,7 +97,14 @@ class SimulationAcceptanceRunner:
         environment.update(self.profile.environment)
         return environment
 
-    def _failed_result(
+    def prepare_run(self, suite_ids: Sequence[str] | None = None) -> Path:
+        """Reset and return the JUnit destination for one acceptance run."""
+        junit_path = self.junit_path_for(suite_ids)
+        junit_path.parent.mkdir(parents=True, exist_ok=True)
+        junit_path.unlink(missing_ok=True)
+        return junit_path
+
+    def failed_result(
         self,
         returncode: int,
         suite_ids: Sequence[str] | None,
@@ -112,15 +119,50 @@ class SimulationAcceptanceRunner:
             successful=False,
         )
 
-    def run(self, suite_ids: Sequence[str] | None = None) -> AcceptanceRunResult:
+    def evaluate_result(
+        self,
+        returncode: int,
+        suite_ids: Sequence[str] | None,
+        preflight: tuple[SuitePreflight, ...],
+    ) -> AcceptanceRunResult:
+        """Evaluate a completed pytest process against the selected suite thresholds."""
         suites = self.profile.select_suites(suite_ids)
+        junit_path = self.junit_path_for(suite_ids)
+        junit = parse_junit_summary(junit_path) if junit_path.is_file() else None
+        minimum_tests = sum(suite.minimum_tests for suite in suites)
+        successful = bool(
+            returncode == 0
+            and junit is not None
+            and junit.tests >= minimum_tests
+            and junit.failures == 0
+            and junit.errors == 0
+            and junit.skipped <= self.profile.pytest.maximum_skipped
+        )
+        return AcceptanceRunResult(
+            returncode=returncode,
+            command=self.build_command(suite_ids),
+            junit_path=junit_path,
+            junit=junit,
+            preflight=preflight,
+            successful=successful,
+        )
+
+    def _failed_result(
+        self,
+        returncode: int,
+        suite_ids: Sequence[str] | None,
+        preflight: tuple[SuitePreflight, ...],
+    ) -> AcceptanceRunResult:
+        """Backward-compatible private alias for callers from earlier releases."""
+        return self.failed_result(returncode, suite_ids, preflight)
+
+    def run(self, suite_ids: Sequence[str] | None = None) -> AcceptanceRunResult:
+        self.profile.select_suites(suite_ids)
         preflight = self.preflight(suite_ids)
         if any(not item.available for item in preflight):
-            return self._failed_result(2, suite_ids, preflight)
+            return self.failed_result(2, suite_ids, preflight)
 
-        junit_path = self.junit_path_for(suite_ids)
-        junit_path.parent.mkdir(parents=True, exist_ok=True)
-        junit_path.unlink(missing_ok=True)
+        self.prepare_run(suite_ids)
         command = self.build_command(suite_ids)
         try:
             completed = subprocess.run(
@@ -131,26 +173,9 @@ class SimulationAcceptanceRunner:
                 timeout=self.profile.pytest.timeout_seconds,
             )
         except subprocess.TimeoutExpired:
-            return self._failed_result(124, suite_ids, preflight)
+            return self.failed_result(124, suite_ids, preflight)
 
-        junit = parse_junit_summary(junit_path) if junit_path.is_file() else None
-        minimum_tests = sum(suite.minimum_tests for suite in suites)
-        successful = bool(
-            completed.returncode == 0
-            and junit is not None
-            and junit.tests >= minimum_tests
-            and junit.failures == 0
-            and junit.errors == 0
-            and junit.skipped <= self.profile.pytest.maximum_skipped
-        )
-        return AcceptanceRunResult(
-            returncode=completed.returncode,
-            command=command,
-            junit_path=junit_path,
-            junit=junit,
-            preflight=preflight,
-            successful=successful,
-        )
+        return self.evaluate_result(completed.returncode, suite_ids, preflight)
 
 
 __all__ = ["AcceptanceRunResult", "JUnitSummary", "SimulationAcceptanceRunner", "parse_junit_summary"]

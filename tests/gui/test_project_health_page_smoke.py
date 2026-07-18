@@ -80,9 +80,10 @@ def test_project_health_page_uses_extracted_helpers_and_sections(qtbot, monkeypa
     assert health_helpers_module.status_to_color(health_checks_module.STATUS_OK) == "#10B981"
     assert page._build_ui.__module__.endswith("project_health_page_sections")
     assert page._build_result_table.__module__.endswith("project_health_page_sections")
-    assert page._diagnostic_tabs.count() == 4
+    assert page._diagnostic_tabs.count() == 5
     assert page._diagnostic_tabs.tabText(0) == "诊断总览"
     assert page._diagnostic_tabs.tabText(1) == "YOLO 能力"
+    assert page._diagnostic_tabs.tabText(2) == "无硬件验收"
     assert page._more_actions_btn.text() == "更多操作"
     assert [action.text() for action in page._more_actions_menu.actions()] == [
         "复制诊断摘要",

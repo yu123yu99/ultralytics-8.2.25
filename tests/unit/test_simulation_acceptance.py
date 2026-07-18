@@ -1,4 +1,6 @@
 from pathlib import Path
+import locale
+import subprocess
 import sys
 from xml.etree import ElementTree
 
@@ -6,7 +8,9 @@ import pytest
 import yaml
 
 from yolov8.simulation.acceptance import (
+    AcceptanceExecutionSettings,
     CapabilityInspector,
+    CancellableAcceptanceExecutor,
     ProbeResult,
     SimulationAcceptanceRunner,
     SimulationProfileError,
@@ -207,3 +211,135 @@ def test_selected_suite_uses_its_own_minimum_and_junit_file(tmp_path, monkeypatc
     assert result.successful
     assert result.junit_path == selected_junit
     assert result.junit is not None and result.junit.tests == 1
+
+
+def test_cancellable_executor_evaluates_junit_and_captures_bounded_output(tmp_path):
+    profile = load_simulation_acceptance_profile(_write_profile(tmp_path))
+    inspector = CapabilityInspector(
+        profile.project_root,
+        probes={"virtual": lambda: ProbeResult(True, "ready")},
+    )
+    runner = SimulationAcceptanceRunner(profile, inspector=inspector)
+    captured = {}
+
+    class Process:
+        pid = 12345
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "prefix-acceptance-finished", None
+
+    def popen_factory(command, **kwargs):
+        captured["command"] = tuple(command)
+        captured["kwargs"] = kwargs
+        junit_path = runner.junit_path
+        root = ElementTree.Element("testsuite", tests="1", failures="0", errors="0", skipped="0", time="0.2")
+        ElementTree.ElementTree(root).write(junit_path, encoding="utf-8", xml_declaration=True)
+        return Process()
+
+    executor = CancellableAcceptanceExecutor(
+        runner,
+        AcceptanceExecutionSettings(
+            poll_interval_seconds=0.01,
+            terminate_timeout_seconds=0.1,
+            output_max_chars=8,
+        ),
+        popen_factory=popen_factory,
+    )
+
+    result = executor.run()
+
+    assert result.acceptance.successful is True
+    assert result.cancelled is False
+    assert result.timed_out is False
+    assert result.output == "finished"
+    assert captured["command"][:3] == (sys.executable, "-m", "pytest")
+    assert captured["kwargs"]["cwd"] == profile.working_directory
+    assert captured["kwargs"]["stderr"] == subprocess.STDOUT
+    assert captured["kwargs"]["encoding"] == locale.getpreferredencoding(False)
+
+
+def test_cancellable_executor_terminates_owned_process_tree(tmp_path):
+    profile = load_simulation_acceptance_profile(_write_profile(tmp_path))
+    inspector = CapabilityInspector(
+        profile.project_root,
+        probes={"virtual": lambda: ProbeResult(True, "ready")},
+    )
+    runner = SimulationAcceptanceRunner(profile, inspector=inspector)
+    termination_calls = []
+    cancel_checks = 0
+
+    class Process:
+        pid = 54321
+        returncode = -1
+
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(runner.build_command(), timeout)
+            return "partial-output", None
+
+    process = Process()
+
+    def is_cancelled():
+        nonlocal cancel_checks
+        cancel_checks += 1
+        return cancel_checks >= 2
+
+    executor = CancellableAcceptanceExecutor(
+        runner,
+        AcceptanceExecutionSettings(
+            poll_interval_seconds=0.01,
+            terminate_timeout_seconds=0.25,
+            output_max_chars=100,
+        ),
+        popen_factory=lambda *_args, **_kwargs: process,
+        terminate_tree=lambda target, timeout: termination_calls.append((target, timeout)),
+    )
+
+    result = executor.run(is_cancelled=is_cancelled)
+
+    assert result.cancelled is True
+    assert result.acceptance.successful is False
+    assert result.acceptance.returncode == 130
+    assert result.output == "partial-output"
+    assert termination_calls == [(process, 0.25)]
+
+
+def test_cancellable_executor_enforces_profile_timeout(tmp_path):
+    profile = load_simulation_acceptance_profile(_write_profile(tmp_path))
+    inspector = CapabilityInspector(
+        profile.project_root,
+        probes={"virtual": lambda: ProbeResult(True, "ready")},
+    )
+    runner = SimulationAcceptanceRunner(profile, inspector=inspector)
+    termination_calls = []
+    clock = iter((0.0, profile.pytest.timeout_seconds + 1.0))
+
+    class Process:
+        pid = 67890
+        returncode = -1
+
+        def communicate(self, timeout=None):
+            assert timeout is None
+            return "timed-out-output", None
+
+    process = Process()
+    executor = CancellableAcceptanceExecutor(
+        runner,
+        AcceptanceExecutionSettings(
+            poll_interval_seconds=0.01,
+            terminate_timeout_seconds=0.5,
+            output_max_chars=100,
+        ),
+        popen_factory=lambda *_args, **_kwargs: process,
+        terminate_tree=lambda target, timeout: termination_calls.append((target, timeout)),
+        monotonic=lambda: next(clock),
+    )
+
+    result = executor.run()
+
+    assert result.timed_out is True
+    assert result.cancelled is False
+    assert result.acceptance.returncode == 124
+    assert result.output == "timed-out-output"
+    assert termination_calls == [(process, 0.5)]

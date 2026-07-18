@@ -16,6 +16,7 @@ _BACKGROUND_THREAD_ATTRS = (
     "_archive_models_thread",
     "_field_diagnostics_thread",
     "_ecosystem_smoke_thread",
+    "_simulation_thread",
 )
 
 
@@ -44,6 +45,9 @@ def shutdown_background_tasks(self, timeout_ms: int | None = None) -> bool:
             continue
 
         try:
+            request_stop = getattr(thread, "request_stop", None)
+            if callable(request_stop):
+                request_stop()
             thread.requestInterruption()
             thread.quit()
             stopped = bool(thread.wait(timeout_ms))

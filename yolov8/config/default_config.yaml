@@ -404,6 +404,15 @@ gui:
         start_button_width_px: 80
     project_health:
       background_thread_shutdown_timeout_ms: 2000
+      simulation_acceptance:
+        profile_path: config/simulation_acceptance.yaml
+        process_poll_interval_ms: 100
+        process_terminate_timeout_ms: 1000
+        output_max_chars: 6000
+        suite_selector_min_width_px: 220
+        suite_table_min_height_px: 260
+        gap_table_min_height_px: 140
+        output_min_height_px: 100
     validation:
       background_thread_shutdown_timeout_ms: 3000
     plugin_market:

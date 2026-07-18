@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ruff: noqa: F401
 """Project health center page."""
 from __future__ import annotations
 
@@ -50,6 +51,15 @@ from yolov8.gui.widgets.project_health_page_repair_actions import (
 from yolov8.gui.widgets.project_health_page_sections import (
     install_project_health_page_sections,
 )
+from yolov8.gui.widgets.project_health_page_simulation_actions import (
+    install_project_health_page_simulation_actions,
+)
+from yolov8.gui.widgets.project_health_page_simulation_presenter import (
+    install_project_health_page_simulation_presenter,
+)
+from yolov8.gui.widgets.project_health_page_simulation_worker import (
+    _SimulationAcceptanceThread,
+)
 from yolov8.gui.widgets.project_health_page_support import (
     install_project_health_page_support,
 )
@@ -60,6 +70,7 @@ from yolov8.gui.widgets.project_health_page_threads import (
     _FieldDiagnosticsThread,
 )
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.simulation.acceptance import load_simulation_acceptance_profile
 from yolov8.utils.model_artifacts import archive_historical_training_models
 from yolov8.utils.ops_feature_hub import (
     apply_gui_localization_fix_candidates,
@@ -101,15 +112,19 @@ class ProjectHealthPage(QWidget):
             self._ecosystem_smoke_error = ""
             self._acceptance_reports = []
             self._gui_fix_candidates = []
+            self._initialize_simulation_acceptance()
             self._build_ui()
             self._refresh_yolo_support_panel()
             self._refresh_ecosystem_capability_smoke_panel()
             self._refresh_health()
             self._refresh_gui_fix_candidates()
             self._refresh_acceptance_reports()
+            self._refresh_latest_simulation_report()
 
 
 install_project_health_page_sections(ProjectHealthPage)
+install_project_health_page_simulation_presenter(ProjectHealthPage)
+install_project_health_page_simulation_actions(ProjectHealthPage)
 install_project_health_page_core_actions(ProjectHealthPage)
 install_project_health_page_field_actions(ProjectHealthPage)
 install_project_health_page_acceptance_actions(ProjectHealthPage)
