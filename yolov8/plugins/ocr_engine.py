@@ -13,6 +13,11 @@ from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 
 from yolov8.plugins import BasePlugin
+from yolov8.plugins.ocr_compat import (
+    initialization_candidates,
+    paddleocr_api_major,
+    run_paddle_ocr,
+)
 from yolov8.utils.common.env_config import ConfigManager
 
 logger = logging.getLogger(__name__)
@@ -36,6 +41,7 @@ class OCRPlugin(BasePlugin):
         super().__init__(cfg)
         self.ocr_model = None
         self.vlm_manager = None
+        self._paddle_api_major = paddleocr_api_major()
         self._load_config()
 
     def _load_config(self) -> None:
@@ -56,12 +62,12 @@ class OCRPlugin(BasePlugin):
             return
 
         if PADDLE_OCR_AVAILABLE:
-            # 兼容性多重初始化尝试 (以适配不同版本的 paddleocr)
-            for params in [
-                {"use_angle_cls": self.use_angle_cls, "lang": self.lang, "use_gpu": self.use_gpu, "show_log": False},
-                {"use_angle_cls": self.use_angle_cls, "lang": self.lang, "use_gpu": self.use_gpu},
-                {"use_angle_cls": self.use_angle_cls, "lang": self.lang}
-            ]:
+            for params in initialization_candidates(
+                lang=self.lang,
+                use_angle_cls=self.use_angle_cls,
+                use_gpu=self.use_gpu,
+                api_major=self._paddle_api_major,
+            ):
                 try:
                     self.ocr_model = PaddleOCR(**params)
                     self._enabled = True
@@ -162,19 +168,12 @@ class OCRPlugin(BasePlugin):
         # 1. 正常运行 PaddleOCR 推理
         if self.ocr_model is not None:
             try:
-                result = self.ocr_model.ocr(roi, cls=self.use_angle_cls)
-                if not result or not result[0]:
-                    return None, 0.0
-                
-                texts = []
-                confidences = []
-                for line in result[0]:
-                    texts.append(line[1][0])
-                    confidences.append(line[1][1])
-                
-                if texts:
-                    avg_conf = sum(confidences) / len(confidences)
-                    return " ".join(texts), avg_conf
+                return run_paddle_ocr(
+                    self.ocr_model,
+                    roi,
+                    use_angle_cls=self.use_angle_cls,
+                    api_major=self._paddle_api_major,
+                )
             except Exception as e:
                 logger.error(f"PaddleOCR 推理失败: {e}。尝试使用降级模式。")
 

@@ -1,9 +1,9 @@
 """yolov8/plugins/__init__.py — 由插件智能体维护"""
+import logging
 from abc import ABC, abstractmethod
 from typing import Optional
 
 from yolov8.utils.common.env_config import ConfigManager
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,7 @@ class BasePlugin(ABC):
 
     def on_load(self) -> None:
         """核心插件管理器加载插件时调用；默认不启动重依赖。"""
+        return None
 
     def on_enable(self) -> None:
         """核心插件管理器启用插件时调用。"""
@@ -77,9 +78,9 @@ class BasePlugin(ABC):
 
 
 # 2026-04-10 新增：手势/语音 → 工业指令路由器
-from yolov8.plugins.gesture_command_router import GestureCommandRouter, CommandExecRecord
-from yolov8.plugins.ocr_engine import OCRPlugin
-from yolov8.plugins.anomaly_detector import AnomalyDetectorPlugin
+from yolov8.plugins.gesture_command_router import CommandExecRecord, GestureCommandRouter  # noqa: E402
+from yolov8.plugins.ocr_engine import OCRPlugin  # noqa: E402
+from yolov8.plugins.anomaly_detector import AnomalyDetectorPlugin  # noqa: E402
 
 __all__ = [
     "PluginNotAvailable",

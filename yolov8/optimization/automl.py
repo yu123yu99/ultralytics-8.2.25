@@ -7,9 +7,8 @@
 
 import logging
 import time
-from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
-import json
+from typing import Any, Dict, List, Optional
 
 try:
     from ultralytics import YOLO
@@ -565,9 +564,8 @@ class AutoMLTuner:
     
     def cleanup(self):
         """清理资源（增强版：新增功能）"""
-        # 清理搜索结果（可选，保留最佳结果）
-        # self.search_results.clear()
-        pass
+        self._search_start_time = None
+        return None
     
     def __enter__(self):
         """上下文管理器入口（增强版：新增功能）"""
