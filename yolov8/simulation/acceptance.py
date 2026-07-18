@@ -1,0 +1,35 @@
+"""Public facade for hardware-free acceptance support."""
+
+from yolov8.simulation.capabilities import CapabilityInspector, ProbeResult, SuitePreflight
+from yolov8.simulation.profile import (
+    PytestSettings,
+    RequirementSet,
+    RetainedGap,
+    SimulationAcceptanceProfile,
+    SimulationProfileError,
+    SimulationSuite,
+    load_simulation_acceptance_profile,
+)
+from yolov8.simulation.runner import (
+    AcceptanceRunResult,
+    JUnitSummary,
+    SimulationAcceptanceRunner,
+    parse_junit_summary,
+)
+
+__all__ = [
+    "AcceptanceRunResult",
+    "CapabilityInspector",
+    "JUnitSummary",
+    "ProbeResult",
+    "PytestSettings",
+    "RequirementSet",
+    "RetainedGap",
+    "SimulationAcceptanceProfile",
+    "SimulationAcceptanceRunner",
+    "SimulationProfileError",
+    "SimulationSuite",
+    "SuitePreflight",
+    "load_simulation_acceptance_profile",
+    "parse_junit_summary",
+]

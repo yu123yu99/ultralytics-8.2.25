@@ -1,0 +1,174 @@
+schema_version: 1
+profile: no_hardware
+project_root: ..
+working_directory: .
+
+pytest:
+  args:
+    - -q
+    - --tb=short
+  junit_xml: runs/simulation_acceptance/junit.xml
+  timeout_seconds: 1800
+  minimum_tests: 30
+  maximum_skipped: 0
+
+environment:
+  QT_QPA_PLATFORM: offscreen
+  YOLO_RUN_REAL_EXPORT_SMOKE: "1"
+  YOLO_RUN_PACKAGE_SCRIPT_SMOKE: "1"
+  YOLO_RUN_OPENVINO_EXPORT_SMOKE: "1"
+  YOLO_RUN_GUI_DEPLOY_THREAD_SMOKE: "1"
+  YOLOV8_RUN_REAL_MODEL_TESTS: "1"
+  YOLOV8_RUN_MULTICAM_GUI_SMOKE: "1"
+  YOLOV8_RUN_MULTISTREAM_RTSP_SOAK: "1"
+  YOLOV8_RUN_REAL_PLUGIN_TESTS: "1"
+  YOLOV8_RUN_REAL_TRAINING_TESTS: "1"
+  YOLOV8_RUN_RESOURCE_SOAK_TESTS: "1"
+  YOLOV8_RESOURCE_SOAK_SECONDS: "10"
+  YOLOV8_RESOURCE_SOAK_SAMPLE_INTERVAL_SEC: "1"
+  YOLOV8_MULTISTREAM_SOAK_SECONDS: "20"
+  YOLOV8_MULTISTREAM_COUNT: "2"
+  YOLOV8_MULTISTREAM_STABLE_WARMUP_SEC: "2"
+  YOLOV8_MULTISTREAM_OUTAGE_AT_SEC: "4"
+  YOLOV8_MULTISTREAM_OUTAGE_SECONDS: "3"
+  YOLOV8_MULTISTREAM_SAMPLE_INTERVAL_SEC: "0.5"
+
+suites:
+  - id: export_deploy
+    description: Real ONNX and OpenVINO export, package launch, package verification, and GUI deploy threads.
+    minimum_tests: 15
+    targets:
+      - tests/integration/test_real_export_deploy_smoke.py
+    deselect:
+      - tests/integration/test_real_export_deploy_smoke.py::test_unified_deployer_exports_real_tensorrt_and_packages_artifact
+    requires:
+      modules: [onnx, onnxruntime, openvino]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/samples/bus.jpg
+
+  - id: model_hot_switch
+    description: Real CUDA video inference, successful and failed model switching, recovery, and audit events.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_model_hot_switch.py
+    requires:
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - yolov8/weights/yolo26n.pt
+        - data/samples/bus.mp4
+
+  - id: multicam_rtsp_gui
+    description: Two local RTSP publishers drive the real multi-camera PySide6 page through disconnect recovery.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_multicam_gui_smoke.py
+    requires:
+      capabilities: [cuda, mediamtx, ffmpeg]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/samples/bus.jpg
+
+  - id: multistream_rtsp_soak
+    description: Local multi-stream RTSP inference, outage recovery, and process/resource accounting.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_multistream_rtsp_soak.py
+    requires:
+      capabilities: [cuda, mediamtx, ffmpeg]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/samples/bus.jpg
+
+  - id: plugin_paddleocr
+    description: PaddleOCR GPU recognition on a generated synthetic image.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_paddleocr_gpu_recognizes_synthetic_text
+    requires:
+      modules: [paddle, paddleocr]
+      capabilities: [cuda]
+
+  - id: plugin_mediapipe
+    description: MediaPipe hand backend processing and resource release with a synthetic frame.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_mediapipe_hand_backend_processes_and_closes
+    requires:
+      modules: [mediapipe]
+
+  - id: plugin_anomaly
+    description: Statistical anomaly backend separates generated uniform and noisy frames.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_statistical_anomaly_backend_separates_uniform_and_noise
+    requires: {}
+
+  - id: plugin_tts
+    description: Silent pyttsx3 queue startup and shutdown without requiring an audio output device.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_pyttsx3_backend_runs_silent_queue_and_stops
+    requires:
+      modules: [pyttsx3]
+
+  - id: training_validation
+    description: Real CUDA GUI training, validation, inference, graceful stop, and hard-example export.
+    minimum_tests: 3
+    targets:
+      - tests/integration/test_real_training_validation_cycle.py
+    requires:
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/yolo_nas_smoke/detect/data.yaml
+        - data/samples/bus.jpg
+
+  - id: video_resource_soak
+    description: Real CUDA video inference with short, repeated resource samples and leak bounds.
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_video_resource_soak.py
+    requires:
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - yolov8/weights/yolo26n.pt
+        - data/samples/bus.mp4
+
+  - id: model_optimizer
+    description: Model optimizer initialization, size inspection, ONNX export, and CPU optimization.
+    minimum_tests: 4
+    targets:
+      - yolov8/tests/integration_tests/test_model_optimizer.py
+    requires:
+      modules: [onnx]
+      paths:
+        - yolov8/weights/yolov8n.pt
+
+retained_gaps:
+  - id: tensorrt_export
+    category: external_runtime
+    reason: TensorRT export requires a separately supported TensorRT runtime and driver combination.
+    targets:
+      - tests/integration/test_real_export_deploy_smoke.py::test_unified_deployer_exports_real_tensorrt_and_packages_artifact
+
+  - id: physical_camera
+    category: physical_hardware
+    reason: Sensor capture, camera driver, exposure, and cable stability cannot be proven with a file or RTSP fixture.
+    targets:
+      - tests/integration/test_real_physical_camera_gui.py::test_real_physical_camera_cuda_main_window_pipeline
+
+  - id: physical_microphone
+    category: physical_hardware
+    reason: Microphone enumeration and acoustic capture require a real input device; voice logic remains unit tested.
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_microphone_whisper_thread_opens_and_stops
+
+  - id: ppyoloe_bootstrap
+    category: external_source_runtime
+    reason: The PP-YOLOE source runtime is intentionally not checked into this repository.
+    targets:
+      - tests/unit/test_runtime_bootstrap.py::test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order
+      - tests/unit/test_runtime_bootstrap.py::test_ext_op_bootstrap_unblocks_paddle_then_torch_import_order
