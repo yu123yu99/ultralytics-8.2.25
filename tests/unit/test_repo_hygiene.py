@@ -1,5 +1,10 @@
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 compatibility
+    import tomli as tomllib
+
 from yolov8.utils.common.repo_hygiene import (
     iter_hardcoded_path_matches,
     iter_runtime_python_files,
@@ -58,7 +63,7 @@ def test_export_rules_cover_non_runtime_package_cargo():
 def test_local_artifact_ignore_rules_cover_training_outputs():
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     for expected in (
-        "tests/pytest_tmp/",
+        "/tests/pytest_tmp*/",
         "datasets/**/*.cache",
         "datasets/**/*.npy",
         "*.engine",
@@ -77,10 +82,26 @@ def test_local_artifact_ignore_rules_cover_training_outputs():
         "tracked_artifact_cleanup:",
         "require_gitignore_match: true",
         "- datasets",
-        "- tests/pytest_tmp",
+        '- "tests/pytest_tmp*"',
         '- "*.engine"',
     ):
         assert expected in repo_hygiene
+
+
+def test_pyproject_limits_setuptools_package_discovery():
+    with (ROOT / "pyproject.toml").open("rb") as handle:
+        pyproject = tomllib.load(handle)
+
+    assert pyproject["build-system"]["build-backend"] == "setuptools.build_meta"
+    assert pyproject["project"]["dynamic"] == ["version", "dependencies"]
+
+    setuptools = pyproject["tool"]["setuptools"]
+    package_finder = setuptools["packages"]["find"]
+    assert package_finder["where"] == ["."]
+    assert package_finder["include"] == ["yolov8*"]
+    assert package_finder["exclude"] == ["yolov8.tests*"]
+    assert setuptools["dynamic"]["version"] == {"attr": "yolov8.version.__version__"}
+    assert setuptools["dynamic"]["dependencies"] == {"file": ["requirements.txt"]}
 
 
 def test_hardcoded_path_guard_blocks_machine_local_project_paths(tmp_path):
