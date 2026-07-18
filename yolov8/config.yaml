@@ -1059,7 +1059,7 @@ opcua:
   endpoint: "opc.tcp://127.0.0.1:4840"   # PLC OPC-UA 服务端端点
   namespace: "urn:factory:plc"
   timeout_sec: 10.0
-  reconnect_sec: 30.0        # 断线重连间隔（秒）
+  reconnect_sec: 5.0         # 断线重连间隔（秒）
   security_mode: "None"      # None / Sign / SignAndEncrypt
   # username: ""             # 若 PLC 需要身份认证则填写
   # password: ""

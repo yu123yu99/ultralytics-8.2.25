@@ -56,3 +56,74 @@ hardcoded_path_guard:
     # Deferred with the dataset path remediation work.
     - support/traffic_intersection_model_report.md
     - tools/traffic_intersection/intersection_dataset_config.yaml
+
+text_encoding_guard:
+  tracked_only: true
+  scan_roots:
+    - .
+  text_suffixes:
+    - .bat
+    - .cff
+    - .cfg
+    - .conf
+    - .css
+    - .csv
+    - .dockerignore
+    - .editorconfig
+    - .gitattributes
+    - .gitignore
+    - .htm
+    - .html
+    - .ini
+    - .ipynb
+    - .js
+    - .json
+    - .jsx
+    - .lock
+    - .md
+    - .mjs
+    - .properties
+    - .proto
+    - .ps1
+    - .py
+    - .pyi
+    - .qss
+    - .rst
+    - .sh
+    - .sql
+    - .svg
+    - .toml
+    - .ts
+    - .tsx
+    - .txt
+    - .ui
+    - .xml
+    - .yaml
+    - .yml
+  text_filenames:
+    - Dockerfile
+    - LICENSE
+    - Makefile
+  skipped_directories:
+    - .git
+    - .pytest_cache
+    - __pycache__
+  excluded_paths:
+    # These regression tests intentionally contain malformed text samples.
+    - tests/gui/test_calibration_page_smoke.py
+    - tests/unit/test_config_text_debt_guards.py
+    - tests/unit/test_ops_policy_runtime_normalization.py
+  excluded_globs: []
+  known_mojibake_tokens:
+    - "\u9225"
+    - "\u9234"
+    - "\u9242"
+    - "\u95b3"
+    - "\u95b4"
+    - "\u93cd\u56e7"
+    - "\u93bd\u52eb"
+    - "\u934d\u5fd5\u792c"
+    - "\u95c1"
+    - "\u6d93\u3126"
+    - "\u9359\u5fd5"
+    - "\u9429\ue1bd\u7223\u59ab\u20ac\u5a34?"

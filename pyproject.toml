@@ -15,7 +15,12 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["yolov8*"]
-exclude = ["yolov8.tests*"]
+exclude = [
+    "yolov8.tests*",
+    "yolov8.test_assets*",
+    "yolov8.test_data*",
+    "yolov8.weights.hub*",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "yolov8.version.__version__" }

@@ -8,8 +8,10 @@ except ModuleNotFoundError:  # Python 3.10 compatibility
 from yolov8.utils.common.repo_hygiene import (
     iter_hardcoded_path_matches,
     iter_runtime_python_files,
+    iter_text_encoding_issues,
     is_runtime_noise_path,
     load_hardcoded_path_guard_config,
+    load_text_encoding_guard_config,
 )
 
 
@@ -99,7 +101,12 @@ def test_pyproject_limits_setuptools_package_discovery():
     package_finder = setuptools["packages"]["find"]
     assert package_finder["where"] == ["."]
     assert package_finder["include"] == ["yolov8*"]
-    assert package_finder["exclude"] == ["yolov8.tests*"]
+    assert package_finder["exclude"] == [
+        "yolov8.tests*",
+        "yolov8.test_assets*",
+        "yolov8.test_data*",
+        "yolov8.weights.hub*",
+    ]
     assert setuptools["dynamic"]["version"] == {"attr": "yolov8.version.__version__"}
     assert setuptools["dynamic"]["dependencies"] == {"file": ["requirements.txt"]}
 
@@ -144,6 +151,42 @@ def test_project_hardcoded_path_guard_has_no_unapproved_matches():
     matches = list(iter_hardcoded_path_matches(ROOT, config))
 
     assert matches == []
+
+
+def test_text_encoding_guard_reports_invalid_and_suspicious_text(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "valid.py").write_text("message = '中文'\n", encoding="utf-8")
+    (tmp_path / "src" / "invalid.py").write_bytes(b"value = '\xff'\n")
+    (tmp_path / "src" / "replacement.md").write_text("bad: " + chr(0xFFFD), encoding="utf-8")
+    (tmp_path / "src" / "private.md").write_text("bad: " + chr(0xE000), encoding="utf-8")
+    (tmp_path / "src" / "control.md").write_text("bad: " + chr(0x0085), encoding="utf-8")
+    (tmp_path / "src" / "mojibake.md").write_text("bad: " + chr(0x9225), encoding="utf-8")
+    (tmp_path / "src" / "ignored.md").write_text("bad: " + chr(0x9225), encoding="utf-8")
+    config = {
+        "tracked_only": False,
+        "scan_roots": ["src"],
+        "text_suffixes": [".py", ".md"],
+        "excluded_paths": ["src/ignored.md"],
+        "known_mojibake_tokens": [chr(0x9225)],
+    }
+
+    issues = list(iter_text_encoding_issues(tmp_path, config))
+
+    assert {(issue.path.name, issue.kind) for issue in issues} == {
+        ("invalid.py", "invalid_utf8"),
+        ("replacement.md", "replacement_character"),
+        ("private.md", "private_use_character"),
+        ("control.md", "c1_control_character"),
+        ("mojibake.md", "known_mojibake"),
+    }
+
+
+def test_project_text_encoding_guard_has_no_unapproved_issues():
+    config = load_text_encoding_guard_config(ROOT / "config" / "repo_hygiene.yaml")
+
+    issues = list(iter_text_encoding_issues(ROOT, config))
+
+    assert issues == []
 
 
 def test_project_command_execution_avoids_shell_string_antipatterns():

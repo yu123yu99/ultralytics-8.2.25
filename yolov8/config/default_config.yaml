@@ -896,7 +896,7 @@ opcua:
   endpoint: opc.tcp://127.0.0.1:4840
   namespace: urn:factory:plc
   timeout_sec: 10.0
-  reconnect_sec: 30.0
+  reconnect_sec: 5.0
   security_mode: None
   username: null
   password: null

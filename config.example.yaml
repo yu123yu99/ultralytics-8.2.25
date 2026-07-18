@@ -351,7 +351,7 @@ webcam:
 
 # VLM（视觉语言模型）配置
 vlm:
-  default_backend: minicpm  # 后端：minicpm, llava, claude, gemini, openai
+  default_backend: gemini  # 后端：minicpm, llava, claude, gemini, openai
   enable_cache: true
   cache_dir: .cache/vlm
   
