@@ -23,15 +23,18 @@ dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools.package-data]
 yolov8 = [
-    "**/*.css",
-    "**/*.html",
-    "**/*.js",
-    "**/*.json",
-    "**/*.qss",
-    "**/*.txt",
-    "**/*.xml",
-    "**/*.yaml",
-    "**/*.yml",
+    "coco_2017.yaml",
+    "config.yaml",
+    "inventory.json",
+    "requirements.txt",
+    "config/*.json",
+    "config/*.yaml",
+    "config/datasets/*.yaml",
+    "config/templates/*.yaml",
+    "data/*.txt",
+    "deployment/package/*.txt",
+    "deployment/package/configs/*.yaml",
+    "gui/styles/*.qss",
 ]
 
 [tool.black]

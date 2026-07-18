@@ -103,6 +103,15 @@ def test_pyproject_limits_setuptools_package_discovery():
     assert setuptools["dynamic"]["version"] == {"attr": "yolov8.version.__version__"}
     assert setuptools["dynamic"]["dependencies"] == {"file": ["requirements.txt"]}
 
+    package_data = set(setuptools["package-data"]["yolov8"])
+    assert {
+        "config.yaml",
+        "config/*.yaml",
+        "gui/styles/*.qss",
+        "inventory.json",
+    } <= package_data
+    assert not any(pattern.startswith("**/") or "tests/" in pattern for pattern in package_data)
+
 
 def test_hardcoded_path_guard_blocks_machine_local_project_paths(tmp_path):
     (tmp_path / "src").mkdir()
