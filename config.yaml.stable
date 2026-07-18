@@ -270,6 +270,8 @@ gui:
   language: zh_CN
   window_width: 1280
   window_height: 800
+  window_min_width: 800
+  window_min_height: 480
   remember_position: true
   display_fps: true
   defaults:

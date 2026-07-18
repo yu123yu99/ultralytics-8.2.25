@@ -573,6 +573,10 @@ validation:
     conf_threshold: 0.25
     max_export: 0
 gui:
+  window_width: 1280
+  window_height: 800
+  window_min_width: 800
+  window_min_height: 480
   batch_processing:
     recursive_input: true
     output_suffix: _pred

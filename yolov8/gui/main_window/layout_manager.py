@@ -8,7 +8,7 @@
 
 延迟加载策略：
   - Dashboard 卡片（VideoCard/StatsCard/HardwareCard 等 8 个）在启动时立即初始化。
-  - 其余 22 个功能页面展展延迟到第一次访问时初始化，显著减少冷启动时间。
+  - 其余 22 个功能页面延迟到第一次访问时初始化，显著减少冷启动时间。
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
-# 下列页面模块展展延迟，它们将在 switch_page 时按需 import
+# 下列页面模块延迟加载，它们将在 switch_page 时按需 import
 
 
 class _DashboardScrollArea(QScrollArea):
@@ -96,7 +96,7 @@ class LayoutManager:
         self._lazy_registry: dict[str, Callable[[], QWidget]] = {}
         self._page_anim = None  # 页面切换淡入动画句柄（防止 resume 警告）
 
-        # Dashboard 页面（启动必需，窳途展展唡始化）
+        # Dashboard 页面（启动必需，立即初始化）
         self._dashboard_page = QWidget()
         dashboard_layout = QVBoxLayout(self._dashboard_page)
         dashboard_layout.setContentsMargins(8, 8, 8, 8)
@@ -133,7 +133,7 @@ class LayoutManager:
         self._arrange_widgets()
         self._add_page("home", self._dashboard_page)
 
-        # 展展延迟页面工厂表（页面在首次访问时才初始化）
+        # 延迟页面工厂表（页面在首次访问时才初始化）
         self._register_lazy_pages()
 
         # 容器布局

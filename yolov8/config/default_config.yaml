@@ -335,6 +335,10 @@ workflow:
     optimization: 600
 gui:
   theme: dark
+  window_width: 1280
+  window_height: 800
+  window_min_width: 800
+  window_min_height: 480
   chart:
     dark:
       train_loss_color: '#00E5FF'
@@ -362,6 +366,42 @@ gui:
       grid_height_wide_px: 600
       grid_height_compact_px: 1120
       grid_height_single_px: 1900
+    control_bar:
+      wide_breakpoint_px: 1240
+      narrow_breakpoint_px: 960
+      wide:
+        spacing_px: 10
+        margin_px: 12
+        model_width_px: 180
+        source_width_px: 130
+        conf_label_width_px: 75
+        slider_width_px: 100
+        refresh_button_width_px: 60
+        open_button_width_px: 80
+        record_button_width_px: 60
+        start_button_width_px: 110
+      compact:
+        spacing_px: 8
+        margin_px: 10
+        model_width_px: 150
+        source_width_px: 110
+        conf_label_width_px: 48
+        slider_width_px: 80
+        refresh_button_width_px: 36
+        open_button_width_px: 36
+        record_button_width_px: 60
+        start_button_width_px: 90
+      narrow:
+        spacing_px: 6
+        margin_px: 8
+        model_width_px: 130
+        source_width_px: 100
+        conf_label_width_px: 40
+        slider_width_px: 70
+        refresh_button_width_px: 36
+        open_button_width_px: 36
+        record_button_width_px: 60
+        start_button_width_px: 80
     project_health:
       background_thread_shutdown_timeout_ms: 2000
     validation:

@@ -10,14 +10,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore    import Qt, Signal, QThread, QObject
+from PySide6.QtCore    import Qt, Signal, QThread
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QSlider, QSizePolicy, QSpacerItem, QFileDialog, QStyle
+    QComboBox, QSlider, QSizePolicy, QSpacerItem, QFileDialog, QStyle, QLayout
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.control_bar_layout import ControlBarLayoutSettings, ControlBarMode
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+from yolov8.utils.common.env_config import get_config_manager
 from yolov8.utils.model_artifacts import resolve_available_model_path, to_unified_relative_path
 
 
@@ -82,26 +85,33 @@ class ControlBar(QFrame):
         super().__init__(parent)
         self.setObjectName("ControlBar")
         self._config    = GUIConfigManager()
+        self._layout_settings = ControlBarLayoutSettings.from_config(get_config_manager())
+        self._layout_mode: ControlBarMode | None = None
+        self._responsive_ready = False
         self._running   = False
         self._recording = False
         self._model_switching = False
         self._model_switching_label = ""
         self._source: int | str = 0
         self._build_ui()
+        self._responsive_ready = True
+        self._apply_responsive_layout(self.width(), force=True)
         # 注：启动时直接显示固定选项（摄像头 0~n），用户点「刷新」可主动扫描实际可用摄像头
 
     def _build_ui(self) -> None:
         layout = QHBoxLayout(self)
+        self._layout = layout
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         layout.setContentsMargins(12, 0, 12, 0)
         layout.setSpacing(10)
 
         # 应用标题
-        title = QLabel("YOLO 视觉中枢")
-        title.setObjectName("AppTitle")
-        sub = QLabel("// 指挥控制台")
-        sub.setObjectName("AppSubTitle")
-        layout.addWidget(title)
-        layout.addWidget(sub)
+        self._title_label = QLabel("YOLO 视觉中枢")
+        self._title_label.setObjectName("AppTitle")
+        self._subtitle_label = QLabel("// 指挥控制台")
+        self._subtitle_label.setObjectName("AppSubTitle")
+        layout.addWidget(self._title_label)
+        layout.addWidget(self._subtitle_label)
 
         self._run_state_chip = QLabel("待机")
         self._run_state_chip.setObjectName("RunStateChip")
@@ -119,7 +129,8 @@ class ControlBar(QFrame):
         self._populate_model_combo()
         self._model_combo.currentTextChanged.connect(self.model_changed.emit)
         self._model_combo.currentIndexChanged.connect(self._update_model_tooltip)
-        layout.addWidget(QLabel("模型:"))
+        self._model_label = QLabel("模型:")
+        layout.addWidget(self._model_label)
         layout.addWidget(self._model_combo)
 
         self._cam_combo = QComboBox()
@@ -129,13 +140,16 @@ class ControlBar(QFrame):
         for i in range(4):
             self._cam_combo.addItem(f"摄像头 {i}", userData=i)
         self._cam_combo.currentIndexChanged.connect(self._on_cam_changed)
-        layout.addWidget(QLabel("推理源:"))
+        self._source_label = QLabel("推理源:")
+        layout.addWidget(self._source_label)
         layout.addWidget(self._cam_combo)
 
         # 摄像头刷新按鈕（点击后才扫描实际可用摄像头）
         self._btn_refresh_cam = QPushButton("刷新")
         self._btn_refresh_cam.setObjectName("BtnRefreshCam")
         apply_action_button_metrics(self._btn_refresh_cam, fixed_width=60)
+        self._btn_refresh_cam.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self._btn_refresh_cam.setAccessibleName("刷新摄像头")
         self._btn_refresh_cam.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_refresh_cam.setToolTip("重新扫描可用摄像头（热插拔摄像头后点击刷新）")
         self._btn_refresh_cam.clicked.connect(self._scan_cameras)
@@ -144,6 +158,8 @@ class ControlBar(QFrame):
         # 打开文件按钮
         self._btn_open_file = QPushButton("打开文件")
         self._btn_open_file.setObjectName("BtnSecondary")
+        self._btn_open_file.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self._btn_open_file.setAccessibleName("打开推理文件")
         self._btn_open_file.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_open_file.setToolTip("打开视频、图片文件用于推理 (支持 mp4/avi/mov/jpg/png 等)")
         self._btn_open_file.clicked.connect(self.open_media_file)
@@ -166,6 +182,7 @@ class ControlBar(QFrame):
         # 录制按钮
         self._btn_rec = QPushButton("录制")
         self._btn_rec.setObjectName("BtnSecondary")
+        self._btn_rec.setAccessibleName("录制推理视频")
         self._btn_rec.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_rec.setToolTip("开始 / 停止录制推理视频 (Ctrl+W)")
         self._btn_rec.clicked.connect(self._on_record)
@@ -177,6 +194,45 @@ class ControlBar(QFrame):
         self._btn_start.clicked.connect(self._on_start_stop)
         self._apply_start_button_state(False)
         layout.addWidget(self._btn_start)
+
+    @property
+    def layout_mode(self) -> ControlBarMode | None:
+        return self._layout_mode
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._responsive_ready:
+            self._apply_responsive_layout(event.size().width())
+
+    def _apply_responsive_layout(self, width: int, *, force: bool = False) -> None:
+        mode = self._layout_settings.mode(max(1, int(width)))
+        if mode == self._layout_mode and not force:
+            return
+        self._layout_mode = mode
+        metrics = self._layout_settings.metrics(mode)
+        self._layout.setContentsMargins(metrics.margin_px, 0, metrics.margin_px, 0)
+        self._layout.setSpacing(metrics.spacing_px)
+
+        is_wide = mode == "wide"
+        self._title_label.setVisible(mode != "narrow")
+        self._subtitle_label.setVisible(is_wide)
+        self._model_label.setVisible(is_wide)
+        self._source_label.setVisible(is_wide)
+
+        self._model_combo.setFixedWidth(metrics.model_width_px)
+        self._cam_combo.setFixedWidth(metrics.source_width_px)
+        self._conf_label.setFixedWidth(metrics.conf_label_width_px)
+        self._conf_slider.setFixedWidth(metrics.slider_width_px)
+        self._btn_refresh_cam.setFixedWidth(metrics.refresh_button_width_px)
+        self._btn_open_file.setFixedWidth(metrics.open_button_width_px)
+        self._btn_rec.setFixedWidth(metrics.record_button_width_px)
+        self._btn_start.setFixedWidth(metrics.start_button_width_px)
+
+        confidence = self._conf_slider.value()
+        self._conf_label.setText(f"置信度: {confidence}%" if is_wide else f"{confidence}%")
+        self._btn_refresh_cam.setText(("扫描中" if not self._btn_refresh_cam.isEnabled() else "刷新") if is_wide else "")
+        self._btn_open_file.setText("打开文件" if is_wide else "")
+        self._btn_rec.setText("停止录制" if self._recording else "录制")
 
     def _set_run_state(self, text: str, status: str) -> None:
         self._run_state_chip.setText(text)
@@ -281,6 +337,7 @@ class ControlBar(QFrame):
         if hasattr(self, "_btn_refresh_cam"):
             self._btn_refresh_cam.setEnabled(False)
             self._btn_refresh_cam.setText("扫描中")
+            self._apply_responsive_layout(self.width(), force=True)
 
 
     def _on_cam_scan_done(self, results: list) -> None:
@@ -304,6 +361,7 @@ class ControlBar(QFrame):
         if hasattr(self, "_btn_refresh_cam"):
             self._btn_refresh_cam.setEnabled(True)
             self._btn_refresh_cam.setText("刷新")
+            self._apply_responsive_layout(self.width(), force=True)
 
     def _on_cam_changed(self, idx: int) -> None:
         source = self._cam_combo.itemData(idx)
@@ -360,6 +418,8 @@ class ControlBar(QFrame):
 
     def _on_conf_changed(self, value: int) -> None:
         self._conf_label.setText(f"置信度: {value}%")
+        if self._responsive_ready:
+            self._apply_responsive_layout(self.width(), force=True)
         self.conf_changed.emit(value / 100.0)
 
     def _on_start_stop(self) -> None:
@@ -405,6 +465,8 @@ class ControlBar(QFrame):
             self._btn_start.setToolTip("开始推理 (Space 键)")
         self._btn_start.style().unpolish(self._btn_start)
         self._btn_start.style().polish(self._btn_start)
+        if self._responsive_ready:
+            self._apply_responsive_layout(self.width(), force=True)
 
     def _on_record(self) -> None:
         self._recording = not self._recording
@@ -416,6 +478,8 @@ class ControlBar(QFrame):
             self._btn_rec.setObjectName("BtnSecondary")
         self._btn_rec.style().unpolish(self._btn_rec)
         self._btn_rec.style().polish(self._btn_rec)
+        if self._responsive_ready:
+            self._apply_responsive_layout(self.width(), force=True)
         self.record_requested.emit()
 
     def force_stop_record_ui(self) -> None:
@@ -425,6 +489,8 @@ class ControlBar(QFrame):
         self._btn_rec.setObjectName("BtnSecondary")
         self._btn_rec.style().unpolish(self._btn_rec)
         self._btn_rec.style().polish(self._btn_rec)
+        if self._responsive_ready:
+            self._apply_responsive_layout(self.width(), force=True)
 
     def force_stop_ui(self) -> None:
         """外部调用：强制将按钮切回 开始 状态（线程意外停止时）。"""

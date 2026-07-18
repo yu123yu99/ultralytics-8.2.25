@@ -67,6 +67,50 @@ def test_control_bar_run_state_chip_tracks_start_stop(qtbot):
     assert bar._btn_start.text() == "开始"
 
 
+def test_control_bar_reflows_without_overflow(qtbot):
+    bar = ControlBar()
+    qtbot.addWidget(bar)
+    bar.show()
+
+    for width, expected_mode in ((1366, "wide"), (1093, "compact"), (911, "narrow")):
+        bar.resize(width, 44)
+        qtbot.waitUntil(lambda mode=expected_mode: bar.layout_mode == mode)
+        qtbot.wait(20)
+        visible_children = [
+            child
+            for child in (
+                bar._title_label,
+                bar._subtitle_label,
+                bar._run_state_chip,
+                bar._model_label,
+                bar._model_combo,
+                bar._source_label,
+                bar._cam_combo,
+                bar._btn_refresh_cam,
+                bar._btn_open_file,
+                bar._conf_label,
+                bar._conf_slider,
+                bar._btn_rec,
+                bar._btn_start,
+            )
+            if child.isVisible()
+        ]
+        assert bar.minimumSizeHint().width() <= width
+        assert all(bar.rect().contains(child.geometry()) for child in visible_children)
+
+    assert not bar._title_label.isVisible()
+    assert not bar._subtitle_label.isVisible()
+    assert not bar._model_label.isVisible()
+    assert not bar._source_label.isVisible()
+    assert bar._btn_refresh_cam.text() == ""
+    assert bar._btn_open_file.text() == ""
+    assert bar._btn_rec.text() == "录制"
+    assert all(
+        not button.icon().isNull()
+        for button in (bar._btn_refresh_cam, bar._btn_open_file, bar._btn_start)
+    )
+
+
 def test_control_bar_public_start_stop_commands_are_idempotent(qtbot):
     bar = ControlBar()
     qtbot.addWidget(bar)

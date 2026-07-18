@@ -53,6 +53,7 @@ from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.shortcut_panel import ShortcutPanel
 from yolov8.gui.widgets.command_palette_dialog import CommandPaletteDialog
 from yolov8.gui.main_window.layout_manager import LayoutManager
+from yolov8.gui.main_window.window_geometry import WindowGeometrySettings
 from yolov8.gui.main_window.window_command_palette import (
     EXTRA_COMMAND_TARGETS,
     build_command_palette_entries,
@@ -147,11 +148,13 @@ class MainWindow(
 
     def _setup_window(self) -> None:
         self.setWindowTitle("YOLO 视觉中枢 — 指挥控制台")
-        min_width = int(self._config.get("gui.window_min_width", 1280))
-        min_height = int(self._config.get("gui.window_min_height", 800))
-        width = int(self._config.get("gui.window_width", 1440))
-        height = int(self._config.get("gui.window_height", 900))
-        self.setMinimumSize(min_width, min_height)
+        settings = WindowGeometrySettings.from_config(self._config)
+        width, height = settings.width, settings.height
+        screen = self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width, height = settings.fit_to_available(available.width(), available.height())
+        self.setMinimumSize(settings.min_width, settings.min_height)
         self.resize(width, height)
 
     def _apply_stylesheet(self) -> None:

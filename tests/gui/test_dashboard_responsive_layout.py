@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QWidget
 
 from yolov8.gui.main_window.dashboard_layout import DashboardLayoutSettings
 from yolov8.gui.main_window.layout_manager import LayoutManager
+from yolov8.gui.main_window.window_geometry import WindowGeometrySettings
 from yolov8.gui.widgets.quick_action_panel import QuickActionPanel
 
 
@@ -19,6 +20,12 @@ LAYOUT_VALUES = {
     "gui.defaults.dashboard.grid_height_wide_px": 600,
     "gui.defaults.dashboard.grid_height_compact_px": 1120,
     "gui.defaults.dashboard.grid_height_single_px": 1900,
+}
+WINDOW_VALUES = {
+    "gui.window_width": 1280,
+    "gui.window_height": 800,
+    "gui.window_min_width": 800,
+    "gui.window_min_height": 480,
 }
 
 
@@ -47,6 +54,32 @@ def test_dashboard_settings_validate_breakpoints_and_modes():
     assert settings.quick_action_columns(1119) == 2
     assert settings.quick_action_columns(680) == 2
     assert settings.quick_action_columns(679) == 1
+
+
+def test_window_geometry_fits_standard_and_high_dpi_viewports():
+    settings = WindowGeometrySettings.from_config(_Config(WINDOW_VALUES))
+
+    assert settings.fit_to_available(1920, 1040) == (1280, 800)
+    assert settings.fit_to_available(1366, 728) == (1280, 728)
+    assert settings.fit_to_available(1093, 614) == (1093, 614)
+    assert settings.fit_to_available(911, 512) == (911, 512)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("gui.window_width", None),
+        ("gui.window_height", False),
+        ("gui.window_min_width", 1281),
+        ("gui.window_min_height", 801),
+    ],
+)
+def test_window_geometry_rejects_invalid_contract(key, value):
+    values = dict(WINDOW_VALUES)
+    values[key] = value
+
+    with pytest.raises(ValueError):
+        WindowGeometrySettings.from_config(_Config(values))
 
 
 @pytest.mark.parametrize(

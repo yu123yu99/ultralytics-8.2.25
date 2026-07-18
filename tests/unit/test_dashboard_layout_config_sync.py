@@ -22,6 +22,12 @@ EXPECTED_DASHBOARD_CONFIG = {
     "grid_height_compact_px": 1120,
     "grid_height_single_px": 1900,
 }
+EXPECTED_WINDOW_CONFIG = {
+    "window_width": 1280,
+    "window_height": 800,
+    "window_min_width": 800,
+    "window_min_height": 480,
+}
 
 
 def test_dashboard_layout_settings_are_identical_in_all_canonical_configs():
@@ -29,3 +35,11 @@ def test_dashboard_layout_settings_are_identical_in_all_canonical_configs():
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         dashboard = document["gui"]["defaults"]["dashboard"]
         assert dashboard == EXPECTED_DASHBOARD_CONFIG, path
+
+
+def test_main_window_geometry_is_identical_in_all_canonical_configs():
+    for path in CONFIG_PATHS:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        gui = document["gui"]
+        actual = {key: gui[key] for key in EXPECTED_WINDOW_CONFIG}
+        assert actual == EXPECTED_WINDOW_CONFIG, path

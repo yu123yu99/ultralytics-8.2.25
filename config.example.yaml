@@ -365,7 +365,10 @@ vlm:
 gui:
   theme: dark          # 主题：dark, light
   language: zh_CN      # 语言：zh_CN, en_US
-  window_size: [1280, 720]
+  window_width: 1280
+  window_height: 800
+  window_min_width: 800
+  window_min_height: 480
   remember_position: true
   defaults:
     dashboard:
