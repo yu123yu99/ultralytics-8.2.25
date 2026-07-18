@@ -100,6 +100,9 @@ def test_pyproject_limits_setuptools_package_discovery():
 
     assert pyproject["build-system"]["build-backend"] == "setuptools.build_meta"
     assert pyproject["project"]["dynamic"] == ["version", "dependencies"]
+    assert pyproject["project"]["gui-scripts"] == {
+        "yolov8-industrial": "yolov8.gui.main:main"
+    }
 
     setuptools = pyproject["tool"]["setuptools"]
     package_finder = setuptools["packages"]["find"]
@@ -122,6 +125,15 @@ def test_pyproject_limits_setuptools_package_discovery():
         "inventory.json",
     } <= package_data
     assert not any(pattern.startswith("**/") or "tests/" in pattern for pattern in package_data)
+
+    manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+    for excluded_tree in (
+        "yolov8/test_assets",
+        "yolov8/test_data",
+        "yolov8/tests",
+        "yolov8/weights/hub",
+    ):
+        assert f"recursive-exclude {excluded_tree} *" in manifest
 
 
 def test_hardcoded_path_guard_blocks_machine_local_project_paths(tmp_path):

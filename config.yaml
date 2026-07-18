@@ -648,6 +648,7 @@ gui:
         suite_table_min_height_px: 260
         gap_table_min_height_px: 140
         output_min_height_px: 100
+        source_boundary_panel_max_height_px: 110
     validation:
       background_thread_shutdown_timeout_ms: 3000
     compare_eval_page:
@@ -1618,3 +1619,23 @@ prune_page:
   model_dialog_initial_dir: .
   dataset_dialog_initial_dir: .
   shutdown_timeout_ms: 3000
+release:
+  isolated_install:
+    pip_timeout_seconds: 300
+    probe_timeout_seconds: 180
+    terminate_timeout_seconds: 5
+    output_max_chars: 8000
+    minimum_stylesheet_characters: 1000
+    stylesheet_name: command_center
+    qt_platform: offscreen
+    site_packages_directory: site-packages
+    runtime_directory: runtime
+    report_filename: isolated_install_report.json
+    temporary_prefix: yolov8-isolated-install-
+    required_gui_entrypoint: yolov8-industrial
+    required_gui_entrypoint_target: yolov8.gui.main:main
+    required_navigation_pages: [project_health]
+    event_process_iterations: 5
+    event_process_interval_ms: 50
+    disable_auto_install: true
+    enable_system_tray: false

@@ -4,6 +4,7 @@ from pathlib import Path
 from yolov8.gui.widgets import project_health_page as health_page_module
 from yolov8.gui.widgets import project_health_page_helpers as health_helpers_module
 from yolov8.gui.widgets.project_health_page_simulation_worker import _SimulationAcceptanceThread
+from yolov8.gui.widgets import project_health_page_simulation_presenter as simulation_presenter
 from yolov8.simulation.acceptance import (
     AcceptanceExecutionResult,
     AcceptanceExecutionSettings,
@@ -40,6 +41,35 @@ def test_simulation_acceptance_tab_renders_all_suites_and_retained_targets(qtbot
     assert page._simulation_table.item(0, 3).text() == "15"
     assert page._simulation_run_all_btn.icon().isNull() is False
     assert page._simulation_cancel_btn.isEnabled() is False
+
+
+def test_installed_runtime_shows_source_workspace_boundary_as_warning(qtbot, monkeypatch, tmp_path):
+    missing_profile = tmp_path / "config" / "simulation_acceptance.yaml"
+    monkeypatch.setattr(
+        simulation_presenter,
+        "_simulation_profile_location",
+        lambda _page: simulation_presenter.resolve_simulation_profile_location(
+            missing_profile.relative_to(tmp_path),
+            current_directory=tmp_path,
+            package_project_root=tmp_path / "site-packages",
+        ),
+    )
+    monkeypatch.setattr(health_page_module, "collect_project_health", lambda project_root=None: _health_results())
+    monkeypatch.setattr(health_page_module, "find_missing_config_paths", lambda project_root=None: [])
+    monkeypatch.setattr(health_page_module, "list_field_acceptance_reports", lambda project_root=None: [])
+
+    page = health_page_module.ProjectHealthPage()
+    qtbot.addWidget(page)
+
+    assert page._simulation_profile is None
+    assert page._simulation_profile_source_required is True
+    assert "仅在项目源码工作区中可运行" in page._simulation_summary_lbl.text()
+    assert page._simulation_summary_lbl.objectName() == "StatusWarningLabel"
+    assert page._simulation_preflight_btn.isEnabled() is False
+    assert page._simulation_run_all_btn.isEnabled() is False
+    assert page._simulation_table.isHidden() is True
+    assert page._simulation_gap_table.isHidden() is True
+    assert page._simulation_panel.maximumHeight() == 110
 
 
 def test_simulation_preflight_updates_each_suite_state(qtbot, monkeypatch):

@@ -27,6 +27,8 @@ def _set_standard_icon(button: QPushButton, pixmap: QStyle.StandardPixmap, toolt
 def build_simulation_acceptance_panel(self) -> QFrame:
     """Build the acceptance controls, suite ledger, retained gaps, and output view."""
     frame = QFrame()
+    self._simulation_panel = frame
+    self._simulation_panel_default_max_height = frame.maximumHeight()
     frame.setObjectName("Card")
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(10, 10, 10, 10)
@@ -135,6 +137,20 @@ def build_simulation_acceptance_panel(self) -> QFrame:
         get_gui_int_default("project_health.simulation_acceptance.output_min_height_px")
     )
     layout.addWidget(self._simulation_output_text)
+
+    self._simulation_detail_widgets = (
+        self._simulation_suite_combo,
+        self._simulation_preflight_btn,
+        self._simulation_run_all_btn,
+        self._simulation_cancel_btn,
+        self._simulation_run_suite_btn,
+        self._simulation_open_report_btn,
+        self._simulation_table,
+        gap_title,
+        self._simulation_gap_table,
+        output_title,
+        self._simulation_output_text,
+    )
 
     self._refresh_simulation_acceptance_panel()
     return frame

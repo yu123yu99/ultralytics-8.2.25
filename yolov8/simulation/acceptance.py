@@ -22,6 +22,10 @@ from yolov8.simulation.runner import (
     SimulationAcceptanceRunner,
     parse_junit_summary,
 )
+from yolov8.simulation.workspace import (
+    SimulationProfileLocation,
+    resolve_simulation_profile_location,
+)
 
 __all__ = [
     "AcceptanceRunResult",
@@ -36,10 +40,12 @@ __all__ = [
     "RetainedGap",
     "SimulationAcceptanceProfile",
     "SimulationAcceptanceRunner",
+    "SimulationProfileLocation",
     "SimulationProfileError",
     "SimulationSuite",
     "SuitePreflight",
     "load_simulation_acceptance_profile",
     "parse_junit_summary",
+    "resolve_simulation_profile_location",
     "terminate_process_tree",
 ]

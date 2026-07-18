@@ -15,6 +15,7 @@ from yolov8.simulation.acceptance import (
     SimulationAcceptanceRunner,
     load_simulation_acceptance_profile,
     parse_junit_summary,
+    resolve_simulation_profile_location,
 )
 
 
@@ -41,13 +42,14 @@ def _project_health_facade():
     return module
 
 
-def _project_root(self) -> Path:
-    return Path(self._project_root).resolve() if self._project_root else Path(__file__).resolve().parents[3]
-
-
-def _simulation_profile_path(self) -> Path:
+def _simulation_profile_location(self):
     configured = Path(str(get_gui_default("project_health.simulation_acceptance.profile_path")))
-    return configured.resolve() if configured.is_absolute() else (_project_root(self) / configured).resolve()
+    return resolve_simulation_profile_location(
+        configured,
+        explicit_project_root=self._project_root,
+        current_directory=Path.cwd(),
+        package_project_root=Path(__file__).resolve().parents[3],
+    )
 
 
 def _simulation_execution_settings() -> AcceptanceExecutionSettings:
@@ -65,13 +67,20 @@ def _simulation_execution_settings() -> AcceptanceExecutionSettings:
 def _initialize_simulation_acceptance(self) -> None:
     self._simulation_profile = None
     self._simulation_profile_error = ""
+    self._simulation_profile_source_required = False
     self._simulation_thread = None
     self._simulation_active_suite_ids: tuple[str, ...] = ()
     self._simulation_active_preflight = False
     self._simulation_suite_states: dict[str, dict[str, str]] = {}
+    location = _simulation_profile_location(self)
+    if location.source_workspace_required:
+        self._simulation_profile_source_required = True
+        self._simulation_profile_error = "当前安装环境不包含源码验收资源；无硬件验收仅在项目源码工作区中可运行。"
+        logger.info("无硬件验收需要源码工作区: %s", location.path)
+        return
     try:
         loader = getattr(_project_health_facade(), "load_simulation_acceptance_profile", _load_simulation_acceptance_profile)
-        self._simulation_profile = loader(_simulation_profile_path(self))
+        self._simulation_profile = loader(location.path)
     except Exception as exc:
         self._simulation_profile_error = str(exc)
         logger.warning("无硬件验收配置加载失败: %s", exc)
@@ -120,12 +129,22 @@ def _refresh_simulation_acceptance_panel(self) -> None:
     self._simulation_suite_combo.blockSignals(True)
     self._simulation_suite_combo.clear()
     if profile is None:
+        for widget in self._simulation_detail_widgets:
+            widget.setVisible(False)
+        self._simulation_panel.setMaximumHeight(
+            get_gui_int_default("project_health.simulation_acceptance.source_boundary_panel_max_height_px")
+        )
         self._simulation_table.setRowCount(0)
         self._simulation_gap_table.setRowCount(0)
         self._simulation_suite_combo.blockSignals(False)
-        message = f"验收配置不可用：{self._simulation_profile_error or '未知错误'}"
+        if self._simulation_profile_source_required:
+            message = self._simulation_profile_error
+            object_name = "StatusWarningLabel"
+        else:
+            message = f"验收配置不可用：{self._simulation_profile_error or '未知错误'}"
+            object_name = "StatusErrorLabel"
         self._simulation_summary_lbl.setText(message)
-        self._simulation_summary_lbl.setObjectName("StatusErrorLabel")
+        self._simulation_summary_lbl.setObjectName(object_name)
         for button in (
             self._simulation_preflight_btn,
             self._simulation_run_all_btn,
@@ -134,6 +153,10 @@ def _refresh_simulation_acceptance_panel(self) -> None:
         ):
             button.setEnabled(False)
         return
+
+    for widget in self._simulation_detail_widgets:
+        widget.setVisible(True)
+    self._simulation_panel.setMaximumHeight(self._simulation_panel_default_max_height)
 
     self._simulation_table.setRowCount(len(profile.suites))
     for row, suite in enumerate(profile.suites):

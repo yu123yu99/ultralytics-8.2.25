@@ -1,0 +1,4 @@
+recursive-exclude yolov8/test_assets *
+recursive-exclude yolov8/test_data *
+recursive-exclude yolov8/tests *
+recursive-exclude yolov8/weights/hub *
