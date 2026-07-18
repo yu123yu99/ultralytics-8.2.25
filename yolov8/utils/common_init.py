@@ -68,10 +68,9 @@ def init_common_modules(
             from .auto_setup import AutoSetup
 
             setup = AutoSetup(cfg, logger)
-            # 只创建目录和配置文件，不下载模型（避免启动延迟）
+            # 只创建通用目录和配置文件；数据集必须由注册中心显式选择。
             setup.ensure_config_file()
             setup.ensure_directories()
-            setup.ensure_dataset_config()
         except Exception as exc:
             # 自动设置失败不影响主程序运行
             if logger:

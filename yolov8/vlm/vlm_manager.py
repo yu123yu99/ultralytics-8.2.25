@@ -365,7 +365,6 @@ class VLMManager:
 
     @db_handler.setter
     def db_handler(self, value: Optional[ISemanticCacheDatabase]) -> None:
-        from yolov8.vlm.semantic_cache import DefaultSemanticCacheDatabase
         self._db_handler = value or DefaultSemanticCacheDatabase()
         if getattr(self, "_cache_manager", None) is not None:
             self.cache_manager.db_handler = self._db_handler
@@ -392,7 +391,6 @@ class VLMManager:
         self.config = self._load_vlm_config()
         
         # 显式保存传入的 db_handler
-        from yolov8.vlm.semantic_cache import DefaultSemanticCacheDatabase
         self._db_handler = db_handler or DefaultSemanticCacheDatabase()
         
         # 显式触发并绑定 cache_manager 和 semantic_cache

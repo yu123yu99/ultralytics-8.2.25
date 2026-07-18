@@ -20,10 +20,9 @@ import queue
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +43,9 @@ class AlertLogRecord:
     modbus_addr: Optional[int] = None
     mqtt_topic: Optional[str] = None
     clip_path: Optional[str] = None   # NVR 取证录像文件路径
+    camera_id: int = 0
+    clip_status: str = "disabled"
+    clip_error: Optional[str] = None
 
 
 @dataclass
@@ -78,7 +80,10 @@ CREATE TABLE IF NOT EXISTS alert_events (
     actions_executed TEXT   NOT NULL DEFAULT '[]',
     modbus_addr     INTEGER,
     mqtt_topic      TEXT,
-    clip_path       TEXT
+    clip_path       TEXT,
+    camera_id       INTEGER NOT NULL DEFAULT 0,
+    clip_status     TEXT    NOT NULL DEFAULT 'disabled',
+    clip_error      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS detection_stats (
@@ -145,7 +150,7 @@ class AuditLogger:
             return cls._instance
 
     def __init__(self, db_path: Optional[str] = None, cfg: Any = None) -> None:
-        self._cfg = cfg
+        self._cfg = cfg or self._load_default_config()
         path_str = (
             db_path
             or self._get_cfg("audit.db_path", _DEFAULT_DB)
@@ -157,25 +162,35 @@ class AuditLogger:
         self._batch_size = int(self._get_cfg("audit.batch_size", 50))
         self._flush_interval_sec = float(self._get_cfg("audit.flush_interval_sec", 0.5))
         self._writer_join_timeout_sec = float(self._get_cfg("audit.writer_join_timeout_sec", 5.0))
+        self._queue_maxsize = int(self._get_cfg("audit.queue_maxsize", 10000))
+        self._alert_enqueue_timeout_sec = float(
+            self._get_cfg("audit.alert_enqueue_timeout_sec", 0.25)
+        )
+        self._clip_error_max_chars = int(
+            self._get_cfg("audit.clip_error_max_chars", 1000)
+        )
+        self._closed = False
+        self._state_lock = threading.Lock()
 
         # [修复并发竞态] 确保表结构在实例创建结束前同步初始化完毕
         # 否则如果读线程毕毕可先于写入线程执行，会导致 "no such table" 错误
         try:
             with sqlite3.connect(str(self._db_path), timeout=self._sqlite_timeout_sec) as conn:
                 conn.executescript(_DDL)
-                # 列迟展迁移：若旧库没有 clip_path 列，自动补入
-                try:
-                    conn.execute("ALTER TABLE alert_events ADD COLUMN clip_path TEXT")
-                    conn.commit()
-                    logger.info("[AuditLogger] 已自动迁移: 添加 clip_path 列")
-                except Exception:
-                    pass  # 列已存在，忽略
+                self._migrate_alert_columns(conn)
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_alert_camera "
+                    "ON alert_events(camera_id)"
+                )
                 conn.commit()
         except Exception as exc:
             logger.error(f"[AuditLogger] 同步创建数据表失败: {exc}")
+            raise RuntimeError(
+                f"Unable to initialize audit database at {self._db_path}"
+            ) from exc
 
         # 异步写入队列（主线程只 put，后台线程消费）
-        self._queue: queue.Queue = queue.Queue(maxsize=10000)
+        self._queue: queue.Queue = queue.Queue(maxsize=self._queue_maxsize)
         self._running = True
         self._writer_thread = threading.Thread(
             target=self._writer_loop, daemon=True, name="AuditLogWriter"
@@ -192,20 +207,45 @@ class AuditLogger:
     # 写入 API（异步，非阻塞）
     # ------------------------------------------------------------------
 
-    def log_alert(self, record: AlertLogRecord) -> None:
-        """记录一次报警事件（异步），返回注入内部队列的记录序列号占位符。"""
-        self._queue.put_nowait(("alert", record))
+    def log_alert(
+        self,
+        record: AlertLogRecord,
+        on_persisted: Optional[Callable[[int, AlertLogRecord], None]] = None,
+    ) -> bool:
+        """Queue an alert and optionally receive its exact row ID after commit."""
+        with self._state_lock:
+            if self._closed:
+                logger.error("[AuditLogger] 已关闭，拒绝写入报警: %s", record.rule_id)
+                return False
+            try:
+                self._queue.put(
+                    ("alert", record, on_persisted),
+                    timeout=self._alert_enqueue_timeout_sec,
+                )
+                return True
+            except queue.Full:
+                logger.error("[AuditLogger] 报警队列已满，写入失败: %s", record.rule_id)
+                return False
 
     def log_detection(self, record: DetectionStatsRecord) -> None:
         """记录一帧检测统计（异步，高频调用友好）。"""
-        try:
-            self._queue.put_nowait(("detection", record))
-        except queue.Full:
-            pass  # 队列满时静默丢弃，不阻塞推理线程
+        with self._state_lock:
+            if self._closed:
+                return
+            try:
+                self._queue.put_nowait(("detection", record))
+            except queue.Full:
+                pass  # 队列满时静默丢弃，不阻塞推理线程
 
     def log_protocol(self, record: ProtocolOpRecord) -> None:
         """记录一次协议操作（异步）。"""
-        self._queue.put_nowait(("protocol", record))
+        with self._state_lock:
+            if self._closed:
+                return
+            try:
+                self._queue.put_nowait(("protocol", record))
+            except queue.Full:
+                logger.warning("[AuditLogger] 协议日志队列已满，记录已丢弃")
 
     # ------------------------------------------------------------------
     # NVR 取证路径回写接口
@@ -219,15 +259,46 @@ class AuditLogger:
         try:
             with self._read_lock:
                 conn = self._get_read_conn()
-                conn.execute(
-                    "UPDATE alert_events SET clip_path = ? WHERE id = ?",
+                cursor = conn.execute(
+                    """UPDATE alert_events
+                       SET clip_path = ?, clip_status = 'ready', clip_error = NULL
+                       WHERE id = ?""",
                     (clip_path, alert_db_id)
                 )
                 conn.commit()
+            if cursor.rowcount != 1:
+                logger.error("[AuditLogger] clip_path 回写目标不存在: id=%s", alert_db_id)
+                return False
             logger.info(f"[AuditLogger] clip_path 已回写: id={alert_db_id} path={clip_path}")
             return True
         except Exception as exc:
             logger.error(f"[AuditLogger] patch_clip_path 失败: {exc}")
+            return False
+
+    def patch_clip_error(self, alert_db_id: int, error: str) -> bool:
+        """Mark evidence generation as failed for one exact alert row."""
+        error_text = str(error)[: max(1, self._clip_error_max_chars)]
+        try:
+            with self._read_lock:
+                conn = self._get_read_conn()
+                cursor = conn.execute(
+                    """UPDATE alert_events
+                       SET clip_path = NULL, clip_status = 'failed', clip_error = ?
+                       WHERE id = ?""",
+                    (error_text, alert_db_id),
+                )
+                conn.commit()
+            if cursor.rowcount != 1:
+                logger.error("[AuditLogger] clip_error 回写目标不存在: id=%s", alert_db_id)
+                return False
+            logger.warning(
+                "[AuditLogger] 取证失败已回写: id=%s error=%s",
+                alert_db_id,
+                error_text,
+            )
+            return True
+        except Exception as exc:
+            logger.error("[AuditLogger] patch_clip_error 失败: %s", exc)
             return False
 
     def get_last_alert_id(self) -> Optional[int]:
@@ -255,7 +326,8 @@ class AuditLogger:
         sql = """
             SELECT id, rule_id, rule_name, triggered_at,
                    matched_count, matched_classes, actions_executed,
-                   modbus_addr, mqtt_topic, clip_path
+                   modbus_addr, mqtt_topic, clip_path,
+                   camera_id, clip_status, clip_error
             FROM alert_events
             WHERE triggered_at BETWEEN ? AND ?
         """
@@ -294,6 +366,23 @@ class AuditLogger:
         sql += " ORDER BY ts DESC LIMIT 2000"
         return self._exec_read(sql, params)
 
+    def query_ops_events(
+        self, start: float, end: float, event_type: Optional[str] = None
+    ) -> List[Dict]:
+        """Query hash-chained operations events in the requested time range."""
+
+        sql = """
+            SELECT id, ts, event_type, payload, prev_hash, curr_hash
+            FROM ops_events
+            WHERE ts BETWEEN ? AND ?
+        """
+        params: list = [start, end]
+        if event_type:
+            sql += " AND event_type = ?"
+            params.append(event_type)
+        sql += " ORDER BY ts DESC LIMIT 2000"
+        return self._exec_read(sql, params)
+
     def get_stats_summary(self, start: float, end: float) -> Dict:
         """获取时间范围内的统计摘要（告警数、平均推理耗时等）。"""
         conn = self._get_read_conn()
@@ -315,6 +404,11 @@ class AuditLogger:
                 [start, end]
             )
             proto_ops = cursor.fetchone()[0]
+            cursor = conn.execute(
+                "SELECT COUNT(*) FROM ops_events WHERE ts BETWEEN ? AND ?",
+                [start, end]
+            )
+            ops_events = cursor.fetchone()[0]
         except Exception as exc:
             logger.error(f"[AuditLogger] 统计摘要查询失败: {exc}")
             return {}
@@ -323,6 +417,7 @@ class AuditLogger:
             "frame_count": frame_count,
             "avg_inference_ms": round(avg_ms, 2),
             "protocol_ops": proto_ops,
+            "ops_events": ops_events,
         }
 
     def export_csv(self, table: str, start: float, end: float) -> str:
@@ -343,13 +438,30 @@ class AuditLogger:
         writer.writerows(rows)
         return buf.getvalue()
 
-    def close(self) -> None:
+    def close(self) -> bool:
         """优雅停止后台写入线程。"""
-        self._running = False
-        self._queue.put(None)  # 哨兵
-        self._writer_thread.join(timeout=self._writer_join_timeout_sec)
-        if self._read_conn:
-            self._read_conn.close()
+        with self._state_lock:
+            if not self._closed:
+                self._closed = True
+                self._running = False
+                try:
+                    self._queue.put(None, timeout=self._alert_enqueue_timeout_sec)
+                except queue.Full:
+                    logger.warning("[AuditLogger] 关闭时队列仍满，将等待写线程自行排空")
+        if threading.current_thread() is not self._writer_thread:
+            self._writer_thread.join(timeout=self._writer_join_timeout_sec)
+        is_alive = getattr(self._writer_thread, "is_alive", lambda: False)
+        if is_alive():
+            logger.error(
+                "[AuditLogger] 写线程未在 %.2fs 内退出",
+                self._writer_join_timeout_sec,
+            )
+            return False
+        with self._read_lock:
+            if self._read_conn:
+                self._read_conn.close()
+                self._read_conn = None
+        return True
 
     # ------------------------------------------------------------------
     # 内部实现
@@ -390,21 +502,29 @@ class AuditLogger:
         conn.close()
 
     def _flush(self, conn: sqlite3.Connection, batch: list) -> None:
+        persisted_callbacks = []
         try:
-            for kind, record in batch:
+            for item in batch:
+                kind, record = item[:2]
+                callback = item[2] if len(item) > 2 else None
                 if kind == "alert":
-                    conn.execute(
+                    cursor = conn.execute(
                         """INSERT INTO alert_events
                            (rule_id, rule_name, triggered_at, matched_count,
                             matched_classes, actions_executed, modbus_addr, mqtt_topic,
-                            clip_path)
-                           VALUES (?,?,?,?,?,?,?,?,?)""",
+                            clip_path, camera_id, clip_status, clip_error)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (record.rule_id, record.rule_name, record.triggered_at,
                          record.matched_count, record.matched_classes,
                          record.actions_executed,
                          record.modbus_addr, record.mqtt_topic,
-                         record.clip_path)
+                         record.clip_path, record.camera_id, record.clip_status,
+                         record.clip_error)
                     )
+                    if callback is not None:
+                        persisted_callbacks.append(
+                            (callback, int(cursor.lastrowid), record)
+                        )
                 elif kind == "detection":
                     conn.execute(
                         """INSERT INTO detection_stats
@@ -443,7 +563,23 @@ class AuditLogger:
                     )
             conn.commit()
         except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             logger.error(f"[AuditLogger] 数据批量写入失败: {exc}")
+            return
+
+        for callback, alert_id, record in persisted_callbacks:
+            try:
+                callback(alert_id, record)
+            except Exception as exc:
+                logger.warning(
+                    "[AuditLogger] 报警持久化回调失败: id=%s error=%s",
+                    alert_id,
+                    exc,
+                    exc_info=True,
+                )
 
     def _get_read_conn(self) -> sqlite3.Connection:
         if self._read_conn is None:
@@ -466,10 +602,57 @@ class AuditLogger:
                 return []
 
     def _get_cfg(self, key: str, default: Any) -> Any:
+        cfg = self._cfg
+        if cfg is None:
+            return default
         try:
-            return self._cfg.get(key, default=default) if self._cfg else default
+            if isinstance(cfg, dict):
+                if key in cfg:
+                    return cfg[key]
+                value: Any = cfg
+                for part in key.split("."):
+                    if not isinstance(value, dict) or part not in value:
+                        return default
+                    value = value[part]
+                return value
+            return cfg.get(key, default)
         except Exception:
             return default
+
+    @staticmethod
+    def _migrate_alert_columns(conn: sqlite3.Connection) -> None:
+        existing = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(alert_events)")
+        }
+        migrations = {
+            "clip_path": "TEXT",
+            "camera_id": "INTEGER NOT NULL DEFAULT 0",
+            "clip_status": "TEXT NOT NULL DEFAULT 'disabled'",
+            "clip_error": "TEXT",
+        }
+        for column, definition in migrations.items():
+            if column in existing:
+                continue
+            conn.execute(
+                f"ALTER TABLE alert_events ADD COLUMN {column} {definition}"
+            )
+            logger.info("[AuditLogger] 已自动迁移: 添加 %s 列", column)
+        conn.execute(
+            """UPDATE alert_events
+               SET clip_status = 'ready', clip_error = NULL
+               WHERE clip_path IS NOT NULL
+                 AND TRIM(clip_path) <> ''
+                 AND clip_status = 'disabled'"""
+        )
+
+    @staticmethod
+    def _load_default_config() -> Any:
+        try:
+            from yolov8.utils.common.env_config import get_config_manager
+
+            return get_config_manager()
+        except Exception:
+            return None
 
     def log_ops_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         """记录运维治理、自愈、热重载与集群变更事件，自动构建加密哈希链"""
@@ -479,7 +662,13 @@ class AuditLogger:
             "event_type": event_type,
             "payload": json.dumps(payload, ensure_ascii=False)
         }
-        self._queue.put_nowait(("ops", record))
+        with self._state_lock:
+            if self._closed:
+                return
+            try:
+                self._queue.put_nowait(("ops", record))
+            except queue.Full:
+                logger.warning("[AuditLogger] 运维日志队列已满，记录已丢弃")
 
     def verify_ledger_integrity(self) -> bool:
         """验证加密哈希链表审计日志的完整性，发现任何篡改返回 False"""

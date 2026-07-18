@@ -1,123 +1,152 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-【多路模型混合推理引擎 - Backend】
-支持同步装载 N 个 YOLO 模型，将同一张图片喂给不同的模型网络结构（例如分别给精度版的 yolov8l.pt 和泛化版的 yolov8s.onnx），
-并在最终合并输出时使用自定义框合并逻辑 (NMS / Weighted Box Fusion) 拉满极限召回率。
-"""
+"""GUI-facing adapter for the validated advanced ensemble runtime."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from typing import Any, Callable
 
 import numpy as np
-import logging
 
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
+from yolov8.utils.model.advanced_ensemble import AdvancedEnsemble, EnsembleWeights
+from yolov8.utils.model.advanced_ensemble_fusion import class_aware_nms
+from yolov8.utils.config import get_config_manager
+from yolov8.utils.inference_config import build_inference_params
+
 
 logger = logging.getLogger(__name__)
 
-def simple_box_fusion(boxes1, boxes2, iou_threshold=0.5):
-    """
-    轻量级的预测框级融合策略 (Custom NMS Merge)。
-    boxes_x 结构: list of [x1, y1, x2, y2, conf, cls]
-    如果发现高度重叠，则将高置信度为主或执行坐标平滑。若没有强依赖库(如 ensemble_boxes)，这里手工实现。
-    """
-    if not boxes1 and not boxes2:
+
+def simple_box_fusion(
+    boxes1: Sequence[Sequence[float]],
+    boxes2: Sequence[Sequence[float]],
+    iou_threshold: float | None = None,
+) -> list[list[float]]:
+    """Legacy class-aware NMS adapter for ``[xyxy, score, class, ...]`` rows."""
+    rows = [list(row) for row in (*boxes1, *boxes2)]
+    if not rows:
         return []
-    if not boxes1: return boxes2
-    if not boxes2: return boxes1
+    if any(len(row) < 6 for row in rows):
+        raise ValueError("Detection rows must contain xyxy, score, and class")
 
-    all_boxes = boxes1 + boxes2
-    # 按置信度排序
-    all_boxes = sorted(all_boxes, key=lambda x: x[4], reverse=True)
-    
-    kept_boxes = []
-    
-    def calculate_iou(boxA, boxB):
-        xA = max(boxA[0], boxB[0])
-        yA = max(boxA[1], boxB[1])
-        xB = min(boxA[2], boxB[2])
-        yB = min(boxA[3], boxB[3])
-        interArea = max(0, xB - xA) * max(0, yB - yA)
-        boxAArea = (boxA[2] - boxA[0]) * (boxA[3] - boxA[1])
-        boxBArea = (boxB[2] - boxB[0]) * (boxB[3] - boxB[1])
-        return interArea / float(boxAArea + boxBArea - interArea + 1e-6)
+    boxes = np.asarray([row[:4] for row in rows], dtype=np.float32)
+    scores = np.asarray([row[4] for row in rows], dtype=np.float32)
+    classes = np.asarray([row[5] for row in rows])
+    resolved_iou = (
+        float(build_inference_params(get_config_manager())["iou"])
+        if iou_threshold is None
+        else iou_threshold
+    )
+    kept_boxes, kept_scores, kept_classes = class_aware_nms(
+        boxes,
+        scores,
+        classes,
+        iou_threshold=resolved_iou,
+        max_detections=len(rows),
+    )
 
-    for current in all_boxes:
-        should_keep = True
-        for kept in kept_boxes:
-            # 只有同类别我们才相互压制或融合
-            if current[5] == kept[5]:
-                iou = calculate_iou(current, kept)
-                if iou > iou_threshold:
-                    # 对于重叠极高（同一个物品），置信度低的被压制舍弃
-                    should_keep = False
-                    
-                    # 进阶特性 (WBF/Soft)：稍微通过权重拉扯一下被保留框的坐标，使得它变得稍微平滑
-                    # 这里为了工业级的高稳定度，我们选择保留最高得分框的原始坐标，防范被抖动影响
-                    break
-        if should_keep:
-            kept_boxes.append(current)
+    selected: list[list[float]] = []
+    used: set[int] = set()
+    for box, score, class_id in zip(kept_boxes, kept_scores, kept_classes):
+        for index, row in enumerate(rows):
+            if index in used:
+                continue
+            if (
+                np.array_equal(np.asarray(row[:4], dtype=np.float32), box)
+                and np.float32(row[4]) == score
+                and int(row[5]) == int(class_id)
+            ):
+                selected.append(row)
+                used.add(index)
+                break
+    return selected
 
-    return kept_boxes
 
 class EnsembleHybridPredictor:
-    def __init__(self, model_paths: list, device: str = "auto"):
-        """
-        一次性构建多模型组合引擎。
-        :param model_paths: 要混合的多个模型文件绝对路径的列表
-        """
-        if YOLO is None:
-            raise ImportError("Ultralytics package is required.")
-            
-        self.models = []
-        logger.info(f"[Ensemble] 正在组装装甲级混合预测阵列: 共接收 {len(model_paths)} 个模型兵器。")
-        device_arg = "" if device == "auto" else device
-        for mp in model_paths:
-             try:
-                 m = YOLO(mp)
-                 if device_arg: m.to(device_arg)
-                 self.models.append(m)
-             except Exception as exc:
-                 logger.error(f"[Ensemble] 模型 {mp} 搭载失败，已被剔除: {exc}")
-                 
-        if not self.models:
-             raise ValueError("所有混合模型均加载失败，混合阵列初始化溃散。")
-             
-    def predict_hybrid(self, frame_bgr: "np.ndarray", conf: float = 0.25, iou_threshold: float = 0.5):
-        """
-        单帧画面的多模型并发推理及后处理融合。
-        生产环境中如果有多个 GPU，应该使用 `ThreadPoolExecutor` 并行发放。因受限于演示架构，当前采用串行搜集。
-        """
-        
-        all_detections_format = []
-        
-        # 1. 发射预测子弹
-        for idx, model in enumerate(self.models):
-             results = model(frame_bgr, stream=False, verbose=False, conf=conf)
-             if not results:
-                 continue
-                 
-             # 提取所有预测框标准结构: x1, y1, x2, y2, conf, cls
-             for box in results[0].boxes:
-                  bx = box.xyxy[0].cpu().numpy().tolist()
-                  c = float(box.conf.item())
-                  target_cls = int(box.cls.item())
-                  all_detections_format.append([bx[0], bx[1], bx[2], bx[3], c, target_cls, idx]) # 最后带上模型出处
-                  
-        # 2. 调用 WBF / NMS 轻量级融合逻辑
-        # 因为我们的 simple_box_fusion 会干掉包含模型出处索引的东西，我们在里面不做复杂修改
-        fused_boxes = simple_box_fusion(all_detections_format, [], iou_threshold=iou_threshold)
-        
-        # 将其重新包装成一个兼容的结果字典
-        final_results = []
-        for fb in fused_boxes:
-             final_results.append({
-                 "bbox": [fb[0], fb[1], fb[2], fb[3]],
-                 "conf": fb[4],
-                 "cls": fb[5],
-                 "model_origin": fb[6] # 哪个武器打中的
-             })
-             
-        # 返回总和
-        return final_results
+    """Compatibility facade used by the PySide6 ensemble dialog."""
+
+    def __init__(
+        self,
+        model_paths: Sequence[str],
+        device: Any | None = None,
+        *,
+        fusion_method: str | None = None,
+        config_manager: Any | None = None,
+        model_loader: Callable[[str], Any] | None = None,
+        weights: EnsembleWeights | None = None,
+        runtime_factory: Callable[..., AdvancedEnsemble] = AdvancedEnsemble,
+    ) -> None:
+        normalized_device = None
+        if device is not None and str(device).strip().lower() != "auto":
+            normalized_device = device
+        self.device = normalized_device
+        self._runtime = runtime_factory(
+            model_paths,
+            fusion_method=fusion_method,
+            logger=logger,
+            config_manager=config_manager,
+            model_loader=model_loader,
+            weights=weights,
+        )
+
+    @property
+    def models(self) -> list[Any]:
+        return list(self._runtime.models)
+
+    def predict_hybrid(
+        self,
+        frame_bgr: np.ndarray,
+        conf: float | None = None,
+        iou_threshold: float | None = None,
+        *,
+        fusion_method: str | None = None,
+    ) -> list[dict[str, Any]]:
+        frame = np.asarray(frame_bgr)
+        if frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0:
+            raise ValueError("frame_bgr must be a non-empty HxWx3 image")
+        if frame.dtype != np.uint8:
+            raise ValueError("frame_bgr must use uint8 pixels")
+
+        result = self._runtime.predict(
+            frame,
+            conf=conf,
+            iou=iou_threshold,
+            device=self.device,
+            fusion_method=fusion_method,
+            stream=False,
+        )
+        if isinstance(result, list):
+            raise RuntimeError("A single frame unexpectedly produced batched results")
+
+        source_models = tuple(result["source_models"])
+        method = str(result["fusion_method"])
+        return [
+            {
+                "bbox": [float(value) for value in box],
+                "conf": float(score),
+                "cls": int(class_id),
+                "model_origin": -1,
+                "source_models": source_models,
+                "fusion_method": method,
+            }
+            for box, score, class_id in zip(
+                result["boxes"], result["scores"], result["classes"]
+            )
+        ]
+
+    def get_statistics(self) -> dict[str, Any]:
+        return self._runtime.get_statistics()
+
+    def shutdown(self) -> None:
+        self._runtime.shutdown()
+
+    close = shutdown
+
+    def __enter__(self) -> "EnsembleHybridPredictor":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.shutdown()
+
+
+__all__ = ["EnsembleHybridPredictor", "simple_box_fusion"]

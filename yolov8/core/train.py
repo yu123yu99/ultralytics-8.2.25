@@ -60,6 +60,42 @@ def _get_first_config_value(config: Any, *keys: str, default: Any = None) -> Any
     return default
 
 
+def resolve_training_dataset_config(
+    config: Any,
+    *,
+    data_config_path: str | Path | None = None,
+    project_root: str | Path | None = None,
+) -> str:
+    """Resolve and validate the dataset YAML selected for training."""
+    selected = data_config_path
+    if not selected:
+        from yolov8.utils.dataset_registry import resolve_active_dataset_config
+
+        selected = resolve_active_dataset_config(config=config)
+        if not selected:
+            for key in ("training.data_config", "paths.data_config", "dataset.config"):
+                try:
+                    value = config.get(key, None)
+                except (AttributeError, TypeError):
+                    value = None
+                if value not in (None, ""):
+                    selected = value
+                    break
+    if not selected:
+        raise ValueError("未配置训练数据集，请先在通用数据集页注册并设为默认，或通过参数传入 data.yaml。")
+
+    from yolov8.utils.common.runtime_paths import get_project_root, resolve_configured_path
+
+    resolved = resolve_configured_path(
+        selected,
+        config=config,
+        project_root=get_project_root(project_root),
+    ).resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"训练数据集配置文件不存在: {resolved}。请重新选择或注册有效的 data.yaml。")
+    return str(resolved)
+
+
 def resolve_training_workers(
     config: Any,
     *,
@@ -137,6 +173,62 @@ def build_training_params(
     if resolved_lr0 is not None:
         train_params["lr0"] = float(resolved_lr0)
     return train_params
+
+
+def build_ultralytics_training_kwargs(
+    train_params: dict[str, Any],
+    *,
+    data_config: Optional[str] = None,
+    device: Any = None,
+    workers: Optional[int] = None,
+    cache: Any = None,
+    resume: bool = False,
+    verbose: bool = True,
+) -> dict[str, Any]:
+    """Translate canonical training parameters into ``YOLO.train`` kwargs."""
+    supported_keys = (
+        "data",
+        "epochs",
+        "batch",
+        "imgsz",
+        "device",
+        "optimizer",
+        "project",
+        "name",
+        "patience",
+        "save",
+        "save_period",
+        "amp",
+        "lr0",
+    )
+    kwargs = {
+        key: train_params[key]
+        for key in supported_keys
+        if key in train_params and train_params[key] is not None
+    }
+    if data_config is not None:
+        kwargs["data"] = data_config
+    if device is not None:
+        kwargs["device"] = device
+    if workers is not None:
+        kwargs["workers"] = int(workers)
+    if cache is not None:
+        kwargs["cache"] = cache
+    elif "cache" in train_params:
+        kwargs["cache"] = train_params["cache"]
+    kwargs["resume"] = bool(resume)
+    kwargs["verbose"] = bool(verbose)
+    return kwargs
+
+
+def apply_training_stop_request(stop_check, stop_state: dict[str, bool], state_obj: Any) -> bool:
+    """Apply a cooperative stop request at an Ultralytics callback boundary."""
+    if not stop_check():
+        return False
+    stop_state["value"] = True
+    owner = getattr(state_obj, "trainer", None) or state_obj
+    owner.stop = True
+    return True
 
 
 def resolve_training_retry_policy(config: Any) -> tuple[int, float]:
@@ -239,7 +331,6 @@ def main(
         if project_root not in sys.path:
             sys.path.insert(0, project_root)
 
-        from yolov8.utils.common.error_management import handle_model_errors
         from yolov8.utils.common.standardized_logger import get_logger
 
         logger = get_logger(__name__)
@@ -256,10 +347,10 @@ def main(
         # 2. Heavy Imports (Deferred)
         logger.info("[INIT] 正在加载核心组件 (YOLO core)...")
         from yolov8.utils.path import init_path_helper, get_path_helper
-        from yolov8.utils.common.file import validate_model_path, ensure_file_exists
+        from yolov8.utils.common.file import validate_model_path
         from yolov8.utils.checkpoint_manager import create_checkpoint_manager
         from yolov8.utils.format_utils import format_duration
-        from yolov8.core.setup import ensure_environment_if_needed, get_config, get_shared_resource_manager
+        from yolov8.core.setup import get_config, get_shared_resource_manager
 
         # Trainer Utils
         from yolov8.core.trainer_utils import (
@@ -278,11 +369,7 @@ def main(
             record_training_start,
             record_training_success,
             record_training_failure,
-            get_training_statistics,
-            reset_training_statistics,
         )
-        from yolov8.utils.dataset_registry import resolve_active_dataset_config
-
         logger.info("[INIT] 核心组件加载完成")
 
         # 3. Environment Check
@@ -293,7 +380,7 @@ def main(
         if hasattr(config, "reload"):
             config.reload()
 
-        resource_manager = get_shared_resource_manager()
+        get_shared_resource_manager()
 
         try:
             init_path_helper(config)
@@ -320,53 +407,27 @@ def main(
         else:
             model_path = str(path_helper.get_model_path("train"))
 
-        # Dataset Config Logic
-        if data_config_path:
-            data_config = data_config_path
-            logger.info(f"使用指定的数据集配置路径: {data_config}")
-        else:
-            data_config = (
-                resolve_active_dataset_config(config=config)
-                or get_config_value(config, "training.data_config")
-                or get_config_value(config, "paths.data_config")
-                or get_config_value(config, "dataset.config")
-            )
-
-            if not data_config:
-                raise ValueError("未配置训练数据集，请先在通用数据集页注册并设为默认，或通过参数传入 data.yaml。")
-            else:
-                data_config_path_obj = Path(data_config)
-                if not data_config_path_obj.is_absolute():
-                    data_config = str(Path(project_root) / data_config_path_obj)
-                else:
-                    data_config = str(data_config_path_obj)
+        data_config = resolve_training_dataset_config(
+            config,
+            data_config_path=data_config_path,
+            project_root=project_root,
+        )
 
         logger.info(f"加载数据集配置: {data_config}")
         logger.info(f"模型路径: {model_path}")
-
-        # Ensure dataset config exists (Auto Setup)
-        if not Path(data_config).exists():
-            logger.info(f"数据集配置文件不存在，正在创建默认配置: {data_config}")
-            try:
-                from yolov8.utils.auto_setup import AutoSetup
-
-                setup = AutoSetup(config, logger)
-                setup.ensure_dataset_config(data_config)
-            except Exception as e:
-                logger.warning(f"创建数据集配置文件失败: {e}")
 
         # 6. Model Loading
         # Check model existence / auto download
         try:
             validate_model_path(model_path)
         except FileNotFoundError:
-            logger.info(f"模型文件不存在，尝试自动下载...")
+            logger.info("模型文件不存在，尝试自动下载...")
             try:
                 from yolov8.utils.model_loader import ModelLoader
 
                 loader = ModelLoader(config)
                 loader.load_for_training(model_path)  # Triggers download
-                logger.info(f"✓ 模型已自动下载")
+                logger.info("✓ 模型已自动下载")
             except Exception as e:
                 logger.error(f"自动下载模型失败: {e}")
                 raise
@@ -441,13 +502,13 @@ def main(
             training_monitor = setup_training_monitor(config, logger, path_helper)
             logger.info("  - 设置性能追踪器...")
             sys.stdout.flush()
-            performance_tracker = setup_performance_tracker(config, logger, model_path)
+            setup_performance_tracker(config, logger, model_path)
             logger.info("  - 设置实验管理器...")
             sys.stdout.flush()
             experiment_manager = setup_experiment_manager(config, logger)
             logger.info("  - 设置TensorBoard...")
             sys.stdout.flush()
-            tensorboard_writer = setup_tensorboard(config, logger, path_helper)
+            setup_tensorboard(config, logger, path_helper)
             logger.info("  - 设置进度记录器...")
             sys.stdout.flush()
             progress_recorder = setup_progress_recorder(config, logger, path_helper)
@@ -500,7 +561,7 @@ def main(
             logger.warning("⚠️ 梯度累积需要自定义训练循环，当前配置已记录但可能不会自动生效")
             # 可以通过调整batch size来部分模拟
             # 注意：这不是真正的梯度累积，只是增大有效batch
-            logger.info(f"💡 建议：使用示例脚本 examples/train_with_accumulation.py 获得完整支持")
+            logger.info("💡 建议：使用示例脚本 examples/train_with_accumulation.py 获得完整支持")
 
         # ✅ 检查是否需要继续训练
         if resume:
@@ -588,7 +649,7 @@ def main(
                 try:
                     return model.train(**train_params)
                 except torch.cuda.OutOfMemoryError:
-                    logger.warning(f"⚠️ 检测到 CUDA 显存溢出 (OOM)！正在尝试自愈...")
+                    logger.warning("⚠️ 检测到 CUDA 显存溢出 (OOM)！正在尝试自愈...")
                     torch.cuda.empty_cache()
 
                     if current_batch > 1:
@@ -610,7 +671,7 @@ def main(
                         or "failed reading zip archive" in error_msg
                         or "yolo26n.pt" in error_msg
                     ):
-                        logger.warning(f"AMP 检查失败，将禁用 AMP 并重试...")
+                        logger.warning("AMP 检查失败，将禁用 AMP 并重试...")
                         train_params["amp"] = False
                         retry_count += 1
                         continue
@@ -753,6 +814,10 @@ def main(
 
 if __name__ == "__main__":
     import argparse
+
+    from yolov8.utils.common.runtime_stdio import configure_utf8_standard_streams
+
+    configure_utf8_standard_streams()
     parser = argparse.ArgumentParser(description="YOLOv8 训练入口")
     parser.add_argument("--model", type=str, help="模型路径 (.pt 或 .yaml)")
     parser.add_argument("--data", type=str, help="数据集配置路径 (.yaml)")
@@ -774,9 +839,12 @@ if __name__ == "__main__":
     # 此处假设 main 能够消费这些参数，如果没有显示定义的参数，也可以注入 env 或者全局 config
     
     # 将参数同步到环境变量，作为双向备份 (可选，防止 train_utils 找不到参数)
-    if args.epochs is not None: os.environ["TRAIN_EPOCHS"] = str(args.epochs)
-    if args.batch is not None: os.environ["TRAIN_BATCH"] = str(args.batch)
-    if args.lr0 is not None: os.environ["TRAIN_LR0"] = str(args.lr0)
+    if args.epochs is not None:
+        os.environ["TRAIN_EPOCHS"] = str(args.epochs)
+    if args.batch is not None:
+        os.environ["TRAIN_BATCH"] = str(args.batch)
+    if args.lr0 is not None:
+        os.environ["TRAIN_LR0"] = str(args.lr0)
     
     # 执行主函数
     main(

@@ -40,6 +40,7 @@ from yolov8.governance.ops_governance_quick_fix import (
     _preview_ops_quick_fix_action_impl,
     _run_ops_quick_fix_center_impl,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 __all__ = [
     "estimate_ops_config_change_impact",
@@ -176,14 +177,14 @@ def approve_ops_config_change_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     execute: bool = False,
 ):
     return _approve_ops_config_change_approval_impl(
         approval_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         note=note,
         execute=execute,
     )
@@ -192,13 +193,13 @@ def execute_ops_config_change_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
 ):
     return _execute_ops_config_change_approval_impl(
         approval_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         note=note,
     )
 
@@ -206,13 +207,13 @@ def reject_ops_config_change_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     reason: str = "",
 ):
     return _reject_ops_config_change_approval_impl(
         approval_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         reason=reason,
     )
 

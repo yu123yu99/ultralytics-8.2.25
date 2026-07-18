@@ -26,6 +26,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     datetime,
     timedelta,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 __all__ = [
     "rollback_latest_gray_release",
@@ -61,6 +62,7 @@ _COMPAT_NAMES = (
     "datetime",
     "timedelta",
 )
+
 
 def _write_model_rollback_approval_report(
     root: Path,
@@ -215,7 +217,7 @@ def rollback_latest_gray_release(
     *,
     config=None,
     release_id: str = "",
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     reason: str = "",
     project_root: str | Path | None = None,
@@ -234,7 +236,7 @@ def rollback_latest_gray_release(
             _safe_config_set_prediction_model(config, previous_model_path)
         row["rolled_back"] = True
         row["rolled_back_at"] = _now_text()
-        row["rollback_operator"] = operator
+        row["rollback_operator"] = resolve_ops_operator(operator)
         row["rollback_note"] = note
         row["rollback_reason"] = reason or note
         rows[index] = row
@@ -289,7 +291,7 @@ def execute_model_rollback_approval(
     *,
     approval_id: str = "",
     config=None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     project_root: str | Path | None = None,
 ) -> ModelRollbackApprovalRecord:
@@ -316,10 +318,11 @@ def execute_model_rollback_approval(
         raise ValueError("暂无待执行的回滚审批。")
 
     approval = ModelRollbackApprovalRecord(**payload)
+    resolved_operator = resolve_ops_operator(operator)
     release = rollback_latest_gray_release(
         config=config,
         release_id=approval.release_id,
-        operator=operator,
+        operator=resolved_operator,
         note=note or approval.reason or "运维闭环中心一键审批回滚",
         reason=approval.reason or note or "运维闭环中心一键审批回滚",
         project_root=root,
@@ -327,7 +330,7 @@ def execute_model_rollback_approval(
     now_text = _now_text()
     approval.updated_at = now_text
     approval.status = "已执行"
-    approval.approved_by = operator or "系统"
+    approval.approved_by = resolved_operator
     approval.approved_at = now_text
     approval.executed_at = release.rolled_back_at or now_text
     approval.execution_note = note or approval.reason or "已通过一键审批执行回滚。"
@@ -345,7 +348,7 @@ def approve_model_rollback_approval(
     *,
     approval_id: str = "",
     config=None,
-    operator: str = "",
+    operator: str | None = None,
     note: str = "",
     project_root: str | Path | None = None,
 ) -> ModelRollbackApprovalRecord:
@@ -380,7 +383,7 @@ def approve_model_rollback_approval(
     if approval.status == "已超时":
         raise ValueError("该回滚审批已超时，请重新发起回滚建议。")
 
-    approver = str(operator or "").strip() or "审批人"
+    approver = resolve_ops_operator(operator, fallback="审批人")
     if approver in approval.current_approvers:
         raise ValueError("同一审批人不能重复确认回滚审批。")
 
@@ -415,7 +418,7 @@ def approve_model_rollback_approval(
 def reject_model_rollback_approval(
     *,
     approval_id: str = "",
-    operator: str = "",
+    operator: str | None = None,
     reason: str = "",
     project_root: str | Path | None = None,
 ) -> ModelRollbackApprovalRecord:
@@ -442,7 +445,7 @@ def reject_model_rollback_approval(
         raise ValueError("该回滚审批已执行，不能再驳回。")
     approval.updated_at = _now_text()
     approval.status = "已驳回"
-    approval.rejected_by = str(operator or "").strip() or "审批人"
+    approval.rejected_by = resolve_ops_operator(operator, fallback="审批人")
     approval.rejected_at = approval.updated_at
     approval.rejection_reason = str(reason or "").strip() or "结合现场情况决定暂不回滚。"
     approval.report_path = str(_write_model_rollback_approval_report(root, approval))

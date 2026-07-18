@@ -29,6 +29,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import torch
 
+from yolov8.attention_modules.attention_utils import track_attention_hook
+
 
 def _discover_attention_modules() -> Dict[str, str]:
     """动态扫描目录下的 attention_*.py 模块"""
@@ -134,9 +136,6 @@ def _register_combined_attention(
     # 使用传入的自定义层位置
     candidate_indices = layer_indices
 
-    if not hasattr(model, "_attention_hooks"):
-        model._attention_hooks = []  # type: ignore[attr-defined]
-
     for idx in candidate_indices:
         if idx >= len(layers):
             continue
@@ -168,10 +167,13 @@ def _register_combined_attention(
                 return att(output)
             return output
 
-        import torch.nn as nn
-
         handle = block.register_forward_hook(_hook_fn)
-        model._attention_hooks.append(handle)  # type: ignore[attr-defined]
+        track_attention_hook(
+            model,
+            handle,
+            layer_index=idx,
+            attribute_name="combined_attention",
+        )
 
         logger.debug(f"组合注意力：已在 backbone 层索引 {idx} 挂载（类型: {combination_type}, channels={channels}）")
 
@@ -309,8 +311,6 @@ def apply_attention_from_config(
         layers: [4, 6, 8]  # 自定义位置
         fusion: add
     """
-    import torch.nn as nn
-
     logger = _ensure_logger(logger)
 
     try:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -15,6 +16,12 @@ class DistributedTrainingMonitoringMixin:
         Args:
             interval: 监控间隔（秒）
         """
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+            raise TypeError("interval must be a real number")
+        interval = float(interval)
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError("interval must be finite and greater than zero")
+
         if self.performance_monitor_enabled:
             self.logger.warning("性能监控已在运行")
             return
@@ -68,8 +75,6 @@ class DistributedTrainingMonitoringMixin:
                 metrics["gpu_utilization"] = self.get_gpu_utilization(self.local_rank)
 
                 # GPU内存使用
-                import torch
-
                 if torch.cuda.is_available():
                     metrics["gpu_memory_used"] = torch.cuda.memory_allocated(self.local_rank) / 1024**3  # GB
                     metrics["gpu_memory_reserved"] = torch.cuda.memory_reserved(self.local_rank) / 1024**3  # GB

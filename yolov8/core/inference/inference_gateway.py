@@ -7,11 +7,19 @@ import time
 import logging
 import queue
 import threading
-from typing import Any, Dict, List, Optional, Union
-import numpy as np
+from typing import Any, Dict, Optional
 
-from yolov8.core.inference.result_schema import DetectionResult
+from yolov8.core.inference.memory_pressure import (
+    MemoryPressureController,
+    MemoryPressureDecision,
+    MemoryPressurePolicy,
+)
 from yolov8.utils.config import ConfigManager
+from yolov8.utils.gpu_telemetry import (
+    GpuTelemetrySnapshot,
+    clear_gpu_cache,
+    sample_gpu_telemetry,
+)
 from yolov8.utils.inference_worker import run_on_inference_worker
 
 logger = logging.getLogger(__name__)
@@ -32,6 +40,13 @@ class InferenceGateway:
                 cls._instance.update_config(config_manager)
             return cls._instance
 
+    @classmethod
+    def get_existing_instance(cls) -> Optional["InferenceGateway"]:
+        """Return the current singleton without creating one."""
+
+        with cls._lock:
+            return cls._instance
+
     def __init__(self, config_manager: Any = None):
         self.config = config_manager or ConfigManager()
         self.logger = logger
@@ -40,20 +55,19 @@ class InferenceGateway:
         self._device_locks: Dict[str, threading.Lock] = {}
         self._locks_mutex = threading.Lock()
 
-        # 从配置中读取显存熔断与降级参数，绝对严禁硬编码
-        self._max_gpu_mem_pct = self._float_config("prediction.max_gpu_mem_pct", 90.0)
-        self._max_sys_mem_pct = self._float_config("prediction.max_sys_mem_pct", 92.0)
-        self._sys_mem_yellow_pct = self._float_config("prediction.sys_mem_yellow_pct", 80.0)
-        self._sys_mem_orange_pct = self._float_config("prediction.sys_mem_orange_pct", 85.0)
-        self._gpu_mem_yellow_pct = self._float_config("prediction.gpu_mem_yellow_pct", 80.0)
-        self._gpu_mem_orange_pct = self._float_config("prediction.gpu_mem_orange_pct", 85.0)
-        self._degradation_ratio = self._float_config("prediction.degradation_ratio", 0.7)
-        
-        # 🔴 自愈回滞区平滑参数（全部从 config.yaml 读取，严禁硬编码）
-        self._hysteresis_pct = self._float_config("prediction.hysteresis_pct", 10.0)
-        self._degradation_cooldown_sec = self._float_config("prediction.degradation_cooldown_sec", 5.0)
-        self._is_degraded = False
-        self._below_recovery_since = 0.0
+        # 从配置中读取显存熔断与降级参数
+        self._load_memory_config()
+        self._pressure_controller = MemoryPressureController(self._memory_policy())
+        self._last_sys_mem_pct = 0.0
+        self._last_gpu_mem_pct: float | None = None
+        self._last_memory_sample_at = 0.0
+        self._gpu_metric_provider = "unavailable"
+        self._gpu_memory_scope = "unavailable"
+        self._degradation_log_lock = threading.Lock()
+        self._last_degradation_shape: tuple[Any, Any] | None = None
+        self._static_degradation_logged = False
+        self._breaker_event_lock = threading.Lock()
+        self._breaker_event_episode_id = ""
 
         self.logger.info(
             f"[InferenceGateway] 推理网关初始化完成。显存熔断阈值: {self._max_gpu_mem_pct}%, 系统内存熔断阈值: {self._max_sys_mem_pct}%; "
@@ -62,10 +76,7 @@ class InferenceGateway:
             f"回滞余量: {self._hysteresis_pct}%, 恢复冷却时长: {self._degradation_cooldown_sec}秒"
         )
 
-    def update_config(self, config_manager: Any) -> None:
-        if config_manager is self.config:
-            return
-        self.config = config_manager
+    def _load_memory_config(self) -> None:
         self._max_gpu_mem_pct = self._float_config("prediction.max_gpu_mem_pct", 90.0)
         self._max_sys_mem_pct = self._float_config("prediction.max_sys_mem_pct", 92.0)
         self._sys_mem_yellow_pct = self._float_config("prediction.sys_mem_yellow_pct", 80.0)
@@ -75,8 +86,42 @@ class InferenceGateway:
         self._degradation_ratio = self._float_config("prediction.degradation_ratio", 0.7)
         self._hysteresis_pct = self._float_config("prediction.hysteresis_pct", 10.0)
         self._degradation_cooldown_sec = self._float_config("prediction.degradation_cooldown_sec", 5.0)
-        self._is_degraded = False
-        self._below_recovery_since = 0.0
+        self._memory_alert_log_cooldown_sec = self._float_config(
+            "prediction.memory_alert_log_cooldown_sec", 30.0
+        )
+        self._memory_cleanup_cooldown_sec = self._float_config(
+            "prediction.memory_cleanup_cooldown_sec", 60.0
+        )
+        self._memory_alert_recovery_cooldown_sec = self._float_config(
+            "prediction.memory_alert_recovery_cooldown_sec", 5.0
+        )
+        self._memory_cleanup_enabled = self._bool_config(
+            "prediction.memory_cleanup_enabled", True
+        )
+        self._gpu_metric_providers = self._sequence_config(
+            "prediction.gpu_metric_providers",
+            ("torch", "paddle", "runtime_dashboard"),
+        )
+
+    def _memory_policy(self) -> MemoryPressurePolicy:
+        return MemoryPressurePolicy(
+            sys_yellow_pct=self._sys_mem_yellow_pct,
+            sys_orange_pct=self._sys_mem_orange_pct,
+            gpu_yellow_pct=self._gpu_mem_yellow_pct,
+            gpu_orange_pct=self._gpu_mem_orange_pct,
+            hysteresis_pct=self._hysteresis_pct,
+            alert_log_cooldown_sec=self._memory_alert_log_cooldown_sec,
+            cleanup_cooldown_sec=self._memory_cleanup_cooldown_sec,
+            alert_recovery_cooldown_sec=self._memory_alert_recovery_cooldown_sec,
+            degradation_cooldown_sec=self._degradation_cooldown_sec,
+        )
+
+    def update_config(self, config_manager: Any) -> None:
+        if config_manager is self.config:
+            return
+        self.config = config_manager
+        self._load_memory_config()
+        self._pressure_controller.update_policy(self._memory_policy())
 
     def _float_config(self, key: str, default: float) -> float:
         try:
@@ -89,6 +134,35 @@ class InferenceGateway:
             return float(value)
         except (TypeError, ValueError):
             return float(default)
+
+    def _bool_config(self, key: str, default: bool) -> bool:
+        try:
+            value = self.config.get(key, default)
+        except Exception:
+            return bool(default)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"true", "1", "yes", "on"}:
+                return True
+            if normalized in {"false", "0", "no", "off"}:
+                return False
+        return bool(default)
+
+    def _sequence_config(self, key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+        try:
+            value = self.config.get(key, default)
+        except Exception:
+            return default
+        if isinstance(value, str):
+            values = value.split(",")
+        elif isinstance(value, (list, tuple)):
+            values = value
+        else:
+            return default
+        normalized = tuple(str(item).strip().lower() for item in values if str(item).strip())
+        return normalized or default
 
     def _resolve_device_key(self, device: Any) -> str:
         if device == "auto" or device is None:
@@ -129,82 +203,160 @@ class InferenceGateway:
         """
         if device_key is None:
             device_key = self._resolve_device_key(None)
-        # 1. 系统内存检测
+
         import psutil
-        sys_mem = psutil.virtual_memory()
-        if sys_mem.percent >= self._max_sys_mem_pct:
+        sys_memory_pct = float(psutil.virtual_memory().percent)
+        gpu_snapshot = self._sample_gpu_memory(device_key)
+        gpu_memory_pct = gpu_snapshot.memory_used_pct
+        now = time.monotonic()
+
+        self._last_sys_mem_pct = sys_memory_pct
+        self._last_gpu_mem_pct = gpu_memory_pct
+        self._last_memory_sample_at = time.time()
+        self._gpu_metric_provider = gpu_snapshot.provider
+        self._gpu_memory_scope = gpu_snapshot.memory_scope
+
+        # 保持现有运行时阈值调节用法兼容，配置热更新也由同一策略入口生效。
+        self._pressure_controller.update_policy(self._memory_policy())
+        decision = self._pressure_controller.evaluate(
+            sys_memory_pct=sys_memory_pct,
+            gpu_memory_pct=gpu_memory_pct,
+            now=now,
+        )
+        self._apply_memory_decision(decision, gpu_snapshot, now)
+
+        if sys_memory_pct >= self._max_sys_mem_pct:
+            self._publish_breaker_event_once(decision)
             raise RuntimeError(
-                f"[SYSTEM MELTDOWN] 系统内存使用率 ({sys_mem.percent}%) 已逼近熔断红线 ({self._max_sys_mem_pct}%)，推理网关自动熔断！"
+                f"[SYSTEM MELTDOWN] 系统内存使用率 ({sys_memory_pct:.2f}%) 已达到熔断红线 "
+                f"({self._max_sys_mem_pct:.2f}%)，推理网关自动熔断"
             )
+        if gpu_memory_pct is not None and gpu_memory_pct >= self._max_gpu_mem_pct:
+            self._publish_breaker_event_once(decision)
+            raise RuntimeError(
+                f"[GPU MELTDOWN] GPU {gpu_snapshot.device_index} 显存占用率 "
+                f"({gpu_memory_pct:.2f}%) 已达到熔断红线 ({self._max_gpu_mem_pct:.2f}%)，"
+                f"推理网关自动熔断以防 OOM；provider={gpu_snapshot.provider}, "
+                f"scope={gpu_snapshot.memory_scope}"
+            )
+        return self._degradation_ratio if decision.degraded else 1.0
 
-        # 2. GPU 显存检测
-        gpu_mem_pct = 0.0
-        try:
-            import torch
-            if torch.cuda.is_available() and "cuda" in device_key:
-                # 获取指定 GPU 的显存利用率百分比
-                device_index = self._extract_device_index(device_key)
-                free_mem, total_mem = torch.cuda.mem_get_info(device_index)
-                used_mem = total_mem - free_mem
-                gpu_mem_pct = (used_mem / total_mem) * 100.0
+    def _sample_gpu_memory(self, device_key: str) -> GpuTelemetrySnapshot:
+        if not self._is_cuda_device(device_key):
+            return GpuTelemetrySnapshot(device_index=0)
+        return sample_gpu_telemetry(
+            self._extract_device_index(device_key),
+            providers=self._gpu_metric_providers,
+        )
 
-                if gpu_mem_pct >= self._max_gpu_mem_pct:
-                    raise RuntimeError(
-                        f"[GPU MELTDOWN] GPU {device_index} 显存占用率 ({gpu_mem_pct:.2f}%) 已逼近熔断红线 ({self._max_gpu_mem_pct:.2f}%)，推理网关自动熔断以防 OOM！"
-                    )
-        except ImportError:
-            pass
-        except Exception as e:
-            if not isinstance(e, RuntimeError):
-                self.logger.warning(f"推理网关在执行 GPU 显存监测时发生异常: {e}")
-            else:
-                raise
-
-        # 3. 阶梯自愈自修复与降级策略
-        
-        # 3.1 黄线清理警报
-        if sys_mem.percent >= self._sys_mem_yellow_pct or gpu_mem_pct >= self._gpu_mem_yellow_pct:
+    def _apply_memory_decision(
+        self,
+        decision: MemoryPressureDecision,
+        gpu_snapshot: GpuTelemetrySnapshot,
+        now: float,
+    ) -> None:
+        gpu_text = (
+            f"{self._last_gpu_mem_pct:.2f}%"
+            if self._last_gpu_mem_pct is not None
+            else "不可用"
+        )
+        if decision.should_log_alert:
             self.logger.warning(
-                f"[MEMORY ALERT] 触发黄线警报 (Sys: {sys_mem.percent}%, GPU: {gpu_mem_pct:.2f}%)。自动调用 CUDA 显存清理..."
+                f"[MEMORY ALERT][{decision.episode_id}] 内存压力持续存在 "
+                f"(Sys={self._last_sys_mem_pct:.2f}%, GPU={gpu_text}, "
+                f"provider={gpu_snapshot.provider}, scope={gpu_snapshot.memory_scope})"
             )
-            try:
-                import torch
-                if torch.cuda.is_available() and self._is_cuda_device(device_key):
-                    torch.cuda.empty_cache()
-            except ImportError:
-                pass
 
-        # 3.2 基于自适应回滞区的橙线降级平滑策略 (防频闪/防抖动)
-        current_max_pct = max(sys_mem.percent, gpu_mem_pct)
-        # 恢复阈值 = 橙线阈值 - 回滞余量 (例如 85% - 10% = 75%)
-        recovery_threshold = self._gpu_mem_orange_pct - self._hysteresis_pct
-
-        if not self._is_degraded:
-            # 当前未降级：只有超出橙线水位时，才触发降级
-            if current_max_pct >= self._gpu_mem_orange_pct:
-                self._is_degraded = True
-                self._below_recovery_since = 0.0
-                self.logger.warning(
-                    f"[MEMORY DEGRADATION] 触发水位降级 (当前: {current_max_pct:.2f}%, 橙线: {self._gpu_mem_orange_pct:.2f}%)。推理尺寸缩放比例设置为: {self._degradation_ratio}"
+        cleanup_succeeded = False
+        if (
+            decision.should_cleanup_gpu
+            and self._memory_cleanup_enabled
+            and gpu_snapshot.available
+            and self._pressure_controller.claim_cleanup(now)
+        ):
+            cleanup_succeeded = clear_gpu_cache(gpu_snapshot.provider)
+            self._pressure_controller.record_cleanup_result(succeeded=cleanup_succeeded)
+            if cleanup_succeeded:
+                self.logger.info(
+                    f"[MEMORY CLEANUP][{decision.episode_id}] 已清理 "
+                    f"{gpu_snapshot.provider} GPU 缓存"
                 )
-        else:
-            # 当前已降级：只有水位低于恢复阈值，并且保持了足够长的时间（冷却时间），才重置为正常状态
-            if current_max_pct < recovery_threshold:
-                if self._below_recovery_since == 0.0:
-                    self._below_recovery_since = time.time()
-                
-                elapsed = time.time() - self._below_recovery_since
-                if elapsed >= self._degradation_cooldown_sec:
-                    self._is_degraded = False
-                    self.logger.info(
-                        f"[MEMORY RECOVERY] 水位已持续 {elapsed:.1f} 秒低于恢复阈值 {recovery_threshold:.2f}%。退出降级状态，恢复正常分辨率推理。"
-                    )
-            else:
-                # 水位回升，清零冷却计时器
-                self._below_recovery_since = 0.0
 
-        # 返回最终决定的降级因子
-        return self._degradation_ratio if self._is_degraded else 1.0
+        if decision.alert_started:
+            self._publish_memory_event("pressure_started", decision, cleanup_succeeded)
+        elif decision.alert_recovered:
+            self.logger.info(
+                f"[MEMORY RECOVERY][{decision.episode_id}] 系统与 GPU 指标持续低于黄线恢复阈值"
+            )
+            self._publish_memory_event("pressure_recovered", decision)
+
+        if decision.degradation_started:
+            self._reset_degradation_log_state()
+            self.logger.warning(
+                f"[MEMORY DEGRADATION][{decision.episode_id}] 触发橙线降级 "
+                f"(Sys={self._last_sys_mem_pct:.2f}%, GPU={gpu_text})，"
+                f"推理尺寸缩放比例={self._degradation_ratio}"
+            )
+            self._publish_memory_event("degradation_started", decision)
+        elif decision.degradation_recovered:
+            self._reset_degradation_log_state()
+            self.logger.info(
+                f"[MEMORY RECOVERY][{decision.episode_id}] 内存水位稳定，恢复正常分辨率推理"
+            )
+            self._publish_memory_event("degradation_recovered", decision)
+
+    def _reset_degradation_log_state(self) -> None:
+        with self._degradation_log_lock:
+            self._last_degradation_shape = None
+            self._static_degradation_logged = False
+
+    def _publish_breaker_event_once(self, decision: MemoryPressureDecision) -> None:
+        with self._breaker_event_lock:
+            if self._breaker_event_episode_id == decision.episode_id:
+                return
+            self._breaker_event_episode_id = decision.episode_id
+        self._publish_memory_event("breaker_tripped", decision)
+
+    def _publish_memory_event(
+        self,
+        status: str,
+        decision: MemoryPressureDecision,
+        cleanup_succeeded: bool = False,
+    ) -> None:
+        try:
+            from yolov8.utils.common.event_bus import event_bus
+
+            event_bus.publish(
+                "INFERENCE_MEMORY_PRESSURE",
+                {
+                    "status": status,
+                    "episode_id": decision.episode_id,
+                    "system_memory_pct": self._last_sys_mem_pct,
+                    "gpu_memory_pct": self._last_gpu_mem_pct,
+                    "gpu_provider": self._gpu_metric_provider,
+                    "gpu_memory_scope": self._gpu_memory_scope,
+                    "degraded": decision.degraded,
+                    "cleanup_succeeded": cleanup_succeeded,
+                },
+                sender="InferenceGateway",
+            )
+        except Exception as exc:
+            self.logger.debug("发布推理内存压力事件失败: %s", exc)
+
+    def get_memory_pressure_status(self) -> Dict[str, Any]:
+        """Return the latest queryable memory-pressure state."""
+
+        status = self._pressure_controller.snapshot()
+        status.update(
+            {
+                "system_memory_pct": self._last_sys_mem_pct,
+                "gpu_memory_pct": self._last_gpu_mem_pct,
+                "gpu_provider": self._gpu_metric_provider,
+                "gpu_memory_scope": self._gpu_memory_scope,
+                "last_sampled_at": self._last_memory_sample_at,
+            }
+        )
+        return status
 
     def _is_static_engine(self, engine: Any) -> bool:
         """
@@ -246,7 +398,13 @@ class InferenceGateway:
         # 如果触发了橙线降级，且模型不是静态的，动态缩放 kwargs 里的 imgsz
         if degrade_ratio < 1.0:
             if is_static:
-                self.logger.warning("[InferenceGateway] ⚠️ 触发了内存水位橙线降级，但检测到当前加载的模型为静态硬件引擎，跳过分辨率自适应缩放以防崩溃。")
+                with self._degradation_log_lock:
+                    if not self._static_degradation_logged:
+                        self.logger.warning(
+                            "[InferenceGateway] 触发内存橙线降级，但当前模型为静态硬件引擎，"
+                            "跳过分辨率自适应缩放"
+                        )
+                        self._static_degradation_logged = True
             else:
                 orig_imgsz = kwargs.get("imgsz")
                 if orig_imgsz is None:
@@ -259,7 +417,14 @@ class InferenceGateway:
                     new_imgsz = max(320, int(orig_imgsz * degrade_ratio))
 
                 kwargs["imgsz"] = new_imgsz
-                self.logger.warning(f"[InferenceGateway] 显存降级：YOLO 推理尺寸从 {orig_imgsz} 动态缩减为 {new_imgsz}")
+                shape_change = (orig_imgsz, new_imgsz)
+                with self._degradation_log_lock:
+                    if new_imgsz != orig_imgsz and shape_change != self._last_degradation_shape:
+                        self.logger.warning(
+                            f"[InferenceGateway] 内存降级：YOLO 推理尺寸从 {orig_imgsz} "
+                            f"动态缩减为 {new_imgsz}"
+                        )
+                        self._last_degradation_shape = shape_change
 
         # 读取自愈 OOM 重试配置
         max_retries = int(self.config.get("prediction.oom_retry.max_retries", 3))

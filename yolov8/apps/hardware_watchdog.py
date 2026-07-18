@@ -38,6 +38,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from yolov8.utils.gpu_telemetry import GpuTelemetrySnapshot, sample_gpu_telemetry
+
 logger = logging.getLogger(__name__)
 
 # ── 热状态枚举 ────────────────────────────────────────────────────────────────
@@ -78,6 +80,14 @@ class WatchdogConfig:
     # 采样与回滞
     poll_interval_sec: float = 5.0   # 温度采样间隔
     hysteresis_count : int   = 2     # 连续 N 次高温才升级状态（防抖）
+    gpu_metric_providers: tuple[str, ...] = (
+        "nvml",
+        "nvidia_smi",
+        "torch",
+        "paddle",
+        "runtime_dashboard",
+    )
+    gpu_command_timeout_sec: float = 2.0
 
     @classmethod
     def from_config(cls, cfg=None) -> "WatchdogConfig":
@@ -111,6 +121,25 @@ class WatchdogConfig:
             except Exception:
                 return default
 
+        providers_value = g(
+            "hardware_watchdog.gpu_metric_providers",
+            ["nvml", "nvidia_smi", "torch", "paddle", "runtime_dashboard"],
+        )
+        if isinstance(providers_value, str):
+            providers = tuple(
+                part.strip().lower()
+                for part in providers_value.split(",")
+                if part.strip()
+            )
+        elif isinstance(providers_value, (list, tuple, set)):
+            providers = tuple(
+                str(part).strip().lower()
+                for part in providers_value
+                if str(part).strip()
+            )
+        else:
+            providers = cls.gpu_metric_providers
+
         return cls(
             temp_yellow      = float(g("hardware_watchdog.temp_yellow",       75.0)),
             temp_red         = float(g("hardware_watchdog.temp_red",          83.0)),
@@ -122,6 +151,10 @@ class WatchdogConfig:
             fps_minimal      = float(g("hardware_watchdog.fps_minimal",        2.0)),
             poll_interval_sec= float(g("hardware_watchdog.poll_interval_sec",  5.0)),
             hysteresis_count = int(  g("hardware_watchdog.hysteresis_count",   2)),
+            gpu_metric_providers=providers or cls.gpu_metric_providers,
+            gpu_command_timeout_sec=float(
+                g("hardware_watchdog.gpu_command_timeout_sec", 2.0)
+            ),
         )
 
 
@@ -136,6 +169,10 @@ class WatchdogStatus:
     model_hint    : ModelSizeHint   = ModelSizeHint.FULL
     throttle_count: int             = 0   # 历史累计降级次数
     last_updated  : float           = field(default_factory=time.time)
+    gpu_provider  : str             = "unavailable"
+    gpu_memory_pct: Optional[float] = None
+    gpu_memory_scope: str           = "unavailable"
+    gpu_temperature_provider: str   = ""
 
     def to_dict(self) -> dict:
         return {
@@ -146,6 +183,10 @@ class WatchdogStatus:
             "model_hint"    : self.model_hint.value,
             "throttle_count": self.throttle_count,
             "last_updated"  : self.last_updated,
+            "gpu_provider"  : self.gpu_provider,
+            "gpu_memory_pct": self.gpu_memory_pct,
+            "gpu_memory_scope": self.gpu_memory_scope,
+            "gpu_temperature_provider": self.gpu_temperature_provider,
         }
 
 
@@ -172,6 +213,23 @@ class HardwareWatchdog:
                 cls._instance = cls(**kwargs)
             return cls._instance
 
+    @classmethod
+    def get_existing_instance(cls) -> Optional["HardwareWatchdog"]:
+        """Return the current singleton without creating one."""
+
+        with cls._inst_lock:
+            return cls._instance
+
+    @classmethod
+    def shutdown_instance(cls) -> None:
+        """Stop and detach the singleton so a later start gets a fresh instance."""
+
+        with cls._inst_lock:
+            instance = cls._instance
+            cls._instance = None
+        if instance is not None:
+            instance.stop()
+
     def __init__(self, cfg=None) -> None:
         self._cfg    = cfg
         self._config = WatchdogConfig.from_config(cfg)
@@ -184,6 +242,7 @@ class HardwareWatchdog:
         self._thread: Optional[threading.Thread] = None
         self._listeners: List[Callable[[WatchdogStatus], None]] = []
         self._listeners_lock = threading.Lock()
+        self._events_subscribed = False
 
         # 防抖计数器（各方向独立）
         self._above_yellow_count = 0
@@ -193,25 +252,43 @@ class HardwareWatchdog:
         # pynvml 句柄列表（延迟初始化，存储 (gpu_index, handle) 元组）
         self._nvml_handles = []
         self._nvml_ok     = False
+        self._last_gpu_telemetry = GpuTelemetrySnapshot()
 
         # 反向流控 (Backpressure) 自愈控制参数
         self._backpressure_active = False
         self._backpressure_timestamp = 0.0
         self._backpressure_cooldown_sec = 5.0
 
-        # 订阅全局事件总线配置重载以实现热更新
-        try:
-            from yolov8.utils.common.event_bus import event_bus
-            event_bus.subscribe("CONFIG_RELOADED", self._on_config_reloaded)
-            event_bus.subscribe("PROTOCOL_BACKPRESSURE", self._on_backpressure)
-        except Exception:
-            pass
+        self._subscribe_events()
 
         logger.info(
             f"[HardwareWatchdog] 初始化完成 | "
             f"黄:{self._config.temp_yellow}°C  红:{self._config.temp_red}°C  "
             f"临界:{self._config.temp_critical}°C  恢复:{self._config.temp_cool}°C"
         )
+
+    def _subscribe_events(self) -> None:
+        if self._events_subscribed:
+            return
+        try:
+            from yolov8.utils.common.event_bus import event_bus
+            event_bus.subscribe("CONFIG_RELOADED", self._on_config_reloaded)
+            event_bus.subscribe("PROTOCOL_BACKPRESSURE", self._on_backpressure)
+            self._events_subscribed = True
+        except Exception:
+            pass
+
+    def _unsubscribe_events(self) -> None:
+        if not self._events_subscribed:
+            return
+        try:
+            from yolov8.utils.common.event_bus import event_bus
+
+            event_bus.unsubscribe("CONFIG_RELOADED", self._on_config_reloaded)
+            event_bus.unsubscribe("PROTOCOL_BACKPRESSURE", self._on_backpressure)
+        except Exception:
+            return
+        self._events_subscribed = False
 
     # ------------------------------------------------------------------
     # 公开 API
@@ -221,6 +298,7 @@ class HardwareWatchdog:
         """启动后台监控线程。"""
         if self._running:
             return
+        self._subscribe_events()
         self._init_nvml()
         self._running = True
         self._thread = threading.Thread(
@@ -236,15 +314,9 @@ class HardwareWatchdog:
         self._running = False
         if self._thread:
             self._thread.join(timeout=10)
+            self._thread = None
         self._shutdown_nvml()
-
-        # 退订配置变更事件，防止组件残留内存泄露
-        try:
-            from yolov8.utils.common.event_bus import event_bus
-            event_bus.unsubscribe("CONFIG_RELOADED", self._on_config_reloaded)
-            event_bus.unsubscribe("PROTOCOL_BACKPRESSURE", self._on_backpressure)
-        except Exception:
-            pass
+        self._unsubscribe_events()
 
         logger.info("[HardwareWatchdog] 已停止")
 
@@ -259,6 +331,11 @@ class HardwareWatchdog:
                     # 发生流控时限制为中速降帧 fps_mid 或是更低作为自愈降载
                     return min(self._status.fps_limit, self._config.fps_mid)
             return self._status.fps_limit
+
+    def is_running(self) -> bool:
+        """Return whether the monitoring loop is currently active."""
+
+        return bool(self._running and self._thread is not None and self._thread.is_alive())
 
     def get_model_size_hint(self) -> str:
         """推理循环调用：获取推荐模型规格 ('full'/'medium'/'nano')。"""
@@ -275,6 +352,10 @@ class HardwareWatchdog:
                 model_hint=self._status.model_hint,
                 throttle_count=self._status.throttle_count,
                 last_updated=self._status.last_updated,
+                gpu_provider=self._status.gpu_provider,
+                gpu_memory_pct=self._status.gpu_memory_pct,
+                gpu_memory_scope=self._status.gpu_memory_scope,
+                gpu_temperature_provider=self._status.gpu_temperature_provider,
             )
 
     def on_state_change(self, cb: Callable[[WatchdogStatus], None]) -> None:
@@ -298,7 +379,9 @@ class HardwareWatchdog:
         try:
             while self._running:
                 try:
-                    gpu_temp = self._read_gpu_temp()
+                    gpu_telemetry = self._read_gpu_telemetry()
+                    self._update_gpu_telemetry_status(gpu_telemetry)
+                    gpu_temp = gpu_telemetry.temperature_c
                     cpu_temp = self._read_cpu_temp()
                     self._evaluate(gpu_temp, cpu_temp)
                 except Exception as exc:
@@ -429,12 +512,8 @@ class HardwareWatchdog:
     def _on_config_reloaded(self, event) -> None:
         """配置重载时的回调处理，热更新配置参数"""
         try:
-            payload = event.payload
-            from yolov8.utils.config_manager import ConfigManager
-            temp_cfg = ConfigManager()
-            temp_cfg.data = payload
-
-            new_config = WatchdogConfig.from_config(temp_cfg)
+            payload = getattr(event, "payload", event)
+            new_config = WatchdogConfig.from_config(payload)
             with self._lock:
                 self._config = new_config
                 if self._status.state == ThermalState.NORMAL:
@@ -478,35 +557,27 @@ class HardwareWatchdog:
     # 内部：GPU 温度采集
     # ------------------------------------------------------------------
 
+    def _read_gpu_telemetry(self) -> GpuTelemetrySnapshot:
+        snapshot = sample_gpu_telemetry(
+            providers=self._config.gpu_metric_providers,
+            nvml_handles=self._nvml_handles if self._nvml_ok else None,
+            command_timeout_sec=self._config.gpu_command_timeout_sec,
+            aggregate_devices=True,
+        )
+        self._last_gpu_telemetry = snapshot
+        return snapshot
+
+    def _update_gpu_telemetry_status(self, snapshot: GpuTelemetrySnapshot) -> None:
+        with self._lock:
+            self._status.gpu_provider = snapshot.provider
+            self._status.gpu_memory_pct = snapshot.memory_used_pct
+            self._status.gpu_memory_scope = snapshot.memory_scope
+            self._status.gpu_temperature_provider = snapshot.temperature_provider
+
     def _read_gpu_temp(self) -> Optional[float]:
-        """读取 GPU 温度（优先 pynvml，回退到 RuntimeDashboard）。"""
-        # ── 方式1：pynvml 直读所有显卡，取最高温（最精准） ──────────────────
-        if self._nvml_ok and self._nvml_handles:
-            try:
-                import pynvml
-                max_temp = -1.0
-                for idx, handle in self._nvml_handles:
-                    temp = pynvml.nvmlDeviceGetTemperature(
-                        handle, pynvml.NVML_TEMPERATURE_GPU
-                    )
-                    if float(temp) > max_temp:
-                        max_temp = float(temp)
-                if max_temp >= 0.0:
-                    return max_temp
-            except Exception:
-                pass
+        """Read a real GPU temperature when one of the providers exposes it."""
 
-        # ── 方式2：从 RuntimeDashboard 缓存读（避免重复采集）──
-        try:
-            from yolov8.utils.monitoring.runtime_dashboard import get_dashboard
-            dash = get_dashboard()
-            snap = dash.get_current_snapshot()
-            if snap and snap.gpu_temperature is not None:
-                return float(snap.gpu_temperature)
-        except Exception:
-            pass
-
-        return None
+        return self._read_gpu_telemetry().temperature_c
 
     def _read_cpu_temp(self) -> Optional[float]:
         """读取 CPU 温度，支持跨平台。"""
@@ -555,6 +626,10 @@ class HardwareWatchdog:
         return None
 
     def _init_nvml(self) -> None:
+        if "nvml" not in self._config.gpu_metric_providers:
+            self._nvml_ok = False
+            self._nvml_handles = []
+            return
         try:
             import pynvml
             pynvml.nvmlInit()
@@ -566,7 +641,16 @@ class HardwareWatchdog:
             self._nvml_ok     = True
             logger.info(f"[HardwareWatchdog] pynvml 初始化成功，共监控 {device_count} 张 GPU 显卡温度")
         except Exception as exc:
-            logger.info(f"[HardwareWatchdog] pynvml 不可用（{exc}），监控 GPU 失败，将回退到 RuntimeDashboard")
+            fallback_names = [
+                name
+                for name in self._config.gpu_metric_providers
+                if name != "nvml"
+            ]
+            logger.info(
+                "[HardwareWatchdog] pynvml 不可用（%s），GPU 指标回退链: %s",
+                exc,
+                " -> ".join(fallback_names) or "unavailable",
+            )
             self._nvml_ok = False
             self._nvml_handles = []
 

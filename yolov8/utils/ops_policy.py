@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import yolov8.utils.ops_feature_hub as _hub
+from yolov8.utils.ops_operator import resolve_ops_operator
 from yolov8.utils.ops_policy_metrics import (
     _estimate_ops_policy_action_manual_minutes,
     _next_ops_policy_digest_schedule_run,
@@ -113,6 +114,8 @@ from yolov8.utils.ops_feature_hub import (
     OpsPolicySimulationRecord,
     OpsPolicyTrendSnapshot,
 )
+
+
 def list_ops_policy_rules(
     *,
     project_root: str | Path | None = None,
@@ -517,14 +520,14 @@ def create_ops_policy_approval_from_preview(
     preview_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "???",
+    operator: str | None = None,
     note: str = "",
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
     return _create_ops_policy_approval_from_preview_impl(
         preview_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         note=note,
         conclusion=conclusion,
     )
@@ -543,14 +546,14 @@ def approve_ops_policy_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "???",
+    operator: str | None = None,
     note: str = "",
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
     return _approve_ops_policy_approval_impl(
         approval_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         note=note,
         conclusion=conclusion,
     )
@@ -560,10 +563,15 @@ def reject_ops_policy_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "???",
+    operator: str | None = None,
     reason: str = "",
 ) -> OpsPolicyApprovalRecord:
-    return _reject_ops_policy_approval_impl(approval_id, project_root=project_root, operator=operator, reason=reason)
+    return _reject_ops_policy_approval_impl(
+        approval_id,
+        project_root=project_root,
+        operator=resolve_ops_operator(operator),
+        reason=reason,
+    )
 
 
 def preview_ops_policy_actions_for_approval(

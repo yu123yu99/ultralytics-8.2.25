@@ -282,7 +282,6 @@ class StandardizedLogger:
         
         # ✅ 检测测试环境：避免 Windows COM 错误 (0x8001010d)
         # 在测试中，QueueListener 的监控线程在测试结束时未被正确清理，导致 COM 错误
-        import os
         is_testing = os.getenv('PYTEST_CURRENT_TEST') is not None
         
         # 测试环境下不启用文件日志，避免权限/线程副作用影响导入与测试稳定性

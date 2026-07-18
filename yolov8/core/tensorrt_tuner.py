@@ -2,7 +2,8 @@
 TensorRT性能调优工具
 提供自动调优、性能分析和最佳配置推荐
 """
-from typing import Dict, Any, List, Tuple, Optional
+from collections.abc import Sequence
+from typing import Any, Dict, List, Optional
 from pathlib import Path
 import logging
 import json
@@ -131,8 +132,8 @@ class TensorRTTuner:
     def auto_tune(
         self,
         test_image: str,
-        precisions: List[str] = ['fp32', 'fp16'],
-        workspace_sizes: List[int] = [2, 4, 8],
+        precisions: Sequence[str] | None = None,
+        workspace_sizes: Sequence[int] | None = None,
         num_runs: int = 100
     ) -> Dict[str, Any]:
         """
@@ -149,10 +150,12 @@ class TensorRTTuner:
         """
         logger.info("开始自动调优...")
         self.results = []
+        precisions_to_test = ("fp32", "fp16") if precisions is None else tuple(precisions)
+        workspaces_to_test = (2, 4, 8) if workspace_sizes is None else tuple(workspace_sizes)
         
         # 测试所有组合
-        for precision in precisions:
-            for workspace in workspace_sizes:
+        for precision in precisions_to_test:
+            for workspace in workspaces_to_test:
                 result = self.benchmark_config(
                     precision=precision,
                     workspace_gb=workspace,

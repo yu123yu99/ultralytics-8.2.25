@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from yolov8.utils.model_artifacts_metadata import (
@@ -50,6 +51,14 @@ from yolov8.utils.yolo_family_adapter import (
     infer_model_task_type,
     infer_model_version,
 )
+
+
+@dataclass(frozen=True)
+class ModelPathValidationResult:
+    ok: bool
+    model_path: str
+    resolved_path: Path | None = None
+    error: str = ""
 
 
 def _infer_model_task_type_from_name(model_name: str) -> str:
@@ -174,6 +183,78 @@ def find_preferred_trained_model(
     if not candidates:
         return ""
     return to_unified_relative_path(candidates[0], project_root)
+
+
+def resolve_available_model_path(
+    config=None,
+    *,
+    project_root: str | Path | None = None,
+    preferred_model_path: str | Path | None = None,
+) -> str:
+    """Return an existing preferred model path, or fall back to the newest unified model."""
+    candidates = []
+    if preferred_model_path not in (None, ""):
+        candidates.append(_normalize_rel_path(str(preferred_model_path)))
+    prediction_model = _get_prediction_model_path(config)
+    if prediction_model:
+        candidates.append(prediction_model)
+
+    for candidate in dict.fromkeys(candidates):
+        if candidate and resolve_project_path(candidate, project_root).exists():
+            return candidate
+
+    unified_dir = resolve_unified_model_dir(project_root, create=False)
+    if unified_dir.is_dir():
+        unified_models = _iter_unified_model_files(unified_dir)
+        if unified_models:
+            return to_unified_relative_path(unified_models[0], project_root)
+
+    return candidates[0] if candidates else ""
+
+
+def validate_unified_model_path(
+    model_path: str | Path,
+    *,
+    project_root: str | Path | None = None,
+) -> ModelPathValidationResult:
+    """Validate that a model path points to a supported, existing model artifact."""
+    requested = str(model_path or "").strip()
+    if not requested:
+        return ModelPathValidationResult(False, "", None, "模型路径为空")
+
+    resolved_path = resolve_project_path(requested, project_root).resolve()
+    suffix = resolved_path.suffix.lower()
+    if suffix not in _SUPPORTED_UNIFIED_MODEL_EXTENSIONS:
+        supported = ", ".join(_SUPPORTED_UNIFIED_MODEL_EXTENSIONS)
+        return ModelPathValidationResult(
+            False,
+            requested,
+            resolved_path,
+            f"不支持的模型格式: {suffix or '无扩展名'}，支持: {supported}",
+        )
+
+    if not resolved_path.exists():
+        return ModelPathValidationResult(
+            False,
+            requested,
+            resolved_path,
+            f"模型文件不存在: {resolved_path}",
+        )
+
+    if not resolved_path.is_file():
+        return ModelPathValidationResult(
+            False,
+            requested,
+            resolved_path,
+            f"模型路径不是文件: {resolved_path}",
+        )
+
+    return ModelPathValidationResult(
+        True,
+        to_unified_relative_path(resolved_path, project_root),
+        resolved_path,
+        "",
+    )
 
 
 def iter_historical_training_run_dirs(
@@ -385,6 +466,7 @@ def delete_unified_model(
 __all__ = [
     "HistoricalTrainingArchiveResult",
     "ArchivedModelGroup",
+    "ModelPathValidationResult",
     "ModelValidationRecord",
     "TrainingArtifactSyncResult",
     "UnifiedModelRecord",
@@ -403,6 +485,7 @@ __all__ = [
     "remove_model_library_metadata",
     "rank_model_validation_records",
     "record_model_validation_result",
+    "resolve_available_model_path",
     "resolve_project_path",
     "resolve_model_library_metadata_path",
     "resolve_unified_model_dir",
@@ -411,4 +494,5 @@ __all__ = [
     "sync_training_run_models",
     "to_unified_relative_path",
     "update_model_library_metadata",
+    "validate_unified_model_path",
 ]

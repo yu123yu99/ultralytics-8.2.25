@@ -197,9 +197,8 @@ def _build_detect_like_dataset(
         _write_lines(val_labels / f"{stem}.txt", val_lines)
 
     payload: dict[str, object] = {
-        "path": str(dataset_root),
-        "train": str(train_images),
-        "val": str(val_images),
+        "train": "images/train",
+        "val": "images/val",
         "nc": 1,
         "names": ["target"],
     }

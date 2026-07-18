@@ -100,6 +100,7 @@ class SimpleTracker:
             
             # 更新轨迹信息
             self.tracks[track_id]['bbox'] = detection['bbox']
+            self.tracks[track_id]['class_key'] = self._class_key(detection)
             self.tracks[track_id]['last_seen'] = self.frame_count
             self.tracks[track_id]['age'] += 1
             
@@ -129,6 +130,7 @@ class SimpleTracker:
             position = self._position_array(detection.get('position_3d'))
             self.tracks[track_id] = {
                 'bbox': detection['bbox'],
+                'class_key': self._class_key(detection),
                 'last_seen': self.frame_count,
                 'age': 1,
                 'position_3d': position,
@@ -157,6 +159,7 @@ class SimpleTracker:
             
             self.tracks[track_id] = {
                 'bbox': detection['bbox'],
+                'class_key': self._class_key(detection),
                 'last_seen': self.frame_count,
                 'age': 1,
                 'position_3d': position,
@@ -183,7 +186,15 @@ class SimpleTracker:
         
         for i, detection in enumerate(detections):
             det_bbox = detection['bbox']
+            detection_class = self._class_key(detection)
             for j, track_id in enumerate(track_ids):
+                track_class = self.tracks[track_id].get('class_key')
+                if (
+                    detection_class is not None
+                    and track_class is not None
+                    and detection_class != track_class
+                ):
+                    continue
                 track_bbox = self.tracks[track_id]['bbox']
                 iou_matrix[i, j] = self._calculate_iou(det_bbox, track_bbox)
                 
@@ -284,6 +295,17 @@ class SimpleTracker:
         if array.shape != (3,):
             raise ValueError("position_3d must contain three numeric values")
         return array
+
+    @staticmethod
+    def _class_key(detection: Dict) -> Optional[Tuple[str, object]]:
+        class_id = detection.get("class_id")
+        if class_id is not None:
+            return "class_id", class_id
+        for name in ("label", "class_name"):
+            value = detection.get(name)
+            if value not in (None, ""):
+                return "class_name", str(value).casefold()
+        return None
         
     def _remove_old_tracks(self, unmatched_tracks: List[int]):
         """删除过期的轨迹"""

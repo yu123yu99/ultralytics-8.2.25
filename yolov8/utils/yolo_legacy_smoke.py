@@ -122,9 +122,8 @@ def prepare_legacy_smoke_dataset(project_root: str | Path | None = None) -> str:
 
     data_yaml = dataset_root / "data.yaml"
     payload = {
-        "path": str(dataset_root),
-        "train": str(train_images),
-        "val": str(val_images),
+        "train": "images/train",
+        "val": "images/val",
         "nc": 80,
         "names": _load_smoke_names(root),
     }

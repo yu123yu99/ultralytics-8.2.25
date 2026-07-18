@@ -71,7 +71,11 @@ def format_file_size(size_bytes: int, binary: bool = True) -> str:
         return "0 B"
 
     base = 1024 if binary else 1000
-    units = ["B", "KB", "MB", "GB", "TB", "PB"] if binary else ["B", "KB", "MB", "GB", "TB", "PB"]
+    units = (
+        ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+        if binary
+        else ["B", "KB", "MB", "GB", "TB", "PB"]
+    )
 
     if size_bytes == 0:
         return "0 B"

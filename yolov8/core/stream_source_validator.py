@@ -76,13 +76,19 @@ def validate_stream_source(
     manager.add_stream(channel_id, source, label=label or classify_stream_source(source), fps_target=fps_target)
     started = manager.start_stream(channel_id)
     if not started:
+        statuses = manager.get_status()
+        status = statuses[0] if statuses else {}
+        error = str(status.get("error_msg", "") or "stream did not start")
+        reconnect_count = int(status.get("reconnect_count", 0) or 0)
+        manager.stop_stream(channel_id)
         return StreamValidationResult(
             source=str(source),
             label=label,
             ok=False,
             frames_seen=0,
-            duration_sec=0.0,
-            error="stream did not start",
+            duration_sec=round(time.monotonic() - start, 3),
+            error=error,
+            reconnect_count=reconnect_count,
         )
 
     frames_seen = 0

@@ -5,7 +5,8 @@
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any
+
 import numpy as np
 
 class BasePlugin(ABC):
@@ -61,4 +62,5 @@ class UIPlugin(BasePlugin):
         Args:
             main_window: QMainWindow 实例
         """
-        pass
+        del main_window
+        return None

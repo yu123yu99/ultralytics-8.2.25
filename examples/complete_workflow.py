@@ -37,32 +37,24 @@ python main.py train
 def workflow_step_2_prune():
     """步骤2：模型剪枝"""
     print("\n" + "=" * 60)
-    print("步骤2：模型剪枝（减小30-50%）")
+    print("步骤2：带质量门禁的真实结构化剪枝")
     print("=" * 60)
     
     print("""
 # 使用剪枝工具压缩模型
 python -c "
-import torch
-from yolov8.core.model_pruning import ModelPruner
+from yolov8.optimization.pruner import ModelPruner
 
-# 加载训练好的模型
-model = torch.load('runs/train/weights/best.pt')
-
-# 创建剪枝器
-pruner = ModelPruner(model)
-
-# L1范数剪枝30%
-print('开始剪枝...')
-pruner.prune_by_l1_norm(sparsity=0.3)
-
-# 保存剪枝后的模型
-pruner.save_pruned_model('best_pruned.pt')
-print('✅ 剪枝完成: best_pruned.pt')
-print('模型大小减小约30-50%')
+# 比例和验收阈值来自 config.yaml 的 optimization.pruning
+pruner = ModelPruner('runs/train/weights/best.pt')
+result = pruner.pruning_pipeline(
+    output_path='best_pruned.pt',
+    data_config='path/to/data.yaml',
+)
+print(result)
 "
 
-# 可选：微调恢复精度
+# 可选：通过独立训练流程微调恢复精度
 # python main.py train --model best_pruned.pt --epochs 10
     """)
 
@@ -195,8 +187,7 @@ def auto_workflow_script():
 ```python
 #!/usr/bin/env python3
 \"\"\"一键优化脚本\"\"\"
-import torch
-from yolov8.core.model_pruning import ModelPruner
+from yolov8.optimization.pruner import ModelPruner
 from yolov8.core.int8_quantization import auto_int8_export
 
 def main():
@@ -204,10 +195,11 @@ def main():
     
     # 1. 剪枝
     print('步骤1: 剪枝...')
-    model = torch.load(model_path)
-    pruner = ModelPruner(model)
-    pruner.prune_by_l1_norm(0.3)
-    pruner.save_pruned_model('best_pruned.pt')
+    pruner = ModelPruner(model_path)
+    pruner.pruning_pipeline(
+        output_path='best_pruned.pt',
+        data_config='path/to/data.yaml',
+    )
     
     # 2. 量化
     print('步骤2: INT8量化...')

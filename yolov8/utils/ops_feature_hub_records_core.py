@@ -117,7 +117,7 @@ class ModelReleaseRecord:
     model_path: str
     previous_model_path: str = ""
     dataset_path: str = ""
-    operator: str = "系统"
+    operator: str = ""
     note: str = ""
     stage: str = "灰度发布"
     approval_status: str = "已审批"
@@ -252,7 +252,18 @@ class StabilityInspectionRecord:
     checked_at: str
     uptime_s: float = 0.0
     memory_mb: float = 0.0
+    cpu_percent: float = 0.0
     gpu_summary: str = ""
+    gpu_memory_pct: float | None = None
+    gpu_temperature_c: float | None = None
+    gpu_provider: str = "unavailable"
+    gpu_memory_scope: str = "unavailable"
+    thermal_state: str = "unavailable"
+    inference_memory_alert_active: bool = False
+    inference_degraded: bool = False
+    inference_pressure_episode_id: str = ""
+    inference_cleanup_count: int = 0
+    inference_cleanup_attempt_count: int = 0
     fps: float = 0.0
     thread_count: int = 0
     error_count: int = 0
@@ -268,6 +279,16 @@ class StabilitySampleRecord:
     memory_mb: float = 0.0
     cpu_percent: float = 0.0
     gpu_summary: str = ""
+    gpu_memory_pct: float | None = None
+    gpu_temperature_c: float | None = None
+    gpu_provider: str = "unavailable"
+    gpu_memory_scope: str = "unavailable"
+    thermal_state: str = "unavailable"
+    inference_memory_alert_active: bool = False
+    inference_degraded: bool = False
+    inference_pressure_episode_id: str = ""
+    inference_cleanup_count: int = 0
+    inference_cleanup_attempt_count: int = 0
     fps: float = 0.0
     thread_count: int = 0
     error_count: int = 0
@@ -285,6 +306,13 @@ class StabilityPeriodReport:
     sample_count: int = 0
     avg_memory_mb: float = 0.0
     avg_fps: float = 0.0
+    avg_gpu_memory_pct: float = 0.0
+    max_gpu_temperature_c: float = 0.0
+    pressure_sample_count: int = 0
+    degraded_sample_count: int = 0
+    cleanup_success_count: int = 0
+    cleanup_attempt_count: int = 0
+    gpu_providers: list[str] = field(default_factory=list)
     max_error_count: int = 0
     report_path: str = ""
 

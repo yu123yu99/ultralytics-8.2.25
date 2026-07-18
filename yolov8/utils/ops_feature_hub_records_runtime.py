@@ -38,9 +38,58 @@ class RuntimeGuardAlertEvent:
     details: str = ""
     ticket_id: str = ""
     notification_sent: bool = False
+    notification_dispatch_accepted: bool = False
+    notification_pending: bool = False
+    notification_channel_results: dict[str, bool | None] = field(default_factory=dict)
+    notification_channel_attempts: dict[str, int] = field(default_factory=dict)
+    notification_failed_channels: list[str] = field(default_factory=list)
+    notification_delivered_at: str = ""
+    notification_dead_letter: bool = False
+    notification_dead_letter_at: str = ""
+    notification_dead_letter_cycle: int = 0
+    notification_escalation_ticket_id: str = ""
+    notification_escalation_level: int = 0
+    notification_escalation_assignee: str = ""
+    notification_escalation_recovered_at: str = ""
+    notification_requeue_count: int = 0
+    notification_last_requeued_at: str = ""
+    notification_last_requeued_by: str = ""
     suggestions: list[str] = field(default_factory=list)
     sample_at: str = ""
     metric_value: float = 0.0
+    status: str = "待确认"
+    acknowledged_at: str = ""
+    acknowledged_by: str = ""
+    recovered_at: str = ""
+    recovered_by: str = ""
+    resolution_note: str = ""
+    notification_attempt_count: int = 0
+    last_notification_attempt_at: str = ""
+    notification_error: str = ""
+
+
+@dataclass(slots=True)
+class RuntimeGuardNotificationDeliveryRecord:
+    """One completed Runtime Guard notification delivery attempt."""
+
+    delivery_id: str
+    event_id: str
+    attempt_number: int
+    attempted_at: str
+    completed_at: str
+    latency_ms: float = 0.0
+    status: str = "failed"
+    channels: list[str] = field(default_factory=list)
+    channel_results: dict[str, bool | None] = field(default_factory=dict)
+    channel_latency_ms: dict[str, float] = field(default_factory=dict)
+    failed_channels: list[str] = field(default_factory=list)
+    sla_ms: float = 0.0
+    sla_breached: bool = False
+    error: str = ""
+    dead_letter: bool = False
+    escalation_ticket_id: str = ""
+    escalation_level: int = 0
+    escalation_assignee: str = ""
 
 @dataclass(slots=True)
 class MultiSiteHealthPredictionFollowupRecord:
@@ -442,6 +491,7 @@ class MultiSiteEffectComparisonReport:
 __all__ = [
     'ModelReleaseRiskAssessment',
     'RuntimeGuardAlertEvent',
+    'RuntimeGuardNotificationDeliveryRecord',
     'MultiSiteHealthPredictionFollowupRecord',
     'OpsCorrelationReport',
     'FieldInspectionTaskRecord',

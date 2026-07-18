@@ -56,7 +56,14 @@ class CameraDataLoader(AbstractDataLoader):
         # 读取摄像头配置
         self._target_res: Tuple[int, int] = tuple(config.get("webcam.resolution", [640, 480]))
         self._target_fps: int = config.get("webcam.fps", 30)
-        self._max_reconnect_attempts = 3
+        self._max_reconnect_attempts = max(
+            1,
+            int(config.get("webcam.max_retries", 3)),
+        )
+        self._retry_interval = max(
+            0.0,
+            float(config.get("webcam.retry_interval", 1.0)),
+        )
         
         self._cap = None
         self._frame_id = 0
@@ -77,8 +84,9 @@ class CameraDataLoader(AbstractDataLoader):
             self._cap = None
             return False
 
-        if not self._cap.isOpened():
-            self._cap.release()
+        if self._cap is None or not self._cap.isOpened():
+            if self._cap is not None:
+                self._cap.release()
             self._cap = None
             self._logger.error(f"无法打开摄像头: {self._source_name}")
             return False
@@ -112,6 +120,12 @@ class CameraDataLoader(AbstractDataLoader):
         reconnect_count = 0
         
         while reconnect_count < self._max_reconnect_attempts:
+            if not self.is_opened() and not self._open_camera():
+                reconnect_count += 1
+                if reconnect_count < self._max_reconnect_attempts:
+                    time.sleep(self._retry_interval)
+                continue
+
             ret, frame = self._cap.read()
             
             if ret:
@@ -129,21 +143,23 @@ class CameraDataLoader(AbstractDataLoader):
             self._logger.warning(
                 f"摄像头读取失败 (尝试 {reconnect_count}/{self._max_reconnect_attempts})..."
             )
-            time.sleep(1.0)
-            self._open_camera()
+            if reconnect_count < self._max_reconnect_attempts:
+                time.sleep(self._retry_interval)
+                self._open_camera()
 
         self._logger.critical(f"摄像头 {self._source_name} 彻底失去连接。")
         raise StopIteration
 
     def __len__(self) -> int:
-        """无限流，返回 -1。"""
-        return -1
+        """返回当前已产出的帧数。"""
+        return self._frame_id
 
     def release(self) -> None:
         """释放摄像头资源。"""
         if self._cap and self._cap.isOpened():
             self._cap.release()
             self._logger.info(f"摄像头已释放: {self._source_name}")
+        self._cap = None
 
     # ------------------------------------------------------------------
     # 工具

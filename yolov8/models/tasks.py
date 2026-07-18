@@ -99,7 +99,7 @@ DetectionModel = None  # Will be set at end of file
 # OBBModel has been migrated to yolov8.models.yolov8.obb
 # The class definition below is kept temporarily for backward compatibility
 # but will be replaced by the imported class at the end of the file
-class OBBModel(BaseModel):  # Placeholder - will be replaced at end of file
+class _LegacyOBBModel(BaseModel):
     """Placeholder - actual class imported from yolov8.models.yolov8.obb"""
     pass
 
@@ -142,7 +142,7 @@ YOLOv10DetectionModel = None
 # No need to redefine them here - the lazy import will handle it
 
 
-class RTDETRDetectionModel(BaseModel):  # Placeholder - will be replaced at end of file
+class _LegacyRTDETRDetectionModel(BaseModel):
     """
     RTDETR (Real-time DEtection and Tracking using Transformers) Detection Model class.
 
@@ -259,7 +259,7 @@ class RTDETRDetectionModel(BaseModel):  # Placeholder - will be replaced at end 
         return x
 
 
-class WorldModel(BaseModel):  # Placeholder - will be replaced at end of file
+class _LegacyWorldModel(BaseModel):
     """YOLOv8 World Model."""
 
     def __init__(self, cfg="yolov8s-world.yaml", ch=3, nc=None, verbose=True):
@@ -768,7 +768,6 @@ if DetectionModel is None:
     from yolov8.models.yolov8.detect import DetectionModel
 
 # 导入其他模型类（已经正确继承 DetectionModel）
-import sys
 current_module = sys.modules[__name__]
 
 # 按需从模块化文件导入，使用条件检查确保向后兼容

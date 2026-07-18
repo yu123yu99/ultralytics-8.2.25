@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from yolov8.utils.model_artifacts import UnifiedModelRecord
+from yolov8.utils.ops_operator import resolve_ops_operator
 import yolov8.utils.ops_feature_hub as _hub
 
 publish_model_gray_release = _hub.publish_model_gray_release
@@ -174,7 +175,7 @@ def promote_model_ab_experiment(
     config=None,
     approved_by: str = "",
     note: str = "",
-    operator: str = "?? A/B ???",
+    operator: str | None = None,
     project_root: str | Path | None = None,
 ) -> ModelABExperimentRecord:
     return _promote_model_ab_experiment(
@@ -182,7 +183,7 @@ def promote_model_ab_experiment(
         config=config,
         approved_by=approved_by,
         note=note,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         project_root=project_root,
     )
 

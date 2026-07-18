@@ -190,6 +190,13 @@ workflow:
   auto_optimize: true
   # 是否自动部署
   auto_deploy: true
+  # 工作流脚本配置
+  scripts:
+    python: sys.executable
+    main: main.py
+  # 超时配置（秒）
+  timeout:
+    optimization: 600
 
 # 数据集划分配置
 data_split:
@@ -298,15 +305,6 @@ screenshot:
   # 截图保存目录
   webcam_dir: temp/webcam_screenshots
   video_dir: screenshots/video
-
-# 工作流脚本配置
-workflow:
-  scripts:
-    train: yolov8_train.py
-    python: python
-  # 超时配置（秒）
-  timeout:
-    optimization: 600
 
 # 性能优化配置
 performance:

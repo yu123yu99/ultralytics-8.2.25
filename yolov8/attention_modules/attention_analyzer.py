@@ -11,13 +11,14 @@
 
 from __future__ import annotations
 
-from typing import Optional, Dict, List, Any, Tuple
+from collections.abc import Sequence
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 import torch
 import torch.nn as nn
 
 try:
-    from thop import profile, clever_format
+    from thop import profile
     THOP_AVAILABLE = True
 except ImportError:
     THOP_AVAILABLE = False
@@ -96,7 +97,7 @@ def analyze_attention_module(
 
 def compare_attention_configs(
     configs: List[Dict[str, Any]],
-    model_channels: List[int] = [256, 512, 1024],
+    model_channels: Sequence[int] | None = None,
     logger: Optional[logging.Logger] = None
 ) -> List[Dict[str, Any]]:
     """
@@ -111,12 +112,12 @@ def compare_attention_configs(
         对比结果列表
     """
     logger = _ensure_logger(logger)
+    channels_to_test = (256, 512, 1024) if model_channels is None else tuple(model_channels)
     
     results = []
     
     for config in configs:
         modules = config.get("modules", [])
-        combination_type = config.get("combination_type", "separate")
         
         total_params = 0
         total_flops = 0.0
@@ -128,7 +129,7 @@ def compare_attention_configs(
                 from yolov8.attention_modules.attention_combiner import create_attention_module
                 
                 # 对每个通道数计算
-                for channels in model_channels:
+                for channels in channels_to_test:
                     att_module = create_attention_module(module_name, channels, logger)
                     if att_module:
                         stats = analyze_attention_module(

@@ -12,6 +12,7 @@ from yolov8.utils.ops_asset_ab_store import (
     _safe_pct_increase,
 )
 import yolov8.utils.ops_feature_hub as _hub
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 
 def _facade():
@@ -146,7 +147,7 @@ def promote_model_ab_experiment(
     config=None,
     approved_by: str = "",
     note: str = "",
-    operator: str = "模型 A/B 实验台",
+    operator: str | None = None,
     project_root: str | Path | None = None,
 ) -> ModelABExperimentRecord:
     record = evaluate_model_ab_experiment(experiment_id, project_root=project_root)
@@ -154,14 +155,15 @@ def promote_model_ab_experiment(
         raise ValueError(f"当前实验已触发止损，不能转正式发布：{record.stop_loss_reason or '请先复核线上指标'}")
     if not record.promote_ready:
         raise ValueError("当前实验尚未达到转正式发布条件，请先补充线上指标并完成评估。")
+    resolved_operator = resolve_ops_operator(operator)
     release = _facade().publish_model_gray_release(
         record.candidate_model_path,
         config=config,
         dataset_path=record.dataset_path,
-        operator=operator or "模型 A/B 实验台",
+        operator=resolved_operator,
         note=note or f"由 A/B 灰度实验 {record.experiment_id} 转正式发布",
         stage="A/B 转正式发布",
-        approved_by=str(approved_by or "模型 A/B 实验台"),
+        approved_by=str(approved_by or resolved_operator),
         release_signature=_hub._sha1_text(record.experiment_id + record.candidate_model_path)[:12],
         project_root=project_root,
     )

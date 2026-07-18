@@ -1,4 +1,35 @@
 version: 8.4.19
+auto_setup:
+  requirements_file: yolov8/requirements.txt
+  directories:
+  - data
+  - runs
+  - temp
+  - logs
+  - deployed_models
+  install_timeout_sec: 1800.0
+  check_optional_deps: false
+  check_edge_optional_deps: false
+  auto_install_gui_deps: false
+  auto_install_edge_deps: false
+  optional_dependencies:
+    gui:
+    - requirement: "pyttsx3>=2.90,<3.0.0"
+      import_name: pyttsx3
+      auto_install: true
+    - requirement: "Flask>=2.3.0"
+      import_name: flask
+      auto_install: true
+    edge:
+    - requirement: "onnxruntime>=1.10.0"
+      import_name: onnxruntime
+      auto_install: true
+    - requirement: "openvino>=2024.0.0"
+      import_name: openvino
+      auto_install: true
+    - requirement: "tensorrt-cu11>=10,<11"
+      import_name: tensorrt
+      auto_install: false
 model:
   dir: yolov8\weights
   search_paths:
@@ -10,6 +41,136 @@ model:
     video: yolov8\weights\yolov8n.pt
     webcam: yolov8\weights\yolov8n.pt
     default: yolov8\weights\yolov8n.pt
+ab_testing:
+  monitor_interval_seconds: 0.25
+  thread_join_timeout_seconds: 5.0
+  metrics_history_size: 1000
+  default_min_requests: 100
+  default_success_metric: avg_inference_time
+  default_success_threshold: 0.1
+  default_evaluation_criteria: speed
+  offline_warmup_rounds: 1
+  offline_alternate_order: true
+  report_directory: runs/reports/ab_tests
+  random_seed: null
+  comprehensive_speed_weight: 0.3
+  comprehensive_confidence_weight: 0.4
+  comprehensive_reliability_weight: 0.3
+detection_analytics:
+  history_file: data/detections/detection_history.json
+  report_directory: runs/reports/detection_analytics
+  max_history_records: 10000
+  max_trend_periods: 10000
+  confidence_medium_threshold: 0.5
+  confidence_high_threshold: 0.7
+  anomaly_modified_zscore_threshold: 3.5
+  min_anomaly_periods: 3
+  auto_save: true
+advanced_ensemble:
+  default_fusion_method: stacking
+  min_models: 2
+  stacking_min_votes: 2
+  adaptive_enabled: true
+  adaptive_ema_alpha: 0.1
+  performance_history_size: 100
+  learning_max_images: 100
+  learning_match_iou_threshold: 0.5
+  learning_rate: 0.2
+  learning_confidence_threshold: 0.001
+  max_detections: 300
+  shutdown_timeout_seconds: 30.0
+experimental_coordination:
+  agent:
+    cluster_id: cluster_01
+    state_ttl_seconds: 5.0
+    owner_confidence_threshold: 0.8
+    default_fps_limit: 30
+    conflict_fps_limit: 10
+    default_precision: fp16
+    conflict_precision: int8
+    max_action_history: 1000
+  hpo:
+    task_timeout_seconds: 300.0
+    max_result_history: 1000
+  cross_view:
+    conflict_window_seconds: 2.0
+    target_ttl_seconds: 10.0
+    decision_fields:
+    - alert
+    - decision
+    - status
+    max_conflict_history: 1000
+  hot_mirror:
+    heartbeat_timeout_seconds: 0.5
+    shutdown_timeout_seconds: 5.0
+    standby_command: []
+confusion_diagnoser:
+  match_iou_threshold: 0.5
+  confidence_threshold: 0.25
+  agreement_f1_threshold: 0.8
+  confidence_shift_threshold: 0.1
+  max_history_records: 1000
+  device: cuda:0
+  imgsz: 640
+workflow_reporter:
+  output_dir: runs/reports/workflow
+  audit_log_path: logs/events.jsonl
+  filename_prefix: Daily_Insight
+  max_event_rows: 10
+  notification_enabled: false
+  notification_channels:
+  - wxwork
+  - dingtalk
+  - smtp
+  notification_force: false
+  notification_rule_id: workflow_daily_report
+multi_gpu_inference:
+  load_balancing: performance_based
+  enable_failover: true
+  health_check_interval_seconds: 5.0
+  prediction_timeout_seconds: 60.0
+  worker_queue_timeout_seconds: 1.0
+  shutdown_timeout_seconds: 5.0
+  max_retries: 3
+  gpu_error_threshold: 10
+  default_confidence: 0.25
+  default_iou: 0.45
+label_cleaner:
+  device: auto
+  confidence_threshold: 0.5
+  iou_shift_threshold: 0.6
+  missing_iou_threshold: 0.2
+  class_match_iou_threshold: 0.5
+  shutdown_timeout_ms: 3000
+compression_pipeline:
+  target_size_mb: null
+  target_compression_ratio: null
+  min_accuracy: 0.0
+  methods: [pruning, quantization]
+  output_root: runs/compression
+  continue_on_stage_error: true
+  copy_artifacts_to_output: true
+  shutdown_timeout_ms: 3000
+  quantization:
+    type: int8
+    imgsz: 640
+    calibration_samples: 32
+  pruning:
+    ratio: 0.02
+    type: structured
+    method: l1
+  distillation:
+    temperature: 4.0
+    alpha: 0.5
+    beta: 0.5
+  evaluation:
+    imgsz: 640
+    batch: 16
+    workers: 0
+    device: auto
+    conf_threshold: 0.001
+    iou_threshold: 0.6
+    plots: false
 prediction:
   conf: 0.61
   iou: 0.45
@@ -32,6 +193,16 @@ prediction:
   gpu_mem_orange_pct: 85.0
   max_gpu_mem_pct: 90.0
   degradation_ratio: 0.7
+  hysteresis_pct: 10.0
+  degradation_cooldown_sec: 5.0
+  memory_alert_log_cooldown_sec: 30.0
+  memory_cleanup_cooldown_sec: 60.0
+  memory_alert_recovery_cooldown_sec: 5.0
+  memory_cleanup_enabled: true
+  gpu_metric_providers:
+  - torch
+  - paddle
+  - runtime_dashboard
   tensorrt:
     enabled: true
     precision: fp16
@@ -67,6 +238,25 @@ project_health:
   expected_ultralytics_version: 8.4.19
 nvr:
   clip_dir: data/nvr_clips
+  pre_sec: 5.0
+  post_sec: 5.0
+  fps: 25
+  max_buffer_frames: 500
+  worker_join_timeout_sec: 5.0
+  sample_interval_sec: 0.04
+multi_camera:
+  sources:
+  - '0'
+  - '1'
+  max_sources: 4
+  iou_threshold: 0.45
+  frame_skip: 0
+  startup_timeout_sec: 15.0
+  idle_wait_sec: 0.01
+  stats_interval_sec: 1.0
+  online_frame_age_sec: 3.0
+  thread_stop_timeout_ms: 8000
+  alert_mute_sec: 300.0
 audit:
   db_path: data/audit.db
   sqlite_timeout_sec: 5.0
@@ -74,6 +264,13 @@ audit:
   batch_size: 50
   flush_interval_sec: 0.5
   writer_join_timeout_sec: 5.0
+  queue_maxsize: 10000
+  alert_enqueue_timeout_sec: 0.25
+  clip_error_max_chars: 1000
+event_bus:
+  log_file: logs/events.jsonl
+ops:
+  default_operator: 系统
 alert:
   rules_file: yolov8/config/alert_rules.json
   serial_port: ''
@@ -85,7 +282,7 @@ retention:
   min_free_gb: 10.0
   check_interval_h: 1.0
 training:
-  model_path: yolov8/weights/demo_best.pt
+  model_path: yolov8/weights/yolov8n.pt
   name: shape
   epochs: 100
   batch_size: 8
@@ -151,6 +348,9 @@ training:
     init_scale: 65536.0
     growth_interval: 2000
 validation:
+  project: runs/val
+  name: val
+  exist_ok: false
   imgsz: 640
   batch: 16
   device: auto
@@ -191,6 +391,29 @@ ecosystem_runtime:
 runtime_discovery:
   search_roots: []
 optimization:
+  fp16_export_device: 0
+  auto_calibration:
+    source_dir: yolov8/mined_samples
+    max_samples: 32
+    fallback_to_dynamic: false
+  pruning:
+    default_ratio: 0.02
+    minimum_ratio: 0.01
+    maximum_ratio: 0.1
+    image_size: 320
+    round_to: 1
+    global_pruning: true
+    device: cpu
+    random_seed: 0
+    minimum_parameter_reduction: 0.005
+    minimum_macs_reduction: 0.005
+    minimum_file_reduction: 0.005
+    evaluation_batch: 1
+    evaluation_workers: 0
+    evaluation_device: cpu
+    evaluation_output_root: runs/pruning/validation
+    minimum_baseline_map50: 0.01
+    minimum_map50_retention: 0.95
   arbiter:
     mem_threshold: 0.9
     compute_threshold: 0.85
@@ -373,7 +596,7 @@ tools:
     conf_threshold: 0.6
     iou_threshold: 0.45
 gui:
-  theme: dark
+  theme: light
   language: zh_CN
   batch_processing:
     recursive_input: true
@@ -404,6 +627,84 @@ gui:
     status_danger: '#F85149'
     status_muted: '#8B949E'
   defaults:
+    dashboard:
+      wide_breakpoint_px: 1280
+      compact_breakpoint_px: 720
+      quick_actions_three_column_breakpoint_px: 1120
+      quick_actions_two_column_breakpoint_px: 680
+      grid_height_wide_px: 600
+      grid_height_compact_px: 1120
+      grid_height_single_px: 1900
+    project_health:
+      background_thread_shutdown_timeout_ms: 2000
+    validation:
+      background_thread_shutdown_timeout_ms: 3000
+    compare_eval_page:
+      max_models: 6
+      default_device: auto
+      image_sizes: [320, 416, 640, 1280]
+      default_imgsz: 640
+      batch_size: 16
+      batch_min: 1
+      batch_max: 128
+      workers: 0
+      workers_min: 0
+      workers_max: 16
+      conf_threshold: 0.001
+      iou_threshold: 0.6
+      threshold_step: 0.01
+      generate_plots: true
+      results_table_min_height: 130
+      support_panel_max_height: 180
+      background_thread_shutdown_timeout_ms: 3000
+      default_export_filename: model_comparison.csv
+      toast_error_message_max_chars: 50
+      toast_start_duration_ms: 3000
+      toast_success_duration_ms: 3000
+      toast_warning_duration_ms: 3000
+      toast_error_duration_ms: 4000
+      toast_cancel_duration_ms: 3000
+    plugin_market:
+      status_poll_interval_ms: 500
+      palette:
+        dark:
+          background: '#0A0E1A'
+          card: '#0F1629'
+          surface: '#131B2E'
+          hover: '#111827'
+          border: '#1F2937'
+          accent: '#00E5FF'
+          primary_text: '#E5E7EB'
+          muted_text: '#8B949E'
+          dim_text: '#6B7280'
+          success: '#10B981'
+          warning: '#F59E0B'
+          error: '#EF4444'
+          managed: '#6366F1'
+          subtle_opacity: 0.08
+          tint_opacity: 0.13
+          border_opacity: 0.27
+          selected_border_opacity: 0.53
+          hover_opacity: 0.2
+        light:
+          background: '#F9FAFB'
+          card: '#FFFFFF'
+          surface: '#FFFFFF'
+          hover: '#F3F4F6'
+          border: '#D1D5DB'
+          accent: '#0066CC'
+          primary_text: '#1F2937'
+          muted_text: '#6B7280'
+          dim_text: '#9CA3AF'
+          success: '#2E7D32'
+          warning: '#B45309'
+          error: '#DC2626'
+          managed: '#4F46E5'
+          subtle_opacity: 0.08
+          tint_opacity: 0.13
+          border_opacity: 0.27
+          selected_border_opacity: 0.53
+          hover_opacity: 0.2
     alert_rules:
       enabled: true
       condition_min_count: 1
@@ -428,6 +729,35 @@ gui:
     dataset_curation:
       autolabel_conf: 0.25
       autolabel_conf_step: 0.05
+    dataset_cluster_plot:
+      dark:
+        series:
+        - '#00E5FF'
+        - '#A78BFA'
+        - '#34D399'
+        - '#F59E0B'
+        - '#F87171'
+        figure_facecolor: '#0D1117'
+        axes_facecolor: '#111827'
+        axes_edgecolor: '#374151'
+        text_color: '#D1D5DB'
+        label_color: '#9CA3AF'
+        tick_color: '#6B7280'
+        grid_color: '#1F2937'
+      light:
+        series:
+        - '#0066CC'
+        - '#7C3AED'
+        - '#059669'
+        - '#D97706'
+        - '#DC2626'
+        figure_facecolor: '#F3F4F6'
+        axes_facecolor: '#FFFFFF'
+        axes_edgecolor: '#D1D5DB'
+        text_color: '#1F2937'
+        label_color: '#4B5563'
+        tick_color: '#6B7280'
+        grid_color: '#E5E7EB'
     api_server:
       host: 127.0.0.1
       port: 8000
@@ -451,6 +781,36 @@ gui:
       retention_max_days: 30
       retention_min_free_gb: 10.0
       retention_check_interval_h: 1.0
+    runtime_guard:
+      refresh_interval_ms: 5000
+      sample_interval_ms: 60000
+      max_display_samples: 50
+      max_guard_events: 5
+      history_min_height: 220
+      alert_content_min_height: 340
+      delivery_recovery_dialog_width: 900
+      delivery_recovery_dialog_height: 620
+      delivery_recovery_table_min_height: 250
+      history_query_limit: 5000
+      export_max_samples: 5000
+      alert_event_query_limit: 200
+      alert_audit_export_limit: 5000
+      notification_maintenance_interval_ms: 60000
+      notification_delivery_display_limit: 120
+      notification_delivery_maintenance_interval_ms: 300000
+      notification_delivery_initial_maintenance_delay_ms: 1000
+      history_default_hours: 24
+      history_windows:
+      - label: 最近 1 小时
+        hours: 1
+      - label: 最近 6 小时
+        hours: 6
+      - label: 最近 24 小时
+        hours: 24
+      - label: 最近 7 天
+        hours: 168
+      - label: 全部
+        hours: 0
     dataset_mix:
       initial_source_weights:
       - 0.8
@@ -486,6 +846,12 @@ gui:
     notification_hub:
       smtp_port: 465
       cooldown_min: 5.0
+      timeout_sec: 10.0
+      smtp:
+        security: ssl
+        auth_enabled: true
+        verify_tls: true
+        timeout_sec: 15.0
       wxwork_url_placeholder: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
       dingtalk_url_placeholder: https://oapi.dingtalk.com/robot/send?access_token=...
       smtp_host_placeholder: smtp.qq.com
@@ -519,18 +885,38 @@ gui:
       quantization_enabled: true
       pruning_enabled: true
       quant_type: int8
-      prune_ratio: 0.2
-      prune_step: 0.05
+      prune_ratio: 0.02
+      prune_step: 0.01
+      model_dialog_initial_dir: .
+      output_dialog_initial_dir: .
+      dataset_dialog_initial_dir: .
       min_accuracy: 0.0
       min_accuracy_step: 0.01
     prune:
-      type: unstructured
-      ratio: 0.3
-      ratio_step: 0.05
+      type: structured
+      ratio: 0.02
+      ratio_step: 0.01
     profiler:
       default_device: cpu
+      image_sizes: [320, 416, 640, 1280]
       default_imgsz: 640
+      warmup_count: 2
       repeat_count: 10
+      repeat_min: 1
+      repeat_max: 100
+      background_thread_shutdown_timeout_ms: 3000
+      default_export_filename: profiler_report.csv
+      status_error_preview_max_chars: 80
+      toast_error_message_max_chars: 40
+      toast_start_duration_ms: 3000
+      toast_success_duration_ms: 3000
+      toast_warning_duration_ms: 3000
+      toast_error_duration_ms: 4000
+      toast_cancel_duration_ms: 3000
+  command_palette:
+    favorites: []
+    recent:
+    - market
 system:
   log_level: INFO
   device: auto
@@ -553,6 +939,8 @@ deployment:
   target: onnx
   output_dir: deployed_models/
   validate_after_deploy: true
+  verify_process_timeout_sec: 180
+  verify_runner_timeout_sec: 120
   target_platform: edge
   optimization:
     onnx: true
@@ -592,6 +980,9 @@ inference:
   record_path: runs/recordings
   enable_cache: true
   cache_ttl_sec: 300
+  model_cache_enabled: true
+  model_cache_max_entries: 2
+  clear_cuda_cache_on_release: true
   delay: 0
   rtsp_open_timeout_ms: 5000
   rtsp_read_timeout_ms: 5000
@@ -608,7 +999,74 @@ inference:
   rtsp_fps_update_interval_frames: 60
   rtsp_shm_size_bytes: 25165888
   rtsp_disconnect_timeout_sec: 5.0
+  rtsp_process_stop_timeout_sec: 1.0
   rtsp_skip_outdated_frames: true
+runtime_guard:
+  telemetry_stale_after_sec: 15.0
+  memory_warning_mb: 4096.0
+  cpu_warning_pct: 90.0
+  fps_warning_threshold: 5.0
+  active_timer_warning_count: 40
+  running_qthread_warning_count: 8
+  tray_warning_count: 1
+  gpu_memory_warning_pct: 85.0
+  alert_sample_window: 12
+  alert_memory_growth_mb: 512.0
+  alert_max_threads: 80
+  alert_min_fps: 5.0
+  alert_consecutive_samples: 3
+  alert_gpu_memory_pct: 85.0
+  alert_gpu_temperature_c: 75.0
+  alert_pressure_samples: 3
+  alert_cooldown_minutes: 30.0
+  notification_retry_max_attempts: 3
+  notification_retry_cooldown_sec: 30.0
+  notification_auto_retry_enabled: true
+  notification_auto_retry_batch_size: 10
+  notification_health_window_minutes: 1440.0
+  notification_health_min_samples: 3
+  notification_health_failure_rate_warning: 0.25
+  notification_delivery_history_limit: 5000
+  notification_delivery_sla_ms: 30000.0
+  notification_delivery_db_filename: runtime_guard_notification_deliveries.sqlite3
+  notification_delivery_sqlite_busy_timeout_ms: 5000
+  notification_delivery_operation_lock_timeout_seconds: 30.0
+  notification_delivery_operation_lock_poll_seconds: 0.05
+  notification_delivery_restore_require_preview_token: true
+  notification_delivery_recovery_audit_history_limit: 200
+  notification_delivery_recovery_audit_filename: runtime_guard_delivery_recovery_audit.json
+  notification_delivery_migrate_legacy_json: true
+  notification_delivery_integrity_check_on_startup: true
+  notification_delivery_auto_restore_enabled: true
+  notification_delivery_auto_backup_enabled: true
+  notification_delivery_backup_interval_minutes: 60.0
+  notification_delivery_backup_retention_count: 24
+  notification_delivery_backup_dirname: runtime_guard_delivery_backups
+  notification_delivery_checkpoint_interval_minutes: 15.0
+  notification_delivery_checkpoint_mode: PASSIVE
+  notification_delivery_vacuum_min_reclaim_mb: 64.0
+  notification_delivery_vacuum_min_free_ratio: 0.25
+  notification_dead_letter_escalation_enabled: true
+  notification_dead_letter_escalation_level: 1
+  notification_dead_letter_routes:
+  - min_cycle: 1
+    escalation_level: 1
+    assignee: 通知值班员
+    channels: []
+    severities: []
+  - min_cycle: 2
+    escalation_level: 2
+    assignee: 运维负责人
+    channels: []
+    severities: []
+  - min_cycle: 3
+    escalation_level: 3
+    assignee: 系统负责人
+    channels: []
+    severities: []
+  notification_dead_letter_sla_status: 通知死信
+  notification_dead_letter_requeue_sla_status: 死信重投
+  notification_delivery_recovered_sla_status: 通知恢复
 asset_hub:
   target_path: yolov8/weights
   cloud_manifest_url: ''
@@ -714,21 +1172,95 @@ plugins:
   gesture:
     enabled: false
     camera_index: 0
+    camera_index_min: 0
+    camera_index_max: 15
     sensitivity: 0.7
+    tracking_sensitivity: 0.5
+    sensitivity_min: 0.0
+    sensitivity_max: 1.0
+    sensitivity_step: 0.05
+    sensitivity_decimals: 2
+    max_num_hands: 1
+    max_num_hands_min: 1
+    max_num_hands_max: 4
+    model_path: yolov8/weights/hand_landmarker.task
+    model_url: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+    model_sha256: fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
+    auto_download_model: true
+    download_timeout_sec: 60.0
+    download_chunk_bytes: 1048576
+    stop_timeout_ms: 3000
     gesture_map:
       thumbs_up: start_detect
       thumbs_down: stop_detect
       open_palm: take_screenshot
+    supported_gestures:
+    - thumbs_up
+    - thumbs_down
+    - open_palm
+    available_actions:
+    - start_detect
+    - stop_detect
+    - take_screenshot
+    mapping_table_height: 128
+    preview:
+      dialog_width: 800
+      dialog_height: 600
+      minimum_width: 480
+      minimum_height: 320
+      frame_width: 1280
+      frame_height: 720
+      frame_interval_ms: 33
+      max_read_failures: 5
+      stop_timeout_ms: 3000
   tts:
     enabled: false
     engine: pyttsx3
+    available_engines:
+    - pyttsx3
     rate: 150
+    rate_min: 80
+    rate_max: 300
+    rate_step: 10
     volume: 0.9
+    volume_min: 0.0
+    volume_max: 1.0
+    volume_step: 0.1
+    volume_decimals: 1
     language: zh
+    preview_text: 语音播报功能测试
+    test_stop_timeout_ms: 10000
   voice_assistant:
     enabled: false
+    microphone_device_index: null
     wake_word: 小牛
     asr_backend: whisper
+    available_backends:
+    - whisper
+    - google
+    - sphinx
+    listen_timeout: 2.0
+    phrase_time_limit: 5.0
+    languages:
+      google: zh-CN
+      sphinx: en-US
+      whisper: chinese
+    whisper_model: base
+    available_whisper_models:
+    - tiny
+    - base
+    - small
+    - medium
+    whisper_device: auto
+    ambient_noise_duration: 1.0
+    stop_timeout_ms: 8000
+    command_map:
+      开始检测: start_detect
+      启动检测: start_detect
+      停止检测: stop_detect
+      结束检测: stop_detect
+      截图保存: take_screenshot
+      保存截图: take_screenshot
 vision:
   depth:
     model: midas
@@ -1053,9 +1585,25 @@ watchdog:
   max_failures: 3
   timeout_sec: 5.0
   restart_command: ''
+hardware_watchdog:
+  gpu_command_timeout_sec: 2.0
+  gpu_metric_providers:
+  - nvml
+  - nvidia_smi
+  - torch
+  - paddle
+  - runtime_dashboard
 online_calibration:
   enabled: false
   calibration_interval_frames: 100
   min_depth_m: 0.5
   max_depth_m: 10.0
   smoothing_alpha: 0.1
+quantize_page:
+  model_dialog_initial_dir: .
+  calibration_dialog_initial_dir: .
+  shutdown_timeout_ms: 3000
+prune_page:
+  model_dialog_initial_dir: .
+  dataset_dialog_initial_dir: .
+  shutdown_timeout_ms: 3000

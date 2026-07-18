@@ -17,6 +17,7 @@ from yolov8.utils.ops_feature_hub import (
     FieldAcceptanceScoreReport,
     ProductionAuditReport,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 __all__ = [
     "build_camera_health_history_view",
@@ -228,13 +229,15 @@ def export_production_audit_report(
     tickets = _hub.list_alert_tickets(project_root=root)
     backups = _hub.list_site_backup_records(project_root=root)
     restores = _hub.list_site_restore_events(project_root=root)
+    default_operator = resolve_ops_operator()
     events: list[dict[str, Any]] = []
     for item in releases:
+        approver = item.approved_by or item.operator or default_operator
         events.append(
             {
                 "time": item.rolled_back_at or item.released_at,
                 "type": "模型回滚" if item.rolled_back else "模型发布",
-                "summary": f"{Path(item.model_path).name} | 审批人 {item.approved_by or item.operator or '系统'} | 签名 {item.release_signature or '-'}",
+                "summary": f"{Path(item.model_path).name} | 审批人 {approver} | 签名 {item.release_signature or '-'}",
                 "note": item.rollback_reason if item.rolled_back else item.note,
             }
         )

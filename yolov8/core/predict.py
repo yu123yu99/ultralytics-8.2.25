@@ -356,8 +356,6 @@ def main(
     update_prediction_stat("total_predictions", 1)
 
     # ✅ 初始化进度跟踪器（如果是批量处理）
-    from pathlib import Path
-
     source_path = Path(source)
     progress_tracker = None
 

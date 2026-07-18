@@ -11,7 +11,7 @@
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 
 # =============================================================================
@@ -246,7 +246,7 @@ class AbstractDataLoader(ABC):
     def __len__(self) -> int:
         """
         返回数据源的总帧数。
-        对于无限流（摄像头），返回 -1。
+        对于实时流，返回当前已产出的帧数。
         """
         ...
 
@@ -264,4 +264,3 @@ class AbstractDataLoader(ABC):
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
         self.release()
         return False
-

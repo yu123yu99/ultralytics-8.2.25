@@ -1,153 +1,318 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-【弱监督智能找茬与清洗引擎 - Backend】
-使用教师模型对现存含有 Ground Truth 的验证集进行遍历推理，利用 IoU 和分类判定，
-筛选出疑似人类标注的“漏标”、“错位/截断”、“类别手误”。
-"""
+"""Teacher-model audit for YOLO detection labels."""
 
-import os
-import cv2
+from __future__ import annotations
+
 import logging
-import numpy as np
 from pathlib import Path
-from typing import List, Dict
+from typing import Any, Callable
 
+import cv2
+
+from yolov8.data.label_cleaner_config import (
+    LabelCleanerSettings,
+    load_label_cleaner_settings,
+)
 from yolov8.utils.data.image_extensions import iter_image_files
 
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
 
 logger = logging.getLogger(__name__)
+DetectionBox = tuple[int, float, float, float, float]
+
 
 class LabelCleaner:
-    
-    def __init__(self, teacher_model_path: str, device: str = "auto"):
-        from yolov8.utils.model_manager import model_manager
-        logger.info(f"[LabelCleaner] 正在通过模型管理器唤醒查错纠错导师: {teacher_model_path}")
-        self.model = model_manager.get_model(teacher_model_path, device=device)
+    """Compare teacher detections with existing YOLO ground-truth boxes."""
 
-    def _read_yolo_labels(self, txt_path: str, img_w: int, img_h: int):
-        """读取人工标注的真实 GT，并转为绝对坐标 (cid, x1, y1, x2, y2)"""
-        gt_boxes = []
-        if not os.path.exists(txt_path):
+    def __init__(
+        self,
+        teacher_model_path: str | None = None,
+        device: str | None = None,
+        *,
+        model: Any = None,
+        config: Any = None,
+        settings: LabelCleanerSettings | None = None,
+    ) -> None:
+        self.settings = settings or load_label_cleaner_settings(config)
+        resolved_device = self.settings.device if device is None else device
+        if not isinstance(resolved_device, str) or not resolved_device.strip():
+            raise ValueError("device must be a non-empty string")
+
+        if model is not None:
+            if not callable(model):
+                raise TypeError("model must be callable")
+            self.model = model
+            return
+        if not isinstance(teacher_model_path, str) or not teacher_model_path.strip():
+            raise ValueError(
+                "teacher_model_path is required when model is not provided"
+            )
+        from yolov8.utils.model_manager import model_manager
+
+        logger.info(
+            "[LabelCleaner] loading teacher model from pool: %s",
+            teacher_model_path,
+        )
+        self.model = model_manager.get_model(
+            teacher_model_path.strip(),
+            device=resolved_device.strip(),
+        )
+        if not callable(self.model):
+            raise TypeError("loaded teacher model must be callable")
+
+    @staticmethod
+    def _validate_threshold(value: Any, name: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a number between 0 and 1")
+        number = float(value)
+        if not 0 <= number <= 1:
+            raise ValueError(f"{name} must be between 0 and 1")
+        return number
+
+    def _read_yolo_labels(
+        self,
+        txt_path: str | Path,
+        img_w: int,
+        img_h: int,
+    ) -> list[DetectionBox]:
+        gt_boxes: list[DetectionBox] = []
+        path = Path(txt_path)
+        if not path.is_file():
             return gt_boxes
-            
-        with open(txt_path, 'r', encoding='utf-8') as f:
-            for line in f:
+        with path.open("r", encoding="utf-8") as stream:
+            for line_no, line in enumerate(stream, start=1):
                 parts = line.strip().split()
-                if len(parts) >= 5:
-                    try:
-                        cid = int(parts[0])
-                        cx = float(parts[1]) * img_w
-                        cy = float(parts[2]) * img_h
-                        w = float(parts[3]) * img_w
-                        h = float(parts[4]) * img_h
-                    except ValueError as exc:
-                        logger.debug("Invalid YOLO label skipped in %s: %s", txt_path, exc, exc_info=True)
-                        continue
-                    
-                    x1 = cx - w / 2
-                    y1 = cy - h / 2
-                    x2 = cx + w / 2
-                    y2 = cy + h / 2
-                    gt_boxes.append((cid, x1, y1, x2, y2))
+                if len(parts) < 5:
+                    continue
+                try:
+                    class_id = int(parts[0])
+                    cx, cy, width, height = map(float, parts[1:5])
+                except ValueError as exc:
+                    logger.debug(
+                        "Invalid YOLO label skipped at %s:%s: %s",
+                        path,
+                        line_no,
+                        exc,
+                    )
+                    continue
+                if (
+                    class_id < 0
+                    or not 0 <= cx <= 1
+                    or not 0 <= cy <= 1
+                    or not 0 < width <= 1
+                    or not 0 < height <= 1
+                ):
+                    logger.debug(
+                        "Out-of-range YOLO label skipped at %s:%s",
+                        path,
+                        line_no,
+                    )
+                    continue
+                x1 = max(0.0, (cx - width / 2) * img_w)
+                y1 = max(0.0, (cy - height / 2) * img_h)
+                x2 = min(float(img_w), (cx + width / 2) * img_w)
+                y2 = min(float(img_h), (cy + height / 2) * img_h)
+                gt_boxes.append((class_id, x1, y1, x2, y2))
         return gt_boxes
 
-    def _calculate_iou(self, boxA, boxB):
-        xA = max(boxA[1], boxB[1])
-        yA = max(boxA[2], boxB[2])
-        xB = min(boxA[3], boxB[3])
-        yB = min(boxA[4], boxB[4])
-        interArea = max(0, xB - xA) * max(0, yB - yA)
-        boxAArea = (boxA[3] - boxA[1]) * (boxA[4] - boxA[2])
-        boxBArea = (boxB[3] - boxB[1]) * (boxB[4] - boxB[2])
-        return interArea / float(boxAArea + boxBArea - interArea + 1e-6)
+    @staticmethod
+    def _calculate_iou(box_a: DetectionBox, box_b: DetectionBox) -> float:
+        intersection_width = max(
+            0.0,
+            min(box_a[3], box_b[3]) - max(box_a[1], box_b[1]),
+        )
+        intersection_height = max(
+            0.0,
+            min(box_a[4], box_b[4]) - max(box_a[2], box_b[2]),
+        )
+        intersection = intersection_width * intersection_height
+        area_a = max(0.0, box_a[3] - box_a[1]) * max(
+            0.0,
+            box_a[4] - box_a[2],
+        )
+        area_b = max(0.0, box_b[3] - box_b[1]) * max(
+            0.0,
+            box_b[4] - box_b[2],
+        )
+        denominator = area_a + area_b - intersection
+        return intersection / denominator if denominator > 0 else 0.0
 
-    def audit_dataset(self, img_dir: str, label_dir: str, conf_thres: float = 0.5, iou_shift_thres: float = 0.6):
-        """
-        全面查错引擎。
-        1. 模型高信度找到了，但原标注没有 (漏标)
-        2. 模型和原图标注的框 IoU 介于特定区间，说明人工可能标的偏离了 (位置漂移)
-        3. 框重合完美，但是模型说的分类和原人工分配不一样 (类别混淆)
-        """
-        p_img = Path(img_dir)
-        p_lbl = Path(label_dir)
-        
-        images = iter_image_files(p_img, recursive=True)
-        
-        logger.info(f"[LabelCleaner] 收到 {len(images)} 张审计请求，开始自动化交叉比对...")
-        
-        audit_report = {
-            "missing_labels": 0,    # 漏标
-            "bounding_shift": 0,    # 框漂移(手抖)
-            "class_confusion": 0,   # 类别错误
-            "findings_by_file": {}  # 详细记录
+    @staticmethod
+    def _label_path(
+        image_path: Path,
+        image_root: Path,
+        label_root: Path,
+    ) -> Path:
+        relative_label = label_root / image_path.relative_to(image_root).with_suffix(
+            ".txt"
+        )
+        if relative_label.is_file():
+            return relative_label
+        return label_root / f"{image_path.stem}.txt"
+
+    @staticmethod
+    def _prediction_boxes(results: Any, confidence: float) -> list[DetectionBox]:
+        if not results:
+            return []
+        predictions: list[DetectionBox] = []
+        boxes = getattr(results[0], "boxes", None)
+        if boxes is None:
+            return predictions
+        for box in boxes:
+            score = float(box.conf.item())
+            if score < confidence:
+                continue
+            coordinates = box.xyxy[0].cpu().numpy()
+            if len(coordinates) != 4:
+                continue
+            predictions.append(
+                (
+                    int(box.cls.item()),
+                    float(coordinates[0]),
+                    float(coordinates[1]),
+                    float(coordinates[2]),
+                    float(coordinates[3]),
+                )
+            )
+        return predictions
+
+    def audit_dataset(
+        self,
+        img_dir: str | Path,
+        label_dir: str | Path,
+        conf_thres: float | None = None,
+        iou_shift_thres: float | None = None,
+        *,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        image_root = Path(img_dir).expanduser().resolve()
+        label_root = Path(label_dir).expanduser().resolve()
+        if not image_root.is_dir():
+            raise FileNotFoundError(f"image directory does not exist: {image_root}")
+        if not label_root.is_dir():
+            raise FileNotFoundError(f"label directory does not exist: {label_root}")
+        if should_stop is not None and not callable(should_stop):
+            raise TypeError("should_stop must be callable")
+
+        confidence = self._validate_threshold(
+            self.settings.confidence_threshold
+            if conf_thres is None
+            else conf_thres,
+            "conf_thres",
+        )
+        shift_threshold = self._validate_threshold(
+            self.settings.iou_shift_threshold
+            if iou_shift_thres is None
+            else iou_shift_thres,
+            "iou_shift_thres",
+        )
+        images = iter_image_files(image_root, recursive=True)
+        report: dict[str, Any] = {
+            "missing_labels": 0,
+            "bounding_shift": 0,
+            "class_confusion": 0,
+            "findings_by_file": {},
+            "errors_by_file": {},
+            "total_images": len(images),
+            "processed_images": 0,
+            "skipped_images": 0,
+            "cancelled": False,
         }
-        
-        for img_file in images:
-            txt_file = p_lbl / (img_file.stem + ".txt")
-            
-            img = cv2.imread(str(img_file))
-            if img is None: continue
-            
-            h_img, w_img, _ = img.shape
-            
-            # 读取人工真实数据
-            gts = self._read_yolo_labels(str(txt_file), w_img, h_img)
-            
-            # 导师模型前向计算
-            results = self.model(img, stream=False, verbose=False, conf=conf_thres)
-            if not results: continue
-            
-            preds = []
-            for box in results[0].boxes:
-                if float(box.conf.item()) < conf_thres: continue
-                cx1, cy1, cx2, cy2 = box.xyxy[0].cpu().numpy()
-                cid = int(box.cls.item())
-                preds.append((cid, cx1, cy1, cx2, cy2))
-                
-            # 开始进行二分对齐审查
-            file_issues = []
-            matched_gts = set()
-            
-            for p_idx, p in enumerate(preds):
+
+        for image_path in images:
+            if should_stop is not None and should_stop():
+                report["cancelled"] = True
+                break
+            image = cv2.imread(str(image_path))
+            if image is None:
+                report["skipped_images"] += 1
+                report["errors_by_file"][str(image_path)] = "image read failed"
+                continue
+            try:
+                image_height, image_width = image.shape[:2]
+                labels = self._read_yolo_labels(
+                    self._label_path(image_path, image_root, label_root),
+                    image_width,
+                    image_height,
+                )
+                results = self.model(
+                    image,
+                    stream=False,
+                    verbose=False,
+                    conf=confidence,
+                )
+                predictions = self._prediction_boxes(results, confidence)
+            except Exception as exc:
+                report["skipped_images"] += 1
+                report["errors_by_file"][str(image_path)] = str(exc)
+                logger.warning("Label audit failed for %s: %s", image_path, exc)
+                continue
+
+            report["processed_images"] += 1
+            unmatched_labels = set(range(len(labels)))
+            file_issues: list[dict[str, Any]] = []
+            for prediction in predictions:
+                best_index = -1
                 best_iou = 0.0
-                best_gt_idx = -1
-                
-                # 寻找最高重叠度的 GT
-                for g_idx, g in enumerate(gts):
-                    iou = self._calculate_iou(p, g)
-                    if iou > best_iou:
-                        best_iou = iou
-                        best_gt_idx = g_idx
-                        
-                if best_iou < 0.2:
-                    # 导师模型找到了，但在原标签体系里，这片区域根本碰不着人工画的框
-                    file_issues.append({"type": "missing", "desc": f"可能漏标类别 {p[0]}", "box": [p[1], p[2], p[3], p[4]]})
-                    audit_report["missing_labels"] += 1
-                else:
-                    matched_gts.add(best_gt_idx)
-                    g_match = gts[best_gt_idx]
-                    
-                    if p[0] != g_match[0] and best_iou > 0.5:
-                        # 框对上了，但是老师指责学生看错了类型
-                        file_issues.append({"type": "class_conf", "desc": f"类别混淆: 人工={g_match[0]}, 模型={p[0]}", "box": [p[1], p[2], p[3], p[4]]})
-                        audit_report["class_confusion"] += 1
-                        
-                    elif best_iou < iou_shift_thres:
-                        # 分类对上了，但 IoU 偏低
-                        file_issues.append({"type": "shift", "desc": f"标注位置剧烈漂移 IoU={best_iou:.2f}", "box": [p[1], p[2], p[3], p[4]]})
-                        audit_report["bounding_shift"] += 1
-                        
-            if len(file_issues) > 0:
-                audit_report["findings_by_file"][str(img_file)] = file_issues
-                
-        logger.info("[LabelCleaner] ====== 洗标审查报告 ======")
-        logger.info(f" 潜在漏标计数:   {audit_report['missing_labels']}")
-        logger.info(f" 疑似边缘漂移:   {audit_report['bounding_shift']}")
-        logger.info(f" 纯粹手滑标注:   {audit_report['class_confusion']}")
-        
-        return audit_report
+                for label_index in unmatched_labels:
+                    overlap = self._calculate_iou(
+                        prediction,
+                        labels[label_index],
+                    )
+                    if overlap > best_iou:
+                        best_iou = overlap
+                        best_index = label_index
+
+                box = [float(value) for value in prediction[1:]]
+                if (
+                    best_index < 0
+                    or best_iou < self.settings.missing_iou_threshold
+                ):
+                    file_issues.append(
+                        {
+                            "type": "missing",
+                            "desc": f"possible missing class {prediction[0]}",
+                            "box": box,
+                        }
+                    )
+                    report["missing_labels"] += 1
+                    continue
+
+                unmatched_labels.remove(best_index)
+                matched_label = labels[best_index]
+                if (
+                    prediction[0] != matched_label[0]
+                    and best_iou >= self.settings.class_match_iou_threshold
+                ):
+                    file_issues.append(
+                        {
+                            "type": "class_conf",
+                            "desc": (
+                                f"class mismatch: label={matched_label[0]}, "
+                                f"teacher={prediction[0]}"
+                            ),
+                            "box": box,
+                        }
+                    )
+                    report["class_confusion"] += 1
+                elif best_iou < shift_threshold:
+                    file_issues.append(
+                        {
+                            "type": "shift",
+                            "desc": f"bounding shift IoU={best_iou:.2f}",
+                            "box": box,
+                        }
+                    )
+                    report["bounding_shift"] += 1
+
+            if file_issues:
+                report["findings_by_file"][str(image_path)] = file_issues
+
+        logger.info(
+            "[LabelCleaner] completed: processed=%s skipped=%s findings=%s",
+            report["processed_images"],
+            report["skipped_images"],
+            len(report["findings_by_file"]),
+        )
+        return report
+
+
+__all__ = ["LabelCleaner"]

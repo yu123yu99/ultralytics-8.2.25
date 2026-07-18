@@ -9,18 +9,18 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Dict, Any, Union
+from typing import Any, Dict, Optional
 
 
 # ✅ 统一初始化通用模块（惰性初始化，避免 import 即触发副作用）
+from yolov8.core.workflow_utils import check_file_exists, create_directory, run_command
 from yolov8.utils.common.env_config import ConfigManager
 from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.common.standardized_logger import get_logger
-from yolov8.utils.common.event_bus import event_bus
-from yolov8.utils.common.error_management import UnifiedErrorHandler, ErrorCategory
 from yolov8.utils.dataset_registry import resolve_active_dataset_config
 
 _CTX = None
+_CURRENT_PYTHON_TOKEN = "sys.executable"
 
 
 def _get_ctx():
@@ -49,8 +49,15 @@ def _get_path_helper():
     return path_helper
 
 
-# ✅ 工具函数抽离（兼容保留同名函数）
-from yolov8.core.workflow_utils import run_command, create_directory, check_file_exists
+def _resolve_python_executable(value: Any) -> str:
+    """Resolve the portable config token to the active Python interpreter."""
+    if value is None:
+        return sys.executable
+    try:
+        text = os.fspath(value).strip() if isinstance(value, os.PathLike) else str(value).strip()
+    except (TypeError, ValueError):
+        return sys.executable
+    return sys.executable if not text or text == _CURRENT_PYTHON_TOKEN else text
 
 
 class _WorkflowConfigAdapter:
@@ -202,7 +209,7 @@ class AutoWorkflow:
                             classes = self.config.get(
                                 "data_convert.voc.default_classes", default=["person", "car", "dog", "cat"]
                             )
-                            self.logger.warning(f"类别文件格式不支持，使用默认类别")
+                            self.logger.warning("类别文件格式不支持，使用默认类别")
                     else:
                         classes = self.config.get(
                             "data_convert.voc.default_classes", default=["person", "car", "dog", "cat"]
@@ -324,7 +331,9 @@ class AutoWorkflow:
         try:
             # 优先使用main.py调用训练功能，而不是直接调用训练脚本
             # 这样可以确保使用统一的配置和初始化
-            python_cmd = self.config.get("workflow.scripts.python", default=None)
+            python_cmd = _resolve_python_executable(
+                self.config.get("workflow.scripts.python", default=None)
+            )
             main_script = self.config.get("workflow.scripts.main", default=None)
             command_runner = run_command
             try:
@@ -335,11 +344,14 @@ class AutoWorkflow:
                 self.logger.debug(f"workflow bridge command runner unavailable: {exc}", exc_info=True)
 
             # 使用main.py --train 而不是直接调用训练脚本
-            if main_script and python_cmd and Path(main_script).exists():
-                success = command_runner(f"{python_cmd} {main_script} --train")
+            if main_script and Path(main_script).exists():
+                success = command_runner(
+                    [python_cmd, os.fspath(main_script), "--train"],
+                    shell=False,
+                )
             else:
                 # 如果main.py不存在，尝试直接调用训练模块
-                self.logger.warning(f"main.py 或 python 解释器配置不存在，尝试直接调用训练模块")
+                self.logger.warning("main.py 或 python 解释器配置不存在，尝试直接调用训练模块")
                 from yolov8.core.train import main as train_main
 
                 train_main()
@@ -391,7 +403,6 @@ class AutoWorkflow:
             except Exception as e:
                 self.logger.error(f"通过统一YOLO入口导出ONNX失败: {e}")
                 # 回退到旧的子进程方式，保持兼容性
-                onnx_path = model_path.replace(".pt", ".onnx")
                 timeout = self.config.get("workflow.timeout.optimization", default=None)
                 export_cmd = [
                     sys.executable,

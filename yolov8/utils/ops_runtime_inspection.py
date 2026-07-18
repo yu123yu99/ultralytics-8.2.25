@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import threading
+
 from yolov8.utils.ops_feature_hub_compat import (
     Any,
     FieldInspectionTaskRecord,
@@ -32,6 +35,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     datetime,
     json,
     list_camera_inference_policies,
+    list_alert_tickets,
     list_field_acceptance_reports,
     list_model_release_records,
     list_site_backup_records,
@@ -41,6 +45,35 @@ from yolov8.utils.ops_feature_hub_compat import (
     run_operation_gate_check,
     to_unified_relative_path,
     verify_site_backup_package,
+    update_alert_ticket,
+)
+from yolov8.utils.ops_operator import resolve_ops_operator
+from yolov8.utils.runtime_guard_alert_policy import (
+    RuntimeGuardAlertPolicy,
+    RuntimeGuardNotificationRetryPolicy,
+    evaluate_runtime_guard_trends,
+    select_runtime_guard_dead_letter_route,
+)
+from yolov8.utils.runtime_guard_notification_service import (
+    build_runtime_guard_alert_summary,
+    build_runtime_guard_delivery_summary,
+    build_runtime_guard_notification_health,
+    select_runtime_guard_notification_retry_candidates,
+    select_runtime_guard_retry_channels,
+)
+from yolov8.utils.ops_feature_hub_records_runtime import (
+    RuntimeGuardNotificationDeliveryRecord,
+)
+from yolov8.utils.runtime_guard_delivery_store import (
+    append_runtime_guard_notification_delivery,
+    list_runtime_guard_notification_deliveries,
+)
+from yolov8.utils.runtime_guard_delivery_maintenance import (
+    list_runtime_guard_delivery_backups,
+    list_runtime_guard_delivery_recovery_audits,
+    maintain_runtime_guard_delivery_database,
+    preview_runtime_guard_delivery_backup,
+    restore_runtime_guard_delivery_backup,
 )
 
 __all__ = [
@@ -49,7 +82,23 @@ __all__ = [
     "list_field_inspection_tasks",
     "classify_log_anomalies",
     "list_log_anomaly_reports",
+    "list_runtime_guard_notification_dead_letters",
+    "list_runtime_guard_notification_deliveries",
+    "list_runtime_guard_delivery_backups",
+    "list_runtime_guard_delivery_recovery_audits",
+    "maintain_runtime_guard_delivery_database",
     "link_runtime_guard_alerts",
+    "update_runtime_guard_alert_event",
+    "bulk_update_runtime_guard_alert_events",
+    "export_runtime_guard_alert_audit",
+    "probe_runtime_guard_notification_channels",
+    "preview_runtime_guard_delivery_backup",
+    "record_runtime_guard_notification_delivery_result",
+    "requeue_runtime_guard_notification_dead_letter",
+    "retry_pending_runtime_guard_notifications",
+    "retry_runtime_guard_alert_notification",
+    "restore_runtime_guard_delivery_backup",
+    "summarize_runtime_guard_alerts",
 ]
 
 _COMPAT_NAMES = (
@@ -82,6 +131,7 @@ _COMPAT_NAMES = (
     "datetime",
     "json",
     "list_camera_inference_policies",
+    "list_alert_tickets",
     "list_field_acceptance_reports",
     "list_model_release_records",
     "list_site_backup_records",
@@ -91,7 +141,11 @@ _COMPAT_NAMES = (
     "run_operation_gate_check",
     "to_unified_relative_path",
     "verify_site_backup_package",
+    "update_alert_ticket",
 )
+
+_RUNTIME_GUARD_EVENT_LOCK = threading.RLock()
+
 
 def _runtime_guard_event_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _RUNTIME_GUARD_EVENT_FILE
@@ -104,7 +158,17 @@ def _field_inspection_task_path(project_root: str | Path | None = None) -> Path:
 def _log_anomaly_report_index_path(project_root: str | Path | None = None) -> Path:
     return _ops_center_dir(project_root) / _LOG_ANOMALY_FILE
 
-def _send_runtime_guard_notification(event: RuntimeGuardAlertEvent, sender=None) -> bool:
+
+def _send_runtime_guard_notification(
+    event: RuntimeGuardAlertEvent,
+    sender=None,
+    *,
+    config: Any = None,
+    force: bool = False,
+    channels: tuple[str, ...] | None = None,
+    on_complete=None,
+    notification_hub=None,
+) -> tuple[bool, str]:
     message = (
         f"运行守护告警：{event.summary}\n"
         f"级别：{event.severity}\n"
@@ -113,36 +177,454 @@ def _send_runtime_guard_notification(event: RuntimeGuardAlertEvent, sender=None)
     )
     try:
         if callable(sender):
-            sender(message)
+            result = sender(message)
+            if isinstance(result, dict):
+                channel_results = {str(name): value if value is None else bool(value) for name, value in result.items()}
+            else:
+                target_channels = channels or ("custom",)
+                channel_results = {name: result is not False for name in target_channels}
+            if callable(on_complete):
+                on_complete(channel_results)
+            return True, ""
         else:
-            from yolov8.core.notification_hub import NotificationHub
+            if notification_hub is None:
+                from yolov8.core.notification_hub import NotificationHub
 
-            NotificationHub.instance().send(
+                notification_hub = NotificationHub.instance(config)
+            hub = notification_hub
+            readiness = hub.channel_readiness()
+            selected = channels or tuple(name for name, value in readiness.items() if value is not None)
+            if not selected or not any(readiness.get(name) is True for name in selected):
+                reason = "已启用的通知通道配置不完整" if any(value is False for value in readiness.values()) else "未启用通知通道"
+                return False, reason
+            accepted = hub.send(
                 rule_id=event.event_id,
+                force=force,
+                channels=selected,
+                on_complete=on_complete,
                 rule_name="运行守护告警联动",
                 triggered_at=event.created_at,
                 matched_classes=event.category,
                 clip_path=event.details or "运行守护中心",
             )
-        return True
-    except Exception:
-        return False
+            if not accepted:
+                return False, "通知投递被通道节流或发送器拒绝"
+        return True, ""
+    except Exception as exc:
+        return False, f"通知发送失败：{exc}"
+
+
+def _mark_runtime_guard_notification_dispatched(
+    event_id: str,
+    *,
+    project_root: str | Path | None = None,
+) -> RuntimeGuardAlertEvent:
+    path = _runtime_guard_event_path(project_root)
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or str(row.get("event_id", "")) != str(event_id):
+                continue
+            event = RuntimeGuardAlertEvent(**row)
+            event.notification_dispatch_accepted = True
+            rows[index] = asdict(event)
+            _write_list_payload(path, "events", rows)
+            return event
+    raise ValueError(f"未找到运行守护告警事件: {event_id}")
+
+
+def record_runtime_guard_notification_delivery_result(
+    event_id: str,
+    channel_results: dict[str, bool | None],
+    *,
+    project_root: str | Path | None = None,
+    completed_at: datetime | None = None,
+    dispatch_accepted: bool = True,
+    error: str = "",
+    config: Any = None,
+) -> RuntimeGuardAlertEvent:
+    """Merge delivery results, append history, and escalate new dead letters."""
+    policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
+    completed_dt = completed_at or datetime.now()
+    completed_text = _now_text(completed_dt)
+    channel_latency_ms = {}
+    for name, value in dict(getattr(channel_results, "channel_latency_ms", {}) or {}).items():
+        try:
+            latency = max(float(value), 0.0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        channel_latency_ms[str(name or "").strip().lower()] = round(latency, 1)
+    normalized_results = {
+        str(name or "").strip().lower(): value if value is None else bool(value)
+        for name, value in dict(channel_results or {}).items()
+        if str(name or "").strip()
+    }
+    path = _runtime_guard_event_path(project_root)
+    became_dead_letter = False
+    recovered_escalation = False
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or str(row.get("event_id", "")) != str(event_id):
+                continue
+            event = RuntimeGuardAlertEvent(**row)
+            merged_results = dict(event.notification_channel_results or {})
+            merged_results.update(normalized_results)
+            delivery_values = [value for value in merged_results.values() if value is not None]
+            failed_channels = sorted(name for name, value in merged_results.items() if value is False)
+            event.notification_channel_results = merged_results
+            event.notification_failed_channels = failed_channels
+            event.notification_dispatch_accepted = bool(event.notification_dispatch_accepted or dispatch_accepted)
+            event.notification_pending = False
+            event.notification_sent = bool(delivery_values) and not failed_channels
+            if event.notification_sent:
+                event.notification_delivered_at = completed_text
+                event.notification_error = ""
+                event.notification_dead_letter = False
+                event.notification_dead_letter_at = ""
+                if event.notification_escalation_ticket_id and not event.notification_escalation_recovered_at:
+                    event.notification_escalation_recovered_at = completed_text
+                    recovered_escalation = True
+            else:
+                event.notification_delivered_at = ""
+                event.notification_error = str(error or "").strip() or (
+                    f"通道发送失败：{', '.join(failed_channels)}" if failed_channels else "通知未完成送达"
+                )
+                exhausted = bool(failed_channels) and all(
+                    int(
+                        event.notification_channel_attempts.get(
+                            channel,
+                            event.notification_attempt_count,
+                        )
+                        or 0
+                    )
+                    >= policy.max_attempts
+                    for channel in failed_channels
+                )
+                became_dead_letter = exhausted and not event.notification_dead_letter
+                event.notification_dead_letter = exhausted
+                if became_dead_letter:
+                    event.notification_dead_letter_at = completed_text
+                    event.notification_dead_letter_cycle = max(
+                        event.notification_requeue_count + 1,
+                        1,
+                    )
+            rows[index] = asdict(event)
+            _write_list_payload(path, "events", rows)
+            break
+        else:
+            raise ValueError(f"未找到运行守护告警事件: {event_id}")
+
+    escalation_error = ""
+    if became_dead_letter and policy.dead_letter_escalation_enabled:
+        try:
+            event = _escalate_runtime_guard_notification_dead_letter(
+                event,
+                policy,
+                project_root=project_root,
+                escalated_at=completed_dt,
+            )
+        except Exception as exc:
+            escalation_error = f"死信升级失败：{exc}"
+    elif recovered_escalation:
+        try:
+            _recover_runtime_guard_notification_escalation(
+                event,
+                policy,
+                project_root=project_root,
+            )
+        except Exception as exc:
+            escalation_error = f"升级恢复同步失败：{exc}"
+
+    attempted_dt = _parse_time(event.last_notification_attempt_at) or completed_dt
+    latency_ms = max((completed_dt - attempted_dt).total_seconds() * 1000.0, 0.0)
+    result_values = [value for value in normalized_results.values() if value is not None]
+    if event.notification_dead_letter:
+        delivery_status = "dead_letter"
+    elif result_values and all(value is True for value in result_values):
+        delivery_status = "success"
+    elif any(value is True for value in result_values):
+        delivery_status = "partial"
+    else:
+        delivery_status = "failed"
+    delivery_id = (
+        "guard_delivery_"
+        + _sha1_text(
+            "|".join(
+                [
+                    event.event_id,
+                    str(event.notification_attempt_count),
+                    event.last_notification_attempt_at,
+                    json.dumps(normalized_results, ensure_ascii=False, sort_keys=True),
+                ]
+            )
+        )[:16]
+    )
+    delivery = RuntimeGuardNotificationDeliveryRecord(
+        delivery_id=delivery_id,
+        event_id=event.event_id,
+        attempt_number=event.notification_attempt_count,
+        attempted_at=event.last_notification_attempt_at,
+        completed_at=completed_text,
+        latency_ms=round(latency_ms, 1),
+        status=delivery_status,
+        channels=list(normalized_results),
+        channel_results=normalized_results,
+        channel_latency_ms=channel_latency_ms,
+        failed_channels=[name for name, value in normalized_results.items() if value is False],
+        sla_ms=policy.delivery_sla_ms,
+        sla_breached=(
+            latency_ms > policy.delivery_sla_ms
+            or any(value > policy.delivery_sla_ms for value in channel_latency_ms.values())
+        ),
+        error="；".join(item for item in (event.notification_error, escalation_error) if item),
+        dead_letter=event.notification_dead_letter,
+        escalation_ticket_id=event.notification_escalation_ticket_id,
+        escalation_level=event.notification_escalation_level,
+        escalation_assignee=event.notification_escalation_assignee,
+    )
+    append_runtime_guard_notification_delivery(
+        delivery,
+        project_root=project_root,
+        history_limit=policy.delivery_history_limit,
+        config=config,
+    )
+    return event
+
+
+def _escalate_runtime_guard_notification_dead_letter(
+    event: RuntimeGuardAlertEvent,
+    policy: RuntimeGuardNotificationRetryPolicy,
+    *,
+    project_root: str | Path | None = None,
+    escalated_at: datetime | None = None,
+) -> RuntimeGuardAlertEvent:
+    escalated_text = _now_text(escalated_at or datetime.now())
+    route = select_runtime_guard_dead_letter_route(event, policy)
+    tickets = {ticket.ticket_id: ticket for ticket in list_alert_tickets(project_root=project_root)}
+    ticket = tickets.get(event.notification_escalation_ticket_id or event.ticket_id)
+    assignee = (
+        route.assignee
+        or (str(getattr(ticket, "assignee", "") or "").strip() if ticket is not None else "")
+        or resolve_ops_operator()
+    )
+    note = (
+        f"运行守护通知进入第 {event.notification_dead_letter_cycle or 1} 次死信："
+        f"失败通道 {', '.join(event.notification_failed_channels) or '-'}；"
+        f"升级 L{route.escalation_level}，负责人 {assignee}"
+    )
+    if ticket is not None:
+        merged_note = "；".join(item for item in (str(ticket.note or ""), note) if item)
+        escalated = update_alert_ticket(
+            ticket.ticket_id,
+            status="处理中",
+            project_root=project_root,
+            assignee=assignee,
+            note=merged_note,
+            sla_status=policy.dead_letter_sla_status,
+            escalation_level=route.escalation_level,
+            escalated_at=escalated_text,
+        )
+    else:
+        escalated = create_alert_ticket(
+            {
+                "id": f"{event.event_id}_notification_dead_letter",
+                "rule_name": "运行守护通知死信升级",
+                "matched_classes": event.category,
+                "matched_count": 2,
+                "clip_path": event.details,
+                "sla_status": policy.dead_letter_sla_status,
+            },
+            project_root=project_root,
+            assignee=assignee,
+            note=note,
+        )
+        escalated = update_alert_ticket(
+            escalated.ticket_id,
+            status="处理中",
+            project_root=project_root,
+            assignee=assignee,
+            sla_status=policy.dead_letter_sla_status,
+            escalation_level=route.escalation_level,
+            escalated_at=escalated_text,
+        )
+
+    path = _runtime_guard_event_path(project_root)
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or str(row.get("event_id", "")) != event.event_id:
+                continue
+            row["notification_escalation_ticket_id"] = escalated.ticket_id
+            row["notification_escalation_level"] = route.escalation_level
+            row["notification_escalation_assignee"] = assignee
+            rows[index] = row
+            _write_list_payload(path, "events", rows)
+            return RuntimeGuardAlertEvent(**row)
+    return event
+
+
+def _recover_runtime_guard_notification_escalation(
+    event: RuntimeGuardAlertEvent,
+    policy: RuntimeGuardNotificationRetryPolicy,
+    *,
+    project_root: str | Path | None = None,
+) -> None:
+    tickets = {ticket.ticket_id: ticket for ticket in list_alert_tickets(project_root=project_root)}
+    ticket = tickets.get(event.notification_escalation_ticket_id)
+    if ticket is None:
+        return
+    note = "；".join(
+        item
+        for item in (
+            str(ticket.note or ""),
+            f"运行守护通知已恢复送达：{event.notification_delivered_at}",
+        )
+        if item
+    )
+    update_alert_ticket(
+        ticket.ticket_id,
+        status=ticket.status,
+        project_root=project_root,
+        note=note,
+        sla_status=policy.delivery_recovered_sla_status,
+    )
+
+
+def _prepare_runtime_guard_notification_attempt(
+    event_id: str,
+    channels: tuple[str, ...],
+    *,
+    project_root: str | Path | None = None,
+    attempted_at: datetime | None = None,
+) -> RuntimeGuardAlertEvent:
+    attempt_at = attempted_at or datetime.now()
+    path = _runtime_guard_event_path(project_root)
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or str(row.get("event_id", "")) != str(event_id):
+                continue
+            event = RuntimeGuardAlertEvent(**row)
+            channel_attempts = dict(event.notification_channel_attempts or {})
+            legacy_attempts = event.notification_attempt_count if not channel_attempts else 0
+            for channel in channels:
+                channel_attempts[channel] = int(channel_attempts.get(channel, legacy_attempts) or 0) + 1
+            event.notification_channel_attempts = channel_attempts
+            event.notification_attempt_count += 1
+            event.last_notification_attempt_at = _now_text(attempt_at)
+            event.notification_pending = True
+            rows[index] = asdict(event)
+            _write_list_payload(path, "events", rows)
+            return event
+    raise ValueError(f"未找到运行守护告警事件: {event_id}")
+
+
+def _get_runtime_guard_alert_event(
+    event_id: str,
+    *,
+    project_root: str | Path | None = None,
+) -> RuntimeGuardAlertEvent:
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(_runtime_guard_event_path(project_root), "events")
+        for row in rows:
+            if isinstance(row, dict) and str(row.get("event_id", "")) == str(event_id):
+                return RuntimeGuardAlertEvent(**row)
+    raise ValueError(f"未找到运行守护告警事件: {event_id}")
 
 
 def list_runtime_guard_alert_events(
     *,
     project_root: str | Path | None = None,
     limit: int | None = None,
+    status: str | None = None,
 ) -> list[RuntimeGuardAlertEvent]:
     """读取运行守护告警联动记录。"""
 
-    records = _list_records_from_index(
-        _runtime_guard_event_path(project_root),
-        "events",
-        RuntimeGuardAlertEvent,
-    )
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        records = _list_records_from_index(
+            _runtime_guard_event_path(project_root),
+            "events",
+            RuntimeGuardAlertEvent,
+        )
     records = sorted(records, key=lambda item: item.created_at, reverse=True)
+    status_text = str(status or "").strip()
+    if status_text and status_text not in {"全部", "all"}:
+        records = [item for item in records if item.status == status_text]
     return records[:limit] if limit else records
+
+
+def list_runtime_guard_notification_dead_letters(
+    *,
+    project_root: str | Path | None = None,
+    limit: int | None = None,
+) -> list[RuntimeGuardAlertEvent]:
+    """List unresolved notification dead letters newest first."""
+    records = [
+        event for event in list_runtime_guard_alert_events(project_root=project_root) if event.notification_dead_letter
+    ]
+    return records[:limit] if limit else records
+
+
+def requeue_runtime_guard_notification_dead_letter(
+    event_id: str,
+    *,
+    project_root: str | Path | None = None,
+    config: Any = None,
+    operator: str = "",
+    note: str = "",
+    now: datetime | None = None,
+) -> RuntimeGuardAlertEvent:
+    """Reset failed-channel attempt budgets for one explicit dead-letter replay."""
+    policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
+    operator_text = str(operator or resolve_ops_operator()).strip() or "系统操作员"
+    requeued_at = _now_text(now or datetime.now())
+    path = _runtime_guard_event_path(project_root)
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or str(row.get("event_id", "")) != str(event_id):
+                continue
+            event = RuntimeGuardAlertEvent(**row)
+            if not event.notification_dead_letter:
+                raise ValueError("该通知不在死信队列中")
+            failed_channels = list(event.notification_failed_channels or [])
+            channel_attempts = dict(event.notification_channel_attempts or {})
+            for channel in failed_channels:
+                channel_attempts[channel] = 0
+            event.notification_channel_attempts = channel_attempts
+            event.notification_dead_letter = False
+            event.notification_dead_letter_at = ""
+            event.notification_pending = False
+            event.last_notification_attempt_at = ""
+            event.notification_requeue_count += 1
+            event.notification_last_requeued_at = requeued_at
+            event.notification_last_requeued_by = operator_text
+            event.notification_error = "死信已重新入队，等待人工投递"
+            rows[index] = asdict(event)
+            _write_list_payload(path, "events", rows)
+            break
+        else:
+            raise ValueError(f"未找到运行守护告警事件: {event_id}")
+
+    ticket_id = event.notification_escalation_ticket_id or event.ticket_id
+    if ticket_id:
+        tickets = {ticket.ticket_id: ticket for ticket in list_alert_tickets(project_root=project_root)}
+        ticket = tickets.get(ticket_id)
+        if ticket is not None:
+            requeue_note = f"运行守护通知死信已由 {operator_text}重新入队"
+            if note:
+                requeue_note += f"：{str(note).strip()}"
+            merged_note = "；".join(item for item in (str(ticket.note or ""), requeue_note) if item)
+            update_alert_ticket(
+                ticket.ticket_id,
+                status="处理中",
+                project_root=project_root,
+                assignee=operator_text,
+                note=merged_note,
+                sla_status=policy.dead_letter_requeue_sla_status,
+            )
+    return event
 
 
 def _latest_model_path_for_ops(root: Path) -> str:
@@ -218,7 +700,12 @@ def _build_field_template_items(template_key: str, root: Path) -> tuple[str, lis
         add("统一模型目录可用", bool(latest_model), latest_model or "未找到统一模型目录中的 .pt 模型")
         add("站点备份已生成", bool(backups), backups[0].backup_dir if backups else "交付前建议先创建站点级备份", warn_only=True)
         add("稳定性采样已留档", bool(stability_samples), "已有运行守护采样" if stability_samples else "建议交付前至少记录一次采样", warn_only=True)
-        add("验收报告可追溯", bool(list_field_acceptance_reports(project_root=root)), "验收报告中心已有记录" if list_field_acceptance_reports(project_root=root) else "尚未生成验收报告", warn_only=True)
+        add(
+            "验收报告可追溯",
+            bool(list_field_acceptance_reports(project_root=root)),
+            "验收报告中心已有记录" if list_field_acceptance_reports(project_root=root) else "尚未生成验收报告",
+            warn_only=True,
+        )
 
     return template_name, items
 
@@ -256,11 +743,7 @@ def run_field_inspection_template(
     passed = sum(1 for item in items if item.get("status") == "通过")
     failed = sum(1 for item in items if item.get("status") == "未通过")
     warnings = sum(1 for item in items if item.get("status") == "提醒")
-    suggestions = [
-        f"{item['name']}：{item['detail']}"
-        for item in items
-        if item.get("status") in {"提醒", "未通过"}
-    ]
+    suggestions = [f"{item['name']}：{item['detail']}" for item in items if item.get("status") in {"提醒", "未通过"}]
     status = "需处理" if failed else ("有提醒" if warnings else "已通过")
     report_dir = _ops_center_dir(root) / "field_inspection_tasks"
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -342,104 +825,96 @@ def link_runtime_guard_alerts(
     *,
     project_root: str | Path | None = None,
     samples: list[StabilitySampleRecord] | None = None,
-    memory_growth_mb: float = 512.0,
-    max_threads: int = 80,
-    min_fps: float = 5.0,
+    memory_growth_mb: float | None = None,
+    max_threads: int | None = None,
+    min_fps: float | None = None,
+    config: Any = None,
+    now: datetime | None = None,
     notification_sender=None,
+    notification_hub=None,
 ) -> list[RuntimeGuardAlertEvent]:
     """把运行守护风险自动推送到消息中心，并生成处置工单。"""
 
     root = _get_project_root(project_root)
-    sample_rows = list(samples) if samples is not None else list_stability_samples(project_root=root, limit=12)
+    policy = RuntimeGuardAlertPolicy.from_config(config)
+    if memory_growth_mb is not None:
+        policy = RuntimeGuardAlertPolicy(**{**asdict(policy), "memory_growth_mb": max(float(memory_growth_mb), 0.0)})
+    if max_threads is not None:
+        policy = RuntimeGuardAlertPolicy(**{**asdict(policy), "max_threads": max(int(max_threads), 1)})
+    if min_fps is not None:
+        policy = RuntimeGuardAlertPolicy(**{**asdict(policy), "min_fps": max(float(min_fps), 0.0)})
+    sample_rows = (
+        list(samples) if samples is not None else list_stability_samples(project_root=root, limit=policy.sample_window)
+    )
     if not sample_rows:
         return []
 
     ordered = sorted(sample_rows, key=lambda item: _sort_time_key(getattr(item, "sampled_at", "")))
     latest = ordered[-1]
-    oldest = ordered[0]
     latest_at = str(getattr(latest, "sampled_at", "") or _now_text())
-    now_text = _now_text()
-    issues: list[dict[str, Any]] = []
-
-    latest_memory = _to_float(getattr(latest, "memory_mb", 0.0))
-    oldest_memory = _to_float(getattr(oldest, "memory_mb", latest_memory))
-    memory_delta = latest_memory - oldest_memory
-    if len(ordered) >= 2 and memory_delta >= float(memory_growth_mb):
-        issues.append(
-            {
-                "category": "内存持续增长",
-                "severity": "高",
-                "summary": f"运行守护发现内存较采样窗口起点增长 {memory_delta:.1f} MB",
-                "details": f"起点 {oldest_memory:.1f} MB，最新 {latest_memory:.1f} MB，采样时间 {latest_at}",
-                "metric_value": memory_delta,
-                "suggestions": [
-                    "请优先检查视频流、推理线程和结果缓存是否持续累积。",
-                    "建议导出离线诊断包，并保留最近运行守护日报用于远程排查。",
-                ],
-            }
-        )
-
-    latest_threads = _to_int(getattr(latest, "thread_count", 0))
-    if latest_threads >= int(max_threads):
-        issues.append(
-            {
-                "category": "线程过多",
-                "severity": "高",
-                "summary": f"运行守护发现线程数达到 {latest_threads}",
-                "details": f"线程阈值 {max_threads}，最新采样时间 {latest_at}",
-                "metric_value": float(latest_threads),
-                "suggestions": [
-                    "请检查训练、验证、消息推送或摄像头流线程是否重复启动。",
-                    "建议关闭非必要页面后重新采样，确认线程数是否回落。",
-                ],
-            }
-        )
-
-    latest_fps = _to_float(getattr(latest, "fps", 0.0))
-    if 0.0 < latest_fps < float(min_fps):
-        issues.append(
-            {
-                "category": "FPS 过低",
-                "severity": "中",
-                "summary": f"运行守护发现现场 FPS 仅 {latest_fps:.1f}",
-                "details": f"FPS 阈值 {min_fps:.1f}，最新采样时间 {latest_at}",
-                "metric_value": latest_fps,
-                "suggestions": [
-                    "请检查摄像头网络、模型大小、推理设备和后台训练任务是否占用资源。",
-                    "建议在摄像头健康历史中心查看同一摄像头的长期趋势。",
-                ],
-            }
-        )
+    now_dt = now or datetime.now()
+    now_text = _now_text(now_dt)
+    issues = evaluate_runtime_guard_trends(ordered, policy)
 
     if not issues:
         return []
 
+    if callable(notification_sender):
+        initial_channels = ("custom",)
+        initial_error = ""
+    else:
+        if notification_hub is None:
+            from yolov8.core.notification_hub import NotificationHub
+
+            notification_hub = NotificationHub.instance(config)
+        readiness = notification_hub.channel_readiness()
+        enabled_channels = tuple(name for name, value in readiness.items() if value is not None)
+        initial_channels = enabled_channels if any(readiness.get(name) is True for name in enabled_channels) else ()
+        initial_error = "" if initial_channels else "没有配置完整的可用通知通道"
+
     path = _runtime_guard_event_path(root)
-    rows = _read_list_payload(path, "events")
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
     existing_ids = {str(row.get("event_id", "")) for row in rows if isinstance(row, dict)}
     created: list[RuntimeGuardAlertEvent] = []
     for issue in issues:
-        event_id = "guard_" + _sha1_text(
-            "|".join(
-                [
-                    str(issue["category"]),
-                    latest_at,
-                    f"{float(issue['metric_value']):.2f}",
-                ]
-            )
-        )[:12]
+        in_cooldown = False
+        if policy.cooldown_minutes > 0.0:
+            for row in rows:
+                if not isinstance(row, dict) or str(row.get("category", "")) != issue.category:
+                    continue
+                if str(row.get("status", "待确认") or "待确认") == "已恢复":
+                    continue
+                created_at = _parse_time(row.get("created_at"))
+                if created_at is not None and (now_dt - created_at).total_seconds() < policy.cooldown_minutes * 60.0:
+                    in_cooldown = True
+                    break
+        if in_cooldown:
+            continue
+        event_id = (
+            "guard_"
+            + _sha1_text(
+                "|".join(
+                    [
+                        issue.category,
+                        latest_at,
+                        f"{issue.metric_value:.2f}",
+                    ]
+                )
+            )[:12]
+        )
         if event_id in existing_ids:
             continue
         event = RuntimeGuardAlertEvent(
             event_id=event_id,
             created_at=now_text,
-            category=str(issue["category"]),
-            severity=str(issue["severity"]),
-            summary=str(issue["summary"]),
-            details=str(issue["details"]),
-            suggestions=[str(item) for item in issue["suggestions"]],
+            category=issue.category,
+            severity=issue.severity,
+            summary=issue.summary,
+            details=issue.details,
+            suggestions=list(issue.suggestions),
             sample_at=latest_at,
-            metric_value=round(float(issue["metric_value"]), 2),
+            metric_value=round(issue.metric_value, 2),
         )
         ticket = create_alert_ticket(
             {
@@ -453,14 +928,595 @@ def link_runtime_guard_alerts(
             note=f"{event.summary}。{'；'.join(event.suggestions)}",
         )
         event.ticket_id = ticket.ticket_id
-        event.notification_sent = _send_runtime_guard_notification(event, notification_sender)
+        event.notification_pending = bool(initial_channels)
+        event.notification_attempt_count = 1 if initial_channels else 0
+        event.last_notification_attempt_at = now_text if initial_channels else ""
+        event.notification_channel_attempts = {channel: 1 for channel in initial_channels}
+        event.notification_error = initial_error
         created.append(event)
         existing_ids.add(event_id)
 
     if created:
-        rows = [asdict(item) for item in created] + rows
-        _write_list_payload(path, "events", rows[:500])
-    return created
+        with _RUNTIME_GUARD_EVENT_LOCK:
+            latest_rows = _read_list_payload(path, "events")
+            latest_ids = {str(row.get("event_id", "")) for row in latest_rows if isinstance(row, dict)}
+            persisted = [item for item in created if item.event_id not in latest_ids]
+            _write_list_payload(
+                path,
+                "events",
+                [asdict(item) for item in persisted] + latest_rows[: 500 - len(persisted)],
+            )
+            created = persisted
+
+    delivered: list[RuntimeGuardAlertEvent] = []
+    for event in created:
+        if not initial_channels:
+            delivered.append(event)
+            continue
+
+        def _complete(
+            results,
+            event_id=event.event_id,
+            project_root=root,
+            notification_config=config,
+        ):
+            record_runtime_guard_notification_delivery_result(
+                event_id,
+                results,
+                project_root=project_root,
+                config=notification_config,
+            )
+
+        accepted, error = _send_runtime_guard_notification(
+            event,
+            notification_sender,
+            config=config,
+            channels=initial_channels,
+            on_complete=_complete,
+            notification_hub=notification_hub,
+        )
+        if accepted:
+            _mark_runtime_guard_notification_dispatched(
+                event.event_id,
+                project_root=root,
+            )
+        else:
+            record_runtime_guard_notification_delivery_result(
+                event.event_id,
+                {channel: False for channel in initial_channels},
+                project_root=root,
+                dispatch_accepted=False,
+                error=error,
+                config=config,
+            )
+        delivered.append(_get_runtime_guard_alert_event(event.event_id, project_root=root))
+    return delivered
+
+
+def update_runtime_guard_alert_event(
+    event_id: str,
+    *,
+    action: str,
+    project_root: str | Path | None = None,
+    operator: str = "",
+    note: str = "",
+    now: datetime | None = None,
+) -> RuntimeGuardAlertEvent:
+    """Acknowledge or recover an alert event and synchronize its linked ticket."""
+    normalized_action = str(action or "").strip().lower()
+    if normalized_action in {"ack", "acknowledge", "确认", "处理中"}:
+        target_status = "处理中"
+    elif normalized_action in {"recover", "resolve", "恢复", "已恢复"}:
+        target_status = "已恢复"
+    else:
+        raise ValueError(f"不支持的运行守护告警操作: {action}")
+
+    root = _get_project_root(project_root)
+    path = _runtime_guard_event_path(root)
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(path, "events")
+    operator_text = str(operator or resolve_ops_operator()).strip() or "系统操作员"
+    action_at = _now_text(now or datetime.now())
+    note_text = str(note or "").strip()
+
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("event_id", "")) != str(event_id):
+            continue
+        current_status = str(row.get("status", "待确认") or "待确认")
+        if current_status == "已恢复" and target_status == "处理中":
+            raise ValueError("已恢复告警不能重新确认，请等待新的异常事件")
+
+        ticket_id = str(row.get("ticket_id", "") or "")
+        if ticket_id:
+            ticket_map = {ticket.ticket_id: ticket for ticket in list_alert_tickets(project_root=root)}
+            ticket = ticket_map.get(ticket_id)
+            existing_note = str(getattr(ticket, "note", "") or "")
+            action_label = "确认" if target_status == "处理中" else "恢复"
+            audit_note = f"运行守护告警已由 {operator_text}{action_label}"
+            if note_text:
+                audit_note += f"：{note_text}"
+            merged_note = "；".join(item for item in (existing_note, audit_note) if item)
+            update_alert_ticket(
+                ticket_id,
+                status="处理中" if target_status == "处理中" else "已处置",
+                project_root=root,
+                assignee=operator_text,
+                note=merged_note,
+            )
+
+        with _RUNTIME_GUARD_EVENT_LOCK:
+            latest_rows = _read_list_payload(path, "events")
+            for latest_index, latest_row in enumerate(latest_rows):
+                if not isinstance(latest_row, dict) or str(latest_row.get("event_id", "")) != str(event_id):
+                    continue
+                latest_row["status"] = target_status
+                if target_status == "处理中":
+                    latest_row["acknowledged_at"] = action_at
+                    latest_row["acknowledged_by"] = operator_text
+                else:
+                    if not str(latest_row.get("acknowledged_at", "") or ""):
+                        latest_row["acknowledged_at"] = action_at
+                        latest_row["acknowledged_by"] = operator_text
+                    latest_row["recovered_at"] = action_at
+                    latest_row["recovered_by"] = operator_text
+                if note_text:
+                    latest_row["resolution_note"] = note_text
+                latest_rows[latest_index] = latest_row
+                _write_list_payload(path, "events", latest_rows)
+                return RuntimeGuardAlertEvent(**latest_row)
+    raise ValueError(f"未找到运行守护告警事件: {event_id}")
+
+
+def bulk_update_runtime_guard_alert_events(
+    event_ids: list[str],
+    *,
+    action: str,
+    project_root: str | Path | None = None,
+    operator: str = "",
+    note: str = "",
+    now: datetime | None = None,
+) -> list[RuntimeGuardAlertEvent]:
+    """Apply one acknowledgement/recovery action to a validated event batch."""
+    normalized_ids = list(dict.fromkeys(str(item or "").strip() for item in event_ids))
+    normalized_ids = [item for item in normalized_ids if item]
+    if not normalized_ids:
+        raise ValueError("请至少选择一条运行守护告警")
+    with _RUNTIME_GUARD_EVENT_LOCK:
+        rows = _read_list_payload(_runtime_guard_event_path(project_root), "events")
+    existing = {
+        str(row.get("event_id", "")): str(row.get("status", "待确认") or "待确认") for row in rows if isinstance(row, dict)
+    }
+    missing = [event_id for event_id in normalized_ids if event_id not in existing]
+    if missing:
+        raise ValueError(f"未找到运行守护告警事件: {', '.join(missing)}")
+    if str(action or "").strip().lower() in {"ack", "acknowledge", "确认", "处理中"}:
+        recovered = [event_id for event_id in normalized_ids if existing[event_id] == "已恢复"]
+        if recovered:
+            raise ValueError("已恢复告警不能重新确认")
+    return [
+        update_runtime_guard_alert_event(
+            event_id,
+            action=action,
+            project_root=project_root,
+            operator=operator,
+            note=note,
+            now=now,
+        )
+        for event_id in normalized_ids
+    ]
+
+
+def retry_runtime_guard_alert_notification(
+    event_id: str,
+    *,
+    project_root: str | Path | None = None,
+    config: Any = None,
+    notification_sender=None,
+    notification_hub=None,
+    now: datetime | None = None,
+) -> RuntimeGuardAlertEvent:
+    """Retry one failed notification with configured attempt and cooldown guards."""
+    policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
+    now_dt = now or datetime.now()
+    event = _get_runtime_guard_alert_event(event_id, project_root=project_root)
+    if event.notification_sent:
+        return event
+    if event.notification_pending:
+        raise ValueError("通知仍在发送中，请等待通道返回结果")
+    last_attempt = _parse_time(event.last_notification_attempt_at)
+    if last_attempt is not None:
+        elapsed = (now_dt - last_attempt).total_seconds()
+        if elapsed < policy.cooldown_sec:
+            remaining = max(policy.cooldown_sec - elapsed, 0.0)
+            raise ValueError(f"通知重试冷却中，请等待 {remaining:.0f} 秒")
+
+    if callable(notification_sender):
+        failed_sender_channels = {
+            str(name): True for name, value in dict(event.notification_channel_results or {}).items() if value is False
+        }
+        readiness = failed_sender_channels or {"custom": True}
+    else:
+        if notification_hub is None:
+            from yolov8.core.notification_hub import NotificationHub
+
+            notification_hub = NotificationHub.instance(config)
+        readiness = notification_hub.channel_readiness()
+    channels = select_runtime_guard_retry_channels(event, policy, readiness)
+    if not channels:
+        failed_channels = list(event.notification_failed_channels or [])
+        channel_attempts = dict(event.notification_channel_attempts or {})
+        if failed_channels and all(
+            int(channel_attempts.get(name, event.notification_attempt_count) or 0) >= policy.max_attempts
+            for name in failed_channels
+        ):
+            raise ValueError("通知失败通道的重试次数已达到上限")
+        raise ValueError("通知失败通道当前未配置完整或尚未就绪")
+
+    event = _prepare_runtime_guard_notification_attempt(
+        event_id,
+        channels,
+        project_root=project_root,
+        attempted_at=now_dt,
+    )
+
+    def _complete(results):
+        record_runtime_guard_notification_delivery_result(
+            event_id,
+            results,
+            project_root=project_root,
+            config=config,
+        )
+
+    accepted, error = _send_runtime_guard_notification(
+        event,
+        notification_sender,
+        config=config,
+        force=True,
+        channels=channels,
+        on_complete=_complete,
+        notification_hub=notification_hub,
+    )
+    if accepted:
+        _mark_runtime_guard_notification_dispatched(
+            event_id,
+            project_root=project_root,
+        )
+    else:
+        record_runtime_guard_notification_delivery_result(
+            event_id,
+            {channel: False for channel in channels},
+            project_root=project_root,
+            dispatch_accepted=False,
+            error=error,
+            config=config,
+        )
+    return _get_runtime_guard_alert_event(event_id, project_root=project_root)
+
+
+def summarize_runtime_guard_alerts(
+    *,
+    project_root: str | Path | None = None,
+    config: Any = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Summarize alert lifecycle and notification delivery indicators."""
+    policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
+    events = list_runtime_guard_alert_events(project_root=project_root)
+    summary = build_runtime_guard_alert_summary(events, policy, now=now)
+    deliveries = list_runtime_guard_notification_deliveries(
+        project_root=project_root,
+        limit=policy.delivery_history_limit,
+        config=config,
+    )
+    summary.update(
+        build_runtime_guard_delivery_summary(
+            deliveries,
+            sla_ms=policy.delivery_sla_ms,
+        )
+    )
+    return summary
+
+
+def retry_pending_runtime_guard_notifications(
+    *,
+    project_root: str | Path | None = None,
+    config: Any = None,
+    notification_sender=None,
+    notification_hub=None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Retry a bounded batch of eligible active notification failures."""
+    policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
+    base_result: dict[str, Any] = {
+        "enabled": policy.auto_retry_enabled,
+        "candidate_count": 0,
+        "attempted_count": 0,
+        "succeeded_count": 0,
+        "pending_count": 0,
+        "failed_count": 0,
+        "skipped_not_ready_count": 0,
+        "failures": [],
+        "blocked_reason": "",
+    }
+    if not policy.auto_retry_enabled:
+        base_result["blocked_reason"] = "自动重试已禁用"
+        return base_result
+    events = list_runtime_guard_alert_events(project_root=project_root)
+    if callable(notification_sender):
+        readiness = {"custom": True}
+        for event in events:
+            for name, value in dict(event.notification_channel_results or {}).items():
+                if value is False:
+                    readiness[str(name)] = True
+    else:
+        if notification_hub is None:
+            from yolov8.core.notification_hub import NotificationHub
+
+            notification_hub = NotificationHub.instance(config)
+        readiness = notification_hub.channel_readiness()
+        if not any(value is True for value in readiness.values()):
+            base_result["blocked_reason"] = "没有配置完整的可用通知通道"
+            return base_result
+
+    all_candidates = select_runtime_guard_notification_retry_candidates(
+        events,
+        policy,
+        now=now,
+    )
+    candidates = select_runtime_guard_notification_retry_candidates(
+        events,
+        policy,
+        now=now,
+        readiness=readiness,
+    )
+    base_result["skipped_not_ready_count"] = max(
+        len(all_candidates) - len(candidates),
+        0,
+    )
+    base_result["candidate_count"] = len(candidates)
+    for event in candidates:
+        event_id = str(getattr(event, "event_id", "") or "")
+        try:
+            updated = retry_runtime_guard_alert_notification(
+                event_id,
+                project_root=project_root,
+                config=config,
+                notification_sender=notification_sender,
+                notification_hub=notification_hub,
+                now=now,
+            )
+            base_result["attempted_count"] += 1
+            if updated.notification_pending:
+                base_result["pending_count"] += 1
+            elif updated.notification_sent:
+                base_result["succeeded_count"] += 1
+            else:
+                base_result["failed_count"] += 1
+                base_result["failures"].append(f"{event_id}: {updated.notification_error or '通知仍未发送'}")
+        except Exception as exc:
+            base_result["attempted_count"] += 1
+            base_result["failed_count"] += 1
+            base_result["failures"].append(f"{event_id}: {exc}")
+    base_result["summary"] = summarize_runtime_guard_alerts(
+        project_root=project_root,
+        config=config,
+        now=now,
+    )
+    return base_result
+
+
+def probe_runtime_guard_notification_channels(
+    *,
+    config: Any = None,
+    notification_hub=None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Send one explicit test notification and normalize channel health."""
+    try:
+        if notification_hub is None:
+            from yolov8.core.notification_hub import NotificationHub
+
+            notification_hub = NotificationHub.instance(config)
+        results = notification_hub.test_send()
+        if not isinstance(results, dict):
+            raise TypeError("通知通道检测结果格式无效")
+        normalized_results = dict(results)
+        error = str(normalized_results.pop("error", "") or "")
+        return build_runtime_guard_notification_health(
+            normalized_results,
+            checked_at=now,
+            error=error,
+        )
+    except Exception as exc:
+        return build_runtime_guard_notification_health(
+            {},
+            checked_at=now,
+            error=str(exc),
+        )
+
+
+def export_runtime_guard_alert_audit(
+    *,
+    project_root: str | Path | None = None,
+    status: str | None = None,
+    limit: int | None = None,
+    config: Any = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Export alert lifecycle, ticket, and notification state as UTF-8 CSV."""
+    root = _get_project_root(project_root)
+    events = list_runtime_guard_alert_events(
+        project_root=root,
+        status=status,
+        limit=limit,
+    )
+    generated_at = now or datetime.now()
+    export_dir = _ops_center_dir(root) / "runtime_guard_audits"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    path = export_dir / f"runtime_guard_audit_{generated_at.strftime('%Y%m%d_%H%M%S_%f')}.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "事件编号",
+                "触发时间",
+                "采样时间",
+                "类别",
+                "级别",
+                "状态",
+                "指标值",
+                "工单编号",
+                "确认时间",
+                "确认人",
+                "恢复时间",
+                "恢复人",
+                "处置备注",
+                "通知状态",
+                "后台受理",
+                "发送中",
+                "通知尝试次数",
+                "最后通知时间",
+                "逐通道结果",
+                "逐通道次数",
+                "失败通道",
+                "送达时间",
+                "通知错误",
+                "摘要",
+                "详情",
+                "死信",
+                "死信时间",
+                "死信周期",
+                "升级工单",
+                "升级级别",
+                "升级负责人",
+                "重投次数",
+                "最后重投时间",
+                "最后重投人",
+            ]
+        )
+        for event in events:
+            if event.notification_pending:
+                notification_status = "发送中"
+            elif event.notification_sent:
+                notification_status = "全部送达"
+            elif any(value is True for value in event.notification_channel_results.values()):
+                notification_status = "部分失败"
+            elif event.notification_channel_results:
+                notification_status = "发送失败"
+            else:
+                notification_status = "未配置"
+            writer.writerow(
+                [
+                    event.event_id,
+                    event.created_at,
+                    event.sample_at,
+                    event.category,
+                    event.severity,
+                    event.status,
+                    event.metric_value,
+                    event.ticket_id,
+                    event.acknowledged_at,
+                    event.acknowledged_by,
+                    event.recovered_at,
+                    event.recovered_by,
+                    event.resolution_note,
+                    notification_status,
+                    "是" if event.notification_dispatch_accepted else "否",
+                    "是" if event.notification_pending else "否",
+                    event.notification_attempt_count,
+                    event.last_notification_attempt_at,
+                    json.dumps(event.notification_channel_results, ensure_ascii=False),
+                    json.dumps(event.notification_channel_attempts, ensure_ascii=False),
+                    ",".join(event.notification_failed_channels),
+                    event.notification_delivered_at,
+                    event.notification_error,
+                    event.summary,
+                    event.details,
+                    "是" if event.notification_dead_letter else "否",
+                    event.notification_dead_letter_at,
+                    event.notification_dead_letter_cycle,
+                    event.notification_escalation_ticket_id,
+                    event.notification_escalation_level,
+                    event.notification_escalation_assignee,
+                    event.notification_requeue_count,
+                    event.notification_last_requeued_at,
+                    event.notification_last_requeued_by,
+                ]
+            )
+    policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
+    summary = build_runtime_guard_alert_summary(events, policy, now=generated_at)
+    event_ids = {event.event_id for event in events}
+    deliveries = [
+        record
+        for record in list_runtime_guard_notification_deliveries(
+            project_root=root,
+            limit=policy.delivery_history_limit,
+            config=config,
+        )
+        if record.event_id in event_ids
+    ]
+    delivery_path = export_dir / (f"runtime_guard_delivery_audit_{generated_at.strftime('%Y%m%d_%H%M%S_%f')}.csv")
+    with delivery_path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "投递编号",
+                "事件编号",
+                "尝试序号",
+                "开始时间",
+                "完成时间",
+                "耗时(ms)",
+                "投递状态",
+                "通道",
+                "逐通道结果",
+                "逐通道耗时(ms)",
+                "失败通道",
+                "SLA(ms)",
+                "SLA超时",
+                "错误",
+                "死信",
+                "升级工单",
+                "升级级别",
+                "升级负责人",
+            ]
+        )
+        for delivery in deliveries:
+            writer.writerow(
+                [
+                    delivery.delivery_id,
+                    delivery.event_id,
+                    delivery.attempt_number,
+                    delivery.attempted_at,
+                    delivery.completed_at,
+                    delivery.latency_ms,
+                    delivery.status,
+                    ",".join(delivery.channels),
+                    json.dumps(delivery.channel_results, ensure_ascii=False),
+                    json.dumps(delivery.channel_latency_ms, ensure_ascii=False),
+                    ",".join(delivery.failed_channels),
+                    delivery.sla_ms,
+                    "是" if delivery.sla_breached else "否",
+                    delivery.error,
+                    "是" if delivery.dead_letter else "否",
+                    delivery.escalation_ticket_id,
+                    delivery.escalation_level,
+                    delivery.escalation_assignee,
+                ]
+            )
+    summary.update(
+        build_runtime_guard_delivery_summary(
+            deliveries,
+            sla_ms=policy.delivery_sla_ms,
+        )
+    )
+    return {
+        "csv_path": str(path),
+        "event_count": len(events),
+        "delivery_csv_path": str(delivery_path),
+        "delivery_count": len(deliveries),
+        "status": status or "全部",
+        "summary": summary,
+    }
 
 
 def classify_log_anomalies(
@@ -476,8 +1532,7 @@ def classify_log_anomalies(
     report_id = f"log_anomaly_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     generated_at = _now_text()
     categories: dict[str, dict[str, Any]] = {
-        name: {"count": 0, "examples": []}
-        for name in (*_LOG_ANOMALY_RULES.keys(), "其他异常")
+        name: {"count": 0, "examples": []} for name in (*_LOG_ANOMALY_RULES.keys(), "其他异常")
     }
     total_lines = 0
     source_count = 0
@@ -501,7 +1556,10 @@ def classify_log_anomalies(
                     if len(bucket["examples"]) < 5:
                         bucket["examples"].append(f"{path.name}: {line[:180]}")
                     matched = True
-            if not matched and any(token in lowered for token in ("error", "exception", "traceback", "failed", "warning", "错误", "异常", "失败", "告警")):
+            if not matched and any(
+                token in lowered
+                for token in ("error", "exception", "traceback", "failed", "warning", "错误", "异常", "失败", "告警")
+            ):
                 bucket = categories["其他异常"]
                 bucket["count"] += 1
                 if len(bucket["examples"]) < 5:
@@ -560,5 +1618,3 @@ def classify_log_anomalies(
     rows.insert(0, asdict(record))
     _write_list_payload(_log_anomaly_report_index_path(root), "reports", rows[:200])
     return record
-
-

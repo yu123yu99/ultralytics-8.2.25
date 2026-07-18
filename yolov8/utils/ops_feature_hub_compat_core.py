@@ -28,7 +28,7 @@ _GUI_TERM_EXPORTS = [
     "_GUI_STYLE_MARKERS",
 ]
 
-__all__ = [
+__all__ = [  # noqa: PLE0604 - validated composition of string-only export lists
     *_COMMON_EXPORTS,
     *_REPORT_EXPORTS,
     *_PATH_EXPORTS,

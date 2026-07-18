@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-gRPC模型服务器
-提供高性能的模型推理服务，支持流式预测和批量处理
+"""gRPC 模型服务。
+
+提供模型推理、批量推理和流式推理接口。当前仓库没有提交生成后的
+protobuf 模块，因此这里注册一个稳定的 JSON gRPC fallback 服务，
+避免服务器启动后没有任何可调用 RPC。
 """
 
-import grpc
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
 from concurrent import futures
 from dataclasses import dataclass
-import logging
-import time
-import torch
-import numpy as np
-from typing import List, Dict, Any, Iterator, Optional
 from pathlib import Path
-import io
+from types import SimpleNamespace
+from typing import Any, Dict, List, Mapping, Optional
+
+import grpc
+import torch
 from PIL import Image
 
 from yolov8.utils.common.env_config import get_config_manager
@@ -22,8 +28,11 @@ from yolov8.utils.inference_config import get_inference_model_path
 
 logger = logging.getLogger(__name__)
 
-# 需要先定义Protocol Buffer文件并生成Python代码
-# 这里提供示例实现框架
+GRPC_MODEL_SERVICE_NAME = "yolov8.ModelService"
+GRPC_PREDICT_METHOD = "Predict"
+GRPC_PREDICT_BATCH_METHOD = "PredictBatch"
+GRPC_STREAM_PREDICT_METHOD = "StreamPredict"
+
 
 @dataclass(frozen=True)
 class GrpcServerConfig:
@@ -102,8 +111,8 @@ def _resolve_stop_poll_interval(config_manager: Any) -> float:
 
 
 class ModelServicer:
-    """gRPC模型服务实现"""
-    
+    """gRPC 模型服务实现。"""
+
     def __init__(
         self,
         model_path: Optional[str] = None,
@@ -111,13 +120,7 @@ class ModelServicer:
         max_batch_size: Optional[int] = None,
         config_manager: Any = None,
     ):
-        """
-        初始化gRPC服务
-        Args:
-            model_path: 模型文件路径
-            device: 推理设备
-            max_batch_size: 最大批处理大小
-        """
+        """初始化 gRPC 模型服务。"""
         cfg = config_manager or get_config_manager()
         resolved_model_path = model_path or get_inference_model_path(cfg, default=_configured_value(cfg, "model.path"))
         resolved_batch_size = (
@@ -129,8 +132,7 @@ class ModelServicer:
         self.model_path = Path(str(resolved_model_path))
         self.device = _resolve_grpc_device(device, cfg)
         self.max_batch_size = int(resolved_batch_size)
-        
-        # 加载模型
+
         self.model = self._load_model()
         self.model.eval()
         self.model.to(self.device)
@@ -139,123 +141,149 @@ class ModelServicer:
         logger.info("  model: %s", self.model_path)
         logger.info("  device: %s", self.device)
         logger.info("  max batch size: %s", self.max_batch_size)
-    
+
     def _load_model(self):
-        """加载模型"""
+        """加载模型。"""
         from yolov8.core.unified_yolo import UnifiedYOLO
-        model = UnifiedYOLO(str(self.model_path))
-        return model
-    
+
+        return UnifiedYOLO(str(self.model_path))
+
     def Predict(self, request, context):
-        """
-        单次预测请求
-        Args:
-            request: 包含图像数据的请求
-            context: gRPC上下文
-        Returns:
-            预测结果响应
-        """
+        """单张图片推理。"""
         try:
-            # 解析图像数据
-            image_bytes = request.image_data
-            img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
-            
-            # 执行推理
+            img = Image.open(io.BytesIO(request.image_data)).convert("RGB")
             results = self.model.predict(img)
-            
-            # 构建响应
-            response = {
-                'success': True,
-                'detections': self._format_detections(results),
-                'inference_time': results.get('inference_time', 0)
+            return {
+                "success": True,
+                "detections": self._format_detections(results),
+                "inference_time": results.get("inference_time", 0),
             }
-            
-            return response
-        
-        except Exception as e:
+        except Exception as exc:
             context.set_code(grpc.StatusCode.INTERNAL)
-            context.set_details(f"推理失败: {str(e)}")
-            return {'success': False, 'error': str(e)}
-    
+            context.set_details(f"推理失败: {exc}")
+            return {"success": False, "error": str(exc)}
+
     def PredictBatch(self, request, context):
-        """
-        批量预测请求
-        Args:
-            request: 包含多个图像的请求
-            context: gRPC上下文
-        Returns:
-            批量预测结果
-        """
+        """批量图片推理。"""
         try:
-            images = []
-            for image_data in request.images:
-                img = Image.open(io.BytesIO(image_data)).convert('RGB')
-                images.append(img)
-            
-            # 批量推理
+            images = [Image.open(io.BytesIO(image_data)).convert("RGB") for image_data in request.images]
             results = self.model.predict_batch(images, batch_size=self.max_batch_size)
-            
-            response = {
-                'success': True,
-                'results': [self._format_detections(r) for r in results]
+            return {
+                "success": True,
+                "results": [self._format_detections(result) for result in results],
             }
-            
-            return response
-        
-        except Exception as e:
+        except Exception as exc:
             context.set_code(grpc.StatusCode.INTERNAL)
-            context.set_details(f"批量推理失败: {str(e)}")
-            return {'success': False, 'error': str(e)}
-    
+            context.set_details(f"批量推理失败: {exc}")
+            return {"success": False, "error": str(exc)}
+
     def StreamPredict(self, request_iterator, context):
-        """
-        流式预测（例如视频流）
-        Args:
-            request_iterator: 图像流迭代器
-            context: gRPC上下文
-        Yields:
-            逐帧预测结果
-        """
+        """流式图片推理。"""
         for request in request_iterator:
             try:
-                # 处理单帧
-                image_bytes = request.image_data
-                img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
-                
-                # 推理
+                img = Image.open(io.BytesIO(request.image_data)).convert("RGB")
                 results = self.model.predict(img)
-                
-                # 返回结果
                 yield {
-                    'success': True,
-                    'frame_id': request.frame_id,
-                    'detections': self._format_detections(results),
-                    'inference_time': results.get('inference_time', 0)
+                    "success": True,
+                    "frame_id": request.frame_id,
+                    "detections": self._format_detections(results),
+                    "inference_time": results.get("inference_time", 0),
                 }
-            
-            except Exception as e:
+            except Exception as exc:
                 yield {
-                    'success': False,
-                    'frame_id': request.frame_id,
-                    'error': str(e)
+                    "success": False,
+                    "frame_id": getattr(request, "frame_id", ""),
+                    "error": str(exc),
                 }
-    
+
     def _format_detections(self, results: Dict) -> List[Dict]:
-        """格式化检测结果"""
+        """格式化检测结果。"""
         detections = []
-        
-        if 'boxes' in results:
-            boxes = results['boxes']
-            for i in range(len(boxes)):
+
+        if "boxes" in results:
+            boxes = results["boxes"]
+            for index in range(len(boxes)):
                 detection = {
-                    'bbox': boxes[i].tolist(),
-                    'confidence': float(results.get('scores', [0])[i]),
-                    'class_id': int(results.get('class_ids', [0])[i]),
-                    'class_name': results.get('class_names', ['unknown'])[i]
+                    "bbox": boxes[index].tolist(),
+                    "confidence": float(results.get("scores", [0])[index]),
+                    "class_id": int(results.get("class_ids", [0])[index]),
+                    "class_name": results.get("class_names", ["unknown"])[index],
                 }
                 detections.append(detection)
-        
+
         return detections
+
+
+def _json_default(value: Any) -> Any:
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    if isinstance(value, Path):
+        return str(value)
+    return str(value)
+
+
+def _serialize_json_response(response: Mapping[str, Any]) -> bytes:
+    return json.dumps(response, ensure_ascii=False, default=_json_default).encode("utf-8")
+
+
+def _decode_image_field(value: Any) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, str):
+        return base64.b64decode(value.encode("ascii"))
+    raise ValueError("image payload must be raw bytes or a base64 string")
+
+
+def _load_json_payload(payload: bytes) -> Dict[str, Any]:
+    if not payload:
+        return {}
+    try:
+        decoded = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"image_data": payload}
+    if not isinstance(decoded, dict):
+        raise ValueError("gRPC JSON payload must be an object")
+    return decoded
+
+
+def _deserialize_predict_request(payload: bytes) -> SimpleNamespace:
+    data = _load_json_payload(payload)
+    return SimpleNamespace(
+        image_data=_decode_image_field(data.get("image_data", b"")),
+        frame_id=data.get("frame_id", ""),
+    )
+
+
+def _deserialize_batch_request(payload: bytes) -> SimpleNamespace:
+    data = _load_json_payload(payload)
+    images = data.get("images", [])
+    if not isinstance(images, list):
+        raise ValueError("images must be a list")
+    return SimpleNamespace(images=[_decode_image_field(image) for image in images])
+
+
+def register_model_service(server: grpc.Server, servicer: ModelServicer) -> None:
+    """Register the model service on a gRPC server."""
+    method_handlers = {
+        GRPC_PREDICT_METHOD: grpc.unary_unary_rpc_method_handler(
+            servicer.Predict,
+            request_deserializer=_deserialize_predict_request,
+            response_serializer=_serialize_json_response,
+        ),
+        GRPC_PREDICT_BATCH_METHOD: grpc.unary_unary_rpc_method_handler(
+            servicer.PredictBatch,
+            request_deserializer=_deserialize_batch_request,
+            response_serializer=_serialize_json_response,
+        ),
+        GRPC_STREAM_PREDICT_METHOD: grpc.stream_stream_rpc_method_handler(
+            servicer.StreamPredict,
+            request_deserializer=_deserialize_predict_request,
+            response_serializer=_serialize_json_response,
+        ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(GRPC_MODEL_SERVICE_NAME, method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+
 
 def serve(
     model_path: Optional[str] = None,
@@ -268,14 +296,7 @@ def serve(
     config_manager: Any = None,
     stop_event: Any = None,
 ):
-    """
-    启动gRPC服务器
-    Args:
-        model_path: 模型路径
-        port: 服务端口
-        max_workers: 最大工作线程数
-        device: 推理设备
-    """
+    """启动 gRPC 服务。"""
     cfg = config_manager or get_config_manager()
     server_config = resolve_grpc_server_config(
         config_manager=cfg,
@@ -293,10 +314,8 @@ def serve(
         max_batch_size=server_config.max_batch_size,
         config_manager=cfg,
     )
-    
-    # 注册服务（需要先定义.proto文件并生成代码）
-    # add_ModelServiceServicer_to_server(servicer, server)
-    
+    register_model_service(server, servicer)
+
     bind_address = f"{server_config.bind_host}:{server_config.port}"
     server.add_insecure_port(bind_address)
     server.start()
@@ -305,7 +324,7 @@ def serve(
     logger.info("  bind address: %s", bind_address)
     logger.info("  workers: %s", server_config.max_workers)
     logger.info("  device: %s", server_config.device)
-    
+
     try:
         if stop_event is None:
             server.wait_for_termination()
@@ -322,5 +341,6 @@ def serve(
         server.stop(0)
         logger.info("gRPC server stopped")
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     serve()

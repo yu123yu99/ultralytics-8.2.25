@@ -9,6 +9,9 @@ PySide6>=6.5.0
 # GUI增强组件
 PySide6-Fluent-Widgets>=1.1.0
 
+# 依赖声明解析（插件市场）
+packaging>=23.0
+
 # 日志美化
 colorlog>=6.7.0
 

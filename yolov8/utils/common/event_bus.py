@@ -5,10 +5,16 @@
 实现轻量级的发布/订阅引擎，用于解耦系统逻辑、日志与审计流。
 """
 
+import os
 import threading
+from pathlib import Path
 from typing import Dict, List, Callable, Any
 from dataclasses import dataclass, field
 from datetime import datetime
+
+_EVENT_LOG_FILE_ENV = "YOLO_EVENTBUS_LOG_FILE"
+_EVENT_LOG_FILE_CONFIG_KEY = "event_bus.log_file"
+_DEFAULT_EVENT_LOG_FILE = "logs/events.jsonl"
 
 @dataclass
 class SystemEvent:
@@ -98,16 +104,31 @@ class EventBus:
 # ─── 统一事件追踪落盘订阅者 (V2.5 终极演进要求) ──────────────────────────────────
 _events_file_lock = threading.Lock()
 
+
+def _resolve_event_log_file() -> Path:
+    env_log_file = os.environ.get(_EVENT_LOG_FILE_ENV)
+    if env_log_file:
+        return Path(env_log_file)
+
+    try:
+        from yolov8.utils.common.env_config import get_config_manager
+
+        configured = get_config_manager().get(_EVENT_LOG_FILE_CONFIG_KEY, None)
+    except Exception:
+        configured = None
+
+    if configured:
+        return Path(str(configured))
+    return Path(_DEFAULT_EVENT_LOG_FILE)
+
+
 def _persistent_event_logger(event: SystemEvent):
-    """自动将所有发布到 event_bus 的事件异步追加到 logs/events.jsonl"""
+    """自动将所有发布到 event_bus 的事件追加到配置的 JSONL 日志。"""
     try:
         import json
-        from pathlib import Path
-        
-        # 统一规范化存放目录
-        log_dir = Path("logs")
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_file = log_dir / "events.jsonl"
+
+        log_file = _resolve_event_log_file()
+        log_file.parent.mkdir(parents=True, exist_ok=True)
         
         payload = event.payload if isinstance(event.payload, dict) else {}
         task_id = payload.get("task_id") or payload.get("TaskID") or "N/A"

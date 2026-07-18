@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.model_artifacts import (
@@ -20,6 +21,7 @@ from yolov8.utils.model_artifacts import (
     validation_record_primary_metric_value,
 )
 from yolov8.utils.ops_feature_hub_records import ValidationReportBundle, ValidationReportRecord
+from yolov8.utils.ops_report_writers import _html_from_markdown, _write_pdf_report
 from yolov8.utils.yolo_family_adapter import build_validation_metric_cards, task_type_to_label
 
 __all__ = [
@@ -114,13 +116,6 @@ def _validation_metric_lines(metrics: dict[str, Any]) -> list[str]:
     ]
 
 
-from yolov8.utils.ops_report_writers import (
-    _html_from_markdown,
-    _write_minimal_pdf,
-    _write_pdf_report,
-)
-
-
 def resolve_validation_report_dir(
     *,
     project_root: str | Path | None = None,
@@ -142,6 +137,108 @@ def _resolve_report_sidecar_path(
             path = (base_dir / path).resolve()
         return str(path)
     return str((base_dir / f"{fallback_stem}{suffix}").resolve())
+
+
+_REPORT_SUFFIXES = {
+    "markdown": ".md",
+    "html": ".html",
+    "pdf": ".pdf",
+    "json": ".json",
+}
+_REPORT_FALLBACK_TIME = datetime(1970, 1, 1)
+
+
+def _safe_unlink(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _temporary_sibling(path: Path) -> Path:
+    return path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
+
+
+def _reserve_report_paths(report_dir: Path, base_stem: str) -> tuple[dict[str, Path], Path]:
+    """Atomically reserve a non-conflicting report stem for this process."""
+    sequence = 1
+    while True:
+        stem = base_stem if sequence == 1 else f"{base_stem}_{sequence}"
+        paths = {name: report_dir / f"{stem}{suffix}" for name, suffix in _REPORT_SUFFIXES.items()}
+        reservation = report_dir / f".{stem}.lock"
+        if any(path.exists() for path in paths.values()):
+            sequence += 1
+            continue
+        try:
+            reservation.touch(exist_ok=False)
+        except FileExistsError:
+            sequence += 1
+            continue
+        if any(path.exists() for path in paths.values()):
+            _safe_unlink(reservation)
+            sequence += 1
+            continue
+        return paths, reservation
+
+
+def _publish_validation_artifacts(
+    paths: dict[str, Path],
+    *,
+    markdown_text: str,
+    html_text: str,
+    pdf_title: str,
+    pdf_lines: list[str],
+    json_text: str,
+) -> None:
+    """Publish a complete report bundle, leaving no visible partial bundle on failure."""
+    temporary = {name: _temporary_sibling(path) for name, path in paths.items()}
+    committed: list[Path] = []
+    try:
+        temporary["markdown"].write_text(markdown_text, encoding="utf-8")
+        temporary["html"].write_text(html_text, encoding="utf-8")
+        _write_pdf_report(temporary["pdf"], pdf_title, pdf_lines)
+        temporary["json"].write_text(json_text, encoding="utf-8")
+
+        if any(path.exists() for path in paths.values()):
+            raise FileExistsError("验证报告目标文件在发布前已被其他进程占用")
+        # JSON is the report-center index entry, so publish it only after every sidecar exists.
+        for name in ("markdown", "html", "pdf", "json"):
+            temporary[name].replace(paths[name])
+            committed.append(paths[name])
+    except Exception:
+        for path in committed:
+            _safe_unlink(path)
+        raise
+    finally:
+        for path in temporary.values():
+            _safe_unlink(path)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    temporary = _temporary_sibling(path)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        _safe_unlink(temporary)
+
+
+def _next_available_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    sequence = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}_{sequence}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        sequence += 1
+
+
+def _safe_report_timestamp(path: Path) -> datetime:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime)
+    except (OSError, OverflowError, ValueError):
+        return _REPORT_FALLBACK_TIME
 
 
 
@@ -270,44 +367,42 @@ def generate_validation_report_bundle(
 
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(rel_model or "report").stem).strip("_") or "report"
     stamp = ts.strftime("%Y%m%d_%H%M%S")
-    markdown_path = report_dir / f"{safe_name}_{stamp}.md"
-    html_path = report_dir / f"{safe_name}_{stamp}.html"
-    pdf_path = report_dir / f"{safe_name}_{stamp}.pdf"
-    json_path = report_dir / f"{safe_name}_{stamp}.json"
-
-    markdown_path.write_text(md_text, encoding="utf-8")
-    html_path.write_text(_html_from_markdown(md_text, title), encoding="utf-8")
-    _write_pdf_report(
-        pdf_path,
-        title,
-        [
-            f"模型：{rel_model}",
-            f"数据集：{dataset_text}",
-            f"任务：{task_label}",
-            *metric_lines,
-            *class_lines,
-            *suggestion_lines,
-        ],
-    )
-
-    payload = {
-        "generated_at": ts.strftime("%Y-%m-%d %H:%M:%S"),
-        "model_path": rel_model,
-        "dataset_path": dataset_text,
-        "metrics": dict(metrics or {}),
-        "markdown_path": str(markdown_path.resolve()),
-        "html_path": str(html_path.resolve()),
-        "pdf_path": str(pdf_path.resolve()),
-        "json_path": str(json_path.resolve()),
-        "title": title,
-    }
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    paths, reservation = _reserve_report_paths(report_dir, f"{safe_name}_{stamp}")
+    try:
+        payload = {
+            "generated_at": ts.strftime("%Y-%m-%d %H:%M:%S"),
+            "model_path": rel_model,
+            "dataset_path": dataset_text,
+            "metrics": dict(metrics or {}),
+            "markdown_path": str(paths["markdown"].resolve()),
+            "html_path": str(paths["html"].resolve()),
+            "pdf_path": str(paths["pdf"].resolve()),
+            "json_path": str(paths["json"].resolve()),
+            "title": title,
+        }
+        _publish_validation_artifacts(
+            paths,
+            markdown_text=md_text,
+            html_text=_html_from_markdown(md_text, title),
+            pdf_title=title,
+            pdf_lines=[
+                f"模型：{rel_model}",
+                f"数据集：{dataset_text}",
+                f"任务：{task_label}",
+                *metric_lines,
+                *class_lines,
+                *suggestion_lines,
+            ],
+            json_text=json.dumps(payload, ensure_ascii=False, indent=2),
+        )
+    finally:
+        _safe_unlink(reservation)
     return ValidationReportBundle(
         output_dir=str(report_dir.resolve()),
-        markdown_path=str(markdown_path.resolve()),
-        html_path=str(html_path.resolve()),
-        pdf_path=str(pdf_path.resolve()),
-        json_path=str(json_path.resolve()),
+        markdown_path=str(paths["markdown"].resolve()),
+        html_path=str(paths["html"].resolve()),
+        pdf_path=str(paths["pdf"].resolve()),
+        json_path=str(paths["json"].resolve()),
     )
 
 
@@ -324,46 +419,47 @@ def list_validation_report_records(
 
     records: list[ValidationReportRecord] = []
     for json_path in sorted(directory.glob("*.json")):
-        payload = _read_json(json_path, {})
-        if not isinstance(payload, dict):
-            continue
-        metrics = payload.get("metrics")
-        if not isinstance(metrics, dict):
-            metrics = {}
-        if not payload.get("title"):
-            payload["title"] = "模型验证报告"
-        records.append(
-            ValidationReportRecord(
-                generated_at=str(payload.get("generated_at") or _now_text(datetime.fromtimestamp(json_path.stat().st_mtime))),
-                title=str(payload.get("title") or '模型验证报告'),
-                model_path=str(payload.get("model_path") or ""),
-                dataset_path=str(payload.get("dataset_path") or ""),
-                metrics=metrics,
-                markdown_path=_resolve_report_sidecar_path(
-                    json_path.parent,
-                    payload.get("markdown_path"),
-                    ".md",
-                    fallback_stem=json_path.stem,
-                ),
-                html_path=_resolve_report_sidecar_path(
-                    json_path.parent,
-                    payload.get("html_path"),
-                    ".html",
-                    fallback_stem=json_path.stem,
-                ),
-                pdf_path=_resolve_report_sidecar_path(
-                    json_path.parent,
-                    payload.get("pdf_path"),
-                    ".pdf",
-                    fallback_stem=json_path.stem,
-                ),
-                json_path=str(json_path.resolve()),
+        try:
+            payload = _read_json(json_path, {})
+            if not isinstance(payload, dict) or not payload:
+                continue
+            metrics = payload.get("metrics")
+            if not isinstance(metrics, dict):
+                metrics = {}
+            records.append(
+                ValidationReportRecord(
+                    generated_at=str(payload.get("generated_at") or _now_text(_safe_report_timestamp(json_path))),
+                    title=str(payload.get("title") or "模型验证报告"),
+                    model_path=str(payload.get("model_path") or ""),
+                    dataset_path=str(payload.get("dataset_path") or ""),
+                    metrics=metrics,
+                    markdown_path=_resolve_report_sidecar_path(
+                        json_path.parent,
+                        payload.get("markdown_path"),
+                        ".md",
+                        fallback_stem=json_path.stem,
+                    ),
+                    html_path=_resolve_report_sidecar_path(
+                        json_path.parent,
+                        payload.get("html_path"),
+                        ".html",
+                        fallback_stem=json_path.stem,
+                    ),
+                    pdf_path=_resolve_report_sidecar_path(
+                        json_path.parent,
+                        payload.get("pdf_path"),
+                        ".pdf",
+                        fallback_stem=json_path.stem,
+                    ),
+                    json_path=str(json_path.resolve()),
+                )
             )
-        )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            continue
 
     records.sort(
         key=lambda item: (
-            _parse_time(item.generated_at) or datetime.fromtimestamp(Path(item.json_path).stat().st_mtime),
+            _parse_time(item.generated_at) or _safe_report_timestamp(Path(item.json_path)),
             Path(item.model_path).name.lower(),
         ),
         reverse=True,
@@ -374,7 +470,7 @@ def list_validation_report_records(
 
 def build_validation_report_preview(record: ValidationReportRecord) -> str:
     """Build a compact text preview for the validation report center."""
-    metrics = record.metrics or {}
+    metrics = record.metrics if isinstance(record.metrics, dict) else {}
     task_label = task_type_to_label(metrics.get("task_type")) if metrics else "通用任务"
 
     lines = [
@@ -397,10 +493,18 @@ def build_validation_report_preview(record: ValidationReportRecord) -> str:
 
     md_path = Path(record.markdown_path) if record.markdown_path else None
     if md_path and md_path.is_file():
-        summary_lines = [line.strip() for line in md_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if summary_lines:
-            lines.extend(["", "Markdown 摘要"])
-            lines.extend(summary_lines[1:13])
+        try:
+            summary_lines = [
+                line.strip()
+                for line in md_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        except (OSError, UnicodeError) as exc:
+            lines.extend(["", "Markdown 摘要", f"Markdown 摘要读取失败：{exc}"])
+        else:
+            if summary_lines:
+                lines.extend(["", "Markdown 摘要"])
+                lines.extend(summary_lines[1:13])
     else:
         lines.extend(["", "Markdown 摘要", "当前 Markdown 报告文件不存在。"])
     return "\n".join(lines)
@@ -415,9 +519,13 @@ def export_validation_report_digest(
 ) -> Path:
     """Export a filtered validation report digest in Markdown."""
     root = _get_project_root(project_root)
-    target = Path(output_path) if output_path else resolve_validation_report_dir(project_root=root) / (
-        f"validation_digest_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
-    )
+    if output_path:
+        target = Path(output_path)
+    else:
+        target = _next_available_path(
+            resolve_validation_report_dir(project_root=root)
+            / f"validation_digest_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+        )
     lines = [
         f"# {title}",
         "",
@@ -444,7 +552,5 @@ def export_validation_report_digest(
             ]
         )
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    _atomic_write_text(target, "\n".join(lines).rstrip() + "\n")
     return target
-
-

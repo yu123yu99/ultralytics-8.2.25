@@ -11,10 +11,8 @@
 1. 这个工具只从当前模型实例中移除注意力机制，不会修改配置文件。
    如果重新加载模型或重新应用配置，注意力机制会再次被注册。
 
-2. PyTorch的forward hook一旦注册就无法直接移除，只能通过以下方式处理：
-   - 移除注意力模块属性：删除模块属性后，hook仍然存在但会失效（因为无法访问模块）
-   - 清理hook列表：虽然无法真正移除hook，但清理列表可以避免重复引用
-   - 最佳实践：移除注意力模块后，建议重新创建模型实例以确保完全清理
+2. PyTorch 的 forward hook 通过注册时返回的 RemovableHandle.remove() 释放。
+   本工具会同时删除注意力模块属性和对应 hook 句柄。
 
 3. 如果需要在运行时动态切换注意力机制，建议：
    - 使用条件判断在forward hook中控制是否应用注意力
@@ -26,6 +24,11 @@ from __future__ import annotations
 from typing import Optional, List, Any
 import logging
 import torch.nn as nn
+
+from yolov8.attention_modules.attention_utils import (
+    _ATTENTION_HOOK_ATTRIBUTE,
+    _ATTENTION_HOOK_LAYER_INDEX,
+)
 
 
 def _ensure_logger(logger: Optional[logging.Logger] = None) -> logging.Logger:
@@ -71,8 +74,8 @@ def remove_attention_from_model(
         
         removed_count = 0
         
-        # 获取所有hooks
-        hooks = getattr(model, "_attention_hooks", [])
+        hooks = list(getattr(model, "_attention_hooks", []))
+        removed_attributes: set[tuple[int, str]] = set()
         
         for idx, layer in enumerate(layers):
             # 如果指定了层索引，只处理指定的层
@@ -99,25 +102,42 @@ def remove_attention_from_model(
             for attr_name in attrs_to_remove:
                 if hasattr(layer, attr_name):
                     delattr(layer, attr_name)
+                    removed_attributes.add((idx, attr_name))
                     removed_count += 1
                     logger.debug(f"已移除层 {idx} 的注意力模块: {attr_name}")
-        
-        # 移除hooks
-        # 注意：PyTorch的forward hook一旦注册就无法直接移除。
-        # 我们通过以下方式处理：
-        # 1. 移除注意力模块属性后，hook仍然存在但会失效（因为无法访问模块）
-        # 2. 清理hook列表可以避免重复引用，但hook对象本身仍会保留在内存中
-        # 3. 如果需要完全清理，建议重新创建模型实例
+
         if hasattr(model, "_attention_hooks"):
-            hooks = model._attention_hooks  # type: ignore[attr-defined]
-            # 尝试移除hook（虽然PyTorch不支持直接移除，但我们可以尝试）
+            remove_all_hooks = attention_names is None and layer_indices is None
+            retained_hooks = []
+            removed_hook_count = 0
             for hook in hooks:
-                # PyTorch hook 无法直接 remove，清理列表即可避免重复引用
-                _ = hook  # noqa: suppress unused warning
-            model._attention_hooks.clear()  # type: ignore[attr-defined]
-            logger.debug(f"已清理 {len(hooks)} 个注意力hooks列表引用")
-            logger.info("注意：PyTorch的forward hook无法直接移除，hook对象仍会保留在内存中。"
-                       "如需完全清理，建议重新创建模型实例。")
+                hook_key = (
+                    getattr(hook, _ATTENTION_HOOK_LAYER_INDEX, None),
+                    getattr(hook, _ATTENTION_HOOK_ATTRIBUTE, None),
+                )
+                should_remove = remove_all_hooks or hook_key in removed_attributes
+                if not should_remove:
+                    retained_hooks.append(hook)
+                    continue
+
+                remove = getattr(hook, "remove", None)
+                if not callable(remove):
+                    retained_hooks.append(hook)
+                    logger.warning("注意力 hook 句柄缺少 remove()，已保留以便后续处理")
+                    continue
+                try:
+                    remove()
+                    removed_hook_count += 1
+                except Exception as exc:
+                    retained_hooks.append(hook)
+                    logger.warning("注意力 hook 移除失败: %s", exc)
+
+            model._attention_hooks[:] = retained_hooks  # type: ignore[attr-defined]
+            logger.debug(
+                "已移除 %d 个注意力 hooks，保留 %d 个",
+                removed_hook_count,
+                len(retained_hooks),
+            )
         
         if removed_count > 0:
             logger.info(f"已移除 {removed_count} 个注意力模块")

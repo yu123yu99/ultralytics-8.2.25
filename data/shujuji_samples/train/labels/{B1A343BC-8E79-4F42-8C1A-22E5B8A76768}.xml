@@ -1,7 +1,7 @@
 <annotation>
 	<folder>images</folder>
 	<filename>{B1A343BC-8E79-4F42-8C1A-22E5B8A76768}.png</filename>
-	<path>D:\YOLOv8\ultralytics-8.2.25\shujuji\train\images\{B1A343BC-8E79-4F42-8C1A-22E5B8A76768}.png</path>
+	<path>data/shujuji_samples/train/images/{B1A343BC-8E79-4F42-8C1A-22E5B8A76768}.png</path>
 	<source>
 		<database>Unknown</database>
 	</source>

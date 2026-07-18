@@ -1,54 +1,74 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-智能分析报表生成器 (Workflow Reporter)
-聚合审计数据、检测统计与 VLM 分析，产出周期性业务报告。
-"""
+"""Generate source-backed daily workflow reports and submit notifications."""
+
+from __future__ import annotations
 
 import datetime
 import json
 import os
+import tempfile
+import threading
+from collections import Counter
+from collections.abc import Callable, Mapping
+from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from yolov8.utils.common.standardized_logger import get_logger
+from yolov8.utils.workflow_reporter_config import load_workflow_reporter_settings
+
 
 logger = get_logger(__name__)
 
 
 class WorkflowReporter:
-    """自动化业务洞察引擎"""
+    """Aggregate audit events into a daily report and notify configured channels."""
 
-    def __init__(self, output_dir: str = "reports"):
-        self.output_dir = Path(output_dir)
+    def __init__(
+        self,
+        output_dir: str | None = None,
+        *,
+        cfg: Any = None,
+        notification_hub: Any = None,
+        today_provider: Callable[[], datetime.date] | None = None,
+    ) -> None:
+        self._settings = load_workflow_reporter_settings(cfg)
+        self._cfg = cfg
+        resolved_output = output_dir if output_dir is not None else self._settings.output_dir
+        if not isinstance(resolved_output, str) or not resolved_output.strip():
+            raise ValueError("output_dir must be a non-empty path")
+        self.output_dir = Path(resolved_output.strip())
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self._notification_hub = notification_hub
+        self._today_provider = today_provider or datetime.date.today
+        self._write_lock = threading.Lock()
+        self._last_summary: dict[str, Any] | None = None
+        self._last_notification_submitted = False
 
     @staticmethod
-    def _normalize_payload(event: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalize_payload(event: Mapping[str, Any]) -> dict[str, Any]:
         payload = event.get("payload", {})
-        return payload if isinstance(payload, dict) else {}
+        return dict(payload) if isinstance(payload, Mapping) else {}
 
     @staticmethod
-    def _event_timestamp(event: Dict[str, Any]) -> str:
+    def _event_timestamp(event: Mapping[str, Any]) -> str:
         return str(event.get("timestamp", "") or "")
 
-    def _load_events_for_day(self, audit_log_path: str, day: str) -> List[Dict[str, Any]]:
-        events: List[Dict[str, Any]] = []
-        with open(audit_log_path, "r", encoding="utf-8") as f:
-            for line_no, line in enumerate(f, start=1):
+    def _load_events_for_day(self, audit_log_path: str | Path, day: str) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        with Path(audit_log_path).open("r", encoding="utf-8") as stream:
+            for line_no, line in enumerate(stream, start=1):
                 line = line.strip()
                 if not line:
                     continue
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError as exc:
-                    logger.warning(
-                        f"Skipping malformed audit log line {line_no}: {exc}"
-                    )
+                    logger.warning("Skipping malformed audit log line %s: %s", line_no, exc)
                     continue
                 if not isinstance(event, dict):
                     logger.warning(
-                        f"Skipping malformed audit log line {line_no}: event is not an object"
+                        "Skipping malformed audit log line %s: event is not an object",
+                        line_no,
                     )
                     continue
                 if self._event_timestamp(event).startswith(day):
@@ -59,80 +79,185 @@ class WorkflowReporter:
     def _markdown_cell(value: Any) -> str:
         return str(value).replace("|", "/").replace("\r", " ").replace("\n", " ")
 
-    def generate_daily_report(self, audit_log_path: str = "audit.jsonl") -> Optional[str]:
-        """
-        根据审计日志生成每日总结报告 (Markdown 格式)
-        """
-        if not os.path.exists(audit_log_path):
-            logger.warning(f"Audit log {audit_log_path} not found. Cannot generate report.")
-            return None
+    @staticmethod
+    def _event_status(event: Mapping[str, Any]) -> str:
+        payload = WorkflowReporter._normalize_payload(event)
+        value = payload.get("severity", payload.get("status", payload.get("result", "INFO")))
+        return str(value or "INFO").upper()
 
-        today = datetime.date.today().isoformat()
-        report_path = self.output_dir / f"Daily_Insight_{today}.md"
+    def _build_summary(self, day: str, events: list[dict[str, Any]]) -> dict[str, Any]:
+        topics = Counter(str(event.get("topic", "UNKNOWN") or "UNKNOWN") for event in events)
+        critical_count = sum(self._event_status(event) == "CRITICAL" for event in events)
+        vlm_count = int(topics.get("VLM_ANALYSIS", 0))
+        return {
+            "day": day,
+            "total_events": len(events),
+            "vlm_invocations": vlm_count,
+            "critical_alerts": critical_count,
+            "topic_counts": dict(sorted(topics.items())),
+        }
 
+    @staticmethod
+    def _recommendations(summary: Mapping[str, Any]) -> list[str]:
+        recommendations: list[str] = []
+        critical_count = int(summary["critical_alerts"])
+        vlm_count = int(summary["vlm_invocations"])
+        if critical_count:
+            recommendations.append(f"优先复核 {critical_count} 条严重告警及其关联证据。")
+        else:
+            recommendations.append("当日未记录严重告警，继续保持现有巡检节奏。")
+        if vlm_count:
+            recommendations.append(f"抽查 {vlm_count} 次 VLM 分析的结论与原始画面一致性。")
+        else:
+            recommendations.append("当日未触发 VLM 分析，无需安排相关复核。")
+        return recommendations
+
+    def _render_report(
+        self,
+        summary: Mapping[str, Any],
+        events: list[dict[str, Any]],
+    ) -> str:
+        lines = [
+            f"# YOLOv8 每日运营洞察报告 ({summary['day']})",
+            "",
+            "## 核心统计",
+            f"- 审计事件总数: {summary['total_events']}",
+            f"- VLM 分析触发: {summary['vlm_invocations']}",
+            f"- 严重告警: {summary['critical_alerts']}",
+            "",
+            "## 主题分布",
+        ]
+        for topic, count in summary["topic_counts"].items():
+            lines.append(f"- {self._markdown_cell(topic)}: {count}")
+
+        lines.extend(
+            [
+                "",
+                "## 关键事件",
+                "| 时间 | 事件类型 | 详情 | 状态 |",
+                "|:---:|:---|:---|:---:|",
+            ]
+        )
+        for event in events[: self._settings.max_event_rows]:
+            timestamp = self._event_timestamp(event)
+            time_text = timestamp.split("T")[-1][:8] if timestamp else "-"
+            payload = self._normalize_payload(event)
+            detail = payload.get("message", payload.get("msg", "-"))
+            lines.append(
+                "| {time} | {topic} | {detail} | {status} |".format(
+                    time=self._markdown_cell(time_text),
+                    topic=self._markdown_cell(event.get("topic", "UNKNOWN")),
+                    detail=self._markdown_cell(detail),
+                    status=self._markdown_cell(self._event_status(event)),
+                )
+            )
+
+        lines.extend(["", "## 建议"])
+        lines.extend(f"- {recommendation}" for recommendation in self._recommendations(summary))
+        lines.extend(["", "---", "本报告由 YOLOv8 WorkflowReporter 根据审计日志自动生成。", ""])
+        return "\n".join(lines)
+
+    def _write_report(self, report_path: Path, content: str) -> None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=report_path.parent,
+            prefix=f".{report_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
         try:
-            events = self._load_events_for_day(audit_log_path, today)
-        except Exception as e:
-            logger.error(f"Error reading audit log: {e}")
+            os.replace(temporary_path, report_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+    def generate_daily_report(self, audit_log_path: str | None = None) -> str | None:
+        """Generate today's report; return ``None`` when no source events exist."""
+        resolved_audit_path = Path(audit_log_path or self._settings.audit_log_path)
+        if not resolved_audit_path.is_file():
+            logger.warning("Audit log %s not found. Cannot generate report.", resolved_audit_path)
             return None
 
+        day = self._today_provider().isoformat()
+        try:
+            events = self._load_events_for_day(resolved_audit_path, day)
+        except Exception as exc:
+            logger.error("Error reading audit log: %s", exc, exc_info=True)
+            return None
         if not events:
             logger.info("No events found for today. Report generation skipped.")
             return None
 
-        # 统计分析
-        total_events = len(events)
-        vlm_invocations = len([e for e in events if e.get("topic") == "VLM_ANALYSIS"])
-        critical_alerts = len(
-            [
-                e for e in events
-                if self._normalize_payload(e).get("severity") == "CRITICAL"
-            ]
-        )
+        summary = self._build_summary(day, events)
+        report_path = self.output_dir / f"{self._settings.filename_prefix}_{day}.md"
+        try:
+            with self._write_lock:
+                self._write_report(report_path, self._render_report(summary, events))
+        except Exception as exc:
+            logger.error("Error writing workflow report: %s", exc, exc_info=True)
+            return None
 
-        # 构件 Markdown 内容
-        md_content = f"""# 📊 YOLOv8 系统全量运营洞察报告 ({today})
-
-## 1. 核心运行数据汇总
-- **审计记录总数**: {total_events}
-- **VLM 深度分析触发**: {vlm_invocations} 次
-- **高危安全告警**: {critical_alerts} 次
-
-## 2. 关键事件回顾 (Top 10)
-| 时间 | 事件类型 | 详情描述 | 状态 |
-|:---:|:---:|:---:|:---:|
-"""
-        for e in events[:10]:
-            ts = self._event_timestamp(e).split("T")[-1][:8]
-            topic = self._markdown_cell(e.get("topic", "N/A"))
-            detail = self._markdown_cell(
-                self._normalize_payload(e).get("message", "N/A")
-            )
-            md_content += f"| {ts} | {topic} | {detail} | ✅ 正常 |\n"
-
-        md_content += f"""
----
-## 3. 智能优化建议
-- 根据今日检测曲线，建议在 **14:00 - 16:00** 期间优化显存仲裁阈值。
-- 检测到 {vlm_invocations} 次 VLM 触发，其中 80% 属于常规背景，建议调整行为过滤器敏感度。
-
-> [!NOTE]
-> 本报告由 YOLOv8 WorkflowReporter 自动生成，用于系统回溯与业务辅助决策。
-"""
-
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write(md_content)
-
-        logger.info(f"✓ Daily report generated: {report_path}")
-        self._push_to_notifiers(report_path)
+        with self._write_lock:
+            self._last_summary = deepcopy(summary)
+        logger.info("Daily report generated: %s", report_path)
+        submitted = self._push_to_notifiers(report_path, summary)
+        with self._write_lock:
+            self._last_notification_submitted = submitted
         return str(report_path)
 
-    def _push_to_notifiers(self, report_path: Path):
-        """推送报告到 Webhook (仿真)"""
-        logger.info(f"📡 Mock: Pushing report {report_path.name} to business Webhook...")
-        # 此处可对接钉钉、Slack 等 API
-        pass
+    def _resolve_notification_hub(self) -> Any:
+        if self._notification_hub is None:
+            from yolov8.apps.notification_hub import NotificationHub
+
+            self._notification_hub = NotificationHub.instance(self._cfg)
+        return self._notification_hub
+
+    def _push_to_notifiers(
+        self,
+        report_path: Path,
+        summary: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Submit the report through NotificationHub when notifications are enabled."""
+        if not self._settings.notification_enabled:
+            return False
+        if not report_path.is_file():
+            raise FileNotFoundError(f"workflow report does not exist: {report_path}")
+        summary = dict(summary or self._last_summary or {})
+        try:
+            submitted = bool(
+                self._resolve_notification_hub().send(
+                    rule_id=self._settings.notification_rule_id,
+                    force=self._settings.notification_force,
+                    channels=self._settings.notification_channels,
+                    rule_name="每日运营洞察报告",
+                    triggered_at=str(summary.get("day", self._today_provider().isoformat())),
+                    matched_classes=(
+                        f"事件 {summary.get('total_events', 0)} / 严重告警 {summary.get('critical_alerts', 0)}"
+                    ),
+                    clip_path=str(report_path.resolve()),
+                )
+            )
+        except Exception as exc:
+            logger.error("Workflow report notification failed: %s", exc, exc_info=True)
+            return False
+        if not submitted:
+            logger.warning("Workflow report notification was not submitted to any ready channel")
+        return submitted
+
+    def get_last_delivery_state(self) -> dict[str, Any]:
+        with self._write_lock:
+            return {
+                "summary": deepcopy(self._last_summary),
+                "notification_submitted": self._last_notification_submitted,
+            }
 
 
-# 单例
 workflow_reporter = WorkflowReporter()
+
+
+__all__ = ["WorkflowReporter", "workflow_reporter"]

@@ -341,13 +341,8 @@ class PathHelper:
             # 绝对路径直接使用
             return model_dir_path
 
-        # ✅ 相对路径：基于项目根目录（yolov8 的父目录）解析
-        yolov8_dir = Path(__file__).parent.parent  # utils/path.py -> yolov8/
-        project_root = yolov8_dir.parent  # yolov8/ -> 项目根目录
-
-        # 优先使用统一模型目录中的同名文件
-        project_model_dir = project_root / model_dir
-        return project_model_dir
+        # Keep relative model paths anchored exactly like every other path.
+        return self._resolve_path(model_dir, create=False)
 
     def get_main_model_path(self) -> Path:
         """

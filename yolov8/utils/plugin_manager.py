@@ -6,10 +6,10 @@
 """
 
 import importlib
-import logging
-from typing import Dict, List, Optional, Any, Callable
-from pathlib import Path
 import inspect
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 
 class Plugin:
@@ -43,7 +43,7 @@ class Plugin:
 
     def cleanup(self):
         """清理插件资源"""
-        pass
+        return None
 
     def get_info(self) -> Dict[str, Any]:
         """

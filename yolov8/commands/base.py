@@ -1,6 +1,6 @@
-from __future__ import annotations
-
 """Base abstractions for YOLOv8 CLI commands."""
+
+from __future__ import annotations
 
 import argparse
 import inspect
@@ -35,6 +35,8 @@ class BaseCommand(ABC):
 
     def pre_execute(self, **kwargs: Any) -> None:
         """旧版兼容钩子：执行前预处理。"""
+        del kwargs
+        return None
 
     def post_execute(self, result: Any, **kwargs: Any) -> Any:
         """旧版兼容钩子：执行后处理。"""

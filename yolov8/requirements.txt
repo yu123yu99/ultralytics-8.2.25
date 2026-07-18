@@ -1,5 +1,6 @@
 ultralytics==8.4.19
 opencv-python>=4.6.0
+ensemble-boxes==1.0.9
 numpy>=1.21.0
 pyyaml>=5.4.0
 torch>=1.13.0
@@ -11,11 +12,12 @@ tqdm>=4.64.0
 scikit-optimize>=0.9.0  # 用于贝叶斯优化（AutoML）
 matplotlib>=3.5.0  # 用于训练回放可视化  # For training visualization (optional, but recommended)
 aiofiles>=23.0.0  # For async file operations (VLM module)
+packaging>=23.0  # For PEP 508 dependency validation
 
 # Optional: enable if you need specific runtimes/accelerators
 # onnxruntime>=1.10.0
 # openvino>=2024.0.0
-# tensorrt>=8.0.0
+# CUDA 11.x: tensorrt-cu11>=10.0,<11
 
 # Optional: Text-to-Speech (TTS) for voice announcement
 # For cross-platform support (Linux/Windows/Mac) - Recommended for edge devices

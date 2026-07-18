@@ -248,7 +248,7 @@ def _collect_failure_categories_from_items(items: list[MultiSiteBatchTaskItem]) 
         categories[category] = categories.get(category, 0) + 1
     return categories
 
-__all__ = [
+__all__ = [  # noqa: PLE0604 - validated composition of string-only export lists
     *_EXPORTED_COMPAT_NAMES,
     "_read_site_config_payload",
     "_get_nested_config_value",

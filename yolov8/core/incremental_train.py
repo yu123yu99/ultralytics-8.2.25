@@ -189,8 +189,6 @@ class IncrementalTrainer:
         # 使用较小的学习率进行增量训练
         adjusted_lr = learning_rate * 0.1  # 增量学习使用更小的学习率
 
-        import time
-
         training_start = time.time()
 
         try:

@@ -14,7 +14,7 @@ from yolov8.utils.ops_feature_hub_records_governance import __all__ as _ops_feat
 from yolov8.utils.ops_feature_hub_records_policy import *  # noqa: F403
 from yolov8.utils.ops_feature_hub_records_policy import __all__ as _ops_feature_hub_records_policy_all
 
-__all__ = [
+__all__ = [  # noqa: PLE0604 - validated composition of string-only export lists
     *_ops_feature_hub_records_core_all,
     *_ops_feature_hub_records_multisite_all,
     *_ops_feature_hub_records_runtime_all,

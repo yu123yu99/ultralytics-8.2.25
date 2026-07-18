@@ -12,6 +12,20 @@ from pathlib import Path
 from yolov8.utils.config import ConfigManager
 from yolov8.utils.common.file import ensure_file_exists, safe_copy_file
 
+
+_RUNTIME_DIRECTORY_SUFFIXES = (
+    "_openvino_model",
+    "_saved_model",
+    "_web_model",
+    "_paddle_model",
+    "_ncnn_model",
+    "_imx_model",
+    "_rknn_model",
+    "_executorch_model",
+    "_axelera_model",
+)
+
+
 class DeploymentPackager:
     """Helper class for creating deployment packages."""
 
@@ -112,7 +126,7 @@ class DeploymentPackager:
 
         # Create scripts
         self._create_deployment_script(script_dest, model_filename, model_ext)
-        self._create_verification_script(script_dest)
+        self._create_verification_script(script_dest, model_filename, model_ext)
         # 🔴 增强：创建自动化环境安装脚本 (install_env.sh/bat)
         self._create_install_script(package_path, script_dest)
         self._create_readme(script_dest)
@@ -154,8 +168,17 @@ class DeploymentPackager:
                 shutil.copy2(str(path_obj), (Path(dest_dir) / model_filename))
                 self.logger.info(f"Copied model file: {optimized_model}")
             else:
-                # Directory (e.g. OpenVINO)
-                model_filename = "model"
+                # Directory backends are identified by a runtime-specific suffix.
+                source_name = path_obj.name.lower()
+                runtime_suffix = next(
+                    (
+                        suffix
+                        for suffix in _RUNTIME_DIRECTORY_SUFFIXES
+                        if source_name.endswith(suffix)
+                    ),
+                    "",
+                )
+                model_filename = f"model{runtime_suffix}" if runtime_suffix else "model"
                 model_ext = "dir"
                 dest_path = (Path(dest_dir) / model_filename)
                 if os.path.exists(dest_path):
@@ -255,78 +278,285 @@ print(f"Device recommended: imgsz={{recommended_imgsz}}, batch={{recommended_bat
             return '''    # Load ONNX model
     try:
         import onnxruntime
-        print(f"✓ ONNX Runtime version: {onnxruntime.__version__}")
+        print(f"[OK] ONNX Runtime version: {onnxruntime.__version__}")
         model = YOLO(model_path)
-        print(f"✓ Loaded ONNX model: {model_path}")
+        print(f"[OK] Loaded ONNX model: {model_path}")
     except Exception as e:
-        print(f"❌ Failed to load ONNX model: {e}")
+        print(f"[ERROR] Failed to load ONNX model: {e}")
         sys.exit(1)'''
         elif model_ext == '.engine':
             return '''    # Load TensorRT Engine
     try:
         import tensorrt as trt
-        print(f"✓ TensorRT version: {trt.__version__}")
+        print(f"[OK] TensorRT Runtime version: {trt.__version__}")
         model = YOLO(model_path)
-        print("✓ TensorRT engine loaded")
+        print("[OK] TensorRT engine loaded")
     except Exception as e:
-        print(f"❌ Failed to load TensorRT engine: {e}")
+        print(f"[ERROR] Failed to load TensorRT engine: {e}")
+        sys.exit(1)'''
+        elif model_ext == 'dir':
+            return '''    # Load OpenVINO model
+    try:
+        import openvino
+        print(f"[OK] OpenVINO Runtime version: {openvino.__version__}")
+        model = YOLO(model_path)
+        print("[OK] OpenVINO model loaded")
+    except Exception as e:
+        print(f"[ERROR] Failed to load OpenVINO model: {e}")
         sys.exit(1)'''
         # Add other formats... default to PyTorch
         return f'''    # Load PyTorch model
     try:
         import torch
-        print(f"✓ PyTorch version: {{torch.__version__}}")
+        print(f"[OK] PyTorch version: {{torch.__version__}}")
         model = YOLO(model_path)
-        print("✓ Model loaded successfully")
+        print("[OK] Model loaded successfully")
     except Exception as e:
-        print(f"❌ Failed to load model: {{e}}")
+        print(f"[ERROR] Failed to load model: {{e}}")
         sys.exit(1)'''
 
-    def _create_verification_script(self, script_dir: str):
+    def _create_verification_script(self, script_dir: str, model_filename: str, model_ext: str):
         """Create verify_deployment.py."""
         # Using the script content seen in original file
-        script_content = '''#!/usr/bin/env python3
+        try:
+            default_runner_timeout_sec = float(
+                self.config.get("deployment.verify_runner_timeout_sec", 120)
+            )
+        except (TypeError, ValueError):
+            default_runner_timeout_sec = 120.0
+        if default_runner_timeout_sec <= 0:
+            default_runner_timeout_sec = 120.0
+
+        script_content = f'''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 YOLOv8 Deployment Verification Tool
 """
 import os
+import importlib
+import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
-from ultralytics import YOLO
+
+EXPECTED_MODEL_FILENAME = {model_filename!r}
+EXPECTED_MODEL_EXT = {model_ext!r}
+DEFAULT_RUNNER_TIMEOUT_SEC = {default_runner_timeout_sec!r}
+BACKEND_RUNTIME_BY_MODEL_EXT = {{
+    ".onnx": ("onnxruntime", "ONNX Runtime", "onnxruntime"),
+    ".engine": ("tensorrt", "TensorRT Runtime", "tensorrt"),
+    "dir": ("openvino", "OpenVINO Runtime", "openvino"),
+}}
+
+
+def _package_dir():
+    return Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _check_environment():
+    ok = True
+
+    try:
+        import ultralytics
+        print("[OK] Ultralytics found: %s" % getattr(ultralytics, "__version__", "unknown"))
+    except ImportError as exc:
+        print("[ERROR] Ultralytics NOT FOUND: %s" % exc)
+        ok = False
+
+    try:
+        import cv2
+        print("[OK] OpenCV found: %s" % cv2.__version__)
+    except ImportError:
+        print("[ERROR] OpenCV NOT FOUND. Detection may fail.")
+        ok = False
+
+    try:
+        import torch
+        print("[OK] PyTorch found: %s" % torch.__version__)
+        print("[OK] CUDA Available: %s" % torch.cuda.is_available())
+        if torch.cuda.is_available():
+            try:
+                print("[OK] GPU: %s" % torch.cuda.get_device_name(0))
+            except Exception as exc:
+                print("[WARN] GPU name unavailable: %s" % exc)
+    except ImportError:
+        print("[ERROR] PyTorch NOT FOUND.")
+        ok = False
+
+    return ok
+
+
+def _check_backend_runtime():
+    runtime = BACKEND_RUNTIME_BY_MODEL_EXT.get(EXPECTED_MODEL_EXT)
+    if runtime is None:
+        return True
+
+    module_name, runtime_name, package_name = runtime
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as exc:
+        print("[ERROR] %s NOT FOUND: %s" % (runtime_name, exc))
+        print("Install with: pip install %s" % package_name)
+        return False
+
+    version = getattr(module, "__version__", "unknown")
+    print("[OK] %s found: %s" % (runtime_name, version))
+    return True
+
+
+def _check_model_artifact(package_dir):
+    models_dir = package_dir / "models"
+    if not models_dir.exists():
+        print("[ERROR] Models directory not found")
+        return False
+
+    print("[OK] Models directory found")
+    model_path = models_dir / EXPECTED_MODEL_FILENAME
+    if EXPECTED_MODEL_EXT == "dir":
+        if not model_path.is_dir() or not any(model_path.iterdir()):
+            print("[ERROR] Expected model artifact not found: %s" % model_path)
+            return False
+    else:
+        if not model_path.is_file():
+            print("[ERROR] Expected model artifact not found: %s" % model_path)
+            return False
+        if model_path.stat().st_size <= 0:
+            print("[ERROR] Expected model artifact is empty: %s" % model_path)
+            return False
+
+    print("[OK] Model artifact found: %s" % model_path)
+    return True
+
+
+def _check_config(package_dir):
+    config_path = package_dir / "configs" / "config.yaml"
+    if not config_path.is_file():
+        print("[ERROR] Config file not found: %s" % config_path)
+        return False, {{}}
+
+    try:
+        import yaml
+    except ImportError:
+        print("[ERROR] PyYAML is required to read config.yaml")
+        return False, {{}}
+
+    try:
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print("[ERROR] Config file is not valid YAML: %s" % exc)
+        return False, {{}}
+
+    if data is not None and not isinstance(data, dict):
+        print("[ERROR] Config file must contain a YAML mapping")
+        return False, {{}}
+
+    print("[OK] Config file parsed: %s" % config_path)
+    return True, data or {{}}
+
+
+def _check_scripts(package_dir):
+    runner = package_dir / "scripts" / "run_deployment.py"
+    if not runner.is_file():
+        print("[ERROR] Deployment runner not found: %s" % runner)
+        return False
+
+    print("[OK] Deployment runner found: %s" % runner)
+    return True
+
+
+def _positive_float(value, fallback):
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if parsed <= 0:
+        return fallback
+    return parsed
+
+
+def _runner_timeout_sec(config_data):
+    env_timeout = os.environ.get("YOLO_VERIFY_RUNNER_TIMEOUT_SEC")
+    if env_timeout not in (None, ""):
+        return _positive_float(env_timeout, DEFAULT_RUNNER_TIMEOUT_SEC)
+
+    deployment = config_data.get("deployment") if isinstance(config_data, dict) else {{}}
+    if not isinstance(deployment, dict):
+        return DEFAULT_RUNNER_TIMEOUT_SEC
+    return _positive_float(
+        deployment.get("verify_runner_timeout_sec"),
+        DEFAULT_RUNNER_TIMEOUT_SEC,
+    )
+
+
+def _print_runner_output(output):
+    if not output:
+        return
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    text = str(output).strip()
+    if text:
+        print("Deployment runner output:")
+        print(text)
+
+
+def _check_runner_smoke(package_dir, config_data):
+    runner = package_dir / "scripts" / "run_deployment.py"
+    timeout_sec = _runner_timeout_sec(config_data)
+    env = os.environ.copy()
+    for key, value in (
+        ("NO_ALBUMENTATIONS_UPDATE", "1"),
+        ("ULTRALYTICS_OFFLINE", "1"),
+        ("WANDB_DISABLED", "true"),
+        ("YOLO_OFFLINE", "1"),
+    ):
+        env.setdefault(key, value)
+
+    print("Running deployment runner smoke: %s" % runner)
+    try:
+        result = subprocess.run(
+            [sys.executable, str(runner)],
+            cwd=str(package_dir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        print("[ERROR] Deployment runner timed out after %s seconds" % timeout_sec)
+        _print_runner_output(exc.stdout)
+        return False
+
+    _print_runner_output(result.stdout)
+    if result.returncode != 0:
+        print("[ERROR] Deployment runner smoke failed with exit code %s" % result.returncode)
+        return False
+
+    print("[OK] Deployment runner smoke succeeded")
+    return True
+
 
 def main():
     print("Verifying deployment environment...")
-    
-    # 🔴 新增：关键依赖库存在性检测
-    try:
-        import cv2
-        print(f"✓ OpenCV found: {cv2.__version__}")
-    except ImportError:
-        print("❌ OpenCV NOT FOUND. Detection may fail.")
-
-    # 🔴 新增：GPU 运行时检测
-    try:
-        import torch
-        print(f"✓ PyTorch found: {torch.__version__}")
-        print(f"✓ CUDA Available: {torch.cuda.is_available()}")
-        if torch.cuda.is_available():
-            print(f"✓ GPU: {torch.cuda.get_device_name(0)}")
-    except ImportError:
-        print("❌ PyTorch NOT FOUND.")
-
-    models_dir = (Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) / "models")
-    if not os.path.exists(models_dir):
-        print("❌ Models directory not found")
-        return 1
-        
-    print("✓ Models directory found")
-    return 0
+    package_dir = _package_dir()
+    config_ok, config_data = _check_config(package_dir)
+    checks = [
+        _check_environment(),
+        _check_backend_runtime(),
+        _check_model_artifact(package_dir),
+        config_ok,
+        _check_scripts(package_dir),
+    ]
+    if all(checks):
+        checks.append(_check_runner_smoke(package_dir, config_data))
+    return 0 if all(checks) else 1
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
 '''
         # NOTE: Ideally I should copy the FULL verification script content from the original file 
         # to preserve functionality. I will use a simplified version here to save context space,

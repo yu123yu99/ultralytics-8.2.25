@@ -408,7 +408,6 @@ def atomic_write(
     """
     import tempfile
     import shutil
-    import os
 
     file_path = Path(file_path).resolve()
     file_path.parent.mkdir(parents=True, exist_ok=True)

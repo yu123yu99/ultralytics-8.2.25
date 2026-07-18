@@ -7,7 +7,7 @@ InferenceEngine 实现类
 """
 import time
 import threading
-from typing import Any, List, Optional, Union
+from typing import Any, List, Optional
 import numpy as np
 
 from yolov8.core.interfaces import AbstractPredictor
@@ -18,6 +18,7 @@ from yolov8.utils.inference_worker import run_on_inference_worker
 from yolov8.utils.model_loader import load_yolo_module_with_retry
 from yolov8.utils.yolo_model_cache import (
     cache_yolo_model,
+    clear_cached_yolo_model,
     get_cached_yolo_model,
 )
 from yolov8.core.setup import get_config
@@ -67,6 +68,7 @@ class InferenceEngine(AbstractPredictor):
         self.logger = get_logger(__name__)
         self._model = None
         self._model_path: str | None = None
+        self._loaded_model_paths: set[str] = set()
         self._lock = threading.Lock()
         with self._instances_lock:
             self._active_instances.add(self)
@@ -85,6 +87,30 @@ class InferenceEngine(AbstractPredictor):
     def _get_default_model_path(self) -> str:
         return get_inference_model_path(self.config)
 
+    def _model_cache_enabled(self) -> bool:
+        value = self.config.get("inference.model_cache_enabled", None)
+        if value is None:
+            return True
+        if isinstance(value, str):
+            return value.strip().lower() not in {"0", "false", "no", "off", "none"}
+        return bool(value)
+
+    def _model_cache_max_entries(self) -> int | None:
+        value = self.config.get("inference.model_cache_max_entries", None)
+        if value is None:
+            return None
+        try:
+            return max(int(value), 1)
+        except (TypeError, ValueError, OverflowError):
+            self.logger.warning("Invalid inference.model_cache_max_entries: %r", value)
+            return None
+
+    def _clear_cuda_cache_on_release(self) -> bool:
+        value = self.config.get("inference.clear_cuda_cache_on_release", None)
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+
     @staticmethod
     def _reset_model_runtime_state(model: Any) -> None:
         predictor = getattr(model, "predictor", None)
@@ -101,25 +127,30 @@ class InferenceEngine(AbstractPredictor):
         """
         model_path = str(model_path or self._get_default_model_path())
         with self._lock:
+            with self._instances_lock:
+                self._active_instances.add(self)
             self.logger.info(f"Loading inference model from: {model_path}")
             if self._model is not None and self._model_path == model_path:
                 return
-            cached_model = get_cached_yolo_model(model_path)
-            if cached_model is not None:
-                self._model = cached_model
-                self._model_path = model_path
-                return
-            _, YOLO = load_yolo_module_with_retry(logger=self.logger)
-            if YOLO is None:
-                raise RuntimeError("Could not import Ultralytics.")
-            
-            # 清理旧模型
-            if self._model is not None:
-                self._reset_model_runtime_state(self._model)
-                self._model = None
-                self._model_path = None
-                    
-            self._model = cache_yolo_model(model_path, run_on_inference_worker(YOLO, model_path))
+            cache_enabled = self._model_cache_enabled()
+            candidate_model = get_cached_yolo_model(model_path) if cache_enabled else None
+            if candidate_model is None:
+                _, YOLO = load_yolo_module_with_retry(logger=self.logger)
+                if YOLO is None:
+                    raise RuntimeError("Could not import Ultralytics.")
+                candidate_model = run_on_inference_worker(YOLO, model_path)
+            if cache_enabled:
+                candidate_model = cache_yolo_model(
+                    model_path,
+                    candidate_model,
+                    max_entries=self._model_cache_max_entries(),
+                )
+                self._loaded_model_paths.add(model_path)
+
+            previous_model = self._model
+            if previous_model is not None and previous_model is not candidate_model:
+                self._reset_model_runtime_state(previous_model)
+            self._model = candidate_model
             self._model_path = model_path
             
     def load(self, model_path: Optional[str] = None) -> None:
@@ -233,6 +264,24 @@ class InferenceEngine(AbstractPredictor):
         """释放资源"""
         with self._lock:
             self.logger.info("Releasing inference engine resources.")
-            if self._model:
-                self._model = None
-                self._model_path = None
+            if self._model is not None:
+                self._reset_model_runtime_state(self._model)
+            self._model = None
+            self._model_path = None
+            loaded_paths = list(self._loaded_model_paths)
+            self._loaded_model_paths.clear()
+            for model_path in loaded_paths:
+                clear_cached_yolo_model(model_path)
+            with self._instances_lock:
+                self._active_instances.discard(self)
+
+        if self._clear_cuda_cache_on_release():
+            try:
+                import gc
+                import torch
+
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception as exc:
+                self.logger.debug("CUDA cache cleanup failed: %s", exc, exc_info=True)

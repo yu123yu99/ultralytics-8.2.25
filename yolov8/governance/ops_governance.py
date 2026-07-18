@@ -124,7 +124,7 @@ from yolov8.governance.ops_governance_followups import (
 )
 
 
-__all__ = GOVERNANCE_EXPORTS
+__all__ = GOVERNANCE_EXPORTS  # noqa: PLE0605 - validated dynamic facade export list
 
 
 for _name in __all__:
