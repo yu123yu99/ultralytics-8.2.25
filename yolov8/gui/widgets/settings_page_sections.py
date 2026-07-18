@@ -12,8 +12,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -193,6 +191,7 @@ def _build_basic_tab(self) -> QWidget:
     ecosystem_form.setSpacing(8)
     self._ecosystem_runtime_edits = {}
     self._ecosystem_runtime_status_labels = {}
+    self._ecosystem_install_buttons = {}
     for family, title in (
         ("yolov3", "YOLOv3 / Darknet"),
         ("yolov4", "YOLOv4 / Darknet"),
@@ -206,7 +205,7 @@ def _build_basic_tab(self) -> QWidget:
         btn = QPushButton("浏览")
         btn.setObjectName("BtnSecondary")
         btn.clicked.connect(lambda _checked=False, f=family: self._browse_ecosystem_runtime_dir(f))
-        install_btn = QPushButton("安装")
+        install_btn = QPushButton("准备/修复" if family == "ppyoloe" else "安装")
         install_btn.setObjectName("BtnPrimary")
         install_btn.clicked.connect(lambda _checked=False, f=family: self._start_ecosystem_runtime_install(f))
         row = QWidget()
@@ -216,8 +215,15 @@ def _build_basic_tab(self) -> QWidget:
         row_layout.addWidget(edit, 1)
         row_layout.addWidget(btn)
         row_layout.addWidget(install_btn)
+        if family == "ppyoloe":
+            self._ppyoloe_cancel_btn = QPushButton("取消")
+            self._ppyoloe_cancel_btn.setObjectName("BtnSecondary")
+            self._ppyoloe_cancel_btn.setEnabled(False)
+            self._ppyoloe_cancel_btn.clicked.connect(self._cancel_ppyoloe_runtime_prepare)
+            row_layout.addWidget(self._ppyoloe_cancel_btn)
         ecosystem_form.addRow(f"{title} 目录:", row)
         self._ecosystem_runtime_edits[family] = edit
+        self._ecosystem_install_buttons[family] = install_btn
         status_label = QLabel("未安装")
         status_label.setWordWrap(True)
         status_label.setObjectName("MutedText")
@@ -246,7 +252,7 @@ def _build_basic_tab(self) -> QWidget:
     ecosystem_action_row.addWidget(self._ecosystem_refresh_btn)
     ecosystem_action_row.addStretch()
     ecosystem_form.addRow("", ecosystem_action_row)
-    self._ecosystem_install_status = QLabel("用于登记更广的 YOLO 生态 runtime；当前阶段先完成家族识别、设置与前置灰置。")
+    self._ecosystem_install_status = QLabel("PP-YOLOE 可自动补齐依赖、注册源码路径并执行中立目录导入验证。")
     self._ecosystem_install_status.setWordWrap(True)
     self._ecosystem_install_status.setObjectName("MutedText")
     ecosystem_form.addRow("", self._ecosystem_install_status)

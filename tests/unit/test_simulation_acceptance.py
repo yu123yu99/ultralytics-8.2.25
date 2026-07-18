@@ -68,15 +68,15 @@ def _write_profile(tmp_path: Path, *, minimum_tests: int = 1, maximum_skipped: i
     return path
 
 
-def test_canonical_simulation_profile_covers_software_acceptance_and_retains_five_gaps():
+def test_canonical_simulation_profile_covers_software_acceptance_and_retains_three_gaps():
     profile = load_simulation_acceptance_profile(PROFILE_PATH)
 
     assert profile.name == "no_hardware"
-    assert profile.pytest.minimum_tests == 30
+    assert profile.pytest.minimum_tests == 32
     assert profile.pytest.maximum_skipped == 0
-    assert len(profile.suites) == 11
-    assert sum(suite.minimum_tests for suite in profile.suites) == 30
-    assert sum(len(gap.targets) for gap in profile.retained_gaps) == 5
+    assert len(profile.suites) == 12
+    assert sum(suite.minimum_tests for suite in profile.suites) == 32
+    assert sum(len(gap.targets) for gap in profile.retained_gaps) == 3
     assert "YOLOV8_RUN_REAL_CAMERA_TESTS" not in profile.environment
     assert "YOLO_RUN_TENSORRT_EXPORT_SMOKE" not in profile.environment
     assert "YOLOV8_REAL_PLUGIN_MICROPHONE_INDEX" not in profile.environment

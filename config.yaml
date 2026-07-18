@@ -388,6 +388,57 @@ ecosystem_runtime:
   ppyoloe:
     root: ecosystem_runtimes/ppyoloe
     export_python: ''
+    prepare:
+      python_executable: ''
+      repository_url: https://github.com/PaddlePaddle/PaddleDetection.git
+      branch: release/2.9
+      install_missing_dependencies: true
+      install_full_requirements: false
+      command_timeout_sec: 1800.0
+      probe_timeout_sec: 180.0
+      poll_interval_sec: 0.1
+      terminate_timeout_sec: 5.0
+      registration_filename: yolov8_ppyoloe_runtime.pth
+      gui_shutdown_timeout_ms: 3000
+      required_packages:
+      - package: paddlepaddle
+        module: paddle
+      - package: numpy<2.0
+        module: numpy
+      - package: tqdm
+        module: tqdm
+      - package: typeguard
+        module: typeguard
+      - package: visualdl>=2.2.0
+        module: visualdl
+      - package: opencv-python<=4.6.0
+        module: cv2
+      - package: PyYAML
+        module: yaml
+      - package: shapely
+        module: shapely
+      - package: scipy
+        module: scipy
+      - package: terminaltables
+        module: terminaltables
+      - package: Cython
+        module: Cython
+      - package: pycocotools==2.0.8
+        module: pycocotools
+      - package: Pillow
+        module: PIL
+      - package: packaging
+        module: packaging
+      - package: scikit-learn
+        module: sklearn
+      - package: lapx
+        module: lap
+      - package: motmetrics
+        module: motmetrics
+      - package: pyclipper
+        module: pyclipper
+      - package: imgaug>=0.4.0
+        module: imgaug
 runtime_discovery:
   search_roots: []
 optimization:

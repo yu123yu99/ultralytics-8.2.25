@@ -34,9 +34,9 @@ def test_simulation_acceptance_tab_renders_all_suites_and_retained_targets(qtbot
     page = _make_page(qtbot, monkeypatch)
 
     assert page._diagnostic_tabs.tabText(2) == "无硬件验收"
-    assert page._simulation_table.rowCount() == 11
-    assert page._simulation_gap_table.rowCount() == 5
-    assert page._simulation_suite_combo.count() == 11
+    assert page._simulation_table.rowCount() == 12
+    assert page._simulation_gap_table.rowCount() == 3
+    assert page._simulation_suite_combo.count() == 12
     assert page._simulation_table.item(0, 0).text() == "export_deploy"
     assert page._simulation_table.item(0, 3).text() == "15"
     assert page._simulation_run_all_btn.icon().isNull() is False
@@ -87,7 +87,7 @@ def test_simulation_preflight_updates_each_suite_state(qtbot, monkeypatch):
 
     assert page._simulation_suite_states["export_deploy"]["preflight"] == "就绪"
     assert page._simulation_suite_states["plugin_tts"]["preflight"] == "阻塞"
-    assert "10/11 套就绪" in page._simulation_summary_lbl.text()
+    assert "11/12 套就绪" in page._simulation_summary_lbl.text()
     assert "missing module: pyttsx3" in page._simulation_output_text.toPlainText()
 
 

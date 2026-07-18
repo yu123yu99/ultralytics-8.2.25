@@ -45,6 +45,7 @@ from yolov8.gui.widgets.project_health_page_installers import install_depth_mode
 from yolov8.gui.widgets.project_health_page_lifecycle import (
     install_project_health_page_lifecycle,
 )
+from yolov8.gui.widgets.project_health_page_ppyoloe import install_project_health_page_ppyoloe
 from yolov8.gui.widgets.project_health_page_repair_actions import (
     install_project_health_page_repair_actions,
 )
@@ -69,6 +70,7 @@ from yolov8.gui.widgets.project_health_page_threads import (
     _EcosystemCapabilitySmokeThread,
     _FieldDiagnosticsThread,
 )
+from yolov8.gui.widgets.ppyoloe_runtime_worker import PPYOLOERuntimeWorkerThread
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.simulation.acceptance import load_simulation_acceptance_profile
 from yolov8.utils.model_artifacts import archive_historical_training_models
@@ -88,6 +90,8 @@ from yolov8.utils.yolo_ecosystem_capability_smoke import (
     run_all_ecosystem_capability_smokes,
 )
 from yolov8.utils.yolo_family_adapter import build_yolo_support_matrix
+from yolov8.utils.ppyoloe_runtime import inspect_ppyoloe_runtime
+from yolov8.utils.ppyoloe_runtime_models import PPYOLOERuntimeStatus
 from yolov8.utils.yolo_support_report import export_yolo_support_report
 
 
@@ -107,6 +111,8 @@ class ProjectHealthPage(QWidget):
             self._archive_models_thread: _ArchiveTrainingModelsThread | None = None
             self._field_diagnostics_thread: _FieldDiagnosticsThread | None = None
             self._ecosystem_smoke_thread: _EcosystemCapabilitySmokeThread | None = None
+            self._ppyoloe_runtime_thread: PPYOLOERuntimeWorkerThread | None = None
+            self._ppyoloe_runtime_status: PPYOLOERuntimeStatus | None = None
             self._ecosystem_smoke_results: list[EcosystemCapabilitySmokeResult] = []
             self._ecosystem_smoke_completed = False
             self._ecosystem_smoke_error = ""
@@ -115,6 +121,7 @@ class ProjectHealthPage(QWidget):
             self._initialize_simulation_acceptance()
             self._build_ui()
             self._refresh_yolo_support_panel()
+            self._refresh_ppyoloe_runtime_panel()
             self._refresh_ecosystem_capability_smoke_panel()
             self._refresh_health()
             self._refresh_gui_fix_candidates()
@@ -131,6 +138,7 @@ install_project_health_page_acceptance_actions(ProjectHealthPage)
 install_project_health_page_archive_actions(ProjectHealthPage)
 install_project_health_page_repair_actions(ProjectHealthPage)
 install_project_health_page_support(ProjectHealthPage)
+install_project_health_page_ppyoloe(ProjectHealthPage)
 install_project_health_page_gui_fixes(ProjectHealthPage)
 install_project_health_page_lifecycle(ProjectHealthPage)
 

@@ -16,6 +16,7 @@ _BACKGROUND_THREAD_ATTRS = (
     "_archive_models_thread",
     "_field_diagnostics_thread",
     "_ecosystem_smoke_thread",
+    "_ppyoloe_runtime_thread",
     "_simulation_thread",
 )
 

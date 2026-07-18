@@ -9,7 +9,7 @@ pytest:
     - --tb=short
   junit_xml: runs/simulation_acceptance/junit.xml
   timeout_seconds: 1800
-  minimum_tests: 30
+  minimum_tests: 32
   maximum_skipped: 0
 
 environment:
@@ -147,6 +147,18 @@ suites:
       paths:
         - yolov8/weights/yolov8n.pt
 
+  - id: ppyoloe_bootstrap
+    description: PaddleDetection 源码兼容层验证 ppdet、ext_op、Paddle 与 Torch 导入顺序。
+    minimum_tests: 2
+    targets:
+      - tests/unit/test_runtime_bootstrap.py::test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order
+      - tests/unit/test_runtime_bootstrap.py::test_ext_op_bootstrap_unblocks_paddle_then_torch_import_order
+    requires:
+      modules: [paddle]
+      paths:
+        - ecosystem_runtimes/ppyoloe/ppdet/__init__.py
+        - ecosystem_runtimes/ppyoloe/ext_op.py
+
 retained_gaps:
   - id: tensorrt_export
     category: external_runtime
@@ -165,10 +177,3 @@ retained_gaps:
     reason: 麦克风枚举与声学采集需要真实输入设备，语音逻辑仍由单元测试覆盖。
     targets:
       - tests/integration/test_real_plugin_backends.py::test_real_microphone_whisper_thread_opens_and_stops
-
-  - id: ppyoloe_bootstrap
-    category: external_source_runtime
-    reason: PP-YOLOE 源码运行时未随项目仓库分发，需要外部运行时后续验证。
-    targets:
-      - tests/unit/test_runtime_bootstrap.py::test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order
-      - tests/unit/test_runtime_bootstrap.py::test_ext_op_bootstrap_unblocks_paddle_then_torch_import_order

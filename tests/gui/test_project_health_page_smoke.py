@@ -13,6 +13,7 @@ from yolov8.gui.widgets import project_health_page_helpers as health_helpers_mod
 from yolov8.gui.widgets.project_health_page_installers import DepthModelInstallResult
 from yolov8.gui.widgets.nav_bar import NavBar
 from yolov8.utils.model_artifacts import HistoricalTrainingArchiveResult
+from yolov8.utils.ppyoloe_runtime_models import PPYOLOERuntimeState, PPYOLOERuntimeStatus
 
 
 def _stub_results():
@@ -98,6 +99,10 @@ def test_project_health_page_uses_extracted_helpers_and_sections(qtbot, monkeypa
     assert page._check_table.item(0, 1).text() == "正常"
     assert page._check_table.item(1, 1).text() == "提醒"
     assert page._warn_value_lbl.text() == "1"
+    assert page._ppyoloe_probe_btn.text() == "验证状态"
+    assert page._ppyoloe_prepare_btn.text() == "准备/修复"
+    assert page._ppyoloe_cancel_btn.isEnabled() is False
+    assert page._ppyoloe_status_lbl.text()
 
 
 def test_project_health_page_refresh_health_resets_status_label_style(qtbot, monkeypatch):
@@ -115,6 +120,54 @@ def test_project_health_page_refresh_health_resets_status_label_style(qtbot, mon
 
     assert page._status_lbl.objectName() == "MutedText"
     assert "有 1 项需要关注" in page._status_lbl.text()
+
+
+def test_project_health_page_renders_verified_ppyoloe_status(qtbot, monkeypatch):
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _stub_results(),
+    )
+    page = health_page_module.ProjectHealthPage()
+    qtbot.addWidget(page)
+    status = PPYOLOERuntimeStatus(
+        PPYOLOERuntimeState.READY,
+        "D:/PaddleDetection",
+        "PP-YOLOE 已验证。",
+        source_available=True,
+        registered=True,
+        paddle_version="3.3.0",
+        paddledet_commit="abcdef1234567890",
+    )
+
+    page._render_ppyoloe_runtime_status(status)
+
+    assert page._ppyoloe_status_lbl.objectName() == "StatusSuccessLabel"
+    assert "Paddle 3.3.0" in page._ppyoloe_status_lbl.text()
+    assert "abcdef123456" in page._ppyoloe_status_lbl.text()
+
+
+def test_project_health_page_ppyoloe_worker_start_failure_restores_controls(qtbot, monkeypatch):
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _stub_results(),
+    )
+
+    class _BrokenWorker:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("worker unavailable")
+
+    page = health_page_module.ProjectHealthPage()
+    qtbot.addWidget(page)
+    monkeypatch.setattr(health_page_module, "PPYOLOERuntimeWorkerThread", _BrokenWorker)
+
+    page._start_ppyoloe_runtime_task("inspect")
+
+    assert page._ppyoloe_runtime_thread is None
+    assert page._ppyoloe_probe_btn.isEnabled() is True
+    assert page._ppyoloe_cancel_btn.isEnabled() is False
+    assert page._ppyoloe_status_lbl.objectName() == "StatusErrorLabel"
 
 
 def test_project_health_page_shutdown_background_tasks_releases_stopped_threads(qtbot, monkeypatch):

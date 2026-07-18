@@ -3,14 +3,17 @@
 """Helper utilities extracted from SettingsPage."""
 from __future__ import annotations
 
+from threading import Event
+
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QGroupBox
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.utils.yolo_ecosystem_runtime import (
-    install_all_ecosystem_runtimes,
+    EXTERNAL_YOLO_FAMILIES,
     install_ecosystem_runtime,
 )
+from yolov8.utils.ppyoloe_runtime import prepare_ppyoloe_runtime
 from yolov8.utils.yolo_legacy_runtime import (
     install_all_legacy_runtimes,
     install_legacy_runtime,
@@ -92,6 +95,11 @@ class _EcosystemRuntimeInstallThread(QThread):
     def __init__(self, family: str = "", parent=None):
         super().__init__(parent)
         self._family = family
+        self._stop_event = Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+        self.requestInterruption()
 
     def run(self) -> None:
         config = GUIConfigManager()
@@ -100,7 +108,13 @@ class _EcosystemRuntimeInstallThread(QThread):
             self.progress.emit(message)
 
         try:
-            if self._family:
+            if self._family == "ppyoloe":
+                result = prepare_ppyoloe_runtime(
+                    config=config,
+                    on_step=emit_step,
+                    is_cancelled=self._stop_event.is_set,
+                )
+            elif self._family:
                 result = install_ecosystem_runtime(
                     self._family,
                     config=config,
@@ -108,11 +122,24 @@ class _EcosystemRuntimeInstallThread(QThread):
                     install_requirements=True,
                 )
             else:
-                result = install_all_ecosystem_runtimes(
-                    config=config,
-                    on_step=emit_step,
-                    install_requirements=True,
-                )
+                result = []
+                for family in EXTERNAL_YOLO_FAMILIES:
+                    if self._stop_event.is_set():
+                        break
+                    if family == "ppyoloe":
+                        item = prepare_ppyoloe_runtime(
+                            config=config,
+                            on_step=emit_step,
+                            is_cancelled=self._stop_event.is_set,
+                        )
+                    else:
+                        item = install_ecosystem_runtime(
+                            family,
+                            config=config,
+                            on_step=emit_step,
+                            install_requirements=True,
+                        )
+                    result.append(item)
             self.done.emit(result)
         except Exception as exc:
             self.done.emit(exc)
