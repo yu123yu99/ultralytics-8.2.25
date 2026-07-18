@@ -57,7 +57,7 @@ Python API
 .. code-block:: python
 
    from yolov8.commands import TrainCommand
-   from yolov8.utils.config_schema import YOLOConfig
+   from yolov8.utils.system.config_schema import YOLOConfig
 
    # Load configuration
    config = YOLOConfig()

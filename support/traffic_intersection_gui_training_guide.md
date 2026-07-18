@@ -378,7 +378,7 @@
 
 训练完成后，结果一般在：
 
-- [../runs/traffic_intersection](../runs/traffic_intersection)
+- `../runs/traffic_intersection`
 
 下面对应实验目录里。
 

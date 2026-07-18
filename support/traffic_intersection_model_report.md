@@ -248,7 +248,7 @@ ACDC 主要包含：
 
 构建结果统计为：
 
-- [../datasets/traffic_intersection_v1/build_summary.json](../datasets/traffic_intersection_v1/build_summary.json)
+- `../datasets/traffic_intersection_v1/build_summary.json`
 
 ---
 

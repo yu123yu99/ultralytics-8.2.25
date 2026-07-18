@@ -1,136 +1,95 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-检查所有依赖版本并生成报告
-"""
-import sys
-import os
+"""Validate the active Python environment against the project requirements."""
+
+from __future__ import annotations
+
+from importlib import metadata
 from pathlib import Path
+import re
 
-# 添加项目路径
-current_dir = os.path.dirname(os.path.abspath(__file__))
-if current_dir not in sys.path:
-    sys.path.insert(0, current_dir)
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 
-def get_installed_version(package_name):
-    """获取已安装包的版本"""
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_REQUIREMENTS_FILE = PROJECT_ROOT / "yolov8" / "requirements.txt"
+EXTRA_RUNTIME_DISTRIBUTIONS = ("torchvision", "torchaudio")
+
+
+def get_installed_version(distribution_name: str) -> str:
+    """Return the installed distribution version without importing the package."""
     try:
-        import importlib
-
-        module = importlib.import_module(package_name.replace("-", "_"))
-        return getattr(module, "__version__", "unknown")
-    except ImportError:
+        return metadata.version(distribution_name)
+    except metadata.PackageNotFoundError:
         return "not installed"
 
 
-def check_requirements():
-    """检查 requirements.txt 中的版本要求"""
-    requirements_file = Path("yolov8/requirements.txt")
-    if not requirements_file.exists():
-        return {}
+def check_requirements(requirements_file: str | Path | None = None) -> dict[str, str]:
+    """Parse active PEP 508 requirements and preserve their declared order."""
+    path = Path(requirements_file or DEFAULT_REQUIREMENTS_FILE)
+    if not path.is_file():
+        raise FileNotFoundError(f"requirements file not found: {path}")
 
-    requirements = {}
-    with open(requirements_file, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                if ">=" in line:
-                    parts = line.split(">=")
-                    pkg = parts[0].strip()
-                    version = parts[1].split("#")[0].strip()
-                    requirements[pkg] = f">={version}"
-                elif "==" in line:
-                    parts = line.split("==")
-                    pkg = parts[0].strip()
-                    version = parts[1].split("#")[0].strip()
-                    requirements[pkg] = f"=={version}"
-                elif ">" in line:
-                    parts = line.split(">")
-                    pkg = parts[0].strip()
-                    version = parts[1].split("#")[0].strip()
-                    requirements[pkg] = f">{version}"
-                elif "<" in line:
-                    parts = line.split("<")
-                    pkg = parts[0].strip()
-                    version = parts[1].split("#")[0].strip()
-                    requirements[pkg] = f"<{version}"
-                else:
-                    requirements[line] = "any"
-
+    requirements: dict[str, str] = {}
+    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = re.sub(r"\s+#.*$", "", raw_line).strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            requirement = Requirement(line)
+        except InvalidRequirement as exc:
+            raise ValueError(f"invalid requirement at {path}:{line_number}: {raw_line}") from exc
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
+        requirements[requirement.name] = str(requirement.specifier) or "any"
     return requirements
 
 
-def main():
+def _version_status(installed: str, required: str) -> tuple[bool, str]:
+    if installed == "not installed":
+        return False, "[ERROR] 未安装"
+    if required in {"any", "not specified"}:
+        return True, "[OK]"
+    try:
+        compatible = Version(installed) in SpecifierSet(required)
+    except (InvalidVersion, InvalidSpecifier):
+        return False, "[ERROR] 版本无法比较"
+    return (True, "[OK]") if compatible else (False, "[ERROR] 版本不兼容")
+
+
+def main() -> int:
     print("=" * 80)
     print("依赖版本检查报告")
     print("=" * 80)
 
-    # 主要依赖包
-    key_packages = {
-        "torch": "torch",
-        "torchvision": "torchvision",
-        "torchaudio": "torchaudio",
-        "ultralytics": "ultralytics",
-        "opencv-python": "cv2",
-        "numpy": "numpy",
-        "pyyaml": "yaml",
-        "Pillow": "PIL",
-        "PySide6": "PySide6",
-        "psutil": "psutil",
-        "tensorboard": "tensorboard",
-        "tqdm": "tqdm",
-        "scikit-optimize": "skopt",
-        "matplotlib": "matplotlib",
-        "colorlog": "colorlog",
-    }
+    try:
+        requirements = check_requirements()
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}")
+        return 1
 
-    # 读取 requirements.txt
-    requirements = check_requirements()
+    distributions = dict(requirements)
+    for distribution in EXTRA_RUNTIME_DISTRIBUTIONS:
+        distributions.setdefault(distribution, "not specified")
 
     print("\n主要依赖包版本:")
     print("-" * 80)
-    print(f"{'包名':<25} {'requirements.txt要求':<25} {'已安装版本':<25} {'状态'}")
+    print(f"{'包名':<32} {'requirements.txt要求':<25} {'已安装版本':<24} {'状态'}")
     print("-" * 80)
 
-    issues = []
+    issues: list[str] = []
+    for distribution, required in distributions.items():
+        installed = get_installed_version(distribution)
+        compatible, status = _version_status(installed, required)
+        if not compatible:
+            issues.append(f"{distribution}: 要求 {required}，当前为 {installed}")
+        print(f"{distribution:<32} {required:<25} {installed:<24} {status}")
 
-    for req_name, import_name in key_packages.items():
-        installed = get_installed_version(import_name)
-        required = requirements.get(req_name, "not specified")
-
-        # 检查状态
-        if installed == "not installed":
-            status = "[ERROR] 未安装"
-            issues.append(f"{req_name}: 未安装但 requirements.txt 要求 {required}")
-        elif installed == "unknown":
-            status = "[WARNING] 版本未知"
-        elif required == "not specified":
-            status = "[OK]"
-        else:
-            # 简单版本比较（只检查 >=）
-            if required.startswith(">="):
-                min_version = required[2:].strip()
-                try:
-                    from packaging import version
-
-                    if version.parse(installed) >= version.parse(min_version):
-                        status = "[OK]"
-                    else:
-                        status = "[ERROR] 版本过低"
-                        issues.append(f"{req_name}: 要求 {required}，但安装的是 {installed}")
-                except Exception:
-                    status = "[OK] (无法比较)"
-            else:
-                status = "[OK]"
-
-        print(f"{req_name:<25} {required:<25} {installed:<25} {status}")
-
-    # 检查 PyTorch 相关
     print("\n" + "=" * 80)
     print("PyTorch 详细信息:")
     print("-" * 80)
-
     try:
         import torch
 
@@ -139,55 +98,24 @@ def main():
         if torch.cuda.is_available():
             print(f"CUDA 版本: {torch.version.cuda}")
             print(f"GPU 数量: {torch.cuda.device_count()}")
-            for i in range(torch.cuda.device_count()):
-                print(f"  GPU {i}: {torch.cuda.get_device_name(i)}")
+            for index in range(torch.cuda.device_count()):
+                print(f"  GPU {index}: {torch.cuda.get_device_name(index)}")
     except ImportError:
         print("[ERROR] PyTorch 未安装")
-        issues.append("PyTorch 未安装")
+        if not any(issue.startswith("torch:") for issue in issues):
+            issues.append("torch: 未安装")
 
-    # 检查代码中的版本要求
-    print("\n" + "=" * 80)
-    print("代码中的版本要求检查:")
-    print("-" * 80)
-
-    code_issues = []
-
-    # 检查 auto_setup.py
-    auto_setup_file = Path("yolov8/utils/auto_setup.py")
-    if auto_setup_file.exists():
-        with open(auto_setup_file, "r", encoding="utf-8") as f:
-            content = f.read()
-            if "torch>=1.13.0" in content:
-                code_issues.append("yolov8/utils/auto_setup.py 中硬编码了 torch>=1.13.0")
-                print("[WARNING] yolov8/utils/auto_setup.py 中发现硬编码版本: torch>=1.13.0")
-
-    # 检查 compatibility_shim.py
-    compat_file = Path("yolov8/utils/compatibility_shim.py")
-    if compat_file.exists():
-        with open(compat_file, "r", encoding="utf-8") as f:
-            content = f.read()
-            if "torch.__version__" in content:
-                print("[INFO] yolov8/utils/compatibility_shim.py 中有版本检查（动态检查，无需修改）")
-
-    # 总结
     print("\n" + "=" * 80)
     print("问题总结:")
     print("-" * 80)
+    if issues:
+        for issue in issues:
+            print(f"  - {issue}")
+        return 1
 
-    if not issues and not code_issues:
-        print("[OK] 未发现依赖版本问题")
-    else:
-        if issues:
-            print("\n依赖安装问题:")
-            for issue in issues:
-                print(f"  - {issue}")
-        if code_issues:
-            print("\n代码中的版本要求问题:")
-            for issue in code_issues:
-                print(f"  - {issue}")
-
-    print("\n" + "=" * 80)
+    print("[OK] 所有启用的依赖要求均已满足")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

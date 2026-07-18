@@ -6,10 +6,8 @@ This section contains the API documentation for all modules.
 .. toctree::
    :maxdepth: 2
 
-   commands
-   vlm
-   utils
-   core
+   ../API_REFERENCE
+   ../VLM_API_GUIDE
 
 Commands Module
 ---------------
@@ -88,14 +86,14 @@ Utils Module
 Configuration Schema
 ~~~~~~~~~~~~~~~~~~~~
 
-.. autoclass:: yolov8.utils.config_schema.YOLOConfig
+.. autoclass:: yolov8.utils.system.config_schema.YOLOConfig
    :members:
    :special-members: __init__
 
 Performance Utils
 ~~~~~~~~~~~~~~~~~
 
-.. automodule:: yolov8.utils.performance_utils
+.. automodule:: yolov8.utils.common.performance_utils
    :members:
    :undoc-members:
 

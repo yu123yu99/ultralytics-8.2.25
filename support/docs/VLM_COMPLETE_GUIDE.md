@@ -240,7 +240,7 @@ pip install -e .
 
 - [VLM API指南](VLM_API_GUIDE.md)
 - [LLaVA集成指南](LLAVA_GUIDE.md)
-- [性能优化指南](docs/advanced/performance.md)
+- [性能优化指南](PERFORMANCE_OPTIMIZATION_GUIDE.md)
 
 ---
 

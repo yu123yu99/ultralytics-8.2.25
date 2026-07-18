@@ -4,11 +4,11 @@
 End-to-end sanity check for this repo.
 
 Checks:
-- Which config file is selected by ConfigManager() (auto mode)
+- Repository-root config selection independent of ambient process state
 - YAML parse for selected config
 - Required config keys (with alias support)
 - Model weights existence
-- Dataset config existence + YAML parse
+- Active dataset config existence + YAML parse when configured
 """
 
 from __future__ import annotations
@@ -42,8 +42,13 @@ def _exists(p: Path) -> bool:
         return False
 
 
+def resolve_repo_root(script_path: Path | None = None) -> Path:
+    """Resolve the repository root from this script's support/tools location."""
+    return (script_path or Path(__file__)).resolve().parents[2]
+
+
 def main() -> int:
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = resolve_repo_root()
     yolov8_dir = repo_root / "yolov8"
 
     # Ensure repo root is importable when running from subfolders (e.g. tools/)
@@ -55,6 +60,7 @@ def main() -> int:
     _print_kv("yolov8_dir", yolov8_dir)
 
     issues: List[str] = []
+    warnings: List[str] = []
 
     try:
         from yolov8.utils.config import ConfigManager
@@ -63,7 +69,7 @@ def main() -> int:
         print(f"  error: {e}")
         return 2
 
-    cfg = ConfigManager()  # auto-select yolov8/config.yaml first
+    cfg = ConfigManager(repo_root / "config.yaml")
     cfg_path = Path(getattr(cfg, "config_path", "config.yaml"))
     _print_kv("selected_config_path", cfg_path)
     _print_kv("selected_config_exists", _exists(cfg_path))
@@ -79,7 +85,6 @@ def main() -> int:
         issues.append(f"Selected config file does not exist: {cfg_path}")
 
     required: List[Tuple[str, Any]] = [
-        ("paths.data_config", None),
         ("paths.output", None),
         ("model.type", None),
         ("training.epochs", None),
@@ -98,7 +103,13 @@ def main() -> int:
         if val in (None, ""):
             issues.append(f"Missing/empty config value: {key}")
 
-    data_config_raw = cfg.get("paths.data_config", default=None)
+    from yolov8.utils.dataset_registry import resolve_active_dataset_config
+
+    data_config_raw = resolve_active_dataset_config(
+        config=cfg,
+        project_root=repo_root,
+    )
+    _print_kv("active_dataset_config", data_config_raw or "<not configured>")
     model_path_raw = (
         cfg.get("model.paths.train", default=None)
         or cfg.get("model.type", default=None)
@@ -122,7 +133,9 @@ def main() -> int:
     _print_kv("model_path_resolved", model_path)
     _print_kv("model_exists", _exists(model_path) if model_path else False)
 
-    if not data_config_path or not _exists(data_config_path):
+    if data_config_path is None:
+        warnings.append("No active dataset configured; select one in the dataset page before training or validation")
+    elif not _exists(data_config_path):
         issues.append(f"Dataset config not found: {data_config_path}")
     if not model_path or not _exists(model_path):
         issues.append(f"Model weights not found: {model_path}")
@@ -142,10 +155,11 @@ def main() -> int:
             print(f"{i}. {msg}")
         return 1
 
-    print("PASS")
+    print("PASS" if not warnings else "PASS (WITH WARNINGS)")
+    for i, msg in enumerate(warnings, 1):
+        print(f"{i}. {msg}")
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

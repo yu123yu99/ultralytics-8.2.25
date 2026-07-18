@@ -260,4 +260,4 @@ def check_resource_limits():
 
 ## 📚 API 参考
 
-详见 [RuntimeDashboard API 文档](../api/runtime_dashboard.md)
+详见 [RuntimeDashboard 源码入口](../../yolov8/utils/monitoring/runtime_dashboard.py)

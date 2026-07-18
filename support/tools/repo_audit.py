@@ -8,17 +8,18 @@ Goal:
       * obvious placeholder/incomplete implementations
       * suspicious patterns (TODO/FIXME, pass-only bodies, NotImplementedError, bare except, etc.)
       * import statements inventory (best-effort; does not execute imports)
-  - Emit per-file findings to JSON and a human-readable Markdown report.
+  - Print a summary by default, with optional JSON/Markdown reports when output
+    paths are explicitly provided.
 
 This script is intentionally conservative: it never imports project code.
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import io
 import json
-import os
 import re
 import sys
 import tokenize
@@ -106,9 +107,6 @@ def iter_files(root: Path) -> Iterable[Path]:
         "workspace",
     }
     skip_prefixes = {
-        ("tests", ".pytest_basetemp"),
-        ("tests", ".pytest_tmp"),
-        ("tests", "pytest_tmp"),
         ("yolov8", "runs"),
         ("yolov8", "temp"),
         ("yolov8", "test_assets"),
@@ -121,6 +119,11 @@ def iter_files(root: Path) -> Iterable[Path]:
             continue
         rel_parts = p.relative_to(root).parts
         if any(part in skip_anywhere_dirs for part in rel_parts):
+            continue
+        if any(
+            part.lower().startswith(("pytest_tmp", ".pytest_tmp", ".pytest_basetemp"))
+            for part in rel_parts[:-1]
+        ):
             continue
         if rel_parts and rel_parts[0] in skip_root_dirs:
             continue
@@ -177,6 +180,21 @@ def _is_not_implemented_raise(node: ast.Raise) -> bool:
     if isinstance(exc, ast.Call):
         return _name_of(exc.func) == "NotImplementedError"
     return False
+
+
+def _implementation_body(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.stmt]:
+    """Return executable statements after the optional function docstring."""
+    body = list(node.body)
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        return body[1:]
+    return body
 
 
 def _is_debug_breakpoint_call(node: ast.Call) -> bool:
@@ -259,13 +277,33 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
             from_imports.append(mod)
         elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             func_count += 1
-            # flag "empty" function bodies that are only `pass` or `...`
-            body = node.body or []
+            # A docstring is metadata, not an implementation. Inspect the
+            # executable body so ``docstring + pass`` cannot evade the audit.
+            body = _implementation_body(node)
             parent = parent_by_id.get(id(node))
             is_protocol_method = isinstance(parent, ast.ClassDef) and _is_protocol_class(parent)
             is_abstract_method = _has_decorator(node, "abstractmethod")
             is_contract_method = is_protocol_method or is_abstract_method
-            if len(body) == 1 and isinstance(body[0], ast.Pass) and not is_contract_method:
+            enclosing_test = (
+                _enclosing_function(parent, parent_by_id)
+                if isinstance(parent, ast.ClassDef)
+                else None
+            )
+            is_local_test_double = bool(
+                enclosing_test is not None
+                and enclosing_test.name.startswith("test_")
+            )
+            is_incomplete = not is_contract_method and not is_local_test_double
+            if is_incomplete and not body:
+                report.findings.append(
+                    Finding(
+                        kind="IncompleteImplementation",
+                        message=f"Function '{node.name}' has no executable body",
+                        line=node.lineno,
+                        column=node.col_offset,
+                    )
+                )
+            elif is_incomplete and len(body) == 1 and isinstance(body[0], ast.Pass):
                 report.findings.append(
                     Finding(
                         kind="IncompleteImplementation",
@@ -274,12 +312,21 @@ def audit_python(p: Path, text: str, report: FileReport) -> None:
                         column=node.col_offset,
                     )
                 )
-            if (
-                len(body) == 1
+            elif is_incomplete and len(body) > 1 and isinstance(body[-1], ast.Pass):
+                report.findings.append(
+                    Finding(
+                        kind="IncompleteImplementation",
+                        message=f"Function '{node.name}' ends with a top-level 'pass'",
+                        line=body[-1].lineno,
+                        column=body[-1].col_offset,
+                    )
+                )
+            elif (
+                is_incomplete
+                and len(body) == 1
                 and isinstance(body[0], ast.Expr)
                 and isinstance(getattr(body[0], "value", None), ast.Constant)
                 and body[0].value.value is Ellipsis
-                and not is_contract_method
             ):
                 report.findings.append(
                     Finding(
@@ -392,15 +439,10 @@ def severity_score(rep: FileReport) -> int:
     return score
 
 
-def write_reports(out_dir: Path, reports: list[FileReport]) -> tuple[Path, Path]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    json_path = out_dir / f"audit_{ts}.json"
-    md_path = out_dir / f"audit_{ts}.md"
-
-    payload = {
+def build_payload(root: Path, reports: list[FileReport]) -> dict[str, Any]:
+    return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "root": str(Path.cwd()),
+        "root": str(root),
         "file_count": len(reports),
         "reports": [
             {
@@ -410,12 +452,12 @@ def write_reports(out_dir: Path, reports: list[FileReport]) -> tuple[Path, Path]
             for r in reports
         ],
     }
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Markdown summary
+
+def render_markdown_report(payload: dict[str, Any], reports: list[FileReport]) -> str:
     top = sorted(reports, key=lambda r: severity_score(r), reverse=True)
     lines: list[str] = []
-    lines.append(f"# Repo Audit Report\n")
+    lines.append("# Repo Audit Report\n")
     lines.append(f"- Generated: `{payload['generated_at']}`\n")
     lines.append(f"- Files audited: **{len(reports)}**\n")
     lines.append("\n## Top issues (by severity)\n")
@@ -439,13 +481,45 @@ def write_reports(out_dir: Path, reports: list[FileReport]) -> tuple[Path, Path]
         sev = severity_score(r)
         lines.append(f"- `{r.rel_path}` — kind={r.kind}, size={r.size_bytes}, findings={len(r.findings)}, severity={sev}\n")
 
-    md_path.write_text("".join(lines), encoding="utf-8")
+    return "".join(lines)
+
+
+def render_text_summary(reports: list[FileReport]) -> str:
+    issue_files = [report for report in reports if report.findings]
+    findings_count = sum(len(report.findings) for report in reports)
+    lines = [f"[audit] done. files={len(reports)} issue_files={len(issue_files)} findings={findings_count}"]
+    for report in sorted(issue_files, key=severity_score, reverse=True)[:10]:
+        lines.append(f"[audit] {report.rel_path}: findings={len(report.findings)} severity={severity_score(report)}")
+    return "\n".join(lines)
+
+
+def write_reports(out_dir: Path, root: Path, reports: list[FileReport]) -> tuple[Path, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    json_path = out_dir / f"audit_{ts}.json"
+    md_path = out_dir / f"audit_{ts}.md"
+    payload = build_payload(root, reports)
+
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path.write_text(render_markdown_report(payload, reports), encoding="utf-8")
     return json_path, md_path
 
 
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run a conservative repository static audit.")
+    parser.add_argument("root_pos", nargs="?", type=Path, help="Repository root to audit.")
+    parser.add_argument("out_dir_pos", nargs="?", type=Path, help="Optional legacy output directory.")
+    parser.add_argument("--root", dest="root_opt", type=Path, help="Repository root to audit.")
+    parser.add_argument("--out-dir", type=Path, default=None, help="Write timestamped JSON and Markdown reports here.")
+    parser.add_argument("--json-out", type=Path, default=None, help="Write the full JSON report to this file.")
+    parser.add_argument("--markdown-out", type=Path, default=None, help="Write the Markdown report to this file.")
+    parser.add_argument("--format", choices=("text", "json"), default="text", help="Stdout format.")
+    return parser
+
+
 def main(argv: list[str]) -> int:
-    root = Path(argv[1]).resolve() if len(argv) > 1 else Path.cwd().resolve()
-    out_dir = Path(argv[2]).resolve() if len(argv) > 2 else (root / "temp" / "audit_reports")
+    args = _build_parser().parse_args(argv[1:])
+    root = (args.root_opt or args.root_pos or Path.cwd()).resolve()
 
     files = list(iter_files(root))
     reports: list[FileReport] = []
@@ -455,8 +529,23 @@ def main(argv: list[str]) -> int:
         if i % 200 == 0:
             print(f"[audit] {i}/{len(files)} files scanned...", file=sys.stderr)
 
-    json_path, md_path = write_reports(out_dir, reports)
-    print(f"[audit] done. json={json_path} md={md_path}")
+    payload = build_payload(root, reports)
+    if args.format == "json":
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(render_text_summary(reports))
+
+    if args.out_dir or args.out_dir_pos:
+        json_path, md_path = write_reports((args.out_dir or args.out_dir_pos).resolve(), root, reports)
+        print(f"[audit] reports written. json={json_path} md={md_path}")
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[audit] json written. path={args.json_out.resolve()}")
+    if args.markdown_out:
+        args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown_out.write_text(render_markdown_report(payload, reports), encoding="utf-8")
+        print(f"[audit] markdown written. path={args.markdown_out.resolve()}")
     return 0
 
 
