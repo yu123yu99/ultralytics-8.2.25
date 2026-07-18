@@ -206,11 +206,30 @@ yolov8/mined_samples/
 yolov8/weights/hub/
 data/cifar10/cifar-10-python.tar.gz
 
+# Runtime state must remain local; it may contain audit events or credentials.
+/logs/
+/data/*.db
+/data/*.db-*
+
+# Runtime-generated dataset indexes, diagnostics, and recovery backups.
+/data/**/*.cache
+/data/**/*.cache3
+*.prof
+*.pt.broken
+/tests/manual_tmp/
+/config.lock
+/config/test_temp_utils/
+/error.txt
+/support/docs/dependencies_list.txt
+/support/docs/key_dependencies.txt
+
 # Local verification artifacts
 cache/test_tensorboard/
 pytest_out.txt
 temp/
-tests/pytest_tmp/
+/tests/pytest_tmp*/
+/data/gui_compare_qa/
+/screenshots/
 deploy_package/
 deploy_tools/
 YOLOv8_*.md

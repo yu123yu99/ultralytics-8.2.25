@@ -3,8 +3,13 @@ tracked_artifact_cleanup:
   batch_size: 5000
   roots:
     - cache/test_tensorboard
+    - config/test_temp_utils
+    - data
+    - data/gui_compare_qa
     - datasets
-    - tests/pytest_tmp
+    - "tests/pytest_tmp*"
+    - tests/manual_tmp
+    - screenshots
     - temp
     - runs
     - weights
@@ -15,9 +20,18 @@ tracked_artifact_cleanup:
     - mlruns
     - yolov8/runs
     - yolov8/logs
+    - yolov8/cache
     - yolov8/temp
     - yolov8/weights/hub
   globs:
+    - "config.lock"
+    - "error.txt"
+    - "support/docs/dependencies_list.txt"
+    - "support/docs/key_dependencies.txt"
+    - "*.cache"
+    - "*.cache3"
+    - "*.prof"
+    - "*.pt.broken"
     - "*.pt"
     - "*.pth"
     - "*.onnx"
