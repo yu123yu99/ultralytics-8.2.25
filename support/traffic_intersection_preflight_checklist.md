@@ -30,11 +30,11 @@
 
 ### 2.2 首轮推荐模型
 
-- [../yolov8/weights/yolov8m.pt](../yolov8/weights/yolov8m.pt)
+- `../yolov8/weights/yolov8m.pt`
 
 ### 2.3 统一数据集
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 ---
 
@@ -84,7 +84,7 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe -c "import torch; print(torch.c
 
 必须确认下面这个文件存在：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 ### 4.2 数据集是否已经统一完成
 
@@ -153,13 +153,13 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe -c "import torch; print(torch.c
 
 当前模型应选择：
 
-- [../yolov8/weights/yolov8m.pt](../yolov8/weights/yolov8m.pt)
+- `../yolov8/weights/yolov8m.pt`
 
 ### 6.2 数据集选择
 
 当前数据集应选择：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 ### 6.3 支持矩阵检查
 

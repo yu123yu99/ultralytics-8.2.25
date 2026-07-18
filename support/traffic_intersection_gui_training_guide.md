@@ -22,7 +22,7 @@
 
 首轮推荐模型：
 
-- [../yolov8/weights/yolov8m.pt](../yolov8/weights/yolov8m.pt)
+- `../yolov8/weights/yolov8m.pt`
 
 这是当前最适合你的笔记本电脑 `RTX 4060 Laptop GPU` 的第一轮基线模型。
 
@@ -30,7 +30,7 @@
 
 训练使用的数据集 YAML：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 该数据集已经统一融合了：
 
@@ -212,7 +212,7 @@
 
 然后选择：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 ### 正常现象
 
@@ -234,7 +234,7 @@
 
 然后选择：
 
-- [../yolov8/weights/yolov8m.pt](../yolov8/weights/yolov8m.pt)
+- `../yolov8/weights/yolov8m.pt`
 
 ### 正常现象
 

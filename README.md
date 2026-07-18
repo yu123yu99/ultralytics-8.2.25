@@ -113,7 +113,7 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py system --help
 
 默认已使用：
 
-- [legacy_runtimes](legacy_runtimes)
+- `legacy_runtimes`
 
 ### 4.3 外部生态 runtime 目录
 
@@ -128,7 +128,7 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py system --help
 
 默认目录：
 
-- [ecosystem_runtimes](ecosystem_runtimes)
+- `ecosystem_runtimes`
 
 ## 5. YOLOv4 以上模型支持概览
 

@@ -6,7 +6,7 @@
 
 - `YOLOv8m` 第一轮训练
 - 数据集：
-  - [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+  - `../datasets/traffic_intersection_v1/data.yaml`
 - 显卡：
   - `NVIDIA GeForce RTX 4060 Laptop GPU`
 
@@ -41,9 +41,9 @@
 优先检查：
 
 1. 是否正确选择了数据集 YAML  
-   [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+   `../datasets/traffic_intersection_v1/data.yaml`
 2. 是否正确选择了模型权重  
-   [../yolov8/weights/yolov8m.pt](../yolov8/weights/yolov8m.pt)
+   `../yolov8/weights/yolov8m.pt`
 3. 设置页中的参数是否已经点击保存
 4. 当前模型在训练页支持矩阵中是否显示“训练可用”
 
@@ -138,7 +138,7 @@ D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe -c "import torch; print(torch.c
 
 请重新选择：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 ### 处理办法
 
