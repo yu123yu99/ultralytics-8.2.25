@@ -68,6 +68,7 @@ def _build_ui(self) -> None:
     self._template_combo.addItem("换模型前检查清单", "model_switch")
     self._template_combo.addItem("启用摄像头前检查清单", "camera_enable")
     self._template_combo.addItem("恢复备份前检查清单", "backup_restore")
+    self._template_combo.setMinimumWidth(168)
     header.addWidget(self._template_combo)
 
     self._timeline_filter_combo = QComboBox()
@@ -93,8 +94,10 @@ def _build_ui(self) -> None:
         "多站点总览",
     ):
         self._timeline_filter_combo.addItem(label, label)
+    self._timeline_filter_combo.setMinimumWidth(132)
     self._timeline_filter_combo.currentIndexChanged.connect(self._refresh_records)
     header.addWidget(self._timeline_filter_combo)
+    root.addLayout(header)
 
     actions = [
         ("生成三方关联分析", self._generate_correlation),
@@ -121,12 +124,19 @@ def _build_ui(self) -> None:
         ("打开最近文件", self._open_last_file),
         ("刷新记录", self._refresh_records),
     ]
-    for text, callback in actions:
+    action_frame = QFrame()
+    action_frame.setObjectName("ActionToolbar")
+    action_grid = QGridLayout(action_frame)
+    action_grid.setContentsMargins(8, 6, 8, 6)
+    action_grid.setHorizontalSpacing(8)
+    action_grid.setVerticalSpacing(6)
+    for index, (text, callback) in enumerate(actions):
         btn = QPushButton(text)
         btn.setObjectName("BtnPrimary" if text == "生成离线诊断包" else "BtnSecondary")
+        btn.setMinimumWidth(118)
         btn.clicked.connect(callback)
-        header.addWidget(btn)
-    root.addLayout(header)
+        action_grid.addWidget(btn, index // 5, index % 5)
+    root.addWidget(action_frame)
 
     grid = QGridLayout()
     grid.setHorizontalSpacing(10)
@@ -182,9 +192,9 @@ def _build_ui(self) -> None:
         create_yolo_support_panel(
             self,
             self._refresh_support_panel,
-            title="YOLO æ¯æç©éµ",
-            button_text="å·æ°æ¯æç©éµ",
-            summary_text="æ­£å¨è¯»åè¿ç»´é­ç¯é¾å½åæ¨¡åçå®¶æä¸ä»»å¡è½å...",
+            title="YOLO 支持矩阵",
+            button_text="刷新支持矩阵",
+            summary_text="正在读取运维闭环链当前模型的家族与任务能力...",
         )
     )
 

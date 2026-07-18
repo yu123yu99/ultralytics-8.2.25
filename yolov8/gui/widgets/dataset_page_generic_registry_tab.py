@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.ui_components import create_data_table, muted_label, primary_button, secondary_button, section_title
 from yolov8.utils.dataset_registry import (
@@ -36,6 +37,31 @@ from yolov8.utils.dataset_registry import (
 
 
 TASK_TYPES = ("detect", "segment", "pose", "classify", "obb")
+
+
+def _generic_registry_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_generic_registry.{key}")
+
+
+def _generic_registry_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_generic_registry_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_generic_registry_default_int(
+            f"toast_{duration_name or _generic_registry_duration_name(level)}_duration_ms"
+        ),
+    )
 
 
 def _record_status(record: DatasetRegistryRecord) -> tuple[str, str]:
@@ -211,7 +237,7 @@ def _generic_dataset_register(self) -> None:
     data_config = self._generic_dataset_path_edit.text().strip()
     task_type = self._generic_dataset_task_combo.currentText()
     if not data_config:
-        ToastNotification.show_message("请先选择 data.yaml 或数据集目录。", level="WARN")
+        _show_generic_registry_toast("请先选择 data.yaml 或数据集目录。", "WARN")
         return
     validation = validate_dataset_config(data_config)
     if not name:
@@ -228,27 +254,27 @@ def _generic_dataset_register(self) -> None:
     )
     self._generic_dataset_refresh()
     if record.valid:
-        ToastNotification.show_message(
+        _show_generic_registry_toast(
             f"数据集已注册{'并设为默认' if should_set_active else ''}：{record.name}",
-            level="OK",
+            "OK",
         )
     else:
-        ToastNotification.show_message("数据集已注册，但需要检查路径或 data.yaml 字段。", level="WARN")
+        _show_generic_registry_toast("数据集已注册，但需要检查路径或 data.yaml 字段。", "WARN")
 
 
 def _generic_dataset_set_active(self) -> None:
     record = _selected_generic_dataset_record(self)
     if record is None:
-        ToastNotification.show_message("请先选择一个已注册数据集。", level="WARN")
+        _show_generic_registry_toast("请先选择一个已注册数据集。", "WARN")
         return
     validation = validate_dataset_config(record.data_config)
     if not validation.usable:
-        ToastNotification.show_message("当前数据集还不可用，请先修复 data.yaml 或目录路径。", level="WARN")
+        _show_generic_registry_toast("当前数据集还不可用，请先修复 data.yaml 或目录路径。", "WARN")
         self._generic_dataset_refresh()
         return
     stored_path = set_active_dataset(record.data_config, name=record.name, config=GUIConfigManager())
     self._generic_dataset_refresh()
-    ToastNotification.show_message(f"默认数据集已更新：{stored_path}", level="OK")
+    _show_generic_registry_toast(f"默认数据集已更新：{stored_path}", "OK")
 
 
 def install_dataset_page_generic_registry_tab(dataset_page_cls) -> None:

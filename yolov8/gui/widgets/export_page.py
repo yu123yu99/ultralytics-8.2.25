@@ -14,6 +14,14 @@ from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.utils.open_path import open_path
 from yolov8.gui.widgets.export_page_helpers import _ExportThread
 from yolov8.gui.widgets.export_page_sections import install_export_page_sections
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
+from yolov8.gui.widgets.operation_status import (
+    STATUS_ERROR,
+    STATUS_RUNNING,
+    STATUS_SUCCESS,
+    STATUS_WARNING,
+    set_status_label,
+)
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.yolo_support_panel import populate_yolo_support_panel
 from yolov8.utils.openvino_availability import (
@@ -41,6 +49,18 @@ from yolov8.utils.yolo_family_adapter import (
 logger = logging.getLogger(__name__)
 
 
+def _export_page_default_int(key: str) -> int:
+    return get_gui_int_default(f"export_page.{key}")
+
+
+def _export_page_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _export_page_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
 class ExportPage(QWidget):
     """用于模型导出与部署格式转换的页面。"""
 
@@ -53,6 +73,27 @@ class ExportPage(QWidget):
         if hasattr(self, "_fmt_combo"):
             self._fmt_combo.currentTextChanged.connect(lambda *_: self._refresh_model_capability_state())
         self._refresh_model_capability_state()
+
+    def _show_export_toast(self, message: str, level: str, duration_name: str) -> None:
+        ToastNotification.show_message(
+            message,
+            level=level,
+            duration_ms=_export_page_default_int(f"toast_{duration_name}_duration_ms"),
+        )
+
+    def _set_result_status(self, message: str, object_name: str) -> None:
+        if hasattr(self, "_result_status_lbl"):
+            set_status_label(self._result_status_lbl, message, object_name)
+
+    def _show_result_warning(self, message: str) -> None:
+        self._set_result_status(message, STATUS_WARNING)
+        self._show_export_toast(message, "WARN", "warning")
+
+    def _show_result_error(self, action_label: str, exc: Exception) -> None:
+        logger.exception("[ExportPage] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        self._set_result_status(message, STATUS_ERROR)
+        self._show_export_toast(message, "ERROR", "error")
 
     def _format_support_state(
         self,
@@ -213,9 +254,10 @@ class ExportPage(QWidget):
             self._model_lbl.setText(Path(model_path).name)
             return str(model_path)
         except Exception:
-            ToastNotification.show_message(
+            self._show_export_toast(
                 "请先选择模型权重文件。",
-                level="WARN",
+                "WARN",
+                "warning",
             )
             return None
 
@@ -228,7 +270,7 @@ class ExportPage(QWidget):
             return
         _profile, can_export, hint = self._resolve_export_capability_state(model_path)
         if not can_export:
-            ToastNotification.show_message(hint, level="WARN")
+            self._show_export_toast(hint, "WARN", "warning")
             self._refresh_model_capability_state()
             return
 
@@ -239,6 +281,11 @@ class ExportPage(QWidget):
         self._progress.setValue(0)
         self._result_path_lbl.setText("—")
         self._result_size_lbl.setText("文件大小: —")
+        set_status_label(
+            self._result_status_lbl,
+            f"Running: exporting {fmt.upper()}...",
+            STATUS_RUNNING,
+        )
         self._btn_open.setEnabled(False)
         self._btn_export.setEnabled(False)
         self._btn_export.setText("导出中...")
@@ -255,7 +302,7 @@ class ExportPage(QWidget):
         self._thread.error_occurred.connect(self._on_error)
         self._thread.finished.connect(self._on_finished)
         self._thread.start()
-        ToastNotification.show_message(f"已开始导出 {fmt.upper()}。", level="INFO")
+        self._show_export_toast(f"已开始导出 {fmt.upper()}。", "INFO", "start")
 
     def _on_progress(self, pct: int, msg: str) -> None:
         self._progress.setValue(pct)
@@ -264,25 +311,49 @@ class ExportPage(QWidget):
     def _on_result(self, path: str) -> None:
         self._exported_path = path
         self._result_path_lbl.setText(path)
+        set_status_label(
+            self._result_status_lbl,
+            f"Ready: exported {Path(path).name}",
+            STATUS_SUCCESS,
+        )
         try:
             size_mb = Path(path).stat().st_size / 1024 / 1024
             self._result_size_lbl.setText(f"文件大小: {size_mb:.2f} MB")
         except Exception:
             pass
         self._btn_open.setEnabled(True)
-        ToastNotification.show_message(f"导出完成: {Path(path).name}", level="OK")
+        self._show_export_toast(f"导出完成: {Path(path).name}", "OK", "success")
 
     def _on_error(self, msg: str) -> None:
-        self._status_lbl.setText(f"[错误] {msg[:80]}")
-        ToastNotification.show_message(f"导出失败: {msg[:40]}", level="ERROR")
+        self._status_lbl.setText(
+            f"[错误] {_export_page_preview(msg, 'status_error_preview_max_chars')}"
+        )
+        self._exported_path = ""
+        self._btn_open.setEnabled(False)
+        set_status_label(
+            self._result_status_lbl,
+            f"Failed: {msg}",
+            STATUS_ERROR,
+        )
+        self._show_export_toast(
+            f"导出失败: {_export_page_preview(msg, 'toast_error_message_max_chars')}",
+            "ERROR",
+            "error",
+        )
 
     def _on_finished(self) -> None:
         self._refresh_model_capability_state()
         self._btn_export.setText("开始导出")
 
     def _on_open_dir(self) -> None:
-        if self._exported_path:
+        if not self._exported_path:
+            self._show_result_warning("暂无可打开的导出结果，请先完成一次模型导出。")
+            return
+        try:
             open_path(Path(self._exported_path), select=True)
+            self._set_result_status(f"已打开导出目录：{self._exported_path}", STATUS_SUCCESS)
+        except Exception as exc:
+            self._show_result_error("打开导出目录", exc)
 
 
 install_export_page_sections(ExportPage)

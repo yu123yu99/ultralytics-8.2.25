@@ -65,12 +65,6 @@ class PseudoLabelDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("🏷️ 半监督伪打标与提纯引擎")
         self.resize(650, 480)
-        self.setStyleSheet(
-            "QDialog{background:#111827;} QLabel{color:#E5E7EB;}"
-            "QPushButton{background:#374151;color:#F3F4F6;border-radius:4px;padding:6px;}"
-            "QPushButton[objectName='Primary']{background:#3B82F6;font-weight:bold;}"
-            "QLineEdit,QSpinBox,QDoubleSpinBox{background:#1F2937;color:#F9FAFB;border:1px solid #4B5563;border-radius:3px;padding:3px;}"
-        )
         self._build_ui()
         
     def _build_ui(self):
@@ -108,14 +102,14 @@ class PseudoLabelDialog(QDialog):
         
         # Run btn
         self.btn_run = QPushButton("⚡ 生成高配伪标签库")
-        self.btn_run.setObjectName("Primary")
+        self.btn_run.setObjectName("BtnPrimary")
         self.btn_run.clicked.connect(self._on_run)
         root.addWidget(self.btn_run)
         
         # Log
         self.log_txt = QTextEdit()
         self.log_txt.setReadOnly(True)
-        self.log_txt.setStyleSheet("background:#0A0E1A; color:#A5B4FC; font-family:Consolas,monospace;")
+        self.log_txt.setObjectName("CodeDisplay")
         root.addWidget(self.log_txt)
 
     def _add_path_row(self, layout, label, attr, placeholder, is_dir=False):
@@ -125,6 +119,7 @@ class PseudoLabelDialog(QDialog):
         setattr(self, attr, edit)
         row.addWidget(edit)
         btn = QPushButton("浏览")
+        btn.setObjectName("BtnSecondary")
         def _pick():
             if is_dir:
                 p = QFileDialog.getExistingDirectory(self, "选择文件夹")

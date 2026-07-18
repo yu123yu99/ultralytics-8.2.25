@@ -5,9 +5,18 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+)
 
+from yolov8.gui.main_window.dashboard_layout import DashboardLayoutSettings
 from yolov8.gui.main_window.quick_actions import QUICK_ACTIONS, QuickActionSpec
+from yolov8.utils.config import get_config_manager
 
 
 class QuickActionButton(QPushButton):
@@ -59,11 +68,23 @@ class QuickActionPanel(QFrame):
 
     action_requested = Signal(str)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(
+        self,
+        parent=None,
+        *,
+        layout_settings: DashboardLayoutSettings | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("QuickActionPanel")
         self.setAccessibleName("主流程快速入口")
+        self._layout_settings = (
+            layout_settings
+            if layout_settings is not None
+            else DashboardLayoutSettings.from_config(get_config_manager())
+        )
         self._buttons: dict[str, QuickActionButton] = {}
+        self._ordered_buttons: list[QuickActionButton] = []
+        self._column_count = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -80,18 +101,41 @@ class QuickActionPanel(QFrame):
         header.addWidget(subtitle, 1)
         root.addLayout(header)
 
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(8)
+        self._grid = QGridLayout()
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(8)
+        self._grid.setVerticalSpacing(8)
         for index, action in enumerate(QUICK_ACTIONS, start=1):
             button = QuickActionButton(action, index, self)
-            button.clicked.connect(lambda _checked=False, action_id=action.action_id: self.action_requested.emit(action_id))
-            row = (index - 1) // 3
-            col = (index - 1) % 3
-            grid.addWidget(button, row, col)
+            button.clicked.connect(
+                lambda _checked=False, action_id=action.action_id: (
+                    self.action_requested.emit(action_id)
+                )
+            )
             self._buttons[action.action_id] = button
-        root.addLayout(grid)
+            self._ordered_buttons.append(button)
+        root.addLayout(self._grid)
+        self._reflow(self._layout_settings.quick_action_columns(self.width()))
+
+    @property
+    def column_count(self) -> int:
+        return self._column_count
+
+    def _reflow(self, columns: int) -> None:
+        if columns == self._column_count:
+            return
+        for button in self._ordered_buttons:
+            self._grid.removeWidget(button)
+        for index, button in enumerate(self._ordered_buttons):
+            self._grid.addWidget(button, index // columns, index % columns)
+        for column in range(3):
+            self._grid.setColumnStretch(column, 1 if column < columns else 0)
+        self._column_count = columns
+        self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._reflow(self._layout_settings.quick_action_columns(event.size().width()))
 
 
 __all__ = ["QuickActionButton", "QuickActionPanel"]

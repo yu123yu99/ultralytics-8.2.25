@@ -18,36 +18,8 @@ from yolov8.utils.yolo_legacy_runtime import (
 
 def _make_group(title: str) -> QGroupBox:
     group = QGroupBox(title)
-    group.setStyleSheet(
-        """
-        QGroupBox {
-            border: 1px solid #30363D;
-            border-radius: 6px;
-            margin-top: 12px;
-            padding: 10px 12px;
-            color: #6B7280;
-            font-size: 11px;
-            font-weight: 600;
-        }
-        QGroupBox::title {
-            subcontrol-origin: margin;
-            subcontrol-position: top left;
-            padding: 0 8px;
-            color: #9CA3AF;
-            font-size: 12px;
-        }
-    """
-    )
+    group.setObjectName("SettingsGroup")
     return group
-
-
-def _btn_style(color: str) -> str:
-    return (
-        f"QPushButton {{ background: {color}22; color: {color}; border: 1px solid {color}44; "
-        f"border-radius: 5px; padding: 5px 14px; font-size: 12px; }}"
-        f"QPushButton:hover {{ background: {color}44; }}"
-        f"QPushButton:disabled {{ opacity: 0.5; }}"
-    )
 
 
 class _BackupThread(QThread):
@@ -151,6 +123,5 @@ __all__ = [
     "_EcosystemRuntimeInstallThread",
     "_LegacyRuntimeInstallThread",
     "_RestoreThread",
-    "_btn_style",
     "_make_group",
 ]

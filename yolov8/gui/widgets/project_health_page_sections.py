@@ -25,13 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from yolov8.gui.widgets.project_health_page_helpers import PAGE_STYLE
-
-
-
 def _build_ui(self) -> None:
     self.setObjectName("ProjectHealthPage")
-    self.setStyleSheet(PAGE_STYLE)
 
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
@@ -164,17 +159,17 @@ def _build_summary_row(self) -> QGridLayout:
     self._fail_value_lbl = QLabel("0")
 
     cards = (
-        ("检查项", self._total_value_lbl, "#00E5FF"),
-        ("正常", self._ok_value_lbl, "#10B981"),
-        ("提醒", self._warn_value_lbl, "#F59E0B"),
-        ("异常", self._fail_value_lbl, "#EF4444"),
+        ("检查项", self._total_value_lbl, "MetricValue"),
+        ("正常", self._ok_value_lbl, "MetricValueGreen"),
+        ("提醒", self._warn_value_lbl, "MetricValueWarn"),
+        ("异常", self._fail_value_lbl, "MetricValueError"),
     )
-    for col, (label, value_label, color) in enumerate(cards):
-        row.addWidget(_make_summary_card(label, value_label, color), 0, col)
+    for col, (label, value_label, object_name) in enumerate(cards):
+        row.addWidget(_make_summary_card(label, value_label, object_name), 0, col)
     return row
 
 
-def _make_summary_card(title: str, value_label: QLabel, color: str) -> QFrame:
+def _make_summary_card(title: str, value_label: QLabel, object_name: str) -> QFrame:
     card = QFrame()
     card.setObjectName("Card")
     layout = QVBoxLayout(card)
@@ -185,7 +180,7 @@ def _make_summary_card(title: str, value_label: QLabel, color: str) -> QFrame:
     title_label.setObjectName("MutedText")
     layout.addWidget(title_label)
 
-    value_label.setStyleSheet(f"color:{color}; font-size:24px; font-weight:800;")
+    value_label.setObjectName(object_name)
     layout.addWidget(value_label)
     return card
 

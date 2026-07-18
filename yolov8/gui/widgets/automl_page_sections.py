@@ -22,6 +22,7 @@ from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("AutoMLPage")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
@@ -31,6 +32,7 @@ def _build_ui(self) -> None:
     root.addWidget(title)
 
     splitter = QSplitter(Qt.Orientation.Horizontal)
+    splitter.setObjectName("AutoMLSplitter")
     splitter.addWidget(_build_left_panel(self))
     splitter.addWidget(_build_right_panel(self))
     splitter.setStretchFactor(0, 1)
@@ -47,7 +49,7 @@ def _build_left_panel(self) -> QFrame:
     layout.setSpacing(10)
 
     self._model_lbl = QLabel("将使用默认训练模型")
-    self._model_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._model_lbl.setObjectName("SecondaryText")
     self._model_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
     )
@@ -58,7 +60,7 @@ def _build_left_panel(self) -> QFrame:
     layout.addLayout(_row("模型权重:", self._model_lbl, btn_model))
 
     self._data_lbl = QLabel("未选择")
-    self._data_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._data_lbl.setObjectName("SecondaryText")
     self._data_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
     )
@@ -77,9 +79,7 @@ def _build_left_panel(self) -> QFrame:
     layout.addLayout(_simple_row("搜索策略:", self._strategy_combo))
 
     self._strategy_hint = QLabel("")
-    self._strategy_hint.setStyleSheet(
-        "color:#6B7280; font-size:10px; font-style:italic;"
-    )
+    self._strategy_hint.setObjectName("MutedText")
     self._strategy_hint.setWordWrap(True)
     layout.addWidget(self._strategy_hint)
 
@@ -100,7 +100,7 @@ def _build_left_panel(self) -> QFrame:
 
     sep = QFrame()
     sep.setFrameShape(QFrame.Shape.HLine)
-    sep.setStyleSheet("color:#1F2937;")
+    sep.setObjectName("SeparatorLine")
     layout.addWidget(sep)
 
     lbl_best = QLabel("最优参数")
@@ -151,7 +151,7 @@ def _simple_row(label_text: str, widget) -> QHBoxLayout:
     row = QHBoxLayout()
     label = QLabel(label_text)
     label.setFixedWidth(100)
-    label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+    label.setObjectName("MutedText")
     row.addWidget(label)
     row.addWidget(widget, 1)
     return row
@@ -161,7 +161,7 @@ def _row(label_text: str, content, button) -> QHBoxLayout:
     row = QHBoxLayout()
     label = QLabel(label_text)
     label.setFixedWidth(100)
-    label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+    label.setObjectName("MutedText")
     row.addWidget(label)
 
     inner = QHBoxLayout()

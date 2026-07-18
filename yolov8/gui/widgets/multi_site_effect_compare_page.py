@@ -3,6 +3,7 @@
 """多站点效果对比页。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -33,6 +34,9 @@ from yolov8.utils.ops_feature_hub import (
     list_multi_site_effect_comparison_reports,
 )
 from yolov8.utils.yolo_family_adapter import build_model_profile
+
+
+logger = logging.getLogger(__name__)
 
 
 def _value(obj, key: str, default=""):
@@ -66,6 +70,44 @@ class MultiSiteEffectComparePage(QWidget):
         self._last_open_path = ""
         self._build_ui()
         self._refresh_page()
+
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_effect_view(self, message: str) -> None:
+        self._latest_report = None
+        self._rows = []
+        self._camera_rows = []
+        self._class_rows = []
+        self._model_rows = []
+        self._roi_rule_rows = []
+        self._last_open_path = ""
+        self._summary_lbl.setText(f"刷新效果对比失败：{message}")
+        for table in (
+            self._table,
+            self._camera_table,
+            self._class_table,
+            self._model_table,
+            self._roi_rule_table,
+        ):
+            table.setRowCount(0)
+        self._detail_text.setPlainText(f"多站点效果对比刷新失败：{message}")
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[MultiSiteEffectCompare] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_effect_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
+    def _report_action_warning(self, message: str) -> None:
+        self._set_status(message, "StatusWarningLabel")
+        ToastNotification.show_message(message, level="WARN")
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -156,7 +198,8 @@ class MultiSiteEffectComparePage(QWidget):
 
     def apply_navigation_context(self, context: dict | None) -> None:
         self._navigation_context = dict(context or {})
-        self._apply_navigation_context()
+        if not self._apply_navigation_context() and self._navigation_context:
+            self._report_action_warning("未找到深链上下文对应的站点或摄像头。")
 
     def _apply_navigation_context(self) -> bool:
         context = self._navigation_context
@@ -171,7 +214,7 @@ class MultiSiteEffectComparePage(QWidget):
             site_name = str(_value(item, "site_name", "") or "")
             if (target_site_id and site_id == target_site_id) or (target_site_name and target_site_name in site_name):
                 self._table.selectRow(row)
-                self._status_lbl.setText(f"已根据深链上下文定位到站点：{site_name or site_id}")
+                self._set_status(f"已根据深链上下文定位到站点：{site_name or site_id}")
                 self._refresh_detail()
                 return True
 
@@ -180,38 +223,41 @@ class MultiSiteEffectComparePage(QWidget):
             camera_label = str(_value(item, "camera_label", "") or "")
             if target_camera and (target_camera == camera_id or target_camera in camera_label):
                 self._camera_table.selectRow(row)
-                self._status_lbl.setText(f"已根据深链上下文定位到摄像头：{camera_label or camera_id}")
+                self._set_status(f"已根据深链上下文定位到摄像头：{camera_label or camera_id}")
                 self._refresh_detail()
                 return True
         return False
 
     def _refresh_page(self) -> None:
-        reports = list_multi_site_effect_comparison_reports(project_root=self._project_root, limit=10)
-        self._latest_report = reports[0] if reports else None
-        self._rows = list(_value(self._latest_report, "rows", []) or [])
-        self._camera_rows = list(_value(self._latest_report, "camera_rows", []) or [])
-        self._class_rows = list(_value(self._latest_report, "class_deltas", []) or [])
-        self._model_rows = list(_value(self._latest_report, "model_diffs", []) or [])
-        self._roi_rule_rows = list(_value(self._latest_report, "roi_rule_rows", []) or [])
+        try:
+            reports = list_multi_site_effect_comparison_reports(project_root=self._project_root, limit=10)
+            self._latest_report = reports[0] if reports else None
+            self._rows = list(_value(self._latest_report, "rows", []) or [])
+            self._camera_rows = list(_value(self._latest_report, "camera_rows", []) or [])
+            self._class_rows = list(_value(self._latest_report, "class_deltas", []) or [])
+            self._model_rows = list(_value(self._latest_report, "model_diffs", []) or [])
+            self._roi_rule_rows = list(_value(self._latest_report, "roi_rule_rows", []) or [])
 
-        self._fill_site_table()
-        self._fill_camera_table()
-        self._fill_class_table()
-        self._fill_model_table()
-        self._fill_roi_rule_table()
+            self._fill_site_table()
+            self._fill_camera_table()
+            self._fill_class_table()
+            self._fill_model_table()
+            self._fill_roi_rule_table()
 
-        if self._latest_report is not None:
-            self._summary_lbl.setText(
-                f"最新对比：{_value(self._latest_report, 'verdict', '-')}"
-                f" | 站点改善 {int(_value(self._latest_report, 'improved_sites', 0) or 0)} 个"
-                f" | 需关注 {int(_value(self._latest_report, 'regressed_sites', 0) or 0)} 个"
-                f" | 摄像头样本 {len(self._camera_rows)} 路"
-            )
-        else:
-            self._summary_lbl.setText("尚未生成多站点效果对比。")
-        self._refresh_support_panel()
-        if not self._apply_navigation_context():
-            self._refresh_detail()
+            if self._latest_report is not None:
+                self._summary_lbl.setText(
+                    f"最新对比：{_value(self._latest_report, 'verdict', '-')}"
+                    f" | 站点改善 {int(_value(self._latest_report, 'improved_sites', 0) or 0)} 个"
+                    f" | 需关注 {int(_value(self._latest_report, 'regressed_sites', 0) or 0)} 个"
+                    f" | 摄像头样本 {len(self._camera_rows)} 路"
+                )
+            else:
+                self._summary_lbl.setText("尚未生成多站点效果对比。")
+            self._refresh_support_panel()
+            if not self._apply_navigation_context():
+                self._refresh_detail()
+        except Exception as exc:
+            self._report_action_error("刷新多站点效果对比", exc, reset_view=True)
 
     def _refresh_support_panel(self) -> None:
         model_path = str(_value(self._latest_report, "model_path", "") or "").strip()
@@ -368,28 +414,36 @@ class MultiSiteEffectComparePage(QWidget):
             )
         self._detail_text.setPlainText("\n".join(lines))
         if not self._navigation_context:
-            self._status_lbl.setText("多站点效果对比已刷新。")
+            self._set_status("多站点效果对比已刷新。")
 
     def _generate_report(self) -> None:
-        report = build_multi_site_effect_comparison_report(project_root=self._project_root)
+        try:
+            report = build_multi_site_effect_comparison_report(project_root=self._project_root)
+        except Exception as exc:
+            self._report_action_error("生成多站点效果对比", exc)
+            return
         self._last_open_path = report.pdf_path or report.html_path or report.markdown_path
         self._navigation_context = {}
         self._refresh_page()
+        self._set_status(f"效果对比已生成：{report.verdict}")
         ToastNotification.show_message(f"效果对比已生成：{report.verdict}", level="OK")
 
     def _open_report(self) -> None:
         if self._latest_report is None:
-            ToastNotification.show_message("请先生成一份效果对比报告。", level="WARN")
+            self._report_action_warning("请先生成一份效果对比报告。")
             return
         path = Path(str(_value(self._latest_report, "pdf_path", "") or _value(self._latest_report, "html_path", "") or _value(self._latest_report, "markdown_path", "")))
         if not path.exists():
-            ToastNotification.show_message("效果对比报告不存在，请重新生成。", level="WARN")
+            self._set_status("效果对比报告不存在，请重新生成。", "StatusErrorLabel")
+            ToastNotification.show_message("效果对比报告不存在，请重新生成。", level="ERROR")
             return
         self._last_open_path = str(path)
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self._set_status("已打开效果对比报告。")
             ToastNotification.show_message("已打开效果对比报告。", level="OK")
         else:
-            ToastNotification.show_message("打开报告失败，请检查系统权限。", level="WARN")
+            self._set_status("打开报告失败，请检查系统权限。", "StatusErrorLabel")
+            ToastNotification.show_message("打开报告失败，请检查系统权限。", level="ERROR")
 
 
 __all__ = ["MultiSiteEffectComparePage"]

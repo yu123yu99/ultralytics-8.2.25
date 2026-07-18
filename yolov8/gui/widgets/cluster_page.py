@@ -20,7 +20,7 @@ import uuid
 import time
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QLineEdit,
     QTableWidgetItem,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import DEFAULT_MODEL_PATH, GUIConfigManager
+from yolov8.gui.utils.text_edit import append_plain_text
 from yolov8.gui.widgets.cluster_page_helpers import (
     _DiscoveryQThread,
     _SendTaskThread,
@@ -45,6 +46,8 @@ logger = logging.getLogger(__name__)
 class ClusterPage(QWidget):
     """集群管理控制中心页面。"""
 
+    _task_log_message = Signal(str)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._config = GUIConfigManager()
@@ -53,6 +56,10 @@ class ClusterPage(QWidget):
         self._worker_thread: Optional[_WorkerThread] = None
         self._nodes_cache: dict = {}
         self._build_ui()
+        self._task_log_message.connect(self._append_task_log)
+
+    def _append_task_log(self, message: str) -> None:
+        append_plain_text(self._task_log, message)
 
     # ── 节点探测槽 ─────────────────────────────────────────────────
     def _on_toggle_discovery(self) -> None:
@@ -106,15 +113,13 @@ class ClusterPage(QWidget):
         ip = self._target_ip_edit.text().strip()
         if not ip:
             ToastNotification.show_message("请输入目标 IP", level="WARN"); return
-        self._task_log.append(f"[连通性测试] 正在 Ping {ip} …")
+        self._task_log_message.emit(f"[连通性测试] 正在 Ping {ip} …")
         try:
             from yolov8.core.cluster_task_engine import ClusterMasterClient
             st = ClusterMasterClient.ping(ip)
-            color = "#10B981" if st == "ok" else "#EF4444"
-            self._task_log.append(
-                f'<span style="color:{color}">[连通性测试] {ip} → {st}</span>')
+            self._task_log_message.emit(f"[连通性测试] {ip} → {st}")
         except Exception as exc:
-            self._task_log.append(f"[错误] {exc}")
+            self._task_log_message.emit(f"[错误] {exc}")
 
     def _on_send_task(self) -> None:
         if self._task_thread and self._task_thread.isRunning():
@@ -137,7 +142,7 @@ class ClusterPage(QWidget):
             "device":     "cpu",
         }
         self._task_thread = _SendTaskThread(ip, spec, parent=self)
-        self._task_thread.log_line.connect(self._task_log.append)
+        self._task_thread.log_line.connect(self._task_log_message.emit)
         self._task_thread.finished_ok.connect(
             lambda: ToastNotification.show_message("任务发送成功", level="OK"))
         self._task_thread.start()
@@ -150,9 +155,9 @@ class ClusterPage(QWidget):
         try:
             from yolov8.core.cluster_task_engine import ClusterMasterClient
             ClusterMasterClient.stop_task(ip)
-            self._task_log.append(f"[Master] 已向 {ip} 发送停止指令")
+            self._task_log_message.emit(f"[Master] 已向 {ip} 发送停止指令")
         except Exception as exc:
-            self._task_log.append(f"[错误] {exc}")
+            self._task_log_message.emit(f"[错误] {exc}")
 
     # ── Worker 槽 ──────────────────────────────────────────────────
     def _on_toggle_worker(self) -> None:

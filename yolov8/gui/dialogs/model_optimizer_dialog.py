@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Minimal model optimizer dialog used by the legacy GUI compatibility suite."""
+"""Model export optimizer dialog with validated background execution."""
 
 from __future__ import annotations
 
-import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -14,10 +17,19 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
+    QStyle,
     QVBoxLayout,
+)
+
+from yolov8.optimization.export_request import (
+    ModelExportRequest,
+    SUPPORTED_EXPORT_FORMATS,
+    precision_capabilities,
 )
 
 
@@ -25,16 +37,26 @@ class ModelOptimizerThread(QThread):
     finished_signal = Signal(str)
     failed_signal = Signal(str)
 
-    def __init__(self, model_path: str, export_format: str, use_int8: bool, use_fp16: bool) -> None:
+    def __init__(
+        self,
+        model_path: str,
+        export_format: str,
+        use_int8: bool,
+        use_fp16: bool,
+        optimize_func: Callable[..., Any] | None = None,
+    ) -> None:
         super().__init__()
         self.model_path = model_path
         self.export_format = export_format
         self.use_int8 = use_int8
         self.use_fp16 = use_fp16
+        self._optimize_func = optimize_func
 
     def run(self) -> None:  # pragma: no cover
         try:
-            from yolov8.model_optimizer import optimize_model
+            optimize_model = self._optimize_func
+            if optimize_model is None:
+                from yolov8.model_optimizer import optimize_model
 
             result = optimize_model(
                 self.model_path,
@@ -48,7 +70,7 @@ class ModelOptimizerThread(QThread):
 
 
 class ModelOptimizerDialog(QDialog):
-    """Small optimization dialog with real config/state handling."""
+    """Export a PyTorch model without blocking or orphaning GUI threads."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -60,11 +82,19 @@ class ModelOptimizerDialog(QDialog):
 
         self.model_path_edit = QLineEdit(self)
         self.format_combo = QComboBox(self)
-        self.format_combo.addItems(["onnx", "engine", "openvino"])
+        self.format_combo.addItems(SUPPORTED_EXPORT_FORMATS)
         self.int8_checkbox = QCheckBox("启用 INT8 量化", self)
         self.fp16_checkbox = QCheckBox("启用 FP16 导出", self)
+        self.status_label = QLabel("请选择 PyTorch 模型和目标格式", self)
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.hide()
 
         self._build_ui()
+        self.format_combo.currentTextChanged.connect(self._refresh_precision_options)
+        self.int8_checkbox.toggled.connect(self._on_int8_toggled)
+        self.fp16_checkbox.toggled.connect(self._on_fp16_toggled)
+        self._refresh_precision_options(self.format_combo.currentText())
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -74,7 +104,12 @@ class ModelOptimizerDialog(QDialog):
         browse_row.addWidget(self.model_path_edit)
 
         browse_button = QPushButton("浏览", self)
+        browse_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
+        )
+        browse_button.setToolTip("选择 PyTorch 模型")
         browse_button.clicked.connect(self.browse_model)
+        self.browse_button = browse_button
         browse_row.addWidget(browse_button)
 
         form.addRow("模型路径", browse_row)
@@ -82,21 +117,31 @@ class ModelOptimizerDialog(QDialog):
         form.addRow("", self.int8_checkbox)
         form.addRow("", self.fp16_checkbox)
         layout.addLayout(form)
+        layout.addWidget(self.status_label)
+        layout.addWidget(self.progress_bar)
 
         button_row = QHBoxLayout()
         button_row.addStretch()
 
-        optimize_button = QPushButton("开始优化", self)
-        optimize_button.clicked.connect(self.start_optimization)
-        button_row.addWidget(optimize_button)
+        self.optimize_button = QPushButton("开始优化", self)
+        self.optimize_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
+        )
+        self.optimize_button.clicked.connect(self.start_optimization)
+        button_row.addWidget(self.optimize_button)
 
-        close_button = QPushButton("关闭", self)
-        close_button.clicked.connect(self.close)
-        button_row.addWidget(close_button)
+        self.close_button = QPushButton("关闭", self)
+        self.close_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogCloseButton)
+        )
+        self.close_button.clicked.connect(self.close)
+        button_row.addWidget(self.close_button)
         layout.addLayout(button_row)
 
     def browse_model(self) -> None:
-        file_path, _ = QFileDialog.getOpenFileName(self, "选择模型", "", "Model Files (*.pt *.onnx *.engine)")
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "选择模型", "", "PyTorch Models (*.pt)"
+        )
         if file_path:
             self.model_path_edit.setText(file_path)
 
@@ -109,29 +154,88 @@ class ModelOptimizerDialog(QDialog):
         }
 
     def start_optimization(self) -> None:
+        if self.process_thread is not None and self.process_thread.isRunning():
+            QMessageBox.information(self, "正在优化", "当前模型优化尚未结束，请稍候。")
+            return
+
         config = self.get_config()
-        model_path = config["model_path"]
-        if not model_path:
-            QMessageBox.warning(self, "缺少模型", "请先选择待优化的模型文件。")
+        try:
+            request = ModelExportRequest.create(
+                config["model_path"],
+                export_format=config["export_format"],
+                int8=config["int8"],
+                fp16=config["fp16"],
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            QMessageBox.warning(self, "优化配置无效", str(exc))
             return
 
         self.process_thread = ModelOptimizerThread(
-            model_path=model_path,
-            export_format=config["export_format"],
-            use_int8=config["int8"],
-            use_fp16=config["fp16"],
+            model_path=str(request.model_path),
+            export_format=request.export_format,
+            use_int8=request.int8,
+            use_fp16=request.fp16,
         )
         self.process_thread.finished_signal.connect(self._on_optimization_finished)
         self.process_thread.failed_signal.connect(self._on_optimization_failed)
+        self.process_thread.finished.connect(self._on_thread_finished)
+        self._set_running_state(True)
         self.process_thread.start()
 
     def _on_optimization_finished(self, result_path: str) -> None:
-        if result_path and os.getenv("PYTEST_CURRENT_TEST") is None:
+        self.status_label.setText(f"优化完成：{Path(result_path).name}")
+        if result_path:
             QMessageBox.information(self, "优化完成", f"导出结果: {result_path}")
 
     def _on_optimization_failed(self, error_message: str) -> None:
-        if os.getenv("PYTEST_CURRENT_TEST") is None:
-            QMessageBox.warning(self, "优化失败", error_message or "模型优化未成功完成。")
+        self.status_label.setText("优化失败，请检查模型、格式和运行环境")
+        QMessageBox.warning(self, "优化失败", error_message or "模型优化未成功完成。")
+
+    def _on_thread_finished(self) -> None:
+        thread = self.process_thread
+        self.process_thread = None
+        self._set_running_state(False)
+        if thread is not None:
+            thread.deleteLater()
+
+    def _set_running_state(self, running: bool) -> None:
+        self.model_path_edit.setEnabled(not running)
+        self.browse_button.setEnabled(not running)
+        self.format_combo.setEnabled(not running)
+        self.int8_checkbox.setEnabled(
+            not running
+            and "int8" in precision_capabilities(self.format_combo.currentText())
+        )
+        self.fp16_checkbox.setEnabled(not running)
+        self.optimize_button.setEnabled(not running)
+        self.progress_bar.setVisible(running)
+        if running:
+            self.status_label.setText("正在导出并校验模型产物...")
+
+    def _refresh_precision_options(self, export_format: str) -> None:
+        capabilities = precision_capabilities(export_format)
+        supports_int8 = "int8" in capabilities
+        self.int8_checkbox.setEnabled(supports_int8)
+        if not supports_int8:
+            self.int8_checkbox.setChecked(False)
+        self.int8_checkbox.setToolTip("仅 TensorRT engine 导出支持 INT8")
+
+    def _on_int8_toggled(self, checked: bool) -> None:
+        if checked and self.fp16_checkbox.isChecked():
+            self.fp16_checkbox.setChecked(False)
+
+    def _on_fp16_toggled(self, checked: bool) -> None:
+        if checked and self.int8_checkbox.isChecked():
+            self.int8_checkbox.setChecked(False)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.process_thread is not None and self.process_thread.isRunning():
+            QMessageBox.information(
+                self, "优化进行中", "模型导出完成前不能关闭此窗口。"
+            )
+            event.ignore()
+            return
+        super().closeEvent(event)
 
 
 __all__ = ["ModelOptimizerDialog", "ModelOptimizerThread"]

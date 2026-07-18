@@ -11,11 +11,33 @@ from typing import Optional
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.utils.text_edit import append_plain_text
 from yolov8.gui.widgets.automl_page_helpers import _AutoMLThread, _STRATEGY_HINTS
 from yolov8.gui.widgets.automl_page_sections import install_automl_page_sections
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 
 logger = logging.getLogger(__name__)
+
+
+def _automl_page_default_int(key: str) -> int:
+    return get_gui_int_default(f"automl_page.{key}")
+
+
+def _automl_page_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _automl_page_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _show_automl_toast(message: str, level: str, duration_name: str) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_automl_page_default_int(f"toast_{duration_name}_duration_ms"),
+    )
 
 
 class AutoMLPage(QWidget):
@@ -72,16 +94,18 @@ class AutoMLPage(QWidget):
                 )
                 self._model_lbl.setText(Path(model_path).name)
             except Exception:
-                ToastNotification.show_message(
+                _show_automl_toast(
                     "请先选择模型权重文件。",
-                    level="WARN",
+                    "WARN",
+                    "warning",
                 )
                 return
 
         if not self._data_path:
-            ToastNotification.show_message(
+            _show_automl_toast(
                 "请先选择数据集 YAML 文件。",
-                level="WARN",
+                "WARN",
+                "warning",
             )
             return
 
@@ -106,21 +130,20 @@ class AutoMLPage(QWidget):
         self._thread.error_occurred.connect(self._on_error)
         self._thread.finished.connect(self._on_finished)
         self._thread.start()
-        ToastNotification.show_message(
+        _show_automl_toast(
             "AutoML 搜索已在后台启动。",
-            level="INFO",
+            "INFO",
+            "start",
         )
 
     def _on_trial(self, trial: int, score: float, params: dict) -> None:
-        self._log_edit.append(
-            f"<span style='color:#00E5FF'>试验 {trial}</span> "
-            f"得分={score:.4f} 参数={params}"
-        )
+        self._append_log_line(f"试验 {trial} 得分={score:.4f} 参数={params}")
 
     def _on_log(self, line: str) -> None:
-        self._log_edit.append(f"<span style='color:#4B5563'>{line}</span>")
-        scrollbar = self._log_edit.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        self._append_log_line(line)
+
+    def _append_log_line(self, line: str) -> None:
+        append_plain_text(self._log_edit, line)
 
     def _on_done(self, best: dict) -> None:
         self._best_params = best
@@ -129,18 +152,20 @@ class AutoMLPage(QWidget):
                 json.dumps(best, indent=2, ensure_ascii=False)
             )
             self._btn_apply.setEnabled(True)
-            ToastNotification.show_message(
+            _show_automl_toast(
                 f"AutoML 搜索完成 | 最佳得分={best.get('best_score', '?')}",
-                level="OK",
+                "OK",
+                "success",
             )
         else:
             self._best_text.setPlainText("未生成最优参数。")
 
     def _on_error(self, msg: str) -> None:
-        self._log_edit.append(f"<span style='color:#EF4444'>[错误] {msg}</span>")
-        ToastNotification.show_message(
-            f"AutoML 搜索失败: {msg[:40]}",
-            level="ERROR",
+        self._append_log_line(f"[错误] {msg}")
+        _show_automl_toast(
+            f"AutoML 搜索失败: {_automl_page_preview(msg, 'toast_error_message_max_chars')}",
+            "ERROR",
+            "error",
         )
 
     def _on_finished(self) -> None:
@@ -156,19 +181,22 @@ class AutoMLPage(QWidget):
             tuner.best_params = self._best_params
             config_path = str(self._config.config_path)
             if tuner.apply_best_params_to_config(config_path):
-                ToastNotification.show_message(
+                _show_automl_toast(
                     "最优参数已写回 config.yaml。",
-                    level="OK",
+                    "OK",
+                    "success",
                 )
             else:
-                ToastNotification.show_message(
+                _show_automl_toast(
                     "写回失败，请检查目标路径。",
-                    level="ERROR",
+                    "ERROR",
+                    "error",
                 )
         except Exception as exc:
-            ToastNotification.show_message(
-                f"写回失败: {str(exc)[:40]}",
-                level="ERROR",
+            _show_automl_toast(
+                f"写回失败: {_automl_page_preview(exc, 'toast_error_message_max_chars')}",
+                "ERROR",
+                "error",
             )
 
 

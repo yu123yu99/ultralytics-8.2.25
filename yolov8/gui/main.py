@@ -4,13 +4,20 @@
 YOLO 视觉中枢 — GUI 统一启动入口 (main.py)
 """
 import sys
-from PySide6.QtWidgets import QApplication
-from yolov8.gui.main_window.window import MainWindow
-from yolov8.gui.utils.font_manager import configure_application_fonts, configure_font_substitutions
+
 
 def main():
     """GUI 应用程序主入口点。"""
     import os
+
+    from PySide6.QtWidgets import QApplication
+
+    from yolov8.gui.main_window.window import MainWindow
+    from yolov8.gui.utils.font_manager import (
+        configure_application_fonts,
+        configure_font_substitutions,
+    )
+
     os.environ["QT_AUTO_SCREEN_SCALE_FACTOR"] = "1"
 
     configure_font_substitutions()
@@ -23,6 +30,7 @@ def main():
     window.show()
 
     return app.exec()
+
 
 if __name__ == "__main__":
     sys.exit(main())

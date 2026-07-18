@@ -24,18 +24,6 @@ from PySide6.QtWidgets import (
 from yolov8.gui.widgets.audit_log_page_helpers import _SummaryCard, _make_table
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
 
-_BG = "#0D1117"
-_SURFACE = "#161B22"
-_BORDER = "#30363D"
-_CYAN = "#58A6FF"
-_GREEN = "#3FB950"
-_YELLOW = "#D29922"
-_RED = "#F85149"
-_TEXT = "#E6EDF3"
-_TEXT_DIM = "#8B949E"
-_CARD_BG = "#1C2128"
-
-
 class _RetentionRunThread(QThread):
     done = Signal(dict)
 
@@ -55,7 +43,7 @@ class _RetentionRunThread(QThread):
 
 
 def _setup_ui(self) -> None:
-    self.setStyleSheet(f"background: {_BG}; color: {_TEXT};")
+    self.setObjectName("AuditLogPage")
     root = QVBoxLayout(self)
     root.setContentsMargins(16, 16, 16, 16)
     root.setSpacing(12)
@@ -63,15 +51,11 @@ def _setup_ui(self) -> None:
     # ── 顶部标题栏 ──
     title_row = QHBoxLayout()
     icon = QLabel("📋")
-    icon.setStyleSheet("font-size: 22px; background: transparent;")
+    icon.setObjectName("AuditLogIcon")
     title = QLabel("工业巡检审计日志")
-    title.setStyleSheet(
-        f"color: {_TEXT}; font-size: 18px; font-weight: 700; background: transparent;"
-    )
+    title.setObjectName("AuditLogPageTitle")
     subtitle = QLabel("全量事件追溯 · 时序数据库")
-    subtitle.setStyleSheet(
-        f"color: {_TEXT_DIM}; font-size: 11px; background: transparent;"
-    )
+    subtitle.setObjectName("SecondaryText")
     sub_col = QVBoxLayout()
     sub_col.setSpacing(0)
     sub_col.addWidget(title)
@@ -83,16 +67,18 @@ def _setup_ui(self) -> None:
     root.addLayout(title_row)
 
     # ── 统计摘要卡片行 ──
-    self._card_alerts = _SummaryCard("报警次数", "—", _RED)
-    self._card_frames = _SummaryCard("检测帧数", "—", _CYAN)
-    self._card_avg_ms = _SummaryCard("平均推理", "—", _GREEN)
-    self._card_ops = _SummaryCard("协议操作", "—", _YELLOW)
+    self._card_alerts = _SummaryCard("报警次数", "—", "AuditLogMetricDanger")
+    self._card_frames = _SummaryCard("检测帧数", "—", "AuditLogMetricInfo")
+    self._card_avg_ms = _SummaryCard("平均推理", "—", "AuditLogMetricSuccess")
+    self._card_ops = _SummaryCard("协议操作", "—", "AuditLogMetricWarning")
+    self._card_ops_events = _SummaryCard("运维事件", "—", "AuditLogMetricInfo")
     card_row = QHBoxLayout()
     for card in [
         self._card_alerts,
         self._card_frames,
         self._card_avg_ms,
         self._card_ops,
+        self._card_ops_events,
     ]:
         card_row.addWidget(card)
     root.addLayout(card_row)
@@ -104,45 +90,45 @@ def _setup_ui(self) -> None:
     ctrl.addWidget(QLabel("开始日期："))
     self._date_start = QDateEdit(QDate.currentDate().addDays(-1))
     self._date_start.setCalendarPopup(True)
-    self._date_start.setStyleSheet(self._input_style())
+    self._date_start.setObjectName("AuditLogDateInput")
     ctrl.addWidget(self._date_start)
 
     ctrl.addWidget(QLabel("结束日期："))
     self._date_end = QDateEdit(QDate.currentDate())
     self._date_end.setCalendarPopup(True)
-    self._date_end.setStyleSheet(self._input_style())
+    self._date_end.setObjectName("AuditLogDateInput")
     ctrl.addWidget(self._date_end)
 
     ctrl.addWidget(QLabel("协议过滤："))
     self._proto_combo = QComboBox()
     self._proto_combo.addItems(["全部", "modbus", "mqtt"])
-    self._proto_combo.setStyleSheet(self._input_style())
+    self._proto_combo.setObjectName("AuditLogProtocolCombo")
     ctrl.addWidget(self._proto_combo)
 
     self._btn_query = QPushButton("🔍 查询")
-    self._btn_query.setStyleSheet(self._btn_style(_CYAN))
+    self._btn_query.setObjectName("BtnPrimary")
     self._btn_query.clicked.connect(self._on_query)
     ctrl.addWidget(self._btn_query)
 
     self._btn_export = QPushButton("📥 导出 CSV")
-    self._btn_export.setStyleSheet(self._btn_style(_GREEN))
+    self._btn_export.setObjectName("BtnSecondary")
     self._btn_export.clicked.connect(self._on_export)
     ctrl.addWidget(self._btn_export)
 
     self._btn_review_report = QPushButton("导出复盘报告")
-    self._btn_review_report.setStyleSheet(self._btn_style(_YELLOW))
+    self._btn_review_report.setObjectName("BtnSecondary")
     self._btn_review_report.clicked.connect(self._on_export_review_report)
     ctrl.addWidget(self._btn_review_report)
     self._btn_create_ticket = QPushButton("生成工单")
-    self._btn_create_ticket.setStyleSheet(self._btn_style(_CYAN))
+    self._btn_create_ticket.setObjectName("BtnPrimary")
     self._btn_create_ticket.clicked.connect(self._on_create_ticket_from_alert)
     ctrl.addWidget(self._btn_create_ticket)
     self._btn_resolve_ticket = QPushButton("标记已处置")
-    self._btn_resolve_ticket.setStyleSheet(self._btn_style(_GREEN))
+    self._btn_resolve_ticket.setObjectName("BtnPrimary")
     self._btn_resolve_ticket.clicked.connect(self._on_mark_ticket_resolved)
     ctrl.addWidget(self._btn_resolve_ticket)
     self._btn_false_positive = QPushButton("标记误报")
-    self._btn_false_positive.setStyleSheet(self._btn_style(_RED))
+    self._btn_false_positive.setObjectName("BtnDanger")
     self._btn_false_positive.clicked.connect(self._on_mark_ticket_false_positive)
     ctrl.addWidget(self._btn_false_positive)
 
@@ -151,41 +137,22 @@ def _setup_ui(self) -> None:
 
     # ── Tab 表格区域 ──
     self._tabs = QTabWidget()
-    self._tabs.setStyleSheet(
-        f"""
-            QTabWidget::pane {{
-                background: {_SURFACE};
-                border: 1px solid {_BORDER};
-                border-radius: 8px;
-            }}
-            QTabBar::tab {{
-                background: {_CARD_BG};
-                color: {_TEXT_DIM};
-                padding: 8px 18px;
-                font-size: 12px;
-                border: 1px solid {_BORDER};
-                border-radius: 6px 6px 0 0;
-                margin-right: 2px;
-            }}
-            QTabBar::tab:selected {{
-                background: {_SURFACE};
-                color: {_CYAN};
-                border-bottom: 2px solid {_CYAN};
-            }}
-        """
-    )
+    self._tabs.setObjectName("AuditLogTabs")
 
     self._tbl_alerts = _make_table(
         [
             "ID",
             "时间",
+            "摄像头",
             "规则名称",
             "命中数量",
             "命中类别",
             "已执行动作",
             "Modbus 地址",
             "MQTT 主题",
-            "录像取证",
+            "取证状态",
+            "录像",
+            "失败原因",
         ]
     )
     self._tabs.addTab(self._tbl_alerts, "🔴 报警事件")
@@ -200,6 +167,22 @@ def _setup_ui(self) -> None:
     )
     self._tabs.addTab(self._tbl_ops, "🔌 协议操作")
 
+    self._tbl_ops_events = _make_table(
+        [
+            "ID",
+            "时间",
+            "事件类型",
+            "状态",
+            "操作人",
+            "请求模型",
+            "原模型",
+            "恢复模型",
+            "错误/详情",
+            "关联ID",
+        ]
+    )
+    self._tabs.addTab(self._tbl_ops_events, "🛡 运维事件")
+
     self._tbl_tickets = _make_table(
         ["工单ID", "告警ID", "状态", "严重级", "负责人", "是否误报", "更新时间", "备注"]
     )
@@ -210,29 +193,25 @@ def _setup_ui(self) -> None:
 
     # ── NVR 取证控制台 ──
     nvr_box = QGroupBox("🏆 NVR 事故取证录像系统")
-    nvr_box.setStyleSheet(
-        f"QGroupBox {{ color:{_CYAN}; border:1px solid {_BORDER}; border-radius:8px;"
-        f" margin-top:6px; padding:10px; font-size:11px; font-weight:600; }}"
-        f" QGroupBox::title {{ subcontrol-position:top left; padding:0 6px; }}"
-    )
+    nvr_box.setObjectName("AuditLogGroup")
     nvr_lay = QHBoxLayout(nvr_box)
     nvr_lay.setSpacing(16)
 
     self._nvr_chk = QCheckBox("开启录像取证")
-    self._nvr_chk.setStyleSheet(f"color:{_GREEN}; font-weight:bold;")
+    self._nvr_chk.setObjectName("AuditLogNvrCheck")
     self._nvr_chk.toggled.connect(self._on_nvr_toggle)
     nvr_lay.addWidget(self._nvr_chk)
 
     self._nvr_buf_lbl = QLabel("缓冲帧数: 0")
-    self._nvr_buf_lbl.setStyleSheet(f"color:{_TEXT_DIM}; font-size:11px;")
+    self._nvr_buf_lbl.setObjectName("MutedText")
     nvr_lay.addWidget(self._nvr_buf_lbl)
 
     self._nvr_dir_lbl = QLabel("录像目录: data/nvr_clips")
-    self._nvr_dir_lbl.setStyleSheet(f"color:{_TEXT_DIM}; font-size:10px;")
+    self._nvr_dir_lbl.setObjectName("MutedText")
     nvr_lay.addWidget(self._nvr_dir_lbl, 1)
 
     btn_open_dir = QPushButton("📂 打开目录")
-    btn_open_dir.setStyleSheet(self._btn_style(_CYAN))
+    btn_open_dir.setObjectName("BtnSecondary")
     btn_open_dir.clicked.connect(self._on_open_clips_dir)
     nvr_lay.addWidget(btn_open_dir)
 
@@ -243,80 +222,49 @@ def _setup_ui(self) -> None:
     self._nvr_timer.start(get_gui_int_default("audit_log.nvr_refresh_interval_ms"))
 
     self._status_lbl = QLabel("就绪：选择时间范围后点击查询")
-    self._status_lbl.setStyleSheet(
-        f"color: {_TEXT_DIM}; font-size: 11px; background: transparent;"
-    )
+    self._status_lbl.setObjectName("MutedText")
     root.addWidget(self._status_lbl)
-
-
-def _input_style(self) -> str:
-    return f"""
-        background: {_CARD_BG}; color: {_TEXT};
-        border: 1px solid {_BORDER}; border-radius: 6px;
-        padding: 4px 8px; min-width: 110px;
-    """
-
-
-def _btn_style(self, color: str) -> str:
-    return f"""
-        QPushButton {{
-            background: {color}22; color: {color};
-            border: 1px solid {color}55; border-radius: 6px;
-            padding: 6px 14px; font-size: 12px; font-weight: 600;
-        }}
-        QPushButton:hover {{ background: {color}44; }}
-        QPushButton:pressed {{ background: {color}66; }}
-    """
+    self._btn_query.setFocus()
 
 
 def _build_storage_tab(self) -> QWidget:
     """构建存储配额标签页控件。"""
     page = QWidget()
+    page.setObjectName("AuditLogStorageTab")
     lay = QVBoxLayout(page)
     lay.setContentsMargins(12, 12, 12, 12)
     lay.setSpacing(10)
 
     info_box = QGroupBox("磁盘用量（录像目录）")
-    info_box.setStyleSheet(
-        f"QGroupBox {{ color:{_CYAN}; border:1px solid {_BORDER}; border-radius:8px;"
-        f" margin-top:8px; padding:10px; font-size:11px; font-weight:600; }}"
-        f" QGroupBox::title {{ subcontrol-position:top left; padding:0 6px; }}"
-    )
+    info_box.setObjectName("AuditLogGroup")
     info_lay = QVBoxLayout(info_box)
 
     self._storage_bar = QProgressBar()
+    self._storage_bar.setObjectName("AuditLogStorageBar")
     self._storage_bar.setRange(0, 100)
     self._storage_bar.setValue(0)
     self._storage_bar.setTextVisible(True)
-    self._storage_bar.setStyleSheet(
-        f"QProgressBar {{ border:1px solid {_BORDER}; border-radius:4px; "
-        f"background:{_SURFACE}; color:{_TEXT}; text-align:center; height:20px; }}"
-        f"QProgressBar::chunk {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, "
-        f"stop:0 {_CYAN}, stop:1 #7C3AED); border-radius:4px; }}"
-    )
     info_lay.addWidget(self._storage_bar)
 
     self._storage_detail_lbl = QLabel("--")
-    self._storage_detail_lbl.setStyleSheet(f"color:{_TEXT_DIM}; font-size:11px;")
+    self._storage_detail_lbl.setObjectName("MutedText")
     info_lay.addWidget(self._storage_detail_lbl)
     lay.addWidget(info_box)
 
     policy_box = QGroupBox("清理策略（实时从配置读取）")
-    policy_box.setStyleSheet(
-        f"QGroupBox {{ color:{_CYAN}; border:1px solid {_BORDER}; border-radius:8px;"
-        f" margin-top:8px; padding:10px; font-size:11px; font-weight:600; }}"
-        f" QGroupBox::title {{ subcontrol-position:top left; padding:0 6px; }}"
-    )
+    policy_box.setObjectName("AuditLogGroup")
     policy_form = QFormLayout(policy_box)
     policy_form.setSpacing(8)
 
     self._ret_maxdays = QSpinBox()
+    self._ret_maxdays.setObjectName("AuditLogRetentionSpin")
     self._ret_maxdays.setRange(1, 3650)
     self._ret_maxdays.setValue(get_gui_int_default("audit_log.retention_max_days"))
     self._ret_maxdays.setSuffix(" 天")
     self._ret_maxdays.setToolTip("超过此天数的取证录像将被自动删除")
 
     self._ret_mingb = QDoubleSpinBox()
+    self._ret_mingb.setObjectName("AuditLogRetentionSpin")
     self._ret_mingb.setRange(0.5, 9999.0)
     self._ret_mingb.setDecimals(1)
     self._ret_mingb.setValue(get_gui_float_default("audit_log.retention_min_free_gb"))
@@ -324,6 +272,7 @@ def _build_storage_tab(self) -> QWidget:
     self._ret_mingb.setToolTip("磁盘剩余空间低于此值时，从最旧录像开始删除")
 
     self._ret_interval = QDoubleSpinBox()
+    self._ret_interval.setObjectName("AuditLogRetentionSpin")
     self._ret_interval.setRange(0.1, 168.0)
     self._ret_interval.setDecimals(1)
     self._ret_interval.setValue(get_gui_float_default("audit_log.retention_check_interval_h"))
@@ -334,25 +283,22 @@ def _build_storage_tab(self) -> QWidget:
     policy_form.addRow("巡检间隔:", self._ret_interval)
 
     self._ret_save_btn = QPushButton("💾 保存策略配置")
-    self._ret_save_btn.setStyleSheet(self._btn_style(_CYAN))
+    self._ret_save_btn.setObjectName("BtnPrimary")
     self._ret_save_btn.clicked.connect(self._on_retention_save)
     policy_form.addRow("", self._ret_save_btn)
     lay.addWidget(policy_box)
 
     action_row = QHBoxLayout()
     self._ret_run_btn = QPushButton("🗑 立即执行清理")
-    self._ret_run_btn.setStyleSheet(self._btn_style(_RED))
+    self._ret_run_btn.setObjectName("BtnDanger")
     self._ret_run_btn.clicked.connect(self._on_retention_run_now)
     action_row.addWidget(self._ret_run_btn)
     action_row.addStretch()
     lay.addLayout(action_row)
 
     self._ret_log = QLabel("尚未执行巡检，点击「立即执行清理」可手动触发一次。")
+    self._ret_log.setObjectName("AuditLogRetentionLog")
     self._ret_log.setWordWrap(True)
-    self._ret_log.setStyleSheet(
-        f"color:{_TEXT_DIM}; font-size:11px; border:1px solid {_BORDER};"
-        f" border-radius:6px; padding:8px; background:{_SURFACE};"
-    )
     lay.addWidget(self._ret_log)
     lay.addStretch()
 
@@ -444,8 +390,6 @@ def _refresh_storage_panel(self) -> None:
 
 def install_audit_log_page_sections(page_cls) -> None:
     page_cls._setup_ui = _setup_ui
-    page_cls._input_style = _input_style
-    page_cls._btn_style = _btn_style
     page_cls._build_storage_tab = _build_storage_tab
     page_cls._load_retention_cfg = _load_retention_cfg
     page_cls._on_retention_save = _on_retention_save
@@ -457,8 +401,6 @@ def install_audit_log_page_sections(page_cls) -> None:
 __all__ = [
     "_RetentionRunThread",
     "_build_storage_tab",
-    "_btn_style",
-    "_input_style",
     "_load_retention_cfg",
     "_on_retention_done",
     "_on_retention_run_now",

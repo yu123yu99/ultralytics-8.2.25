@@ -16,17 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from yolov8.gui.widgets.distill_page_helpers import (
-    ACCENT_LABEL_STYLE,
-    LOG_STYLE,
-    MUTED_LABEL_STYLE,
-    SECONDARY_LABEL_STYLE,
-)
-
-
 def _lbl(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet(MUTED_LABEL_STYLE)
+    label.setObjectName("MutedText")
     return label
 
 
@@ -44,7 +36,7 @@ def _build_paths_panel(self) -> QFrame:
         row = QHBoxLayout()
         row.addWidget(self._lbl(display))
         label = QLabel("未选择")
-        label.setStyleSheet(SECONDARY_LABEL_STYLE)
+        label.setObjectName("MutedText")
         label.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
@@ -113,7 +105,6 @@ def _build_params_panel(self) -> QFrame:
     self._intermediate_chk = QCheckBox(
         "启用中间特征蒸馏（精度更高，建议使用 GPU）"
     )
-    self._intermediate_chk.setStyleSheet("color:#D1D5DB; font-size:11px;")
     self._intermediate_chk.setToolTip(
         "在中间特征上增加 MSE/注意力对齐约束。"
     )
@@ -132,12 +123,13 @@ def _build_params_panel(self) -> QFrame:
 
 def _build_log_panel(self) -> QTextEdit:
     self._log = QTextEdit()
+    self._log.setObjectName("CodeDisplay")
     self._log.setReadOnly(True)
-    self._log.setStyleSheet(LOG_STYLE)
     return self._log
 
 
 def _build_ui(self):
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
@@ -150,7 +142,7 @@ def _build_ui(self):
     root.addWidget(self._build_params_panel())
 
     log_label = QLabel("训练日志")
-    log_label.setStyleSheet(ACCENT_LABEL_STYLE)
+    log_label.setObjectName("SectionTitle")
     root.addWidget(log_label)
     root.addWidget(self._build_log_panel(), 1)
 

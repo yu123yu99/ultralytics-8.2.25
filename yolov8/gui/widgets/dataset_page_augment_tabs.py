@@ -23,12 +23,46 @@ from yolov8.gui.widgets.dataset_page_augment_worker import (
     _make_mosaic,
     _rotate_img_labels,
 )
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.utils.ops_feature_hub import (
     compare_dataset_augmentation_preset,
     list_dataset_augmentation_presets,
     save_dataset_augmentation_preset,
 )
+
+
+def _dataset_augment_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_augment.{key}")
+
+
+def _dataset_augment_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _dataset_augment_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _dataset_augment_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_dataset_augment_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_dataset_augment_default_int(
+            f"toast_{duration_name or _dataset_augment_duration_name(level)}_duration_ms"
+        ),
+    )
 
 
 def _build_augment_tab(self):

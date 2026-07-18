@@ -13,7 +13,20 @@ class ValidatePageStateMixin:
         trained_model = _page_attr("find_preferred_trained_model")(self._config)
         if trained_model:
             return trained_model
-        return self._config.get_model_path()
+        configured_model = str(self._config.get_model_path("") or "").strip()
+        available_model = str(_page_attr("resolve_available_model_path")(self._config) or "").strip()
+        if not configured_model:
+            return available_model
+        if not available_model or available_model == configured_model:
+            return configured_model
+
+        configured_family = _page_attr("infer_model_family")(configured_model)
+        available_family = _page_attr("infer_model_family")(available_model)
+        configured_task = _page_attr("infer_model_task_type")(configured_model)
+        available_task = _page_attr("infer_model_task_type")(available_model)
+        if (configured_family, configured_task) == (available_family, available_task):
+            return available_model
+        return configured_model
 
     def _apply_model_path(self, model_path: str) -> None:
         self._model_path = model_path
@@ -27,6 +40,15 @@ class ValidatePageStateMixin:
     def _current_task_type(self) -> str:
         return infer_model_task_type(self._model_path or "")
 
+    def _can_export_hard_examples(self) -> bool:
+        profile = self._capability_profile
+        return (
+            profile.task_type == "detect"
+            and profile.loader_name == "YOLO"
+            and profile.capability_enabled("validate")
+            and profile.capability_enabled("predict")
+        )
+
     def _refresh_model_capability_state(self) -> None:
         self._capability_profile = _page_attr("build_model_profile")(
             self._model_path or self._resolve_preferred_model_path(),
@@ -39,8 +61,12 @@ class ValidatePageStateMixin:
             self._btn_val.setEnabled(can_validate)
             self._btn_val.setToolTip("" if can_validate else validate_hint)
 
-        can_export_miss = self._capability_profile.task_type == "detect" and can_validate
-        export_hint = "漏检导出当前仅支持目标检测验证结果。" if not can_export_miss else ""
+        can_export_miss = self._can_export_hard_examples()
+        export_hint = (
+            "漏检导出当前仅支持由 Ultralytics 统一加载器处理、且具备验证和推理能力的目标检测模型。"
+            if not can_export_miss
+            else ""
+        )
         if hasattr(self, "_btn_export"):
             self._btn_export.setEnabled(can_export_miss)
             self._btn_export.setToolTip(export_hint)
@@ -60,48 +86,13 @@ class ValidatePageStateMixin:
             return
 
         profiles = _page_attr("build_yolo_support_matrix")(config=self._config)
-        capability_names = [
-            "train",
-            "validate",
-            "predict",
-            "track",
-            "export",
-            "report",
-            "leaderboard",
-            "ab_test",
-            "release",
-        ]
-        table.setRowCount(len(profiles))
-        for row, profile in enumerate(profiles):
-            values = [profile.version, profile.task_label]
-            values.extend("支持" if profile.capability_enabled(name) else "灰置" for name in capability_names)
-            primary_reason = ""
-            for name in capability_names:
-                if not profile.capability_enabled(name):
-                    primary_reason = profile.capability_reason(name)
-                    if primary_reason:
-                        break
-            if not primary_reason and profile.notes:
-                primary_reason = profile.notes[0]
-            values.append(primary_reason)
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if 2 <= col <= 10:
-                    enabled = values[col] == "支持"
-                    item.setForeground(QColor("#10B981" if enabled else "#F59E0B"))
-                table.setItem(row, col, item)
-
-        if summary is not None:
-            enabled_count = sum(
-                1
-                for profile in profiles
-                for name in capability_names
-                if profile.capability_enabled(name)
-            )
-            total_count = len(profiles) * len(capability_names)
-            summary.setText(
-                f"当前验证工作流已关联 {len(profiles)} 个家族/任务条目，已开放能力 {enabled_count}/{total_count}。"
-            )
+        populate_yolo_support_panel(
+            table,
+            summary,
+            profiles=profiles,
+            current_profile=self._capability_profile,
+            summary_prefix="当前验证工作流已关联",
+        )
 
     def _update_data_path_label(self) -> None:
         if not hasattr(self, "_data_path_lbl"):
@@ -201,8 +192,7 @@ class ValidatePageStateMixin:
             start_dir = str(Path(self._model_path).parent)
         if not start_dir:
             start_dir = str(resolve_unified_model_dir(create=True))
-        p, _ = QFileDialog.getOpenFileName(
-            self, "选择模型权重", start_dir, "权重文件 (*.pt)")
+        p, _ = QFileDialog.getOpenFileName(self, "选择模型权重", start_dir, "权重文件 (*.pt)")
         if p:
             self._apply_model_path(p)
 

@@ -18,18 +18,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from yolov8.gui.widgets.attention_page_helpers import (
-    ATTENTION_MODULES,
-    CHECKBOX_STYLE,
-    INPUT_STYLE,
-    MUTED_LABEL_STYLE,
-    SECONDARY_LABEL_STYLE,
-)
+from yolov8.gui.widgets.attention_page_helpers import ATTENTION_MODULES
 
 
 def _mklbl(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet("color:#9CA3AF; font-size:11px; margin-top:6px;")
+    label.setObjectName("MutedText")
     return label
 
 
@@ -58,7 +52,6 @@ def _build_modules_panel(self) -> QFrame:
     for key, name, tip in ATTENTION_MODULES:
         checkbox = QCheckBox(f"{name} ({key})")
         checkbox.setToolTip(tip)
-        checkbox.setStyleSheet(CHECKBOX_STYLE)
         inner_layout.addWidget(checkbox)
         self._checkboxes[key] = checkbox
 
@@ -83,12 +76,11 @@ def _build_combination_panel(self) -> QFrame:
         "关闭时，所选模块将独立挂载；"
         "开启后，所选模块将按设定方式进行融合。"
     )
-    hint.setStyleSheet("color:#6B7280; font-size:10px;")
+    hint.setObjectName("MutedText")
     hint.setWordWrap(True)
     layout.addWidget(hint)
 
     self._combo_mode_chk = QCheckBox("启用组合模式")
-    self._combo_mode_chk.setStyleSheet(CHECKBOX_STYLE)
     self._combo_mode_chk.toggled.connect(self._update_combo_state)
     layout.addWidget(self._combo_mode_chk)
 
@@ -113,7 +105,6 @@ def _build_combination_panel(self) -> QFrame:
     layout.addWidget(self._mklbl("作用层索引（逗号或区间）:"))
     self._layer_edit = QLineEdit("4,6,8")
     self._layer_edit.setEnabled(False)
-    self._layer_edit.setStyleSheet(INPUT_STYLE)
     self._layer_edit.setPlaceholderText("例如: 4,6,8 或 4-10")
     layout.addWidget(self._layer_edit)
 
@@ -121,7 +112,7 @@ def _build_combination_panel(self) -> QFrame:
 
     self._validate_lbl = QLabel("")
     self._validate_lbl.setWordWrap(True)
-    self._validate_lbl.setStyleSheet("font-size:10px;")
+    self._validate_lbl.setObjectName("MutedText")
     layout.addWidget(self._validate_lbl)
 
     btn_validate = QPushButton("校验配置")
@@ -148,6 +139,7 @@ def _build_combination_panel(self) -> QFrame:
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
@@ -160,7 +152,7 @@ def _build_ui(self) -> None:
         "选择一个或多个注意力模块，可选配置组合策略，"
         "并将结果写入 config.yaml 的 model.attention。"
     )
-    desc.setStyleSheet(SECONDARY_LABEL_STYLE)
+    desc.setObjectName("MutedText")
     desc.setWordWrap(True)
     root.addWidget(desc)
 

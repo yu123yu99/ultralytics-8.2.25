@@ -30,6 +30,7 @@ class ModelInfoCard(QFrame):
         super().__init__(parent)
         self.setObjectName("Card")
         self._config   = GUIConfigManager()
+        self._model_names: dict[int, str] = {}
         self._build_ui()
         self._load_static_info()
 
@@ -45,16 +46,15 @@ class ModelInfoCard(QFrame):
         title_row.addStretch()
 
         self._status_chip = QLabel("待检查")
+        self._status_chip.setObjectName("ModelInfoStatusChip")
+        self._status_chip.setProperty("status", "checking")
         self._status_chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._status_chip.setStyleSheet(
-            self._chip_style("#22D3EE", "rgba(8, 145, 178, 0.14)")
-        )
         title_row.addWidget(self._status_chip)
         root.addLayout(title_row)
 
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("color: #1F2937;")
+        sep.setObjectName("SeparatorLine")
         root.addWidget(sep)
 
         # 静态信息
@@ -68,10 +68,10 @@ class ModelInfoCard(QFrame):
         for key, label in fields:
             row = QHBoxLayout()
             lbl_key = QLabel(f"{label}:")
-            lbl_key.setStyleSheet("color: #6B7280; font-size: 11px;")
+            lbl_key.setObjectName("ModelInfoFieldName")
             lbl_key.setFixedWidth(65)
             val = QLabel("—")
-            val.setStyleSheet("color: #D1D5DB; font-size: 11px;")
+            val.setObjectName("ModelInfoFieldValue")
             val.setWordWrap(True)
             row.addWidget(lbl_key)
             row.addWidget(val, 1)
@@ -91,47 +91,29 @@ class ModelInfoCard(QFrame):
 
         self._classes_panel = QFrame()
         self._classes_panel.setObjectName("ModelClassesPanel")
-        self._classes_panel.setStyleSheet(
-            """
-            QFrame#ModelClassesPanel {
-                background: rgba(15, 23, 42, 0.52);
-                border: 1px solid rgba(75, 85, 99, 0.48);
-                border-radius: 8px;
-            }
-            """
-        )
         classes_layout = QVBoxLayout(self._classes_panel)
         classes_layout.setContentsMargins(10, 9, 10, 9)
         classes_layout.setSpacing(4)
 
         self._classes_title = QLabel("类别摘要")
-        self._classes_title.setStyleSheet(
-            "color: #CBD5E1; font-size: 11px; font-weight: 700; "
-            "background: transparent; border: none;"
-        )
+        self._classes_title.setObjectName("ModelClassesTitle")
 
         self._classes_label = QLabel("推理开始后显示模型类别摘要")
-        self._classes_label.setStyleSheet(
-            "color: #64748B; font-size: 10px; "
-            "background: transparent; border: none;"
-        )
+        self._classes_label.setObjectName("ModelClassesSummary")
         self._classes_label.setWordWrap(True)
         classes_layout.addWidget(self._classes_title)
         classes_layout.addWidget(self._classes_label)
         root.addWidget(self._classes_panel)
 
-    @staticmethod
-    def _chip_style(color: str, background: str) -> str:
-        return (
-            f"color: {color}; background: {background};"
-            "border: 1px solid rgba(148, 163, 184, 0.22);"
-            "border-radius: 8px; font-size: 10px; font-weight: 800;"
-            "padding: 3px 8px;"
-        )
-
-    def _set_status(self, text: str, color: str, background: str) -> None:
+    def _set_status(self, text: str, status: str) -> None:
         self._status_chip.setText(text)
-        self._status_chip.setStyleSheet(self._chip_style(color, background))
+        if self._status_chip.property("status") == status:
+            return
+        self._status_chip.setProperty("status", status)
+        style = self._status_chip.style()
+        style.unpolish(self._status_chip)
+        style.polish(self._status_chip)
+        self._status_chip.update()
 
     def _load_static_info(self) -> None:
         """从 config.yaml 读取模型路径并展示文件大小。"""
@@ -156,21 +138,13 @@ class ModelInfoCard(QFrame):
             if model_abs.exists():
                 size_mb = model_abs.stat().st_size / 1024 / 1024
                 self._rows["file_size"].setText(f"{size_mb:.1f} MB")
-                self._set_status(
-                    "模型可用",
-                    "#39FF14",
-                    "rgba(20, 83, 45, 0.28)",
-                )
+                self._set_status("模型可用", "available")
             else:
                 self._rows["file_size"].setText("未找到")
-                self._set_status(
-                    "模型缺失",
-                    "#F59E0B",
-                    "rgba(120, 53, 15, 0.30)",
-                )
+                self._set_status("模型缺失", "missing")
         except Exception:
             self._rows["file_size"].setText("—")
-            self._set_status("待检查", "#22D3EE", "rgba(8, 145, 178, 0.14)")
+            self._set_status("待检查", "checking")
 
     # ------------------------------------------------------------------
     # 公有 API
@@ -187,14 +161,16 @@ class ModelInfoCard(QFrame):
         if not model_names:
             return
 
-        count = len(model_names)
-        if self._rows["class_count"].text() == str(count):
-            return  # 未变化则跳过
+        normalized_names = {int(key): str(value) for key, value in model_names.items()}
+        if normalized_names == self._model_names:
+            return
+        self._model_names = normalized_names
 
+        count = len(model_names)
         self._rows["class_count"].setText(str(count))
         # 显示前 10 个类别（中文/原文）
-        preview = ", ".join(v for v in list(model_names.values())[:10])
+        preview = ", ".join(list(normalized_names.values())[:10])
         if count > 10:
             preview += f" ... 共 {count} 类"
         self._classes_label.setText(preview)
-        self._set_status("类别就绪", "#39FF14", "rgba(20, 83, 45, 0.28)")
+        self._set_status("类别就绪", "ready")

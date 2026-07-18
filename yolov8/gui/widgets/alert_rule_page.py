@@ -21,26 +21,12 @@ from PySide6.QtWidgets import (
     QSplitter, QMessageBox
 )
 
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.alert_rule_dialog import _RuleEditDialog
 from yolov8.gui.widgets.alert_rule_panels import install_alert_rule_page_panels
 from yolov8.gui.widgets.alert_rule_runtime import install_alert_rule_page_runtime
 
 logger = logging.getLogger(__name__)
-
-# ── 设计令牌 ─────────────────────────────────────────────────────────────────
-_BG_PRIMARY   = "#0A0E1A"
-_BG_CARD      = "#0F1629"
-_BG_SURFACE   = "#131B2E"
-_BORDER       = "#1A2035"
-_CYAN         = "#00E5FF"
-_TEXT_PRIMARY = "#E2E8F0"
-_TEXT_MUTED   = "#6B7280"
-_TEXT_DIM     = "#374151"
-_SUCCESS      = "#10B981"
-_WARN         = "#F59E0B"
-_ERROR        = "#EF4444"
-_ORANGE       = "#F97316"
-
 
 class AlertRulePage(QWidget):
     """工控报警规则联动看板主视图。"""
@@ -49,7 +35,10 @@ class AlertRulePage(QWidget):
         super().__init__(parent)
         self._engine = None
         self._setup_ui()
-        QTimer.singleShot(200, self._init_engine)
+        QTimer.singleShot(
+            get_gui_int_default("alert_rules.engine_init_delay_ms"),
+            self._init_engine,
+        )
 
     # ------------------------------------------------------------------
     # UI 构建
@@ -63,56 +52,52 @@ class AlertRulePage(QWidget):
         root.addWidget(self._make_header())
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setObjectName("AlertRuleSplitter")
         splitter.setHandleWidth(4)
-        splitter.setStyleSheet(f"QSplitter::handle {{ background: {_BORDER}; }}")
         splitter.addWidget(self._make_rule_panel())
         splitter.addWidget(self._make_event_panel())
         splitter.setSizes([560, 600])
         root.addWidget(splitter, 1)
 
         self._status = QLabel("就绪 — 规则引擎未启动")
-        self._status.setStyleSheet(
-            f"color: {_TEXT_DIM}; font-size: 10px; padding: 4px 8px;"
-        )
+        self._status.setObjectName("MutedText")
         root.addWidget(self._status)
 
     def _make_header(self) -> QWidget:
         w = QWidget()
-        w.setStyleSheet(f"""
-            QWidget {{
-                background: {_BG_SURFACE};
-                border: 1px solid {_BORDER};
-                border-radius: 10px;
-            }}
-        """)
+        w.setObjectName("AlertRuleHeader")
         h = QHBoxLayout(w)
         h.setContentsMargins(16, 12, 16, 12)
         h.setSpacing(12)
 
         icon = QLabel("⚡")
+        icon.setObjectName("AlertRuleIcon")
         icon.setFixedSize(36, 36)
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon.setStyleSheet(f"""
-            background: rgba(249,115,22,0.2); border-radius: 8px;
-            color: {_ORANGE}; font-size: 18px;
-        """)
         h.addWidget(icon)
 
-        col = QVBoxLayout(); col.setSpacing(2)
+        col = QVBoxLayout()
+        col.setSpacing(2)
         title = QLabel("工控报警规则联动引擎")
-        title.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 15px; font-weight: 700;")
+        title.setObjectName("AlertRulePageTitle")
         col.addWidget(title)
         sub = QLabel("检测结果 → 规则匹配 → TTS 语音 / Webhook / 串口 PLC 多动作联动")
-        sub.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 11px;")
+        sub.setObjectName("SecondaryText")
         col.addWidget(sub)
         h.addLayout(col, 1)
 
         self._rule_count_lbl = QLabel("规则：加载中")
-        self._rule_count_lbl.setStyleSheet(
-            f"color: {_ORANGE}; font-size: 11px; font-weight: 600;"
-        )
+        self._rule_count_lbl.setObjectName("AlertRuleCount")
         h.addWidget(self._rule_count_lbl)
         return w
+
+    def closeEvent(self, event) -> None:
+        engine = self._engine
+        self._engine = None
+        unregister = getattr(engine, "unregister_listener", None)
+        if callable(unregister):
+            unregister(self._on_alert_event)
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # 规则 CRUD 槽函数

@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Dict, List
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import Property, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -14,14 +14,10 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPainterPath,
+    QPalette,
     QPen,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
-
-_BG_CARD = "#0F1629"
-_BORDER = "#1A2035"
-_TEXT_PRIMARY = "#E2E8F0"
-_TEXT_MUTED = "#6B7280"
 
 _LINE_COLORS = [
     "#00E5FF",
@@ -35,7 +31,61 @@ _LINE_COLORS = [
 ]
 
 
-class _LineChartWidget(QWidget):
+class _ThemeAwareChartWidget(QWidget):
+    """Expose chart colors as QSS-settable properties for custom painting."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        palette = self.palette()
+        self._chart_background = palette.color(QPalette.ColorRole.Window)
+        self._chart_border = palette.color(QPalette.ColorRole.Mid)
+        self._chart_text = palette.color(QPalette.ColorRole.Text)
+        self._chart_muted_text = palette.color(QPalette.ColorRole.PlaceholderText)
+        self._chart_track = palette.color(QPalette.ColorRole.AlternateBase)
+
+    def _get_chart_background(self) -> QColor:
+        return self._chart_background
+
+    def _set_chart_background(self, color: QColor) -> None:
+        self._chart_background = QColor(color)
+        self.update()
+
+    def _get_chart_border(self) -> QColor:
+        return self._chart_border
+
+    def _set_chart_border(self, color: QColor) -> None:
+        self._chart_border = QColor(color)
+        self.update()
+
+    def _get_chart_text(self) -> QColor:
+        return self._chart_text
+
+    def _set_chart_text(self, color: QColor) -> None:
+        self._chart_text = QColor(color)
+        self.update()
+
+    def _get_chart_muted_text(self) -> QColor:
+        return self._chart_muted_text
+
+    def _set_chart_muted_text(self, color: QColor) -> None:
+        self._chart_muted_text = QColor(color)
+        self.update()
+
+    def _get_chart_track(self) -> QColor:
+        return self._chart_track
+
+    def _set_chart_track(self, color: QColor) -> None:
+        self._chart_track = QColor(color)
+        self.update()
+
+    chartBackground = Property(QColor, _get_chart_background, _set_chart_background)
+    chartBorder = Property(QColor, _get_chart_border, _set_chart_border)
+    chartText = Property(QColor, _get_chart_text, _set_chart_text)
+    chartMutedText = Property(QColor, _get_chart_muted_text, _set_chart_muted_text)
+    chartTrack = Property(QColor, _get_chart_track, _set_chart_track)
+
+
+class _LineChartWidget(_ThemeAwareChartWidget):
     """基于 QPainter 的多时间序列折线图。"""
 
     def __init__(self, title: str = "", parent=None) -> None:
@@ -57,10 +107,10 @@ class _LineChartWidget(QWidget):
 
         width, height = self.width(), self.height()
         pad_l, pad_r, pad_t, pad_b = 48, 16, 28, 36
-        painter.fillRect(0, 0, width, height, QColor(_BG_CARD))
+        painter.fillRect(0, 0, width, height, self._chart_background)
 
         if self._title:
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.setFont(QFont("Arial", 9, QFont.Weight.Bold))
             painter.drawText(pad_l, 18, self._title)
 
@@ -68,7 +118,7 @@ class _LineChartWidget(QWidget):
         plot_h = height - pad_t - pad_b
 
         if not self._series or not any(len(values) > 1 for values in self._series.values()):
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.setFont(QFont("Arial", 9))
             painter.drawText(
                 QRectF(0, 0, width, height),
@@ -83,14 +133,14 @@ class _LineChartWidget(QWidget):
         if max_val == 0:
             max_val = 1
 
-        grid_pen = QPen(QColor(_BORDER))
+        grid_pen = QPen(self._chart_border)
         grid_pen.setStyle(Qt.PenStyle.DashLine)
         painter.setPen(grid_pen)
         for i in range(5):
             y = pad_t + plot_h * i / 4
             painter.drawLine(int(pad_l), int(y), int(pad_l + plot_w), int(y))
             label = f"{max_val * (4 - i) / 4:.0f}"
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.setFont(QFont("Arial", 7))
             painter.drawText(2, int(y) + 4, 40, 12, Qt.AlignmentFlag.AlignRight, label)
             painter.setPen(grid_pen)
@@ -132,7 +182,7 @@ class _LineChartWidget(QWidget):
         if self._labels:
             n_labels = len(self._labels)
             step = max(1, n_labels // 6)
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.setFont(QFont("Arial", 7))
             for i in range(0, n_labels, step):
                 x = pad_l + plot_w * i / max(n_labels - 1, 1)
@@ -149,7 +199,7 @@ class _LineChartWidget(QWidget):
         painter.end()
 
 
-class _BarChartWidget(QWidget):
+class _BarChartWidget(_ThemeAwareChartWidget):
     """用于类别频次排行的横向柱状图。"""
 
     def __init__(self, title: str = "", parent=None) -> None:
@@ -169,15 +219,15 @@ class _BarChartWidget(QWidget):
 
         width, height = self.width(), self.height()
         pad_l, pad_r, pad_t, pad_b = 80, 50, 24, 8
-        painter.fillRect(0, 0, width, height, QColor(_BG_CARD))
+        painter.fillRect(0, 0, width, height, self._chart_background)
 
         if self._title:
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.setFont(QFont("Arial", 9, QFont.Weight.Bold))
             painter.drawText(pad_l, 16, self._title)
 
         if not self._data:
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.drawText(
                 QRectF(0, 0, width, height),
                 Qt.AlignmentFlag.AlignCenter,
@@ -197,10 +247,10 @@ class _BarChartWidget(QWidget):
             y = pad_t + i * (bar_h + 4)
             bar_w = int(plot_w * value / max_val)
 
-            painter.fillRect(pad_l, y, plot_w, bar_h, QColor(20, 30, 50))
+            painter.fillRect(pad_l, y, plot_w, bar_h, self._chart_track)
             painter.fillRect(pad_l, y, bar_w, bar_h, color)
 
-            painter.setPen(QColor(_TEXT_PRIMARY))
+            painter.setPen(self._chart_text)
             painter.setFont(QFont("Arial", 8))
             painter.drawText(
                 0,
@@ -210,7 +260,7 @@ class _BarChartWidget(QWidget):
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                 name[:10],
             )
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.drawText(
                 pad_l + bar_w + 4,
                 y,
@@ -223,7 +273,7 @@ class _BarChartWidget(QWidget):
         painter.end()
 
 
-class _HeatmapWidget(QWidget):
+class _HeatmapWidget(_ThemeAwareChartWidget):
     """24 小时告警热力图。"""
 
     def __init__(self, parent=None) -> None:
@@ -249,13 +299,13 @@ class _HeatmapWidget(QWidget):
         width, height = self.width(), self.height()
         pad_l, pad_r, pad_t, pad_b = 80, 8, 28, 24
 
-        painter.fillRect(0, 0, width, height, QColor(_BG_CARD))
-        painter.setPen(QColor(_TEXT_MUTED))
+        painter.fillRect(0, 0, width, height, self._chart_background)
+        painter.setPen(self._chart_muted_text)
         painter.setFont(QFont("Arial", 9, QFont.Weight.Bold))
         painter.drawText(pad_l, 16, "24 小时告警热力图")
 
         if not self._matrix:
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.drawText(
                 QRectF(0, 0, width, height),
                 Qt.AlignmentFlag.AlignCenter,
@@ -274,7 +324,7 @@ class _HeatmapWidget(QWidget):
         for row_i, rule_id in enumerate(rules):
             vals = self._matrix[rule_id]
             y = pad_t + row_i * cell_h
-            painter.setPen(QColor(_TEXT_MUTED))
+            painter.setPen(self._chart_muted_text)
             painter.setFont(QFont("Arial", 7))
             painter.drawText(
                 0,
@@ -287,9 +337,9 @@ class _HeatmapWidget(QWidget):
             for col_i, cnt in enumerate(vals):
                 x = pad_l + col_i * cell_w
                 intensity = cnt / max_count if max_count > 0 else 0
-                r = int(0xEF * intensity + 0x0A * (1 - intensity))
-                g = int(0x44 * intensity + 0x0E * (1 - intensity))
-                b = int(0x44 * intensity + 0x1A * (1 - intensity))
+                r = int(0xEF * intensity + self._chart_track.red() * (1 - intensity))
+                g = int(0x44 * intensity + self._chart_track.green() * (1 - intensity))
+                b = int(0x44 * intensity + self._chart_track.blue() * (1 - intensity))
                 painter.fillRect(
                     QRectF(x + 1, y + 1, cell_w - 2, cell_h - 2),
                     QColor(r, g, b),
@@ -303,7 +353,7 @@ class _HeatmapWidget(QWidget):
                         str(cnt),
                     )
 
-        painter.setPen(QColor(_TEXT_MUTED))
+        painter.setPen(self._chart_muted_text)
         painter.setFont(QFont("Arial", 6))
         for hour in range(0, 24, 4):
             x = pad_l + hour * cell_w

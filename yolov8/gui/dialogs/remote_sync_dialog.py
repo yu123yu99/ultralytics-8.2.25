@@ -51,19 +51,13 @@ class RemoteSyncDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("🌐 远端集群 SSH 数据同步挂载隧道")
         self.resize(550, 480)
-        self.setStyleSheet(
-            "QDialog{background:#111827;} QLabel{color:#E5E7EB;}"
-            "QPushButton{background:#374151;color:#F3F4F6;border-radius:4px;padding:6px;}"
-            "QPushButton[objectName='Primary']{background:#3B82F6;font-weight:bold;}"
-            "QLineEdit{background:#1F2937;color:#F9FAFB;border:1px solid #4B5563;border-radius:3px;padding:3px;}"
-            "QProgressBar{background:#111827;border-radius:4px;height:12px;}"
-            "QProgressBar::chunk{background:#10B981;border-radius:4px;}"
-        )
         self._build_ui()
         
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.addWidget(QLabel("【注意】本功能需要目标集群开启 SSH / SFTP 服务协议。"))
+        notice = QLabel("【注意】本功能需要目标集群开启 SSH / SFTP 服务协议。")
+        notice.setObjectName("MutedText")
+        root.addWidget(notice)
         
         self.h_edit = self._add_basic(root, "目标集群 Host:")
         self.p_edit = self._add_basic(root, "隧道端口 Port:", text="22")
@@ -74,6 +68,7 @@ class RemoteSyncDialog(QDialog):
         self.c_edit = QLineEdit(); self.c_edit.setEchoMode(QLineEdit.EchoMode.Password)
         h_cred.addWidget(self.c_edit)
         btn_key = QPushButton("选私钥文件")
+        btn_key.setObjectName("BtnSecondary")
         btn_key.clicked.connect(lambda: self.c_edit.setText(QFileDialog.getOpenFileName(self, "私钥文件")[0]))
         h_cred.addWidget(btn_key)
         root.addLayout(h_cred)
@@ -85,13 +80,13 @@ class RemoteSyncDialog(QDialog):
         self.lp_edit = QLineEdit()
         hloc.addWidget(self.lp_edit)
         btn_loc = QPushButton("浏览")
+        btn_loc.setObjectName("BtnSecondary")
         btn_loc.clicked.connect(lambda: self.lp_edit.setText(QFileDialog.getExistingDirectory(self, "选择落地目录")))
         hloc.addWidget(btn_loc)
         root.addLayout(hloc)
         
         hanon = QHBoxLayout()
         self.anon_chk = QCheckBox("执行落地后隐私脱敏 (基于指定模型探测人脸/车牌并高斯模糊)")
-        self.anon_chk.setStyleSheet("color:#10B981;")
         hanon.addWidget(self.anon_chk)
         root.addLayout(hanon)
         
@@ -99,15 +94,16 @@ class RemoteSyncDialog(QDialog):
         self.anon_model.setPlaceholderText("留空则不执行脱敏")
         
         self.prog = QProgressBar(); self.prog.setFormat("%p% (%v KB) 隧道下载中..."); self.prog.hide()
+        self.prog.setObjectName("ProgressGreen")
         root.addWidget(self.prog)
         
         self.btn_run = QPushButton("🚁 建立虫洞，拉取异地集群大卷")
-        self.btn_run.setObjectName("Primary")
+        self.btn_run.setObjectName("BtnPrimary")
         self.btn_run.clicked.connect(self._run)
         root.addWidget(self.btn_run)
         
         self.log_txt = QTextEdit(); self.log_txt.setReadOnly(True)
-        self.log_txt.setStyleSheet("background:#080B14; color:#60A5FA; font-family:'Cascadia Code','Consolas','Courier New';")
+        self.log_txt.setObjectName("CodeDisplay")
         root.addWidget(self.log_txt)
         
     def _add_basic(self, lay, label, text=""):

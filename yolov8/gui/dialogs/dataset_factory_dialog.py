@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QGridLayout
 )
 
+from yolov8.gui.utils.text_edit import append_plain_text
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 logger = logging.getLogger(__name__)
@@ -357,23 +358,23 @@ class DatasetFactoryDialog(QDialog):
 
         out_dir = self._out_edit.text().strip()
         if not out_dir:
-            self._log_line("⚠️ 请先填写输出目录", "#F59E0B")
+            self._log_line("⚠️ 请先填写输出目录")
             return
 
         self._log.clear()
-        self._log_line(f"🔧 生成器: {self._scripts[idx]['display_name']}", "#00E5FF")
-        self._log_line(f"📂 输出目录: {out_dir}", "#9CA3AF")
-        self._log_line(f"🖼️  图片数: {self._num_spin.value()}　验证集比例: {self._val_spin.value()}", "#9CA3AF")
+        self._log_line(f"🔧 生成器: {self._scripts[idx]['display_name']}")
+        self._log_line(f"📂 输出目录: {out_dir}")
+        self._log_line(f"🖼️  图片数: {self._num_spin.value()}　验证集比例: {self._val_spin.value()}")
 
         # 收集已选中的类别
         checked = [cb.text() for cb in self._cls_checks if cb.isChecked()]
         if self._cls_checks and not checked:
-            self._log_line("⚠️ 未选中任何类别，请至少勾选一个", "#F59E0B")
+            self._log_line("⚠️ 未选中任何类别，请至少勾选一个")
             return
         if checked:
-            self._log_line(f"🏷️  已选类别({len(checked)}): {', '.join(checked[:8])}{'…' if len(checked)>8 else ''}", "#9CA3AF")
+            self._log_line(f"🏷️  已选类别({len(checked)}): {', '.join(checked[:8])}{'…' if len(checked)>8 else ''}")
 
-        self._log_line("─" * 50, "#374151")
+        self._log_line("─" * 50)
 
         env = {
             "FACTORY_OUTPUT_DIR":  out_dir,
@@ -388,7 +389,7 @@ class DatasetFactoryDialog(QDialog):
         bg_dir = self._bg_edit.text().strip()
         if bg_dir:
             env["FACTORY_BG_DIR"] = bg_dir
-            self._log_line(f"🌄  背景目录: {bg_dir}", "#9CA3AF")
+            self._log_line(f"🌄  背景目录: {bg_dir}")
 
         self._btn_start.setEnabled(False)
         self._btn_start.setText("⏳  生成中…")
@@ -402,10 +403,10 @@ class DatasetFactoryDialog(QDialog):
         self._thread.start()
 
     def _on_done(self, preview_path: str) -> None:
-        self._log_line("─" * 50, "#374151")
-        self._log_line("✅  生成成功！", "#39FF14")
+        self._log_line("─" * 50)
+        self._log_line("✅  生成成功！")
         if preview_path:
-            self._log_line(f"🖼️  预览图目录: {preview_path}", "#00E5FF")
+            self._log_line(f"🖼️  预览图目录: {preview_path}")
 
         try:
             from yolov8.gui.widgets.toast_notification import ToastNotification
@@ -414,7 +415,7 @@ class DatasetFactoryDialog(QDialog):
             pass
 
     def _on_error(self, msg: str) -> None:
-        self._log_line(f"❌ 生成失败: {msg}", "#FF4444")
+        self._log_line(f"❌ 生成失败: {msg}")
         try:
             from yolov8.gui.widgets.toast_notification import ToastNotification
             ToastNotification.show_message(f"生成失败: {msg[:50]}", level="ERROR")
@@ -428,8 +429,8 @@ class DatasetFactoryDialog(QDialog):
 
     # ── 工具函数 ──────────────────────────────────────────────
 
-    def _log_line(self, text: str, color: str = "#D1D5DB") -> None:
-        self._log.append(f'<span style="color:{color}; font-size:11px;">{text}</span>')
+    def _log_line(self, text: str, color: str | None = None) -> None:
+        append_plain_text(self._log, text)
 
     @staticmethod
     def _lbl(text: str) -> QLabel:

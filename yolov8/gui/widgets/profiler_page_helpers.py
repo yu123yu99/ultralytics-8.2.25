@@ -3,13 +3,15 @@
 """ProfilerPage 的辅助函数。"""
 from __future__ import annotations
 
-import csv
 from pathlib import Path
+
+from yolov8.gui.widgets.table_csv_export import export_table_csv
 
 
 def create_profiler_thread(
     model_path: str,
     imgsz: int,
+    warmup: int,
     repeat: int,
     device_str: str,
     parent=None,
@@ -19,21 +21,15 @@ def create_profiler_thread(
     return ProfilerThread(
         model_path=model_path,
         input_size=(1, 3, imgsz, imgsz),
-        warmup=2,
+        warmup=warmup,
         repeat=repeat,
         device_str=device_str,
         parent=parent,
     )
 
 
-def export_profiler_csv(table, save_path: str) -> None:
-    with open(save_path, "w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file)
-        writer.writerow(
-            ["层名称", "类型", "参数量", "延迟 (ms)", "输出形状"]
-        )
-        for row in range(table.rowCount()):
-            writer.writerow([table.item(row, column).text() for column in range(5)])
+def export_profiler_csv(table, save_path: str) -> Path:
+    return export_table_csv(table, save_path)
 
 
 def open_hardware_profiler_dialog(parent) -> None:

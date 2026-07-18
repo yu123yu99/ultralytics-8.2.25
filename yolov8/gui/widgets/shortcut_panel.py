@@ -23,7 +23,7 @@ class ShortcutPanel(QFrame):
     全局快捷键速查卡片。
 
     · 固定宽度居中显示在父容器上方。
-    · 按 ? 或 Esc 关闭（由父窗口 connecte 快捷键触发 toggle()）。
+    · 按 ? 或 Esc 关闭（由父窗口已连接的快捷键触发 toggle()）。
     """
 
     # 快捷键列表：(按键描述, 功能说明)
@@ -49,13 +49,6 @@ class ShortcutPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("ShortcutPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setStyleSheet(
-            "QFrame#ShortcutPanel {"
-            "  background: rgba(10, 14, 26, 0.92);"
-            "  border: 1px solid rgba(0,229,255,0.18);"
-            "  border-radius: 12px;"
-            "}"
-        )
         self.setVisible(False)
         self._build_ui()
 
@@ -67,9 +60,7 @@ class ShortcutPanel(QFrame):
         # 标题行
         title_row = QHBoxLayout()
         title = QLabel("⌨  快捷键速查")
-        title.setStyleSheet(
-            "color: #00E5FF; font-size: 14px; font-weight: 700; letter-spacing: 1px;"
-        )
+        title.setObjectName("ShortcutPanelTitle")
         title_row.addWidget(title)
         title_row.addStretch()
 
@@ -78,10 +69,6 @@ class ShortcutPanel(QFrame):
         close_btn.setToolTip("关闭快捷键面板")
         apply_action_button_metrics(close_btn, fixed_width=32)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.setStyleSheet(
-            "QPushButton { color:#4B5563; background:transparent; border:none; font-size:14px; }"
-            "QPushButton:hover { color:#E5E7EB; }"
-        )
         close_btn.clicked.connect(self.hide_panel)
         title_row.addWidget(close_btn)
         root.addLayout(title_row)
@@ -89,7 +76,7 @@ class ShortcutPanel(QFrame):
         # 分隔线
         sep = QFrame()
         sep.setFixedHeight(1)
-        sep.setStyleSheet("background: rgba(0,229,255,0.1);")
+        sep.setObjectName("SeparatorLine")
         root.addWidget(sep)
 
         # 快捷键网格（2 列）
@@ -105,18 +92,10 @@ class ShortcutPanel(QFrame):
             c_base = (i % 2) * 2   # 0 或 2
 
             key_lbl = QLabel(key)
+            key_lbl.setObjectName("KeyboardHintKey")
             key_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            key_lbl.setStyleSheet(
-                "color: #00E5FF;"
-                "background: rgba(0,229,255,0.08);"
-                "border: 1px solid rgba(0,229,255,0.18);"
-                "border-radius: 4px;"
-            "font-family: 'Cascadia Code', 'Consolas', 'Courier New';"
-                "font-size: 11px;"
-                "padding: 2px 6px;"
-            )
             desc_lbl = QLabel(desc)
-            desc_lbl.setStyleSheet("color: #9CA3AF; font-size: 11px;")
+            desc_lbl.setObjectName("KeyboardHintLabel")
 
             grid.addWidget(key_lbl,  row, c_base)
             grid.addWidget(desc_lbl, row, c_base + 1)
@@ -126,7 +105,7 @@ class ShortcutPanel(QFrame):
         # 底部提示
         footer = QLabel("按 ? 或 Esc 关闭")
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        footer.setStyleSheet("color: #374151; font-size: 10px;")
+        footer.setObjectName("SecondaryText")
         root.addWidget(footer)
 
     # ------------------------------------------------------------------

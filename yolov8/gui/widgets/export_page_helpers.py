@@ -4,14 +4,19 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from yolov8.config.config_utils import GUIConfigManager
 from yolov8.adapters.yolo_ecosystem_bridge import (
     create_ecosystem_predict_adapter,
     ecosystem_export_bridge_ready,
+)
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.utils.openvino_availability import (
+    build_openvino_unavailable_hint,
+    is_openvino_available,
 )
 from yolov8.utils.yolo_ecosystem_runtime import discover_ecosystem_runtime
 from yolov8.utils.yolo_family_adapter import (
@@ -19,12 +24,34 @@ from yolov8.utils.yolo_family_adapter import (
     is_external_yolo_family,
     load_yolo_family_model,
 )
-from yolov8.utils.openvino_availability import (
-    build_openvino_unavailable_hint,
-    is_openvino_available,
-)
 
 logger = logging.getLogger(__name__)
+
+
+_EXPORT_SUFFIXES = {
+    "engine": ".engine",
+    "onnx": ".onnx",
+    "tensorrt": ".engine",
+    "torchscript": ".torchscript",
+}
+
+
+def _valid_export_artifact(fmt: str, out_path) -> bool:
+    if isinstance(out_path, bool) or not isinstance(out_path, (str, os.PathLike)):
+        return False
+    try:
+        artifact = Path(out_path).expanduser()
+    except (TypeError, ValueError):
+        return False
+    if not artifact.exists():
+        return False
+    normalized = str(fmt or "").strip().lower()
+    if normalized == "openvino":
+        return artifact.is_dir()
+    expected_suffix = _EXPORT_SUFFIXES.get(normalized)
+    if expected_suffix:
+        return artifact.is_file() and artifact.suffix.lower() == expected_suffix
+    return artifact.is_file() or artifact.is_dir()
 
 
 class _ExportThread(QThread):
@@ -80,6 +107,8 @@ class _ExportThread(QThread):
                 device=device,
                 verbose=False,
             )
+            if not _valid_export_artifact(self.fmt, out_path):
+                raise RuntimeError(f"导出未生成有效产物: {out_path}")
             self.progress_changed.emit(100, "导出完成")
             self.result_ready.emit(str(out_path))
         except Exception as exc:

@@ -8,11 +8,12 @@
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from typing import Any
 
-from PySide6.QtCore    import QObject, Signal
+from PySide6.QtCore    import QObject, Signal, Qt
 from PySide6.QtGui     import QIcon, QPixmap, QColor, QPainter
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
+from yolov8.config.config_utils import GUIConfigManager
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,13 @@ class TrayManager(QObject):
     show_window          = Signal()
     quit_requested       = Signal()
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, config: Any | None = None) -> None:
         super().__init__(parent)
+        self._config = config or GUIConfigManager()
+        self._icon_palette = self._load_icon_palette()
+        self._notification_duration_ms = int(
+            self._require_config("gui.defaults.tray.notification_duration_ms")
+        )
         self._tray: QSystemTrayIcon | None = None
         self._menu: QMenu | None = None
         self._act_toggle = None
@@ -57,31 +63,42 @@ class TrayManager(QObject):
     # 界面构建
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _make_icon() -> QIcon:
+    def _require_config(self, key: str):
+        value = self._config.get(key, None)
+        if value is None:
+            raise KeyError(f"Missing GUI config: {key}")
+        return value
+
+    def _load_icon_palette(self) -> dict[str, str]:
+        theme_name = str(self._config.get_theme()).lower()
+        if theme_name not in {"dark", "light"}:
+            raise ValueError(f"Unsupported tray theme: {theme_name}")
+        return {
+            "background": str(self._require_config(f"gui.tray.{theme_name}.icon_background")),
+            "foreground": str(self._require_config(f"gui.tray.{theme_name}.icon_foreground")),
+        }
+
+    def _make_icon(self) -> QIcon:
         """生成一个带 YOLO 文字的纯色小图标（无需外部图片文件）。"""
         px = QPixmap(32, 32)
-        px.fill(QColor("#080B14"))
+        px.fill(QColor(self._icon_palette["background"]))
         painter = QPainter(px)
-        painter.setPen(QColor("#00E5FF"))
-        painter.drawText(px.rect(), 0x84, "Y")  # 居中绘制 Y
+        painter.setPen(QColor(self._icon_palette["foreground"]))
+        painter.drawText(px.rect(), Qt.AlignmentFlag.AlignCenter, "Y")
         painter.end()
         return QIcon(px)
 
     def _build_menu(self) -> None:
         menu = QMenu()
+        menu.setObjectName("TrayMenu")
         self._menu = menu
-        menu.setStyleSheet(
-            "QMenu { background-color: #111827; color: #E5E7EB; border: 1px solid #374151; }"
-            "QMenu::item:selected { background-color: #1F2937; color: #00E5FF; }"
-        )
 
-        act_show      = menu.addAction("🖥  显示主界面")
+        act_show      = menu.addAction("显示主界面")
         menu.addSeparator()
         self._act_toggle = menu.addAction("开始推理")
-        act_shot      = menu.addAction("📷  截图")
+        act_shot      = menu.addAction("截图")
         menu.addSeparator()
-        act_quit      = menu.addAction("✕  退出")
+        act_quit      = menu.addAction("退出")
 
         act_show.triggered.connect(self.show_window.emit)
         self._act_toggle.triggered.connect(self._on_toggle)
@@ -104,12 +121,21 @@ class TrayManager(QObject):
     def notify(self, title: str, message: str) -> None:
         """弹出系统托盘气泡通知。"""
         if self._tray:
-            self._tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 3000)
+            self._tray.showMessage(
+                title,
+                message,
+                QSystemTrayIcon.MessageIcon.Information,
+                self._notification_duration_ms,
+            )
 
-    def hide_to_tray(self, window) -> None:
+    def hide_to_tray(self, window) -> bool:
         """将主窗口隐藏到系统托盘并显示气泡。"""
+        if self._tray is None:
+            logger.warning("系统托盘不可用，保留主窗口显示。")
+            return False
         window.hide()
         self.notify("YOLO 视觉中枢", "程序已最小化到系统托盘，双击图标恢复界面。")
+        return True
 
     def hide(self) -> None:
         """隐藏系统托盘图标（应用退出时调用）。"""
@@ -142,6 +168,7 @@ class TrayManager(QObject):
         self._tray = None
         self._menu = None
         self._act_toggle = None
+        self._running = False
 
     # ------------------------------------------------------------------
     # 槽

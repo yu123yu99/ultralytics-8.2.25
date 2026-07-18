@@ -23,102 +23,10 @@ from yolov8.utils.model_artifacts import (
     validation_record_primary_metric_value,
 )
 
-_BG = "#0A0E1A"
-_CARD = "#101827"
-_CARD_ALT = "#0F172A"
-_BORDER = "#1E293B"
 _CYAN = "#00E5FF"
 _GREEN = "#10B981"
 _YELLOW = "#F59E0B"
-_RED = "#EF4444"
-_TEXT = "#E5E7EB"
 _MUTED = "#94A3B8"
-
-PAGE_STYLE = f"""
-QWidget {{
-    background: {_BG};
-    color: {_TEXT};
-    font-family: "Microsoft YaHei";
-}}
-QFrame#Card {{
-    background: {_CARD};
-    border: 1px solid {_BORDER};
-    border-radius: 10px;
-}}
-QLabel#PageTitle {{
-    color: {_CYAN};
-    font-size: 18px;
-    font-weight: 800;
-    letter-spacing: 1px;
-}}
-QLabel#SectionTitle {{
-    color: {_TEXT};
-    font-size: 12px;
-    font-weight: 700;
-}}
-QLabel#MutedText {{
-    color: {_MUTED};
-    font-size: 11px;
-}}
-QPushButton {{
-    min-height: 28px;
-    padding: 4px 12px;
-    border-radius: 7px;
-    font-weight: 700;
-}}
-QPushButton#BtnPrimary {{
-    color: #031018;
-    background: {_CYAN};
-    border: 1px solid {_CYAN};
-}}
-QPushButton#BtnSecondary {{
-    color: {_CYAN};
-    background: {_CARD_ALT};
-    border: 1px solid {_BORDER};
-}}
-QPushButton#BtnDanger {{
-    color: #FCA5A5;
-    background: {_CARD_ALT};
-    border: 1px solid #7F1D1D;
-}}
-QPushButton:hover {{
-    border-color: {_CYAN};
-}}
-QLineEdit, QComboBox {{
-    min-height: 28px;
-    padding: 3px 8px;
-    background: {_CARD_ALT};
-    color: {_TEXT};
-    border: 1px solid {_BORDER};
-    border-radius: 7px;
-}}
-QLineEdit:focus, QComboBox:focus {{
-    border-color: {_CYAN};
-}}
-QTableWidget {{
-    background: #080B14;
-    color: {_TEXT};
-    gridline-color: {_BORDER};
-    border: 1px solid {_BORDER};
-    selection-background-color: #123142;
-    selection-color: {_TEXT};
-}}
-QHeaderView::section {{
-    background: {_CARD_ALT};
-    color: {_CYAN};
-    border: 1px solid {_BORDER};
-    padding: 6px;
-    font-weight: 700;
-}}
-QTextEdit {{
-    background: #080B14;
-    color: {_MUTED};
-    border: 1px solid {_BORDER};
-    border-radius: 8px;
-    font-family: Consolas, "Microsoft YaHei";
-    font-size: 11px;
-}}
-"""
 
 TASK_TYPE_FILTER_OPTIONS = [
     ("全部任务", "all"),
@@ -278,8 +186,7 @@ def build_model_detail_html(record: UnifiedModelRecord, keyword: str = "") -> st
     body = "\n".join(
         (
             '<p style="margin:3px 0;">'
-            f'<span style="color:#94A3B8;">{escape(label)}:</span> '
-            f'<span style="color:#E5E7EB;">{_highlight_html(value, keyword)}</span>'
+            f'<b>{escape(label)}:</b> {_highlight_html(value, keyword)}'
             "</p>"
         )
         for label, value in rows
@@ -329,7 +236,6 @@ def source_to_color(source_kind: str) -> str:
 
 
 __all__ = [
-    "PAGE_STYLE",
     "TASK_TYPE_EDIT_OPTIONS",
     "TASK_TYPE_FILTER_OPTIONS",
     "ModelValidationRecord",

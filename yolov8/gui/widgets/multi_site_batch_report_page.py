@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import calendar
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -37,6 +38,9 @@ from yolov8.utils.ops_feature_hub import (
     list_multi_site_registry_groups,
 )
 from yolov8.utils.yolo_family_adapter import build_model_profile
+
+
+logger = logging.getLogger(__name__)
 
 
 class _SummaryCard(QFrame):
@@ -213,6 +217,39 @@ class MultiSiteBatchReportPage(QWidget):
     def _current_group(self) -> str:
         return str(self._group_combo.currentData() or "")
 
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_summary_view(self, message: str) -> None:
+        self._summary = None
+        self._calendar_entries = []
+        self._last_open_path = ""
+        self._task_card.set_value("0", "暂无可汇总任务")
+        self._success_card.set_value("0.00%", "暂无成功率数据")
+        self._failure_card.set_value("0", "暂无失败原因数据")
+        self._duration_card.set_value("0.00s", "暂无耗时数据")
+        for table in (
+            self._summary_table,
+            self._calendar_month_table,
+            self._calendar_table,
+            self._failure_table,
+            self._group_table,
+        ):
+            table.setRowCount(0)
+        self._detail_text.setPlainText(f"批量任务报告汇总失败：{message}")
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[MultiSiteBatchReport] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_summary_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
     def apply_navigation_context(self, context: dict | None) -> None:
         self._navigation_context = dict(context or {})
         group_name = str(self._navigation_context.get("group_name", "") or self._navigation_context.get("site_group", "") or "")
@@ -247,21 +284,23 @@ class MultiSiteBatchReportPage(QWidget):
         if best_row < 0 or best_score <= 0:
             return False
         self._summary_table.selectRow(best_row)
-        self._status_lbl.setText(f"已根据深链上下文定位到批量任务：{best_row + 1}")
+        self._set_status(f"已根据深链上下文定位到批量任务：{best_row + 1}")
         return True
 
     def _refresh_group_filters(self) -> None:
         current_group = self._current_group()
         groups = list_multi_site_registry_groups(project_root=self._project_root, enabled_only=False)
         self._group_combo.blockSignals(True)
-        self._group_combo.clear()
-        self._group_combo.addItem("全部站点", "")
-        for item in groups:
-            self._group_combo.addItem(item, item)
-        index = self._group_combo.findData(current_group)
-        if index >= 0:
-            self._group_combo.setCurrentIndex(index)
-        self._group_combo.blockSignals(False)
+        try:
+            self._group_combo.clear()
+            self._group_combo.addItem("全部站点", "")
+            for item in groups:
+                self._group_combo.addItem(item, item)
+            index = self._group_combo.findData(current_group)
+            if index >= 0:
+                self._group_combo.setCurrentIndex(index)
+        finally:
+            self._group_combo.blockSignals(False)
 
     def _populate_calendar_month(self) -> None:
         entries = list(self._calendar_entries or [])
@@ -312,8 +351,8 @@ class MultiSiteBatchReportPage(QWidget):
                 self._calendar_month_table.setItem(row, col, item)
 
     def _refresh_page(self) -> None:
-        self._refresh_group_filters()
         try:
+            self._refresh_group_filters()
             self._summary = build_multi_site_batch_report_summary(
                 project_root=self._project_root,
                 task_type=str(self._task_type_combo.currentData() or ""),
@@ -326,8 +365,7 @@ class MultiSiteBatchReportPage(QWidget):
                 site_group=self._current_group(),
             )
         except Exception as exc:
-            ToastNotification.show_message(f"生成批量任务汇总失败：{exc}", level="WARN")
-            self._status_lbl.setText(f"生成批量任务汇总失败：{exc}")
+            self._report_action_error("生成批量任务汇总", exc, reset_view=True)
             return
 
         self._last_open_path = self._summary.markdown_path
@@ -408,7 +446,7 @@ class MultiSiteBatchReportPage(QWidget):
         self._detail_text.setPlainText("\n".join(detail_lines))
         self._refresh_support_panel()
         if not self._apply_navigation_context():
-            self._status_lbl.setText(f"批量任务汇总已生成：{self._summary.task_count} 条任务记录。")
+            self._set_status(f"批量任务汇总已生成：{self._summary.task_count} 条任务记录。")
 
     def _refresh_support_panel(self) -> None:
         model_path = self._config.get_model_path()
@@ -430,27 +468,32 @@ class MultiSiteBatchReportPage(QWidget):
                 days=self._days_spin.value(),
             )
         except Exception as exc:
-            ToastNotification.show_message(f"导出批量任务报告失败：{exc}", level="WARN")
-            self._status_lbl.setText(f"导出批量任务报告失败：{exc}")
+            self._report_action_error("导出批量任务报告", exc)
             return
         self._last_export_bundle = bundle
         self._refresh_page()
         self._last_open_path = str(getattr(bundle, "html_path", "") or getattr(bundle, "manifest_path", "") or "")
-        self._status_lbl.setText(f"批量任务报告已导出：{getattr(bundle, 'bundle_dir', '-')}")
+        self._set_status(f"批量任务报告已导出：{getattr(bundle, 'bundle_dir', '-')}")
         ToastNotification.show_message("批量任务 HTML/PDF 导出已完成。", level="OK")
 
     def _open_last_report(self) -> None:
         if not self._last_open_path:
-            ToastNotification.show_message("暂无可打开的批量汇总报告。", level="WARN")
+            message = "暂无可打开的批量汇总报告。"
+            self._set_status(message, "StatusWarningLabel")
+            ToastNotification.show_message(message, level="WARN")
             return
         path = Path(self._last_open_path)
         if not path.exists():
-            ToastNotification.show_message("最近批量汇总报告不存在，请重新生成。", level="WARN")
+            message = "最近批量汇总报告不存在，请重新生成。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
             return
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             ToastNotification.show_message("已打开最近批量汇总报告。", level="OK")
         else:
-            ToastNotification.show_message("打开批量汇总报告失败，请检查系统权限。", level="WARN")
+            message = "打开批量汇总报告失败，请检查系统权限。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
 
 __all__ = ["MultiSiteBatchReportPage"]

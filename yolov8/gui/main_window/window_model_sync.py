@@ -23,10 +23,12 @@ class WindowModelSyncMixin:
             self._ensure_train_page_model_sync_connected()
         elif page_id == "model_library":
             self._ensure_model_library_signal_connected()
+            self._refresh_model_library_page()
         elif page_id == "model_release_linkage":
             self._ensure_model_release_linkage_signal_connected()
         elif page_id == "project_health":
             self._ensure_project_health_model_sync_connected()
+            self._refresh_project_health_page()
         elif page_id in ("validate", "model_evaluation_center"):
             self._refresh_validate_page_preferred_model()
 
@@ -89,6 +91,22 @@ class WindowModelSyncMixin:
         except Exception as exc:
             logger.warning("刷新验证页模型失败: %s", exc)
 
+    def _refresh_model_library_page(self) -> None:
+        try:
+            model_library_page = self._layout_manager._pages.get("model_library")
+            if model_library_page and hasattr(model_library_page, "_refresh_models"):
+                model_library_page._refresh_models(show_toast=False)
+        except Exception as exc:
+            logger.warning("刷新模型库页面失败: %s", exc)
+
+    def _refresh_project_health_page(self) -> None:
+        try:
+            project_health_page = self._layout_manager._pages.get("project_health")
+            if project_health_page and hasattr(project_health_page, "_refresh_health"):
+                project_health_page._refresh_health(show_toast=False)
+        except Exception as exc:
+            logger.warning("刷新项目健康中心失败: %s", exc)
+
     def _on_trained_model_synced(self, model_path: str) -> None:
         try:
             self.control_bar.refresh_model_list()
@@ -108,6 +126,7 @@ class WindowModelSyncMixin:
             logger.warning("刷新模型列表失败: %s", exc)
 
         self._refresh_validate_page_preferred_model(force=False)
+        self._refresh_model_library_page()
         count = len(paths or [])
         self._layout_manager.log_card.append(
             f"历史训练模型归档完成: {count} 个文件已进入统一模型目录",
@@ -145,6 +164,7 @@ class WindowModelSyncMixin:
             logger.warning("刷新模型列表失败: %s", exc)
 
         self._refresh_validate_page_preferred_model(force=True)
+        self._refresh_project_health_page()
         count = len(paths or [])
         self._layout_manager.log_card.append(
             f"模型库已更新: {count} 个模型文件发生变更",

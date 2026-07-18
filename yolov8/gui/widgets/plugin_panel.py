@@ -62,6 +62,7 @@ class PluginPanel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("PluginPanel")
         self._config = GUIConfigManager()
         self._tts_thread: Optional[_TtsTestThread] = None
         self._build_ui()
@@ -86,7 +87,7 @@ class PluginPanel(QWidget):
         hdr_tts.addWidget(lbl_tts)
         hdr_tts.addStretch()
         self._tts_cb = QCheckBox("启用")
-        self._tts_cb.setStyleSheet("color:#D1D5DB;")
+        self._tts_cb.setObjectName("PluginToggle")
         self._tts_cb.toggled.connect(self._on_tts_toggle)
         hdr_tts.addWidget(self._tts_cb)
         tl.addLayout(hdr_tts)
@@ -98,7 +99,7 @@ class PluginPanel(QWidget):
         row_rate.addWidget(self._sublbl("语速:"))
         self._tts_rate_lbl = QLabel("150")
         self._tts_rate_lbl.setFixedWidth(28)
-        self._tts_rate_lbl.setStyleSheet("color:#00E5FF; font-size:11px;")
+        self._tts_rate_lbl.setObjectName("ParamValue")
         self._tts_rate = QSlider(Qt.Orientation.Horizontal)
         self._tts_rate.setRange(80, 300)
         self._tts_rate.setValue(150)
@@ -115,7 +116,7 @@ class PluginPanel(QWidget):
         row_vol.addWidget(self._sublbl("音量:"))
         self._tts_vol_lbl = QLabel("90%")
         self._tts_vol_lbl.setFixedWidth(30)
-        self._tts_vol_lbl.setStyleSheet("color:#00E5FF; font-size:11px;")
+        self._tts_vol_lbl.setObjectName("ParamValue")
         self._tts_vol = QSlider(Qt.Orientation.Horizontal)
         self._tts_vol.setRange(10, 100)
         self._tts_vol.setValue(90)
@@ -147,7 +148,7 @@ class PluginPanel(QWidget):
         hdr_gest.addWidget(lbl_gest)
         hdr_gest.addStretch()
         self._gest_cb = QCheckBox("启用")
-        self._gest_cb.setStyleSheet("color:#D1D5DB;")
+        self._gest_cb.setObjectName("PluginToggle")
         self._gest_cb.toggled.connect(self._on_gesture_toggle)
         hdr_gest.addWidget(self._gest_cb)
         gl.addLayout(hdr_gest)
@@ -159,7 +160,7 @@ class PluginPanel(QWidget):
         row_sens.addWidget(self._sublbl("灵敏度:"))
         self._gest_sens_lbl = QLabel("70%")
         self._gest_sens_lbl.setFixedWidth(30)
-        self._gest_sens_lbl.setStyleSheet("color:#00E5FF; font-size:11px;")
+        self._gest_sens_lbl.setObjectName("ParamValue")
         self._gest_sens = QSlider(Qt.Orientation.Horizontal)
         self._gest_sens.setRange(30, 95)
         self._gest_sens.setValue(70)
@@ -176,7 +177,7 @@ class PluginPanel(QWidget):
             "支持手势：<br>"
             "👍 thumbs_up → 开始推理<br>"
             "🖐 open_palm → 停止推理")
-        note.setStyleSheet("color:#6B7280; font-size:10px;")
+        note.setObjectName("MutedText")
         note.setWordWrap(True)
         gl.addWidget(note)
 
@@ -199,7 +200,7 @@ class PluginPanel(QWidget):
     @staticmethod
     def _sublbl(text: str) -> QLabel:
         l = QLabel(text)
-        l.setStyleSheet("color:#6B7280; font-size:11px;")
+        l.setObjectName("SecondaryText")
         return l
 
     # ------------------------------------------------------------------

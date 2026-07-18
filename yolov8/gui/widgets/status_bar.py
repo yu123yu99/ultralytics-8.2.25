@@ -11,8 +11,8 @@ from __future__ import annotations
 import datetime
 from collections import deque
 
-from PySide6.QtCore    import Qt, QTimer, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui     import QPainter, QPen, QColor
+from PySide6.QtCore    import Qt, QTimer, QPropertyAnimation, QEasingCurve, Property
+from PySide6.QtGui     import QPainter, QPen, QColor, QPalette
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSpacerItem, QSizePolicy, QWidget,
     QGraphicsOpacityEffect
@@ -20,17 +20,40 @@ from PySide6.QtWidgets import (
 from yolov8.config.config_utils import GUIConfigManager
 
 
+def get_gui_int_default(key: str) -> int:
+    """Read an integer GUI default from the unified configuration layer."""
+    value = GUIConfigManager().get(f"gui.defaults.{key}")
+    if value is None:
+        raise KeyError(f"Missing GUI default config: gui.defaults.{key}")
+    return int(value)
+
+
+def _qcolor_property(attribute_name: str) -> Property:
+    def getter(widget) -> QColor:
+        return getattr(widget, attribute_name)
+
+    def setter(widget, color: QColor) -> None:
+        setattr(widget, attribute_name, QColor(color))
+        widget.update()
+
+    return Property(QColor, getter, setter)
+
+
 class _FpsTrend(QWidget):
     """FPS 历史趋势迷你折线图（最近 30 帧，纯 QPainter）。"""
 
-    _MAX = 30
+    trendBackground = _qcolor_property("_trend_background")
+    trendLine = _qcolor_property("_trend_line")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("StatusFpsTrend")
         self.setFixedSize(72, 18)
-        self._data: deque[float] = deque(maxlen=self._MAX)
+        history_size = max(2, get_gui_int_default("status_bar.fps_history_size"))
+        self._data: deque[float] = deque(maxlen=history_size)
+        self._trend_background = QColor()
+        self._trend_line = QColor()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._config = GUIConfigManager()
 
     def push(self, fps: float) -> None:
         self._data.append(max(fps, 0.0))
@@ -48,12 +71,21 @@ class _FpsTrend(QWidget):
         peak  = max(data) or 1.0
 
         # 背景
-        bg_rgb = self._config.get("gui.chart.bg_color", [15, 20, 35])
-        painter.fillRect(0, 0, w, h, QColor(*bg_rgb))
+        palette = self.palette()
+        background = (
+            self._trend_background
+            if self._trend_background.isValid()
+            else palette.color(QPalette.ColorRole.Window)
+        )
+        painter.fillRect(0, 0, w, h, background)
 
         # 折线
-        line_hex = self._config.get("gui.chart.line_color", "#00E5FF")
-        pen = QPen(QColor(line_hex))
+        line_color = (
+            self._trend_line
+            if self._trend_line.isValid()
+            else palette.color(QPalette.ColorRole.Highlight)
+        )
+        pen = QPen(line_color)
         pen.setWidthF(1.2)
         painter.setPen(pen)
 
@@ -74,6 +106,14 @@ class StatusBarWidget(QFrame):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("StatusBar")
+        self._clock_interval_ms = get_gui_int_default("status_bar.clock_interval_ms")
+        warning = get_gui_int_default("status_bar.vram_warning_pct")
+        danger = get_gui_int_default("status_bar.vram_danger_pct")
+        if not 0 <= warning < danger <= 100:
+            raise ValueError("Invalid status bar VRAM thresholds")
+        self._vram_thresholds = (warning, danger)
+        self._pulse_duration_ms = get_gui_int_default("status_bar.pulse_duration_ms")
+        self._clock_timer: QTimer | None = None
         self._build_ui()
         self._start_clock()
 
@@ -133,9 +173,9 @@ class StatusBarWidget(QFrame):
 
     def _start_clock(self) -> None:
         self._tick()
-        timer = QTimer(self)
-        timer.timeout.connect(self._tick)
-        timer.start(1000)
+        self._clock_timer = QTimer(self)
+        self._clock_timer.timeout.connect(self._tick)
+        self._clock_timer.start(self._clock_interval_ms)
 
     def _tick(self) -> None:
         now = datetime.datetime.now().strftime("%H:%M:%S")
@@ -157,7 +197,8 @@ class StatusBarWidget(QFrame):
         # 显存（可选，VideoThread 不一定提供）
         vram = stats.get("vram_pct")
         if vram is not None:
-            status = "danger" if vram >= 90 else ("warning" if vram >= 70 else "normal")
+            warning, danger = self._vram_thresholds
+            status = "danger" if vram >= danger else ("warning" if vram >= warning else "normal")
             self._vram_label.setProperty("status", status)
             self._vram_label.setText(f"显存: {vram}%")
         else:
@@ -203,7 +244,7 @@ class StatusBarWidget(QFrame):
         self._dot_effect = effect
         self._dot.setGraphicsEffect(effect)
         anim = QPropertyAnimation(effect, b"opacity")
-        anim.setDuration(1200)
+        anim.setDuration(self._pulse_duration_ms)
         anim.setStartValue(0.3)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.SineCurve)
@@ -219,3 +260,9 @@ class StatusBarWidget(QFrame):
         if self._dot_effect:
             self._dot.setGraphicsEffect(None)
             self._dot_effect = None
+
+    def stop(self) -> None:
+        """Stop timers and visual effects owned by the status bar."""
+        if self._clock_timer and self._clock_timer.isActive():
+            self._clock_timer.stop()
+        self._stop_dot_pulse()

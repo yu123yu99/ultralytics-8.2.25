@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
-import os
+import threading
 from typing import Optional
 
 import cv2
@@ -29,6 +29,7 @@ from yolov8.core.inference.inference_engine import InferenceEngine as UnifiedInf
 from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
 from yolov8.utils.media_sources import is_image_source
 from yolov8.core.alert_rule_engine import AlertRuleEngine
+from yolov8.core.nvr_clipper import NVRClipper
 from yolov8.core.vlm_rule_engine import VLMRuleEngine
 from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
 
@@ -51,6 +52,8 @@ class VideoThread(QThread):
     error_occurred = Signal(str)
     status_changed = Signal(str)
     detections_ready = Signal(np.ndarray, list)
+    model_reload_succeeded = Signal(str)
+    model_reload_failed = Signal(str, str, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -60,13 +63,18 @@ class VideoThread(QThread):
         self._source: Optional[int | str] = None
         self._engine         = None
         self._model          = None
+        self._active_model_path: str = ""
+        self._pending_model_path: str = ""
+        self._model_reload_lock = threading.Lock()
         self._device         = "auto"
         self._cap: Optional[cv2.VideoCapture] = None
+        self._rtsp_manager = None
         self._filter_classes: Optional[list[int]] = None
         # 动态推理参数（可通过 update_config() 实时修改）
         self._dyn_conf: Optional[float] = None
         self._dyn_iou:  Optional[float] = None
         self._reconnect_delay = 1.0
+        self._alert_engine = None
 
     # ------------------------------------------------------------------
     # 公有控制 API
@@ -87,6 +95,22 @@ class VideoThread(QThread):
     @property
     def iou(self) -> float:
         return self._dyn_iou if self._dyn_iou is not None else float(build_inference_params(self._config)["iou"])
+
+    @property
+    def active_model_path(self) -> str:
+        return self._active_model_path
+
+    @property
+    def pending_model_path(self) -> str:
+        with self._model_reload_lock:
+            return self._pending_model_path
+
+    def request_model_reload(self, model_path: str) -> None:
+        normalized = str(model_path or "").strip()
+        if not normalized:
+            return
+        with self._model_reload_lock:
+            self._pending_model_path = normalized
 
     def set_show_frames(self, visible: bool) -> None:
         """控制是否渲染并发射帧画面（False 时跳过 plot()，节省 CPU/GPU）。"""
@@ -123,6 +147,132 @@ class VideoThread(QThread):
         调用方在 closeEvent 中负责等待线程退出，此处不阻塞主线程。"""
         self._running = False
 
+    def _release_runtime_resources(self) -> None:
+        manager = self._rtsp_manager
+        self._rtsp_manager = None
+        if manager is not None:
+            try:
+                manager.stop_all()
+            except Exception as exc:
+                logger.debug("VideoThread: 拉流资源释放失败: %s", exc, exc_info=True)
+
+        engine = self._engine
+        self._engine = None
+        self._model = None
+        self._active_model_path = ""
+        if engine is not None:
+            try:
+                engine.release()
+            except Exception as exc:
+                logger.debug("VideoThread: 推理引擎释放失败: %s", exc, exc_info=True)
+        self._running = False
+
+    def _take_pending_model_path(self) -> str:
+        with self._model_reload_lock:
+            model_path = self._pending_model_path
+            self._pending_model_path = ""
+            return model_path
+
+    def _restore_previous_model_after_reload_failure(self, previous_model_path: str) -> str:
+        if self._engine is None or not previous_model_path:
+            self._model = None
+            self._active_model_path = ""
+            return ""
+        try:
+            self._engine.load_model(previous_model_path)
+            self._model = self._engine.model
+            self._active_model_path = previous_model_path
+            logger.info("VideoThread: 模型切换失败后已恢复 -> %s", previous_model_path)
+            return previous_model_path
+        except Exception as restore_exc:
+            logger.error("VideoThread: 模型回退失败 -> %s: %s", previous_model_path, restore_exc, exc_info=True)
+            current_model = getattr(self._engine, "model", None)
+            if current_model is not None:
+                self._model = current_model
+                self._active_model_path = previous_model_path
+                return previous_model_path
+            self._model = None
+            self._active_model_path = ""
+            return ""
+
+    def _apply_pending_model_reload(self) -> None:
+        model_path = self._take_pending_model_path()
+        if not model_path or model_path == self._active_model_path:
+            return
+        if self._engine is None:
+            self.request_model_reload(model_path)
+            return
+        previous_model_path = self._active_model_path
+        try:
+            self._engine.load_model(model_path)
+        except Exception as exc:
+            restored_path = self._restore_previous_model_after_reload_failure(previous_model_path)
+            logger.error("VideoThread: 运行中模型切换失败 -> %s: %s", model_path, exc, exc_info=True)
+            self.model_reload_failed.emit(model_path, restored_path, str(exc))
+            return
+        self._model = self._engine.model
+        self._active_model_path = model_path
+        logger.info("VideoThread: 运行中模型已切换 -> %s", model_path)
+        self.model_reload_succeeded.emit(model_path)
+
+    def _get_alert_engine(self):
+        """Load the shared rule engine once before evaluating live detections."""
+        if self._alert_engine is None:
+            self._alert_engine = AlertRuleEngine.instance()
+            self._alert_engine.load_rules()
+        return self._alert_engine
+
+    @staticmethod
+    def _buffer_nvr_frame(frame: np.ndarray) -> None:
+        """Feed the active evidence buffer without creating an NVR singleton."""
+        clipper = NVRClipper.existing_instance()
+        if clipper is not None:
+            clipper.push_frame(frame)
+
+    @staticmethod
+    def _build_detection_payloads(result, frame: np.ndarray) -> tuple[list, list]:
+        """Build pixel and normalized detection payloads for shared integrations."""
+        boxes = getattr(result, "boxes", None)
+        names = getattr(result, "names", None) or {}
+        detections_pixel = []
+        detections_norm = []
+        if boxes is None or boxes.xyxy is None:
+            return detections_pixel, detections_norm
+
+        height, width = frame.shape[:2]
+        for index in range(len(boxes)):
+            class_id = int(boxes.cls[index].item())
+            label = names.get(class_id, str(class_id))
+            confidence = float(boxes.conf[index].item())
+            xyxy = boxes.xyxy[index].tolist()
+            track_id = (
+                int(boxes.id[index].item())
+                if boxes.id is not None
+                else f"obj_{index}"
+            )
+            detections_pixel.append(
+                {
+                    "class_name": label,
+                    "conf": confidence,
+                    "bbox": xyxy,
+                    "track_id": track_id,
+                }
+            )
+            detections_norm.append(
+                {
+                    "class_name": label,
+                    "conf": confidence,
+                    "bbox": [
+                        xyxy[0] / width,
+                        xyxy[1] / height,
+                        xyxy[2] / width,
+                        xyxy[3] / height,
+                    ],
+                    "track_id": track_id,
+                }
+            )
+        return detections_pixel, detections_norm
+
     def load_model(self) -> None:
         """
         按统一推理配置加载 YOLO 模型权重。
@@ -133,6 +283,7 @@ class VideoThread(QThread):
         self._engine = UnifiedInferenceEngine(self._config)
         self._engine.load_model(model_path)
         self._model = self._engine.model
+        self._active_model_path = str(model_path)
         self._device = str(params["device"])
         logger.info("VideoThread: 模型已加载 -> %s (device=%s)", model_path, self._device)
 
@@ -161,15 +312,18 @@ class VideoThread(QThread):
         frame_skip:  int   = self._config.get("video.frame_skip", 0)
 
         if is_image_source(source):
+            image_failed = False
             try:
                 self._run_single_image_source(str(source), conf_thresh, iou_thresh, imgsz)
+            except Exception as exc:
+                image_failed = True
+                logger.error("VideoThread: 图片推理失败 — %s", exc, exc_info=True)
+                self.error_occurred.emit(f"图片推理错误：{exc}")
+                self.status_changed.emit("Error")
             finally:
-                if self._engine is not None:
-                    self._engine.release()
-                    self._engine = None
-                    self._model = None
-                self._running = False
-                self.status_changed.emit("Stopped")
+                self._release_runtime_resources()
+                if not image_failed:
+                    self.status_changed.emit("Stopped")
             return
 
         # 2. 加载模型
@@ -177,6 +331,7 @@ class VideoThread(QThread):
             self.load_model()
         except Exception as exc:
             logger.error("VideoThread: 加载模型失败 — %s", exc, exc_info=True)
+            self._release_runtime_resources()
             self.error_occurred.emit(f"模型加载失败：{exc}")
             self.status_changed.emit("Error")
             return
@@ -207,16 +362,19 @@ class VideoThread(QThread):
                 fps_target=30.0
             )
             if not self._rtsp_manager.start_stream(channel_id):
-                raise ConnectionError(f"RTSPStreamManager 无法启动流: {source}")
+                status_rows = self._rtsp_manager.get_status()
+                source_status = next(
+                    (row for row in status_rows if row.get("channel_id") == channel_id),
+                    {},
+                )
+                detail = str(source_status.get("error_msg") or "").strip()
+                raise ConnectionError(detail or f"RTSPStreamManager 无法启动流: {source}")
         except Exception as exc:
             msg = f"无法打开视频源：{source}。错误: {exc}"
             logger.error("VideoThread: %s", msg)
+            self._release_runtime_resources()
             self.error_occurred.emit(msg)
             self.status_changed.emit("Error")
-            if self._engine is not None:
-                self._engine.release()
-                self._engine = None
-                self._model = None
             return
 
         # 5. 推理循环
@@ -234,9 +392,7 @@ class VideoThread(QThread):
         diagnostic_frames = 0
 
         try:
-            reconnect_attempts = 0
-            # 统一从全局配置读取重连上限与重连延迟，避开硬编码
-            max_reconnects = int(self._config.get("webcam.max_retries", 50))
+            # 拉流管理器负责重连，这里只读取轮询等待时间。
             self._reconnect_delay = float(self._config.get("webcam.retry_interval", 1.0))
 
             while self._running:
@@ -277,7 +433,7 @@ class VideoThread(QThread):
                         logger.info("VideoThread: 视频流已结束且无重连，退出推理循环")
                         break
 
-                reconnect_attempts = 0  # 成功读取帧，重置重连计数
+                self._buffer_nvr_frame(frame)
                 frame_idx += 1
                 if frame_skip > 0 and (frame_idx % (frame_skip + 1) != 0):
                     continue
@@ -285,6 +441,7 @@ class VideoThread(QThread):
                 # 执行推理（使用动态参数如果已设置）
                 _conf = self._dyn_conf if self._dyn_conf is not None else conf_thresh
                 _iou  = self._dyn_iou  if self._dyn_iou  is not None else iou_thresh
+                self._apply_pending_model_reload()
                 t_infer_start = time.time()
                 results = self._engine.predict_raw(
                     frame,
@@ -346,29 +503,10 @@ class VideoThread(QThread):
                 elif isinstance(source, str) and source.isdigit():
                     cam_id_int = int(source)
 
-                detections_pixel = []
-                detections_norm = []
-                if boxes is not None and boxes.xyxy is not None:
-                    for i in range(len(boxes)):
-                        cls_id = int(boxes.cls[i].item())
-                        label = names.get(cls_id, str(cls_id))
-                        conf = float(boxes.conf[i].item())
-                        xyxy = boxes.xyxy[i].tolist()  # [x1, y1, x2, y2] 绝对像素
-                        track_id = int(boxes.id[i].item()) if (boxes.id is not None) else f"obj_{i}"
-
-                        detections_pixel.append({
-                            "class_name": label,
-                            "conf": conf,
-                            "bbox": xyxy,
-                            "track_id": track_id
-                        })
-
-                        detections_norm.append({
-                            "class_name": label,
-                            "conf": conf,
-                            "bbox": [xyxy[0] / w, xyxy[1] / h, xyxy[2] / w, xyxy[3] / h],
-                            "track_id": track_id
-                        })
+                detections_pixel, detections_norm = self._build_detection_payloads(
+                    result,
+                    frame,
+                )
 
                 # 触发 3D 视觉雷达联动信号（传入原始帧与 2D 检测字典）
                 self.detections_ready.emit(frame, detections_pixel)
@@ -383,7 +521,10 @@ class VideoThread(QThread):
 
                 # 2. 联动工控报警规则引擎
                 try:
-                    AlertRuleEngine.instance().evaluate(detections_norm, cam_id=cam_id_int)
+                    self._get_alert_engine().evaluate(
+                        detections_norm,
+                        cam_id=cam_id_int,
+                    )
                 except Exception as e:
                     logger.debug("AlertRuleEngine evaluate error: %s", e)
 
@@ -445,16 +586,7 @@ class VideoThread(QThread):
             logger.error("VideoThread: 推理异常 — %s", exc, exc_info=True)
             self.error_occurred.emit(f"推理错误：{exc}")
         finally:
-            if hasattr(self, "_rtsp_manager") and self._rtsp_manager:
-                try:
-                    self._rtsp_manager.stop_all()
-                except Exception:
-                    pass
-            if self._engine is not None:
-                self._engine.release()
-                self._engine = None
-                self._model = None
-            self._running = False
+            self._release_runtime_resources()
             self.status_changed.emit("Stopped")
 
     # ------------------------------------------------------------------
@@ -471,6 +603,7 @@ class VideoThread(QThread):
 
         _conf = self._dyn_conf if self._dyn_conf is not None else conf_thresh
         _iou = self._dyn_iou if self._dyn_iou is not None else iou_thresh
+        self._apply_pending_model_reload()
         results = self._engine.predict_raw(
             frame,
             conf=_conf,
@@ -488,6 +621,17 @@ class VideoThread(QThread):
             for cls_id in boxes.cls.tolist():
                 label = names.get(int(cls_id), str(int(cls_id)))
                 class_counts[label] = class_counts.get(label, 0) + 1
+
+        detections_pixel, detections_norm = self._build_detection_payloads(
+            result,
+            frame,
+        )
+        self.detections_ready.emit(frame, detections_pixel)
+        try:
+            self._buffer_nvr_frame(frame)
+            self._get_alert_engine().evaluate(detections_norm, cam_id=0)
+        except Exception as exc:
+            logger.debug("Single-image alert integration failed: %s", exc)
 
         self.stats_updated.emit(
             {

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+import logging
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.yolo_support_panel import (
     create_yolo_support_panel,
@@ -36,32 +38,25 @@ from yolov8.utils.ops_feature_hub import (
 )
 from yolov8.utils.yolo_family_adapter import build_model_profile
 
+logger = logging.getLogger(__name__)
+
 
 class _DashboardCard(QFrame):
-    def __init__(self, title: str, color: str, parent=None) -> None:
+    def __init__(self, title: str, value_object_name: str, parent=None) -> None:
         super().__init__(parent)
-        self.setObjectName("DashboardCard")
-        self.setStyleSheet(
-            """
-            QFrame#DashboardCard {
-                background: #111827;
-                border: 1px solid #1F2937;
-                border-radius: 10px;
-            }
-            """
-        )
+        self.setObjectName("Card")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(6)
         title_label = QLabel(title)
-        title_label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+        title_label.setObjectName("MutedText")
         layout.addWidget(title_label)
         self.value_label = QLabel("--")
-        self.value_label.setStyleSheet(f"color:{color}; font-size:24px; font-weight:800;")
+        self.value_label.setObjectName(value_object_name)
         layout.addWidget(self.value_label)
         self.detail_label = QLabel("")
         self.detail_label.setWordWrap(True)
-        self.detail_label.setStyleSheet("color:#6B7280; font-size:10px;")
+        self.detail_label.setObjectName("MutedText")
         layout.addWidget(self.detail_label)
 
     def set_value(self, value: str, detail: str = "") -> None:
@@ -80,17 +75,24 @@ class ProductionDashboardPage(QWidget):
         self._camera_stats: dict[str, dict] = {}
         self._build_ui()
         self._timer = QTimer(self)
-        self._timer.setInterval(5000)
+        self._timer.setInterval(
+            get_gui_int_default("production_dashboard.refresh_interval_ms")
+        )
         self._timer.timeout.connect(self._refresh)
         self._timer.start()
         self._sample_timer = QTimer(self)
-        self._sample_timer.setInterval(60_000)
+        self._sample_timer.setInterval(
+            get_gui_int_default("production_dashboard.stability_sample_interval_ms")
+        )
         self._sample_timer.timeout.connect(self._on_auto_stability_sample)
         self._sample_timer.start()
-        QTimer.singleShot(100, self._refresh)
+        QTimer.singleShot(
+            get_gui_int_default("production_dashboard.initial_refresh_delay_ms"),
+            self._refresh,
+        )
 
     def _build_ui(self) -> None:
-        self.setStyleSheet("background:#0B1020; color:#E5E7EB;")
+        self.setObjectName("ProductionDashboardPage")
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(12)
@@ -98,10 +100,10 @@ class ProductionDashboardPage(QWidget):
         header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("生产驾驶舱总览")
-        title.setStyleSheet("color:#00E5FF; font-size:20px; font-weight:800;")
+        title.setObjectName("PageTitle")
         title_box.addWidget(title)
         subtitle = QLabel("集中查看摄像头、模型发布、告警工单、验证指标、数据质量、排程任务和稳定性巡检。")
-        subtitle.setStyleSheet("color:#9CA3AF; font-size:11px;")
+        subtitle.setObjectName("MutedText")
         title_box.addWidget(subtitle)
         header.addLayout(title_box, 1)
 
@@ -139,14 +141,14 @@ class ProductionDashboardPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
-        self._camera_card = _DashboardCard("摄像头策略", "#38BDF8")
-        self._model_card = _DashboardCard("生产模型", "#10B981")
-        self._ticket_card = _DashboardCard("告警工单", "#F59E0B")
-        self._validation_card = _DashboardCard("最新验证", "#8B5CF6")
-        self._dataset_card = _DashboardCard("数据质量", "#00E5FF")
-        self._schedule_card = _DashboardCard("排程任务", "#F97316")
-        self._stability_card = _DashboardCard("稳定性巡检", "#22C55E")
-        self._backup_card = _DashboardCard("站点备份", "#A78BFA")
+        self._camera_card = _DashboardCard("摄像头策略", "MetricValue")
+        self._model_card = _DashboardCard("生产模型", "MetricValueGreen")
+        self._ticket_card = _DashboardCard("告警工单", "MetricValueWarn")
+        self._validation_card = _DashboardCard("最新验证", "MetricValue")
+        self._dataset_card = _DashboardCard("数据质量", "MetricValue")
+        self._schedule_card = _DashboardCard("排程任务", "MetricValueWarn")
+        self._stability_card = _DashboardCard("稳定性巡检", "MetricValueGreen")
+        self._backup_card = _DashboardCard("站点备份", "MetricValue")
         cards = [
             self._camera_card,
             self._model_card,
@@ -163,10 +165,7 @@ class ProductionDashboardPage(QWidget):
 
         self._detail_text = QTextEdit()
         self._detail_text.setReadOnly(True)
-        self._detail_text.setStyleSheet(
-            "background:#080B14; color:#D1D5DB; border:1px solid #1F2937;"
-            "border-radius:8px; font-size:12px;"
-        )
+        self._detail_text.setObjectName("CodeDisplay")
         root.addWidget(self._detail_text, 1)
 
         root.addWidget(
@@ -180,10 +179,33 @@ class ProductionDashboardPage(QWidget):
         )
 
         self._status_lbl = QLabel("等待刷新生产驾驶舱。")
-        self._status_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+        self._status_lbl.setObjectName("MutedText")
         root.addWidget(self._status_lbl)
 
     def _refresh(self) -> None:
+        try:
+            self._refresh_impl()
+        except Exception as exc:
+            logger.exception("[ProductionDashboard] refresh failed")
+            message = f"生产驾驶舱刷新失败: {exc}"
+            self._detail_text.setPlainText(message)
+            self._set_status(message, "StatusErrorLabel")
+
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, notify: bool = True) -> None:
+        logger.exception("[ProductionDashboard] %s failed", action_label)
+        message = f"{action_label}失败: {exc}"
+        self._set_status(message, "StatusErrorLabel")
+        if notify:
+            ToastNotification.show_message(message, level="ERROR")
+
+    def _refresh_impl(self) -> None:
         snapshot = build_production_dashboard_snapshot()
         camera_health = evaluate_camera_health_and_degrade(
             stats_by_camera=self._camera_stats,
@@ -264,7 +286,7 @@ class ProductionDashboardPage(QWidget):
             )
         )
         self._refresh_support_panel(snapshot.latest_model)
-        self._status_lbl.setText(f"生产驾驶舱已刷新：{snapshot.generated_at}")
+        self._set_status(f"生产驾驶舱已刷新：{snapshot.generated_at}")
 
     def _refresh_support_panel(self, model_path: str = "") -> None:
         current_model = str(model_path or "").strip() or self._config.get_model_path()
@@ -278,35 +300,46 @@ class ProductionDashboardPage(QWidget):
         )
 
     def _on_run_stability(self) -> None:
-        record = run_stability_inspection(
-            app_started_at=self._started_at,
-            fps=self._latest_fps,
-        )
+        try:
+            record = run_stability_inspection(
+                app_started_at=self._started_at,
+                fps=self._latest_fps,
+            )
+        except Exception as exc:
+            self._report_action_error("稳定性巡检", exc)
+            return
         self._refresh()
         ToastNotification.show_message(f"稳定性巡检已完成：{record.report_path}", level="OK")
 
     def _on_auto_stability_sample(self) -> None:
-        evaluate_camera_health_and_degrade(
-            stats_by_camera=self._camera_stats,
-            apply_degrade=False,
-            persist=True,
-        )
-        record_stability_sample(
-            app_started_at=self._started_at,
-            fps=self._latest_fps,
-        )
-        generate_stability_period_report(period="daily")
-        if time.localtime().tm_wday == 0:
-            generate_stability_period_report(period="weekly")
+        try:
+            evaluate_camera_health_and_degrade(
+                stats_by_camera=self._camera_stats,
+                apply_degrade=False,
+                persist=True,
+            )
+            record_stability_sample(
+                app_started_at=self._started_at,
+                fps=self._latest_fps,
+            )
+            generate_stability_period_report(period="daily")
+            if time.localtime().tm_wday == 0:
+                generate_stability_period_report(period="weekly")
+        except Exception as exc:
+            self._report_action_error("自动稳定性采样", exc, notify=False)
 
     def _on_open_camera_health_history(self) -> None:
-        evaluate_camera_health_and_degrade(
-            stats_by_camera=self._camera_stats,
-            apply_degrade=False,
-            persist=True,
-        )
-        daily = generate_camera_health_period_report(period="daily")
-        weekly = generate_camera_health_period_report(period="weekly")
+        try:
+            evaluate_camera_health_and_degrade(
+                stats_by_camera=self._camera_stats,
+                apply_degrade=False,
+                persist=True,
+            )
+            daily = generate_camera_health_period_report(period="daily")
+            weekly = generate_camera_health_period_report(period="weekly")
+        except Exception as exc:
+            self._report_action_error("摄像头健康历史刷新", exc)
+            return
         self._detail_text.setPlainText(
             "\n".join(
                 [
@@ -333,29 +366,20 @@ class ProductionDashboardPage(QWidget):
                     break
         except Exception:
             pass
-        self._status_lbl.setText("摄像头健康历史中心已刷新")
+        self._set_status("摄像头健康历史中心已刷新")
         ToastNotification.show_message("摄像头健康历史中心已打开", level="OK")
-        return
-        self._detail_text.setPlainText(
-            "\n".join(
-                [
-                    build_camera_health_history_preview(),
-                    "",
-                    f"最新日报：{daily.markdown_path}",
-                    f"最新周报：{weekly.markdown_path}",
-                ]
-            )
-        )
-        self._status_lbl.setText("摄像头健康历史中心已刷新")
-        ToastNotification.show_message("摄像头健康日报/周报已生成", level="OK")
 
     def _on_generate_stability_report(self) -> None:
-        record_stability_sample(
-            app_started_at=self._started_at,
-            fps=self._latest_fps,
-        )
-        daily = generate_stability_period_report(period="daily")
-        weekly = generate_stability_period_report(period="weekly")
+        try:
+            record_stability_sample(
+                app_started_at=self._started_at,
+                fps=self._latest_fps,
+            )
+            daily = generate_stability_period_report(period="daily")
+            weekly = generate_stability_period_report(period="weekly")
+        except Exception as exc:
+            self._report_action_error("稳定性报表生成", exc)
+            return
         self._refresh()
         ToastNotification.show_message(
             f"稳定性日报/周报已生成：{daily.report_path}；{weekly.report_path}",
@@ -363,7 +387,12 @@ class ProductionDashboardPage(QWidget):
         )
 
     def _on_export_audit_report(self) -> None:
-        report = export_production_audit_report()
+        try:
+            report = export_production_audit_report()
+        except Exception as exc:
+            self._report_action_error("生产审计报告导出", exc)
+            return
+        self._set_status(f"生产审计报告已导出：{report.markdown_path}")
         ToastNotification.show_message(f"生产审计报告已导出：{report.markdown_path}", level="OK")
 
     def feed_stats(self, stats: dict, cam_id: int = 0) -> None:
@@ -384,12 +413,19 @@ class ProductionDashboardPage(QWidget):
         )
 
     def _on_camera_health_degrade(self) -> None:
-        records = evaluate_camera_health_and_degrade(
-            stats_by_camera=self._camera_stats,
-            apply_degrade=True,
-            persist=True,
-        )
-        risky = [item for item in records if item.score < 70]
+        try:
+            records = evaluate_camera_health_and_degrade(
+                stats_by_camera=self._camera_stats,
+                apply_degrade=True,
+                persist=True,
+            )
+            risk_threshold = get_gui_float_default(
+                "production_dashboard.camera_health_risk_threshold"
+            )
+            risky = [item for item in records if item.score < risk_threshold]
+        except Exception as exc:
+            self._report_action_error("摄像头健康降级", exc)
+            return
         self._refresh()
         if risky:
             ToastNotification.show_message(f"摄像头健康降级已完成，{len(risky)} 路需要关注", level="WARN")

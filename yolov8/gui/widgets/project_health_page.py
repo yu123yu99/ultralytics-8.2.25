@@ -10,6 +10,7 @@ from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QTableWidgetItem, QWidget
 
+from yolov8.gui.utils.font_manager import ensure_application_fonts
 from yolov8.gui.widgets.project_health_page_acceptance_actions import (
     install_project_health_page_acceptance_actions,
 )
@@ -40,6 +41,9 @@ from yolov8.gui.widgets.project_health_page_helpers import (
     summarize_results,
 )
 from yolov8.gui.widgets.project_health_page_installers import install_depth_model
+from yolov8.gui.widgets.project_health_page_lifecycle import (
+    install_project_health_page_lifecycle,
+)
 from yolov8.gui.widgets.project_health_page_repair_actions import (
     install_project_health_page_repair_actions,
 )
@@ -83,6 +87,7 @@ class ProjectHealthPage(QWidget):
 
     def __init__(self, parent=None, project_root: Path | None = None) -> None:
             super().__init__(parent)
+            ensure_application_fonts()
             self._project_root = project_root
             self._results: list[HealthCheckResult] = []
             self._missing_config_paths: list[ConfigPathIssue] = []
@@ -92,15 +97,16 @@ class ProjectHealthPage(QWidget):
             self._field_diagnostics_thread: _FieldDiagnosticsThread | None = None
             self._ecosystem_smoke_thread: _EcosystemCapabilitySmokeThread | None = None
             self._ecosystem_smoke_results: list[EcosystemCapabilitySmokeResult] = []
+            self._ecosystem_smoke_completed = False
             self._ecosystem_smoke_error = ""
             self._acceptance_reports = []
             self._gui_fix_candidates = []
             self._build_ui()
-            self._refresh_acceptance_reports()
-            self._refresh_gui_fix_candidates()
             self._refresh_yolo_support_panel()
             self._refresh_ecosystem_capability_smoke_panel()
             self._refresh_health()
+            self._refresh_gui_fix_candidates()
+            self._refresh_acceptance_reports()
 
 
 install_project_health_page_sections(ProjectHealthPage)
@@ -111,6 +117,7 @@ install_project_health_page_archive_actions(ProjectHealthPage)
 install_project_health_page_repair_actions(ProjectHealthPage)
 install_project_health_page_support(ProjectHealthPage)
 install_project_health_page_gui_fixes(ProjectHealthPage)
+install_project_health_page_lifecycle(ProjectHealthPage)
 
 
 __all__ = ["ProjectHealthPage"]

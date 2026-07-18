@@ -23,7 +23,7 @@ def _refresh_support_panel(self) -> None:
         getattr(self, "_support_summary_lbl", None),
         config=self._config,
         current_profile=profile,
-        summary_prefix="å½åè¿ç»´é­ç¯é¾å·²çº³å¥",
+        summary_prefix="当前运维闭环链已纳入",
     )
 
 def _select_record_from_navigation_context(self) -> bool:

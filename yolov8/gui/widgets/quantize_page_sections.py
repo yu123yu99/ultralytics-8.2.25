@@ -15,17 +15,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from yolov8.gui.widgets.quantize_page_helpers import (
-    ACCENT_LABEL_STYLE,
-    MUTED_LABEL_STYLE,
-    PROGRESS_BAR_STYLE,
-    SECONDARY_LABEL_STYLE,
-)
-
-
 def _lbl(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet(MUTED_LABEL_STYLE)
+    label.setObjectName("MutedText")
     return label
 
 
@@ -38,7 +30,7 @@ def _build_controls_panel(self) -> QFrame:
     model_row = QHBoxLayout()
     model_row.addWidget(self._lbl("源模型 (.pt):"))
     self._model_lbl = QLabel("将使用 config.yaml 中的默认模型。")
-    self._model_lbl.setStyleSheet(SECONDARY_LABEL_STYLE)
+    self._model_lbl.setObjectName("MutedText")
     self._model_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Preferred,
@@ -54,14 +46,9 @@ def _build_controls_panel(self) -> QFrame:
     quant_row = QHBoxLayout()
     quant_row.addWidget(self._lbl("量化类型:"))
     self._type_combo = QComboBox()
-    self._type_combo.addItem("动态量化", "dynamic")
-    self._type_combo.addItem("INT8", "int8")
-    self._type_combo.addItem("FP16", "fp16")
-    self._type_combo.addItem("混合精度", "hybrid")
-    self._type_combo.setFixedWidth(130)
-    self._type_combo.setToolTip(
-        "混合精度会在敏感层保留 FP16，其余层使用 INT8。"
-    )
+    self._type_combo.addItem("INT8（静态 QDQ）", "int8")
+    self._type_combo.addItem("FP16（TorchScript）", "fp16")
+    self._type_combo.setFixedWidth(170)
     self._type_combo.currentIndexChanged.connect(
         lambda _: self._on_type_changed(self._type_combo.currentData())
     )
@@ -77,19 +64,19 @@ def _build_controls_panel(self) -> QFrame:
     layout.addLayout(quant_row)
 
     cal_row = QHBoxLayout()
-    cal_row.addWidget(self._lbl("INT8 校准数据集（可选 YAML）:"))
-    self._cal_lbl = QLabel("未选择，静态 INT8 校准将被跳过。")
-    self._cal_lbl.setStyleSheet(SECONDARY_LABEL_STYLE)
+    cal_row.addWidget(self._lbl("INT8 校准数据集:"))
+    self._cal_lbl = QLabel("未选择")
+    self._cal_lbl.setObjectName("MutedText")
     self._cal_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Preferred,
     )
     cal_row.addWidget(self._cal_lbl, 1)
-    btn_cal = QPushButton("浏览")
-    btn_cal.setObjectName("BtnSecondary")
-    btn_cal.setFixedWidth(60)
-    btn_cal.clicked.connect(self._on_choose_cal)
-    cal_row.addWidget(btn_cal)
+    self._btn_cal = QPushButton("浏览")
+    self._btn_cal.setObjectName("BtnSecondary")
+    self._btn_cal.setFixedWidth(60)
+    self._btn_cal.clicked.connect(self._on_choose_cal)
+    cal_row.addWidget(self._btn_cal)
     layout.addLayout(cal_row)
 
     return panel
@@ -103,16 +90,16 @@ def _build_result_panel(self) -> QFrame:
     layout.setSpacing(6)
 
     title = QLabel("量化结果")
-    title.setStyleSheet(ACCENT_LABEL_STYLE)
+    title.setObjectName("SectionTitle")
     layout.addWidget(title)
 
     self._out_path_lbl = QLabel("-")
-    self._out_path_lbl.setStyleSheet("color:#D1D5DB; font-size:11px;")
+    self._out_path_lbl.setObjectName("MutedText")
     self._out_path_lbl.setWordWrap(True)
     layout.addWidget(self._out_path_lbl)
 
     self._size_lbl = QLabel("文件大小: -")
-    self._size_lbl.setStyleSheet(MUTED_LABEL_STYLE)
+    self._size_lbl.setObjectName("MutedText")
     layout.addWidget(self._size_lbl)
 
     self._btn_open = QPushButton("打开目录")
@@ -126,6 +113,7 @@ def _build_result_panel(self) -> QFrame:
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(16, 16, 16, 16)
     root.setSpacing(12)
@@ -138,11 +126,11 @@ def _build_ui(self) -> None:
 
     self._progress = QProgressBar()
     self._progress.setRange(0, 100)
-    self._progress.setStyleSheet(PROGRESS_BAR_STYLE)
+    self._progress.setObjectName("ProgressCyan")
     root.addWidget(self._progress)
 
     self._status_lbl = QLabel("准备开始量化。")
-    self._status_lbl.setStyleSheet(SECONDARY_LABEL_STYLE)
+    self._status_lbl.setObjectName("MutedText")
     root.addWidget(self._status_lbl)
 
     self._btn = QPushButton("开始量化")

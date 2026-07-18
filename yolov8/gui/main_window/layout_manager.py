@@ -10,6 +10,7 @@
   - Dashboard 卡片（VideoCard/StatsCard/HardwareCard 等 8 个）在启动时立即初始化。
   - 其余 22 个功能页面展展延迟到第一次访问时初始化，显著减少冷启动时间。
 """
+
 from __future__ import annotations
 
 import importlib
@@ -28,16 +29,19 @@ from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
 )
-from PySide6.QtCore import QPropertyAnimation, QEasingCurve, Qt
+from PySide6.QtCore import QPropertyAnimation, QEasingCurve, Qt, Signal
 
 # 仅导入 Dashboard 卡片（启动必需）
-from yolov8.gui.widgets import (
-    VideoCard, StatsCard, ChartCard, HardwareCard, LogCard
-)
+from yolov8.gui.widgets import VideoCard, StatsCard, ChartCard, HardwareCard, LogCard
 from yolov8.gui.widgets.class_filter_card import ClassFilterCard
-from yolov8.gui.widgets.model_info_card   import ModelInfoCard
+from yolov8.gui.widgets.model_info_card import ModelInfoCard
 from yolov8.gui.widgets.quick_action_panel import QuickActionPanel
 from yolov8.gui.widgets.ui_components import apply_accessibility_basics
+from yolov8.gui.main_window.dashboard_layout import (
+    DashboardLayoutMode,
+    DashboardLayoutSettings,
+)
+from yolov8.utils.config import get_config_manager
 
 if TYPE_CHECKING:
     from yolov8.gui.widgets.settings_page import SettingsPage
@@ -48,6 +52,17 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 # 下列页面模块展展延迟，它们将在 switch_page 时按需 import
+
+
+class _DashboardScrollArea(QScrollArea):
+    """Report viewport width changes without coupling LayoutManager to events."""
+
+    viewport_resized = Signal(int)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.viewport_resized.emit(self.viewport().width())
+
 
 class LayoutManager:
     """
@@ -67,36 +82,48 @@ class LayoutManager:
     └──────────────────┴────────────┴────────────┴────────────┘
     """
 
-    def __init__(self, container: QWidget) -> None:
+    def __init__(self, container: QWidget, config_manager: Any | None = None) -> None:
         self._container = container
-        self._stacked   = QStackedWidget(container)
+        self._config = (
+            config_manager if config_manager is not None else get_config_manager()
+        )
+        self._dashboard_settings = DashboardLayoutSettings.from_config(self._config)
+        self._stacked = QStackedWidget(container)
         self._pages: dict[str, QWidget] = {}
         self._pending_page_contexts: dict[str, dict[str, Any]] = {}
         self._page_aliases = self._build_page_aliases()
         # 延迟工厂表： page_id -> Callable[[], QWidget]
         self._lazy_registry: dict[str, Callable[[], QWidget]] = {}
-        self._page_anim = None   # 页面切换淡入动画句柄（防止 resume 警告）
+        self._page_anim = None  # 页面切换淡入动画句柄（防止 resume 警告）
 
         # Dashboard 页面（启动必需，窳途展展唡始化）
         self._dashboard_page = QWidget()
         dashboard_layout = QVBoxLayout(self._dashboard_page)
         dashboard_layout.setContentsMargins(8, 8, 8, 8)
         dashboard_layout.setSpacing(8)
-        self.quick_action_panel = QuickActionPanel(self._dashboard_page)
+        self.quick_action_panel = QuickActionPanel(
+            self._dashboard_page,
+            layout_settings=self._dashboard_settings,
+        )
         dashboard_layout.addWidget(self.quick_action_panel)
         self.home_empty_state = self._create_home_empty_state(self._dashboard_page)
         dashboard_layout.addWidget(self.home_empty_state)
 
-        self._grid_scroll = QScrollArea(self._dashboard_page)
+        self._grid_scroll = _DashboardScrollArea(self._dashboard_page)
         self._grid_scroll.setObjectName("DashboardScrollArea")
         self._grid_scroll.setWidgetResizable(True)
         self._grid_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._grid_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._grid_scroll.viewport_resized.connect(self._update_dashboard_layout)
         dashboard_layout.addWidget(self._grid_scroll, 1)
 
         grid_host = QWidget()
         grid_host.setObjectName("DashboardGridHost")
-        grid_host.setMinimumHeight(600)
+        grid_host.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         self._grid_host = grid_host
         self._grid_scroll.setWidget(grid_host)
         self._grid = QGridLayout(grid_host)
@@ -173,7 +200,10 @@ class LayoutManager:
         ):
             aliases[tab_id] = ("multi_site_ops_center", {"multi_site_tab": tab_id})
         for tab_id in ("validate", "compare", "profiler"):
-            aliases[tab_id] = ("model_evaluation_center", {"model_evaluation_tab": tab_id})
+            aliases[tab_id] = (
+                "model_evaluation_center",
+                {"model_evaluation_tab": tab_id},
+            )
         for tab_id in (
             "multicam",
             "rtsp_manager",
@@ -182,7 +212,10 @@ class LayoutManager:
             "map_fusion",
             "protocol_hub",
         ):
-            aliases[tab_id] = ("industrial_access_center", {"industrial_access_tab": tab_id})
+            aliases[tab_id] = (
+                "industrial_access_center",
+                {"industrial_access_tab": tab_id},
+            )
         for tab_id in (
             "industrial_safety",
             "security_hub",
@@ -194,7 +227,10 @@ class LayoutManager:
         for tab_id in ("api", "mlops", "cluster", "acceptance_report_center"):
             aliases[tab_id] = ("system_ops_center", {"system_ops_tab": tab_id})
         for tab_id in ("plugins", "market"):
-            aliases[tab_id] = ("plugin_ecosystem_center", {"plugin_ecosystem_tab": tab_id})
+            aliases[tab_id] = (
+                "plugin_ecosystem_center",
+                {"plugin_ecosystem_tab": tab_id},
+            )
         return aliases
 
     def _resolve_page_alias(
@@ -220,89 +256,244 @@ class LayoutManager:
                 importlib.import_module(m), c
             )()
 
-        r("train",       "yolov8.gui.widgets.train_page",            "TrainPage")
-        r("production_dashboard", "yolov8.gui.widgets.production_dashboard_page", "ProductionDashboardPage")
+        r("train", "yolov8.gui.widgets.train_page", "TrainPage")
+        r(
+            "production_dashboard",
+            "yolov8.gui.widgets.production_dashboard_page",
+            "ProductionDashboardPage",
+        )
         r("runtime_guard", "yolov8.gui.widgets.runtime_guard_page", "RuntimeGuardPage")
-        r("ops_governance_hub", "yolov8.gui.widgets.ops_governance_hub_page", "OpsGovernanceHubPage")
-        r("industrial_access_center", "yolov8.gui.widgets.industrial_access_center_page", "IndustrialAccessCenterPage")
-        r("model_evaluation_center", "yolov8.gui.widgets.model_evaluation_center_page", "ModelEvaluationCenterPage")
-        r("safety_audit_center", "yolov8.gui.widgets.safety_audit_center_page", "SafetyAuditCenterPage")
-        r("system_ops_center", "yolov8.gui.widgets.system_ops_center_page", "SystemOpsCenterPage")
-        r("plugin_ecosystem_center", "yolov8.gui.widgets.plugin_ecosystem_center_page", "PluginEcosystemCenterPage")
-        r("multi_site_ops_center", "yolov8.gui.widgets.multi_site_ops_center_page", "MultiSiteOpsCenterPage")
-        r("settings",    "yolov8.gui.widgets.settings_page",         "SettingsPage")
-        r("track",       "yolov8.gui.widgets.track_page",            "TrackPage")
-        r("model_library", "yolov8.gui.widgets.model_library_page",  "ModelLibraryPage")
-        r("model_release_linkage", "yolov8.gui.widgets.model_release_linkage_page", "ModelReleaseLinkagePage")
-        r("model_delivery", "yolov8.gui.widgets.model_delivery_page", "ModelDeliveryCenterPage")
-        r("automl",      "yolov8.gui.widgets.automl_page",           "AutoMLPage")
-        r("vlm",         "yolov8.gui.widgets.vlm_page",              "VLMPage")
-        r("dataset",     "yolov8.gui.widgets.dataset_page",          "DatasetPage")
-        r("distill",     "yolov8.gui.widgets.distill_page",          "DistillPage")
-        r("attention",   "yolov8.gui.widgets.attention_page",        "AttentionPage")
-        r("incremental", "yolov8.gui.widgets.incremental_train_page","IncrementalTrainPage")
+        r(
+            "ops_governance_hub",
+            "yolov8.gui.widgets.ops_governance_hub_page",
+            "OpsGovernanceHubPage",
+        )
+        r(
+            "industrial_access_center",
+            "yolov8.gui.widgets.industrial_access_center_page",
+            "IndustrialAccessCenterPage",
+        )
+        r(
+            "model_evaluation_center",
+            "yolov8.gui.widgets.model_evaluation_center_page",
+            "ModelEvaluationCenterPage",
+        )
+        r(
+            "safety_audit_center",
+            "yolov8.gui.widgets.safety_audit_center_page",
+            "SafetyAuditCenterPage",
+        )
+        r(
+            "system_ops_center",
+            "yolov8.gui.widgets.system_ops_center_page",
+            "SystemOpsCenterPage",
+        )
+        r(
+            "plugin_ecosystem_center",
+            "yolov8.gui.widgets.plugin_ecosystem_center_page",
+            "PluginEcosystemCenterPage",
+        )
+        r(
+            "multi_site_ops_center",
+            "yolov8.gui.widgets.multi_site_ops_center_page",
+            "MultiSiteOpsCenterPage",
+        )
+        r("settings", "yolov8.gui.widgets.settings_page", "SettingsPage")
+        r("track", "yolov8.gui.widgets.track_page", "TrackPage")
+        r("model_library", "yolov8.gui.widgets.model_library_page", "ModelLibraryPage")
+        r(
+            "model_release_linkage",
+            "yolov8.gui.widgets.model_release_linkage_page",
+            "ModelReleaseLinkagePage",
+        )
+        r(
+            "model_delivery",
+            "yolov8.gui.widgets.model_delivery_page",
+            "ModelDeliveryCenterPage",
+        )
+        r("automl", "yolov8.gui.widgets.automl_page", "AutoMLPage")
+        r("vlm", "yolov8.gui.widgets.vlm_page", "VLMPage")
+        r("dataset", "yolov8.gui.widgets.dataset_page", "DatasetPage")
+        r("distill", "yolov8.gui.widgets.distill_page", "DistillPage")
+        r("attention", "yolov8.gui.widgets.attention_page", "AttentionPage")
+        r(
+            "incremental",
+            "yolov8.gui.widgets.incremental_train_page",
+            "IncrementalTrainPage",
+        )
         # 次世代高阶 AI 功能页面
-        r("semantic_search", "yolov8.gui.widgets.semantic_search_page", "SemanticSearchPage")
-        r("open_vocab",      "yolov8.gui.widgets.open_vocab_page",      "OpenVocabPage")
-        r("flywheel",        "yolov8.gui.widgets.flywheel_page",        "FlywheelPage")
+        r(
+            "semantic_search",
+            "yolov8.gui.widgets.semantic_search_page",
+            "SemanticSearchPage",
+        )
+        r("open_vocab", "yolov8.gui.widgets.open_vocab_page", "OpenVocabPage")
+        r("flywheel", "yolov8.gui.widgets.flywheel_page", "FlywheelPage")
         # 工控报警、RTSP 流调度等入口已融合到中心页标签。
         # 插件管理与插件市场已融合到 PluginEcosystemCenterPage 的标签页。
         # AI 难样本人工复核工作站
-        r("hard_review",      "yolov8.gui.widgets.hard_example_review_page", "HardExampleReviewPage")
+        r(
+            "hard_review",
+            "yolov8.gui.widgets.hard_example_review_page",
+            "HardExampleReviewPage",
+        )
         # 时序 BI 大屏
-        r("bi_dashboard",     "yolov8.gui.widgets.bi_dashboard_page",        "BIDashboardPage")
+        r("bi_dashboard", "yolov8.gui.widgets.bi_dashboard_page", "BIDashboardPage")
         # 系统运维、工业接入和安全审计子功能已融合到各自中心页标签。
         # 数据集混合已融合到 DatasetPage 的 dataset_mix 标签页，由页面别名统一跳转。
         # 项目健康中心：环境、配置、依赖、模型资产与编码守卫
-        r("project_health", "yolov8.gui.widgets.project_health_page", "ProjectHealthPage")
-
+        r(
+            "project_health",
+            "yolov8.gui.widgets.project_health_page",
+            "ProjectHealthPage",
+        )
 
     # ------------------------------------------------------------------
     # 控件创建
     # ------------------------------------------------------------------
 
     def _create_widgets(self) -> None:
-        self.video_card         = VideoCard("实时推理画面")
+        self.video_card = VideoCard("实时推理画面")
         self.video_card.setMinimumSize(420, 320)
-        self.stats_card         = StatsCard()
-        self.chart_card         = ChartCard("训练进度")
-        self.hardware_card      = HardwareCard()
-        self.log_card           = LogCard("运行日志")
-        self.class_filter_card  = ClassFilterCard()
-        self.model_info_card    = ModelInfoCard()
+        self.stats_card = StatsCard()
+        self.chart_card = ChartCard("训练进度")
+        self.hardware_card = HardwareCard()
+        self.log_card = LogCard("运行日志")
+        self.class_filter_card = ClassFilterCard()
+        self.model_info_card = ModelInfoCard()
 
     # 正常态列/行 stretch（常量）
-    _COL_STRETCH_NORMAL    = (5, 3, 2, 2)
+    _COL_STRETCH_NORMAL = (5, 3, 2, 2)
     _COL_STRETCH_INFERENCE = (9, 1, 1, 1)
-    _ROW_STRETCH_NORMAL    = (4, 3)
+    _ROW_STRETCH_NORMAL = (4, 3)
     _ROW_STRETCH_INFERENCE = (1, 0)
 
     def _arrange_widgets(self) -> None:
-        g = self._grid
-
-        # 4 列密度比：视频 > 统计 > 硬件 > 过滤
-        for col, s in enumerate(self._COL_STRETCH_NORMAL):
-            g.setColumnStretch(col, s)
-        g.setColumnMinimumWidth(0, 420)
-        g.setColumnMinimumWidth(1, 220)
-        g.setColumnMinimumWidth(2, 220)
-        g.setColumnMinimumWidth(3, 240)
-
-        for row, s in enumerate(self._ROW_STRETCH_NORMAL):
-            g.setRowStretch(row, s)
-        g.setRowMinimumHeight(0, 320)
-        g.setRowMinimumHeight(1, 216)
-
-        # 主控台卡片排列
-        g.addWidget(self.video_card,        0, 0, 1, 1)
-        g.addWidget(self.stats_card,        0, 1, 1, 1)
-        g.addWidget(self.hardware_card,     0, 2, 2, 1)   # 跨 2 行
-        g.addWidget(self.class_filter_card, 0, 3, 1, 1)
-        g.addWidget(self.chart_card,        1, 0, 1, 1)
-        g.addWidget(self.log_card,          1, 1, 1, 1)
-        g.addWidget(self.model_info_card,   1, 3, 1, 1)
-
         self._inference_mode_active = False
+        self._dashboard_layout_mode: DashboardLayoutMode | None = None
+        self._update_dashboard_layout(
+            self._dashboard_settings.wide_breakpoint_px, force=True
+        )
+
+    @property
+    def dashboard_layout_mode(self) -> DashboardLayoutMode | None:
+        return self._dashboard_layout_mode
+
+    def _update_dashboard_layout(
+        self, viewport_width: int, *, force: bool = False
+    ) -> None:
+        mode = self._dashboard_settings.dashboard_mode(max(1, int(viewport_width)))
+        if mode == self._dashboard_layout_mode and not force:
+            return
+        self._dashboard_layout_mode = mode
+        self._clear_dashboard_grid_constraints()
+        if self._inference_mode_active:
+            self._arrange_inference_dashboard(mode)
+        else:
+            self._arrange_idle_dashboard(mode)
+        self._grid.invalidate()
+        self._grid.activate()
+
+    def _clear_dashboard_grid_constraints(self) -> None:
+        for widget in (
+            self.video_card,
+            self.stats_card,
+            self.hardware_card,
+            self.class_filter_card,
+            self.chart_card,
+            self.log_card,
+            self.model_info_card,
+        ):
+            self._grid.removeWidget(widget)
+        for column in range(4):
+            self._grid.setColumnStretch(column, 0)
+            self._grid.setColumnMinimumWidth(column, 0)
+        for row in range(7):
+            self._grid.setRowStretch(row, 0)
+            self._grid.setRowMinimumHeight(row, 0)
+
+    def _arrange_idle_dashboard(self, mode: DashboardLayoutMode) -> None:
+        g = self._grid
+        if mode == "wide":
+            for column, stretch in enumerate(self._COL_STRETCH_NORMAL):
+                g.setColumnStretch(column, stretch)
+            g.addWidget(self.video_card, 0, 0)
+            g.addWidget(self.stats_card, 0, 1)
+            g.addWidget(self.hardware_card, 0, 2, 2, 1)
+            g.addWidget(self.class_filter_card, 0, 3)
+            g.addWidget(self.chart_card, 1, 0)
+            g.addWidget(self.log_card, 1, 1)
+            g.addWidget(self.model_info_card, 1, 3)
+            self._grid_host.setMinimumHeight(
+                self._dashboard_settings.grid_height_wide_px
+            )
+            return
+        if mode == "compact":
+            g.setColumnStretch(0, 1)
+            g.setColumnStretch(1, 1)
+            g.addWidget(self.video_card, 0, 0, 1, 2)
+            g.addWidget(self.stats_card, 1, 0)
+            g.addWidget(self.hardware_card, 1, 1)
+            g.addWidget(self.chart_card, 2, 0)
+            g.addWidget(self.log_card, 2, 1)
+            g.addWidget(self.class_filter_card, 3, 0)
+            g.addWidget(self.model_info_card, 3, 1)
+            self._grid_host.setMinimumHeight(
+                self._dashboard_settings.grid_height_compact_px
+            )
+            return
+
+        for row, widget in enumerate(
+            (
+                self.video_card,
+                self.stats_card,
+                self.hardware_card,
+                self.chart_card,
+                self.log_card,
+                self.class_filter_card,
+                self.model_info_card,
+            )
+        ):
+            g.addWidget(widget, row, 0)
+        g.setColumnStretch(0, 1)
+        self._grid_host.setMinimumHeight(self._dashboard_settings.grid_height_single_px)
+
+    def _arrange_inference_dashboard(self, mode: DashboardLayoutMode) -> None:
+        g = self._grid
+        if mode == "wide":
+            for column, stretch in enumerate(self._COL_STRETCH_INFERENCE):
+                g.setColumnStretch(column, stretch)
+            g.addWidget(self.video_card, 0, 0, 2, 2)
+            g.addWidget(self.stats_card, 0, 2)
+            g.addWidget(self.hardware_card, 0, 3)
+            g.addWidget(self.class_filter_card, 1, 2, 1, 2)
+            self._grid_host.setMinimumHeight(
+                self._dashboard_settings.grid_height_wide_px
+            )
+            return
+        if mode == "compact":
+            g.setColumnStretch(0, 1)
+            g.setColumnStretch(1, 1)
+            g.addWidget(self.video_card, 0, 0, 1, 2)
+            g.addWidget(self.stats_card, 1, 0)
+            g.addWidget(self.hardware_card, 1, 1)
+            g.addWidget(self.class_filter_card, 2, 0, 1, 2)
+            self._grid_host.setMinimumHeight(
+                self._dashboard_settings.grid_height_compact_px
+            )
+            return
+
+        for row, widget in enumerate(
+            (
+                self.video_card,
+                self.stats_card,
+                self.hardware_card,
+                self.class_filter_card,
+            )
+        ):
+            g.addWidget(widget, row, 0)
+        g.setColumnStretch(0, 1)
+        self._grid_host.setMinimumHeight(self._dashboard_settings.grid_height_single_px)
 
     # ------------------------------------------------------------------
     # 页面切换
@@ -357,7 +548,9 @@ class LayoutManager:
         else:
             self._pending_page_contexts.pop(page_id, None)
 
-    def switch_page_with_context(self, page_id: str, context: dict[str, Any] | None) -> None:
+    def switch_page_with_context(
+        self, page_id: str, context: dict[str, Any] | None
+    ) -> None:
         """带上下文切换页面，供跨页深链联动使用。"""
         page_id, context = self._resolve_page_alias(page_id, context)
         self.queue_page_context(page_id, context)
@@ -422,20 +615,11 @@ class LayoutManager:
             return
         self._inference_mode_active = active
 
-        g = self._grid
-        col_stretch = (self._COL_STRETCH_INFERENCE if active
-                       else self._COL_STRETCH_NORMAL)
-        row_stretch = (self._ROW_STRETCH_INFERENCE if active
-                       else self._ROW_STRETCH_NORMAL)
-
-        for col, s in enumerate(col_stretch):
-            g.setColumnStretch(col, s)
-        for row, s in enumerate(row_stretch):
-            g.setRowStretch(row, s)
-
         # 推理时隐藏下半行三个卡片，腾出纵向空间
         for w in (self.chart_card, self.log_card, self.model_info_card):
             w.setVisible(not active)
+
+        self._update_dashboard_layout(self._grid_scroll.viewport().width(), force=True)
 
         # 确保主控台页面是当前页
         self.switch_page("home")
@@ -548,33 +732,32 @@ class LayoutManager:
     @staticmethod
     def _make_placeholder(page_id: str) -> QWidget:
         from PySide6.QtWidgets import QVBoxLayout, QLabel
-        from PySide6.QtCore    import Qt
+        from PySide6.QtCore import Qt
+
         w = QWidget()
-        w.setStyleSheet("background: #0A0E1A;")
+        w.setObjectName("DialogPagePlaceholder")
         layout = QVBoxLayout(w)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(12)
 
-        # 图标（简化 SVG 占位）
-        icon_lbl = QLabel()
+        icon_lbl = QLabel("i")
+        icon_lbl.setObjectName("DialogPagePlaceholderIcon")
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_lbl.setStyleSheet(
-            "color: #374151; font-size: 48px; padding: 0;"
-        )
-        icon_lbl.setText("□")
+        icon_lbl.setFixedSize(36, 36)
         layout.addWidget(icon_lbl)
 
         # 主标题
         _name_map = {"market": "模型市场"}
         page_name = _name_map.get(page_id, page_id.upper())
         title = QLabel(page_name)
+        title.setObjectName("DialogPagePlaceholderTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("color: #6B7280; font-size: 18px; font-weight: 600;")
         layout.addWidget(title)
 
         # 副标题
         hint = QLabel("该功能通过对话框打开，不在此页面永久展示")
+        hint.setObjectName("DialogPagePlaceholderDetail")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setStyleSheet("color: #374151; font-size: 12px;")
+        hint.setWordWrap(True)
         layout.addWidget(hint)
         return w

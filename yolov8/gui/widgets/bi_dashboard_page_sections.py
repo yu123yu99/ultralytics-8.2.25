@@ -18,24 +18,21 @@ from yolov8.gui.widgets.bi_dashboard_page_helpers import (
     _LineChartWidget,
 )
 
-_CYAN = "#00E5FF"
-_TEXT_MUTED = "#6B7280"
-
-
 def _build_ui(self) -> None:
+    self.setObjectName("BIDashboardPage")
     root = QVBoxLayout(self)
     root.setContentsMargins(12, 12, 12, 12)
     root.setSpacing(10)
 
     ctrl = QHBoxLayout()
     title = QLabel("实时 BI 看板")
-    title.setStyleSheet(
-        f"color:{_CYAN}; font-size:15px; font-weight:700; letter-spacing:1px;"
-    )
+    title.setObjectName("PageTitle")
     ctrl.addWidget(title)
     ctrl.addStretch()
 
-    ctrl.addWidget(QLabel("时间窗口:"))
+    window_label = QLabel("时间窗口:")
+    window_label.setObjectName("MutedText")
+    ctrl.addWidget(window_label)
     self._window_combo = QComboBox()
     self._window_combo.addItems(["最近 30 分钟", "最近 1 小时", "最近 4 小时", "最近 24 小时"])
     self._window_combo.setCurrentIndex(1)
@@ -61,15 +58,15 @@ def _build_ui(self) -> None:
     charts_grid.setSpacing(8)
 
     self._line_chart = _LineChartWidget("检测趋势")
-    self._line_chart.setObjectName("Card")
+    self._line_chart.setObjectName("BILineChart")
     charts_grid.addWidget(self._line_chart, 0, 0, 1, 2)
 
     self._bar_chart = _BarChartWidget("类别排行（前 10）")
-    self._bar_chart.setObjectName("Card")
+    self._bar_chart.setObjectName("BIBarChart")
     charts_grid.addWidget(self._bar_chart, 1, 0)
 
     self._heatmap = _HeatmapWidget()
-    self._heatmap.setObjectName("Card")
+    self._heatmap.setObjectName("BIHeatmap")
     charts_grid.addWidget(self._heatmap, 1, 1)
 
     charts_grid.setRowStretch(0, 2)
@@ -79,7 +76,7 @@ def _build_ui(self) -> None:
     root.addLayout(charts_grid, 1)
 
     self._status_lbl = QLabel("等待数据...")
-    self._status_lbl.setStyleSheet(f"color:{_TEXT_MUTED}; font-size:10px;")
+    self._status_lbl.setObjectName("MutedText")
     root.addWidget(self._status_lbl)
 
 

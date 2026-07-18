@@ -12,36 +12,30 @@ from PySide6.QtWidgets import QTableWidgetItem
 
 logger = logging.getLogger(__name__)
 
-_TEXT_DIM = "#374151"
-_TEXT_MUTED = "#6B7280"
-_SUCCESS = "#10B981"
-_ERROR = "#EF4444"
-_WARN = "#F59E0B"
-_ORANGE = "#F97316"
+def _set_status(self, text: str, object_name: str) -> None:
+    self._status.setText(text)
+    self._status.setStyleSheet("")
+    self._status.setObjectName(object_name)
+    self._status.style().unpolish(self._status)
+    self._status.style().polish(self._status)
 
 
 def _init_engine(self) -> None:
     try:
         from yolov8.core.alert_rule_engine import AlertRuleEngine
 
-        self._engine = AlertRuleEngine()
+        self._engine = AlertRuleEngine.instance()
         count = self._engine.load_rules()
         self._engine.register_listener(self._on_alert_event)
         self._refresh_rule_table()
         self._rule_count_lbl.setText(f"规则：{count} 条")
-        self._status.setText(f"规则引擎就绪 — {count} 条规则已加载")
-        self._status.setStyleSheet(
-            f"color: {_SUCCESS}; font-size: 10px; padding: 4px 8px;"
-        )
+        self._set_status(f"规则引擎就绪 — {count} 条规则已加载", "StatusSuccessLabel")
         self._stat_active._val_lbl.setText(
             str(sum(1 for rule in self._engine.get_rules() if rule.enabled))
         )
     except Exception as exc:
         logger.error(f"[AlertRulePage] 引擎初始化失败: {exc}")
-        self._status.setText(f"引擎加载失败: {exc}")
-        self._status.setStyleSheet(
-            f"color: {_ERROR}; font-size: 10px; padding: 4px 8px;"
-        )
+        self._set_status(f"引擎加载失败: {exc}", "StatusErrorLabel")
 
 
 def _refresh_rule_table(self) -> None:
@@ -103,10 +97,8 @@ def _on_alert_event(self, event) -> None:
 def _format_event(self, event) -> str:
     ts = datetime.datetime.fromtimestamp(event.triggered_at).strftime("%H:%M:%S")
     return (
-        f'<span style="color:{_TEXT_DIM}">[{ts}]</span> '
-        f'<span style="color:{_ORANGE}; font-weight:600">⚡ {event.rule_name}</span> '
-        f'<span style="color:{_TEXT_MUTED}"> — 命中 {event.matched_count} 个目标'
-        f'  动作: {", ".join(event.actions_executed)}</span>'
+        f"[{ts}] <strong>⚡ {event.rule_name}</strong> — 命中 {event.matched_count} 个目标"
+        f'  动作: {", ".join(event.actions_executed)}'
     )
 
 
@@ -126,9 +118,9 @@ def _clear_events(self) -> None:
 def _on_save_rules(self) -> None:
     if self._engine:
         ok = self._engine.save_rules()
-        self._status.setText("规则已保存到文件" if ok else "保存失败")
-        self._status.setStyleSheet(
-            f"color: {_SUCCESS if ok else _ERROR}; font-size: 10px; padding: 4px 8px;"
+        self._set_status(
+            "规则已保存到文件" if ok else "保存失败",
+            "StatusSuccessLabel" if ok else "StatusErrorLabel",
         )
 
 
@@ -153,12 +145,12 @@ def _on_test_rule(self) -> None:
     if events:
         for event in events:
             self._event_log.append(
-                f'<span style="color:{_WARN}">🧪 [测试] 规则命中: {event.rule_name}'
-                f"  (类:{cls} conf:{conf:.0%})</span>"
+                f"<strong>🧪 [测试] 规则命中: {event.rule_name}</strong>"
+                f"  (类:{cls} conf:{conf:.0%})"
             )
     else:
         self._event_log.append(
-            f'<span style="color:{_TEXT_DIM}">🧪 [测试] 无规则命中 (类:{cls} conf:{conf:.0%})</span>'
+            f"🧪 [测试] 无规则命中 (类:{cls} conf:{conf:.0%})"
         )
 
 
@@ -231,7 +223,8 @@ def _on_replay_simulation(self) -> None:
         )
         self._last_replay_report_id = getattr(report, "report_id", "")
     except Exception as exc:
-        self._event_log.append(f'<span style="color:{_ERROR}">[仿真失败] {exc}</span>')
+        self._event_log.append(f"[仿真失败] {exc}")
+        self._set_status(f"告警策略仿真回放失败: {exc}", "StatusErrorLabel")
         try:
             if ToastNotification is None:
                 from yolov8.gui.widgets.toast_notification import ToastNotification
@@ -240,16 +233,19 @@ def _on_replay_simulation(self) -> None:
             pass
         return
     lines = [
-        f'<span style="color:{_WARN}; font-weight:600">[仿真回放] 已完成：{report.frame_count} 帧，'
+        f"<strong>[仿真回放] 已完成：{report.frame_count} 帧，"
         f"命中 {report.hit_count} 次，误报风险 {report.possible_false_positive_count}，"
-        f"漏报风险 {report.missed_count}，冲突 {report.conflict_count}</span>",
-        f'<span style="color:{_TEXT_MUTED}">筛选：{getattr(report, "filter_summary", "全部历史窗口")}</span>',
-        f'<span style="color:{_TEXT_MUTED}">报告：{report.markdown_path}</span>',
+        f"漏报风险 {report.missed_count}，冲突 {report.conflict_count}</strong>",
+        f'筛选：{getattr(report, "filter_summary", "全部历史窗口")}',
+        f"报告：{report.markdown_path}",
     ]
     for finding in report.findings[:5]:
-        lines.append(f'<span style="color:{_TEXT_MUTED}">- {finding}</span>')
+        lines.append(f"- {finding}")
     self._event_log.append("<br/>".join(lines))
-    self._status.setText(f"告警策略仿真回放完成，报告已生成：{report.markdown_path}")
+    self._set_status(
+        f"告警策略仿真回放完成，报告已生成：{report.markdown_path}",
+        "StatusSuccessLabel",
+    )
     try:
         ToastNotification.show_message("告警策略仿真回放已完成", level="OK")
     except Exception:
@@ -267,11 +263,11 @@ def _on_save_replay_ticket(self) -> None:
     try:
         ticket = save_alert_replay_report_ticket(report_id)
     except Exception as exc:
-        self._event_log.append(f'<span style="color:{_ERROR}">[复盘工单失败] {exc}</span>')
+        self._event_log.append(f"[复盘工单失败] {exc}")
         ToastNotification.show_message(f"保存复盘工单失败: {exc}", level="ERROR")
         return
     self._event_log.append(
-        f'<span style="color:{_WARN}">[复盘工单] 已生成工单 {ticket.ticket_id}，状态 {ticket.status}</span>'
+        f"<strong>[复盘工单] 已生成工单 {ticket.ticket_id}，状态 {ticket.status}</strong>"
     )
     ToastNotification.show_message("回放结果已保存为复盘工单", level="OK")
 
@@ -287,11 +283,11 @@ def _on_push_replay_false_positive(self) -> None:
     try:
         samples = push_alert_replay_false_positive_samples(report_id)
     except Exception as exc:
-        self._event_log.append(f'<span style="color:{_ERROR}">[主动学习失败] {exc}</span>')
+        self._event_log.append(f"[主动学习失败] {exc}")
         ToastNotification.show_message(f"送入主动学习池失败: {exc}", level="ERROR")
         return
     self._event_log.append(
-        f'<span style="color:{_WARN}">[主动学习] 已送入 {len(samples)} 个疑似误报样本</span>'
+        f"<strong>[主动学习] 已送入 {len(samples)} 个疑似误报样本</strong>"
     )
     ToastNotification.show_message(
         f"已送入主动学习池 {len(samples)} 个样本" if samples else "未找到可送入主动学习池的误报样本",
@@ -305,51 +301,9 @@ def push_detections(self, detections: list) -> None:
         self._engine.evaluate(detections)
 
 
-def _on_save_replay_ticket(self) -> None:
-    from yolov8.gui.widgets.toast_notification import ToastNotification
-    from yolov8.utils.ops_feature_hub import save_alert_replay_report_ticket
-
-    report_id = getattr(self, "_last_replay_report_id", "")
-    if not report_id:
-        ToastNotification.show_message("请先执行一次历史仿真回放", level="INFO")
-        return
-    try:
-        ticket = save_alert_replay_report_ticket(report_id)
-    except Exception as exc:
-        self._event_log.append(f'<span style="color:{_ERROR}">[复盘工单失败] {exc}</span>')
-        ToastNotification.show_message(f"保存复盘工单失败: {exc}", level="ERROR")
-        return
-    self._event_log.append(
-        f'<span style="color:{_WARN}">[复盘工单] 已生成工单 {ticket.ticket_id}，状态 {ticket.status}</span>'
-    )
-    ToastNotification.show_message("回放结果已保存为复盘工单", level="OK")
-
-
-def _on_push_replay_false_positive(self) -> None:
-    from yolov8.gui.widgets.toast_notification import ToastNotification
-    from yolov8.utils.ops_feature_hub import push_alert_replay_false_positive_samples
-
-    report_id = getattr(self, "_last_replay_report_id", "")
-    if not report_id:
-        ToastNotification.show_message("请先执行一次历史仿真回放", level="INFO")
-        return
-    try:
-        samples = push_alert_replay_false_positive_samples(report_id)
-    except Exception as exc:
-        self._event_log.append(f'<span style="color:{_ERROR}">[主动学习失败] {exc}</span>')
-        ToastNotification.show_message(f"送入主动学习池失败: {exc}", level="ERROR")
-        return
-    self._event_log.append(
-        f'<span style="color:{_WARN}">[主动学习] 已送入 {len(samples)} 个疑似误报样本</span>'
-    )
-    ToastNotification.show_message(
-        f"已送入主动学习池 {len(samples)} 个样本" if samples else "未找到可送入主动学习池的误报样本",
-        level="OK" if samples else "WARN",
-    )
-
-
 def install_alert_rule_page_runtime(alert_rule_page_cls) -> None:
     for fn in [
+        _set_status,
         _init_engine,
         _refresh_rule_table,
         _selected_rule_id,

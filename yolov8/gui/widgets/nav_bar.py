@@ -28,6 +28,7 @@ class _NavButton(QPushButton):
         super().__init__(parent)
         self.setObjectName("NavBtn")
         self._label = label
+        self.setAccessibleName(label)
         self.setToolTip(label)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)

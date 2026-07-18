@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QDoubleSpinBox,
-    QSizePolicy,
     QTableWidget,
     QTabWidget,
     QVBoxLayout,
@@ -26,20 +25,11 @@ from PySide6.QtWidgets import (
     QHeaderView,
 )
 
-from yolov8.gui.widgets.settings_page_helpers import _btn_style, _make_group
-
-_BG = "#0D1117"
-_SURFACE = "#161B22"
-_BORDER = "#30363D"
-_CYAN = "#58A6FF"
-_GREEN = "#3FB950"
-_RED = "#F85149"
-_YELLOW = "#D29922"
-_TEXT = "#E6EDF3"
-_MUTED = "#8B949E"
+from yolov8.gui.widgets.settings_page_helpers import _make_group
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("SettingsPage")
     root = QVBoxLayout(self)
     root.setContentsMargins(16, 16, 16, 16)
     root.setSpacing(6)
@@ -49,29 +39,7 @@ def _build_ui(self) -> None:
     root.addWidget(header)
 
     self._tabs = QTabWidget()
-    self._tabs.setStyleSheet(
-        f"""
-        QTabWidget::pane {{
-            background: {_SURFACE};
-            border: 1px solid {_BORDER};
-            border-radius: 8px;
-        }}
-        QTabBar::tab {{
-            background: #1C2128;
-            color: {_MUTED};
-            padding: 7px 18px;
-            font-size: 12px;
-            border: 1px solid {_BORDER};
-            border-radius: 6px 6px 0 0;
-            margin-right: 2px;
-        }}
-        QTabBar::tab:selected {{
-            background: {_SURFACE};
-            color: {_CYAN};
-            border-bottom: 2px solid {_CYAN};
-        }}
-    """
-    )
+    self._tabs.setObjectName("SettingsTabs")
     self._tabs.addTab(self._build_basic_tab(), "基础设置")
     self._tabs.addTab(self._build_backup_tab(), "备份管理")
     root.addWidget(self._tabs, 1)
@@ -84,12 +52,12 @@ def _build_basic_tab(self) -> QWidget:
     root.setSpacing(0)
 
     scroll = QScrollArea()
+    scroll.setObjectName("SettingsScrollArea")
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
 
     body = QWidget()
-    body.setStyleSheet("background: transparent;")
+    body.setObjectName("SettingsScrollBody")
     body_layout = QVBoxLayout(body)
     body_layout.setSpacing(12)
     body_layout.setContentsMargins(0, 0, 8, 0)
@@ -180,10 +148,10 @@ def _build_basic_tab(self) -> QWidget:
         edit = QLineEdit()
         edit.setPlaceholderText(f"填写 {title} 源码目录，例如 {title.lower()}")
         btn = QPushButton("浏览")
-        btn.setStyleSheet(_btn_style(_CYAN))
+        btn.setObjectName("BtnSecondary")
         btn.clicked.connect(lambda _checked=False, f=family: self._browse_legacy_runtime_dir(f))
         install_btn = QPushButton("安装")
-        install_btn.setStyleSheet(_btn_style(_GREEN))
+        install_btn.setObjectName("BtnPrimary")
         install_btn.clicked.connect(lambda _checked=False, f=family: self._start_legacy_runtime_install(f))
         row = QWidget()
         row_layout = QHBoxLayout(row)
@@ -196,15 +164,15 @@ def _build_basic_tab(self) -> QWidget:
         self._legacy_runtime_edits[family] = edit
         status_label = QLabel("未安装")
         status_label.setWordWrap(True)
-        status_label.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+        status_label.setObjectName("MutedText")
         legacy_form.addRow(f"{title} 状态:", status_label)
         self._legacy_runtime_status_labels[family] = status_label
     action_row = QHBoxLayout()
     self._legacy_install_all_btn = QPushButton("一键安装全部")
-    self._legacy_install_all_btn.setStyleSheet(_btn_style(_GREEN))
+    self._legacy_install_all_btn.setObjectName("BtnPrimary")
     self._legacy_install_all_btn.clicked.connect(lambda: self._start_legacy_runtime_install(""))
     self._legacy_refresh_btn = QPushButton("刷新状态")
-    self._legacy_refresh_btn.setStyleSheet(_btn_style(_CYAN))
+    self._legacy_refresh_btn.setObjectName("BtnSecondary")
     self._legacy_refresh_btn.clicked.connect(self._refresh_legacy_runtime_status)
     action_row.addWidget(self._legacy_install_all_btn)
     action_row.addWidget(self._legacy_refresh_btn)
@@ -212,11 +180,11 @@ def _build_basic_tab(self) -> QWidget:
     legacy_form.addRow("", action_row)
     self._legacy_install_status = QLabel("点击“一键安装全部”可自动拉取官方 runtime 并写入设置。")
     self._legacy_install_status.setWordWrap(True)
-    self._legacy_install_status.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    self._legacy_install_status.setObjectName("MutedText")
     legacy_form.addRow("", self._legacy_install_status)
     legacy_hint = QLabel("用于接入 YOLOv5 / v6 / v7 / v9 原版训练与验证脚本；未填写时仍可正常使用 YOLOv8/11 主链。")
     legacy_hint.setWordWrap(True)
-    legacy_hint.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    legacy_hint.setObjectName("MutedText")
     legacy_form.addRow("", legacy_hint)
     body_layout.addWidget(self._legacy_group)
 
@@ -236,10 +204,10 @@ def _build_basic_tab(self) -> QWidget:
         edit = QLineEdit()
         edit.setPlaceholderText(f"填写 {title} 官方源码或运行目录")
         btn = QPushButton("浏览")
-        btn.setStyleSheet(_btn_style(_CYAN))
+        btn.setObjectName("BtnSecondary")
         btn.clicked.connect(lambda _checked=False, f=family: self._browse_ecosystem_runtime_dir(f))
         install_btn = QPushButton("安装")
-        install_btn.setStyleSheet(_btn_style(_GREEN))
+        install_btn.setObjectName("BtnPrimary")
         install_btn.clicked.connect(lambda _checked=False, f=family: self._start_ecosystem_runtime_install(f))
         row = QWidget()
         row_layout = QHBoxLayout(row)
@@ -252,13 +220,13 @@ def _build_basic_tab(self) -> QWidget:
         self._ecosystem_runtime_edits[family] = edit
         status_label = QLabel("未安装")
         status_label.setWordWrap(True)
-        status_label.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+        status_label.setObjectName("MutedText")
         ecosystem_form.addRow(f"{title} 状态:", status_label)
         self._ecosystem_runtime_status_labels[family] = status_label
     self._ppyoloe_export_python_edit = QLineEdit()
     self._ppyoloe_export_python_edit.setPlaceholderText("可选：为 PP-YOLOE ONNX 导出指定独立 Python 解释器")
     self._ppyoloe_export_python_btn = QPushButton("浏览")
-    self._ppyoloe_export_python_btn.setStyleSheet(_btn_style(_CYAN))
+    self._ppyoloe_export_python_btn.setObjectName("BtnSecondary")
     self._ppyoloe_export_python_btn.clicked.connect(self._browse_ppyoloe_export_python)
     ppyoloe_python_row = QWidget()
     ppyoloe_python_layout = QHBoxLayout(ppyoloe_python_row)
@@ -269,10 +237,10 @@ def _build_basic_tab(self) -> QWidget:
     ecosystem_form.addRow("PP-YOLOE 导出 Python:", ppyoloe_python_row)
     ecosystem_action_row = QHBoxLayout()
     self._ecosystem_install_all_btn = QPushButton("一键安装全部")
-    self._ecosystem_install_all_btn.setStyleSheet(_btn_style(_GREEN))
+    self._ecosystem_install_all_btn.setObjectName("BtnPrimary")
     self._ecosystem_install_all_btn.clicked.connect(lambda: self._start_ecosystem_runtime_install(""))
     self._ecosystem_refresh_btn = QPushButton("刷新状态")
-    self._ecosystem_refresh_btn.setStyleSheet(_btn_style(_CYAN))
+    self._ecosystem_refresh_btn.setObjectName("BtnSecondary")
     self._ecosystem_refresh_btn.clicked.connect(self._refresh_ecosystem_runtime_status)
     ecosystem_action_row.addWidget(self._ecosystem_install_all_btn)
     ecosystem_action_row.addWidget(self._ecosystem_refresh_btn)
@@ -280,11 +248,11 @@ def _build_basic_tab(self) -> QWidget:
     ecosystem_form.addRow("", ecosystem_action_row)
     self._ecosystem_install_status = QLabel("用于登记更广的 YOLO 生态 runtime；当前阶段先完成家族识别、设置与前置灰置。")
     self._ecosystem_install_status.setWordWrap(True)
-    self._ecosystem_install_status.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    self._ecosystem_install_status.setObjectName("MutedText")
     ecosystem_form.addRow("", self._ecosystem_install_status)
     ecosystem_hint = QLabel("覆盖 YOLOv3 / YOLOv4 / YOLOX / YOLOR / YOLO-NAS / PP-YOLOE 等生态；后续桥接完成后将逐步接入训练与验证执行链。")
     ecosystem_hint.setWordWrap(True)
-    ecosystem_hint.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    ecosystem_hint.setObjectName("MutedText")
     ecosystem_form.addRow("", ecosystem_hint)
     body_layout.addWidget(self._ecosystem_group)
 
@@ -293,16 +261,17 @@ def _build_basic_tab(self) -> QWidget:
     support_layout.setSpacing(8)
     support_action_row = QHBoxLayout()
     self._support_refresh_btn = QPushButton("刷新支持矩阵")
-    self._support_refresh_btn.setStyleSheet(_btn_style(_CYAN))
+    self._support_refresh_btn.setObjectName("BtnSecondary")
     self._support_refresh_btn.clicked.connect(self._refresh_yolo_support_matrix)
     support_action_row.addWidget(self._support_refresh_btn)
     support_action_row.addStretch()
     support_layout.addLayout(support_action_row)
     self._yolo_support_summary = QLabel("正在统计当前家族与能力开放状态...")
     self._yolo_support_summary.setWordWrap(True)
-    self._yolo_support_summary.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    self._yolo_support_summary.setObjectName("MutedText")
     support_layout.addWidget(self._yolo_support_summary)
     self._yolo_support_table = QTableWidget(0, 12)
+    self._yolo_support_table.setObjectName("SettingsTable")
     self._yolo_support_table.setHorizontalHeaderLabels(
         ["家族", "任务", "训练", "验证", "推理", "跟踪", "导出", "报告", "排行", "A/B", "发布", "说明"]
     )
@@ -314,20 +283,6 @@ def _build_basic_tab(self) -> QWidget:
     self._yolo_support_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     self._yolo_support_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     self._yolo_support_table.setAlternatingRowColors(True)
-    self._yolo_support_table.setStyleSheet(
-        f"""
-        QTableWidget {{
-            background: {_SURFACE}; color: {_TEXT};
-            gridline-color: {_BORDER}; font-size: 11px;
-            border: 1px solid {_BORDER};
-        }}
-        QHeaderView::section {{
-            background: #1C2128; color: {_CYAN};
-            font-size: 11px; font-weight: 600;
-            padding: 6px; border: 1px solid {_BORDER};
-        }}
-        """
-    )
     support_layout.addWidget(self._yolo_support_table, 1)
     body_layout.addWidget(self._support_group)
 
@@ -403,34 +358,35 @@ def _build_backup_tab(self) -> QWidget:
     policy_form.addRow("保留数量:", self._bak_max)
 
     self._bak_save_btn = QPushButton("保存备份策略")
-    self._bak_save_btn.setStyleSheet(_btn_style(_CYAN))
+    self._bak_save_btn.setObjectName("BtnPrimary")
     self._bak_save_btn.clicked.connect(self._on_backup_save_cfg)
     policy_form.addRow("", self._bak_save_btn)
     root.addWidget(cfg_box)
 
     action_row = QHBoxLayout()
     self._bak_now_btn = QPushButton("立即备份")
-    self._bak_now_btn.setStyleSheet(_btn_style(_GREEN))
+    self._bak_now_btn.setObjectName("BtnPrimary")
     self._bak_now_btn.clicked.connect(self._on_backup_now)
     action_row.addWidget(self._bak_now_btn)
 
     self._bak_restore_btn = QPushButton("恢复所选备份")
-    self._bak_restore_btn.setStyleSheet(_btn_style(_YELLOW))
+    self._bak_restore_btn.setObjectName("BtnSecondary")
     self._bak_restore_btn.clicked.connect(self._on_restore)
     action_row.addWidget(self._bak_restore_btn)
 
     self._bak_refresh_btn = QPushButton("刷新列表")
-    self._bak_refresh_btn.setStyleSheet(_btn_style(_CYAN))
+    self._bak_refresh_btn.setObjectName("BtnSecondary")
     self._bak_refresh_btn.clicked.connect(self._refresh_backup_list)
     action_row.addWidget(self._bak_refresh_btn)
     action_row.addStretch()
     root.addLayout(action_row)
 
     self._bak_status = QLabel("就绪")
-    self._bak_status.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    self._bak_status.setObjectName("MutedText")
     root.addWidget(self._bak_status)
 
     self._bak_table = QTableWidget(0, 3)
+    self._bak_table.setObjectName("SettingsTable")
     self._bak_table.setHorizontalHeaderLabels(
         ["文件名", "大小 (MB)", "创建时间"]
     )
@@ -445,24 +401,10 @@ def _build_backup_tab(self) -> QWidget:
     )
     self._bak_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     self._bak_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-    self._bak_table.setStyleSheet(
-        f"""
-        QTableWidget {{
-            background: {_SURFACE}; color: {_TEXT};
-            gridline-color: {_BORDER}; font-size: 12px;
-            border: 1px solid {_BORDER};
-        }}
-        QHeaderView::section {{
-            background: #1C2128; color: {_CYAN};
-            font-size: 11px; font-weight: 600;
-            padding: 6px; border: 1px solid {_BORDER};
-        }}
-    """
-    )
     root.addWidget(self._bak_table, 1)
 
     note = QLabel("恢复备份后请重启应用，以完整应用恢复后的设置。")
-    note.setStyleSheet(f"color: {_YELLOW}; font-size: 10px;")
+    note.setObjectName("StatusWarningLabel")
     root.addWidget(note)
 
     self._load_backup_cfg()

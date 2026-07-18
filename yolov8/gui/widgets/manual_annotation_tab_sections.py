@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 
 def init_ui(self):
+    self.setObjectName("CentralWidget")
     main_layout = QHBoxLayout(self)
     main_layout.setContentsMargins(10, 10, 10, 10)
     main_layout.setSpacing(10)
@@ -34,7 +35,7 @@ def init_ui(self):
     left_layout.addWidget(btn_open_dir)
 
     self.lbl_dir_info = QLabel("未选择目录")
-    self.lbl_dir_info.setStyleSheet("color:#9CA3AF; font-size:11px;")
+    self.lbl_dir_info.setObjectName("MutedText")
     self.lbl_dir_info.setWordWrap(True)
     left_layout.addWidget(self.lbl_dir_info)
 
@@ -47,17 +48,14 @@ def init_ui(self):
     self.combo_classes.addItems(self.classes)
     self.combo_classes.currentIndexChanged.connect(self.on_class_changed)
     class_label = QLabel("当前绘制类别:")
-    class_label.setStyleSheet("color:#D1D5DB; font-size:11px;")
+    class_label.setObjectName("FormLabel")
     left_layout.addWidget(class_label)
     left_layout.addWidget(self.combo_classes)
 
     image_list_label = QLabel("图片列表:")
-    image_list_label.setStyleSheet("color:#D1D5DB; font-size:11px; margin-top:10px;")
+    image_list_label.setObjectName("FormLabel")
     left_layout.addWidget(image_list_label)
     self.list_images = QListWidget()
-    self.list_images.setStyleSheet(
-        "background:#0D1117; color:#E5E7EB; border:1px solid #1F2937;"
-    )
     self.list_images.currentRowChanged.connect(self.on_image_selected)
     left_layout.addWidget(self.list_images, 1)
 
@@ -71,9 +69,7 @@ def init_ui(self):
 
     top_bar = QHBoxLayout()
     self.lbl_current_img = QLabel("未加载图片")
-    self.lbl_current_img.setStyleSheet(
-        "color:#00E5FF; font-weight:bold; font-size:12px;"
-    )
+    self.lbl_current_img.setObjectName("SectionTitle")
     top_bar.addWidget(self.lbl_current_img, 1)
 
     btn_prev = QPushButton("上一张 (A)")
@@ -109,8 +105,9 @@ def init_ui(self):
 
     self.scroll_area = QScrollArea()
     self.scroll_area.setWidgetResizable(True)
-    self.scroll_area.setStyleSheet("background:#0A0E1A; border:1px solid #1F2937;")
+    self.scroll_area.setObjectName("AnnotationWorkspace")
     self.canvas = self.AnnotationCanvas()
+    self.canvas.setObjectName("AnnotationCanvas")
     self.scroll_area.setWidget(self.canvas)
     right_layout.addWidget(self.scroll_area, 1)
 
@@ -119,7 +116,7 @@ def init_ui(self):
         "快捷键：A 上一张，D 下一张，S 保存，P 智能标注。"
         "切换图片时会自动保存当前标注。"
     )
-    hint.setStyleSheet("color:#6B7280; font-size:11px;")
+    hint.setObjectName("MutedText")
     hint.setWordWrap(True)
     right_layout.addWidget(hint)
 

@@ -41,11 +41,56 @@ QFrame#Card {
     border-radius: 8px;
 }
 
+QFrame#Card[alert="normal"] {
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 2px solid rgba(0, 229, 255, 0.3);
+}
+
+QFrame#Card[alert="active"] {
+    border: 2px solid #FF4444;
+}
+
 QFrame#Card:hover {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                     stop:0 rgba(23, 33, 56, 0.95), stop:1 rgba(15, 23, 40, 0.95));
     border: 1px solid rgba(0, 229, 255, 0.35);
     border-top: 2px solid #00E5FF;
+}
+
+QFrame#DatasetMixSourceRow {
+    background-color: #111827;
+    border: 1px solid #1F2937;
+    border-radius: 8px;
+}
+
+QScrollArea#AnnotationWorkspace,
+QScrollArea#AnnotationWorkspace > QWidget > QWidget,
+QLabel#AnnotationCanvas {
+    background-color: #0A0E1A;
+}
+
+QScrollArea#AnnotationWorkspace {
+    border: 1px solid #1F2937;
+}
+
+QScrollArea#ModelLibraryScrollArea,
+QScrollArea#ModelLibraryScrollArea > QWidget > QWidget,
+QWidget#ModelLibraryScrollContent {
+    background-color: #0A0E1A;
+}
+
+QScrollArea#ModelLibraryScrollArea {
+    border: none;
+}
+
+QScrollArea#ValidatePageScrollArea,
+QScrollArea#ValidatePageScrollArea > QWidget > QWidget,
+QWidget#ValidatePageScrollContent {
+    background-color: #0A0E1A;
+}
+
+QScrollArea#ValidatePageScrollArea {
+    border: none;
 }
 
 QFrame#CardGlow {
@@ -155,6 +200,14 @@ QLabel#MetricValue {
 
 QLabel#MetricValueGreen {
     color: #39FF14;
+    font-size: 26px;
+    font-weight: 700;
+    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", "Courier New",
+                 "Microsoft YaHei UI", "Microsoft YaHei";
+}
+
+QLabel#MetricValueError {
+    color: #FF4444;
     font-size: 26px;
     font-weight: 700;
     font-family: "Cascadia Code", "Consolas", "JetBrains Mono", "Courier New",
@@ -290,6 +343,14 @@ QPushButton#BtnSecondary:hover {
     background-color: rgba(31, 41, 55, 0.7);
     color: #00E5FF;
     border-color: rgba(0, 229, 255, 0.55);
+}
+
+QPushButton#BtnPrimary:disabled,
+QPushButton#BtnDanger:disabled,
+QPushButton#BtnSecondary:disabled {
+    background: rgba(15, 23, 42, 0.58);
+    color: #64748B;
+    border: 1px solid rgba(100, 116, 139, 0.32);
 }
 
 QPushButton#BtnPrimary:focus,
@@ -576,8 +637,12 @@ QCheckBox::indicator {
 }
 
 QCheckBox::indicator:checked {
-    background-color: #00E5FF;
-    border-color: #00E5FF;
+    background-color: rgba(14, 116, 144, 0.72);
+    border-color: #22D3EE;
+}
+
+QCheckBox::indicator:checked:hover {
+    background-color: rgba(8, 145, 178, 0.86);
 }
 
 QLabel {
@@ -702,6 +767,20 @@ QTableWidget#DataTable {
     font-size: 11px;
 }
 
+QTableWidget#DataTable::item {
+    background: transparent;
+    padding: 4px 8px;
+}
+
+QTableWidget#DataTable::item:alternate {
+    background: rgba(13, 17, 23, 0.88);
+}
+
+QTableWidget#DataTable::item:selected {
+    background: rgba(8, 47, 73, 0.86);
+    color: #E0F2FE;
+}
+
 QTableWidget#DataTable:focus,
 QTextEdit#LogTextEdit:focus,
 QListWidget#CommandPaletteResults:focus {
@@ -717,6 +796,11 @@ QTableWidget#DataTable QHeaderView::section {
     border-right: 1px solid rgba(75, 85, 99, 0.2);
     padding: 6px 10px;
     font-weight: 700;
+}
+
+QTableWidget#DataTable QTableCornerButton::section {
+    background: #1F2937;
+    border: 1px solid rgba(75, 85, 99, 0.35);
 }
 
 QFrame#ActionToolbar {
@@ -796,6 +880,41 @@ QLabel#KeyboardHintKey {
 QLabel#KeyboardHintLabel {
     color: #9CA3AF;
     font-size: 11px;
+}
+
+QFrame#ShortcutPanel {
+    background: #0D1321;
+    border: 1px solid rgba(34, 211, 238, 0.28);
+    border-radius: 10px;
+}
+
+QLabel#ShortcutPanelTitle {
+    color: #22D3EE;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+QPushButton#ShortcutPanelCloseBtn {
+    color: #9CA3AF;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 0;
+    font-size: 14px;
+}
+
+QPushButton#ShortcutPanelCloseBtn:hover {
+    color: #E5E7EB;
+    background: rgba(148, 163, 184, 0.12);
+}
+
+QPushButton#ShortcutPanelCloseBtn:focus {
+    color: #E5E7EB;
+    border: 1px solid #22D3EE;
+}
+
+QPushButton#ShortcutPanelCloseBtn:pressed {
+    background: rgba(34, 211, 238, 0.16);
 }
 
 QFrame#EmptyStatePanel,
@@ -879,6 +998,23 @@ QListWidget#CommandPaletteResults::item:selected {
     color: #E5E7EB;
 }
 
+QListWidget#VerificationChecklist {
+    background: rgba(10, 14, 26, 0.92);
+    border: 1px solid rgba(0, 229, 255, 0.18);
+    border-radius: 6px;
+    color: #D1D5DB;
+    font-size: 11px;
+}
+
+QListWidget#VerificationChecklist::item {
+    padding: 4px 8px;
+    border-radius: 4px;
+}
+
+QListWidget#VerificationChecklist::item:selected {
+    background: rgba(0, 229, 255, 0.14);
+}
+
 /* ==============================
    日志/代码区域（复用）
    ============================== */
@@ -925,6 +1061,20 @@ QTabBar::tab:selected {
     border: 1px solid rgba(0, 229, 255, 0.3);
     border-bottom: 2px solid #00E5FF;
     font-weight: 700;
+}
+
+QTabBar QToolButton {
+    background: #111827;
+    color: #00E5FF;
+    border: 1px solid rgba(0, 229, 255, 0.22);
+    border-radius: 5px;
+    margin: 2px;
+    min-width: 20px;
+}
+
+QTabBar QToolButton:hover {
+    background: #1F2937;
+    border-color: rgba(0, 229, 255, 0.46);
 }
 
 /* ==============================
@@ -1073,9 +1223,8 @@ QMenu::separator {
 
 /* StatsCard 空白状态 */
 QFrame#StatsClassEmpty {
-    background-color: rgba(15, 23, 42, 0.54);
-    border: 1px solid rgba(75, 85, 99, 0.48);
-    border-radius: 8px;
+    background: transparent;
+    border: none;
 }
 
 QLabel#StatsClassEmptyTitle {
@@ -1087,10 +1236,18 @@ QLabel#StatsClassEmptyTitle {
 }
 
 QLabel#StatsClassEmptyHint {
-    color: #64748B;
+    color: #94A3B8;
     font-size: 11px;
     background: transparent;
     border: none;
+}
+
+QWidget#StatsFpsChart {
+    qproperty-chartBackground: #0A0F1E;
+    qproperty-chartLine: #00E5FF;
+    qproperty-chartFill: rgba(0, 229, 255, 90);
+    qproperty-chartValueText: #00E5FF;
+    qproperty-chartLabelText: #94A3B8;
 }
 
 /* ToastNotification 样式 */
@@ -1262,9 +1419,8 @@ QLabel#VideoEmptyStepLabel {
 
 /* ChartCard 空白占位面板 */
 QFrame#ChartEmptyPanel {
-    background-color: rgba(15, 23, 42, 0.58);
-    border: 1px solid rgba(75, 85, 99, 0.50);
-    border-radius: 8px;
+    background: transparent;
+    border: none;
 }
 
 QLabel#ChartEmptyTitle {
@@ -1276,7 +1432,7 @@ QLabel#ChartEmptyTitle {
 }
 
 QLabel#ChartEmptyHint {
-    color: #64748B;
+    color: #94A3B8;
     font-size: 11px;
     background: transparent;
     border: none;
@@ -1329,7 +1485,7 @@ QLabel#ChartLegendDot[type="val"] {
 }
 
 QLabel#ChartLegendLabel {
-    color: #6B7280;
+    color: #9CA3AF;
     font-size: 10px;
 }
 
@@ -1464,23 +1620,6 @@ QLabel#SettingsStatusLabel[status="danger"] {
 }
 QLabel#SettingsStatusLabel[status="muted"] {
     color: #8B949E;
-}
-
-/* YOLO 支持矩阵 */
-QGroupBox#YoloSupportBox {
-    color: #9CA3AF;
-    font-size: 11px;
-    font-weight: 600;
-    border: 1px solid rgba(0, 229, 255, 0.2);
-    border-radius: 8px;
-    margin-top: 8px;
-    padding: 10px;
-    background: #0F1629;
-}
-QGroupBox#YoloSupportBox::title {
-    subcontrol-origin: margin;
-    left: 10px;
-    color: #00E5FF;
 }
 
 /* 验证报告预览框 */
@@ -1803,6 +1942,18 @@ QLabel#StatusSuccessLabel {
     font-size: 11px;
 }
 
+QLabel#StatusWarningLabel {
+    color: #F59E0B;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#StatusErrorLabel {
+    color: #EF4444;
+    font-size: 11px;
+    font-weight: 600;
+}
+
 QLabel#SubHeader {
     color: #00E5FF;
     font-size: 12px;
@@ -1878,6 +2029,14 @@ QTabWidget#DatasetPageTabs QTabBar::tab:selected {
     border-bottom: 2px solid #00E5FF;
     background-color: #111827;
     font-weight: bold;
+}
+
+QTabWidget#DatasetPageTabs QTabBar QToolButton {
+    background: #111827;
+    color: #00E5FF;
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    border-radius: 4px;
+    min-width: 22px;
 }
 
 QLabel#HeatmapDisplay {
@@ -1986,14 +2145,14 @@ QLabel#EnsembleCanvas {
 
 QTextEdit#CleanerLogDisplay {
     background-color: #080B14;
-    color: #FCA5A5;
+    color: #D1D5DB;
     font-family: 'Cascadia Code', 'Consolas', 'Courier New';
-    border: 1px solid rgba(252, 165, 165, 0.16);
+    border: 1px solid #243244;
     border-radius: 4px;
 }
 
 QTextEdit#CleanerLogDisplay:focus {
-    border: 1px solid rgba(252, 165, 165, 0.6);
+    border: 1px solid #00E5FF;
 }
 
 /* ============================================================================
@@ -2030,4 +2189,1089 @@ QPushButton#BtnWarning:focus {
 
 QPushButton#BtnDanger:focus {
     border: 2px solid #FF4444;
+}
+
+/* 告警规则联动页 */
+QWidget#AlertRuleHeader,
+QFrame#AlertRulePanel {
+    background: #131B2E;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+}
+
+QLabel#AlertRulePageTitle {
+    color: #E2E8F0;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QLabel#AlertRuleIcon {
+    background: rgba(249, 115, 22, 0.18);
+    color: #F97316;
+    border: none;
+    border-radius: 8px;
+    font-size: 18px;
+}
+
+QLabel#AlertRuleCount {
+    color: #F97316;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QSplitter#AlertRuleSplitter::handle { background: #1A2035; }
+
+QTableWidget#AlertRuleTable {
+    background: #0A0E1A;
+    alternate-background-color: #0D1120;
+    color: #E2E8F0;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+QTableWidget#AlertRuleTable QHeaderView::section {
+    background: #131B2E;
+    color: #9CA3AF;
+    border: none;
+    border-bottom: 1px solid #1A2035;
+    padding: 5px;
+    font-size: 10px;
+}
+
+QTableWidget#AlertRuleTable::item:selected { background: rgba(0, 229, 255, 0.16); }
+
+QGroupBox#AlertRuleTestGroup {
+    color: #9CA3AF;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    margin-top: 8px;
+    padding: 8px;
+    font-size: 10px;
+}
+
+QGroupBox#AlertRuleTestGroup::title {
+    subcontrol-origin: margin;
+    left: 8px;
+    padding: 0 4px;
+}
+
+QDateTimeEdit#AlertRuleDateTimeInput {
+    background: #0A0E1A;
+    color: #E2E8F0;
+    border: 1px solid #1A2035;
+    border-radius: 5px;
+    padding: 4px 6px;
+}
+
+QDateTimeEdit#AlertRuleDateTimeInput:focus { border-color: #00E5FF; }
+
+QTextEdit#AlertRuleEventLog {
+    background: #0A0E1A;
+    color: #CBD5E1;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+    font-size: 11px;
+    font-family: "Cascadia Code", "Consolas", "Courier New";
+}
+
+QFrame#AlertRuleStatCard {
+    background: #0A0E1A;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+}
+
+QLabel#AlertRuleMetricOrange,
+QLabel#AlertRuleMetricInfo,
+QLabel#AlertRuleMetricWarning {
+    font-size: 20px;
+    font-weight: 700;
+}
+
+QLabel#AlertRuleMetricOrange { color: #F97316; }
+QLabel#AlertRuleMetricInfo { color: #00E5FF; }
+QLabel#AlertRuleMetricWarning { color: #F59E0B; }
+
+/* 审计日志页 */
+QWidget#AuditLogPage {
+    background: #0D1321;
+    color: #E5E7EB;
+}
+
+QWidget#AuditLogStorageTab {
+    background: transparent;
+}
+
+QLabel#AuditLogPageTitle {
+    color: #E2E8F0;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+QLabel#AuditLogIcon {
+    background: rgba(0, 229, 255, 0.12);
+    color: #00E5FF;
+    border-radius: 8px;
+    font-size: 22px;
+    padding: 4px 8px;
+}
+
+QFrame#AuditLogSummaryCard {
+    background: #0A0E1A;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+}
+
+QLabel#AuditLogMetricDanger,
+QLabel#AuditLogMetricInfo,
+QLabel#AuditLogMetricSuccess,
+QLabel#AuditLogMetricWarning {
+    border: none;
+    background: transparent;
+    font-size: 26px;
+    font-weight: 700;
+}
+
+QLabel#AuditLogMetricDanger { color: #F87171; }
+QLabel#AuditLogMetricInfo { color: #00E5FF; }
+QLabel#AuditLogMetricSuccess { color: #34D399; }
+QLabel#AuditLogMetricWarning { color: #F59E0B; }
+
+QTabWidget#AuditLogTabs::pane {
+    background: #0A0E1A;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+}
+
+QTabWidget#AuditLogTabs QTabBar::tab {
+    background: #131B2E;
+    color: #9CA3AF;
+    padding: 8px 18px;
+    font-size: 12px;
+    border: 1px solid #1A2035;
+    border-radius: 6px 6px 0 0;
+    margin-right: 2px;
+}
+
+QTabWidget#AuditLogTabs QTabBar::tab:selected {
+    background: #0A0E1A;
+    color: #00E5FF;
+    border-bottom: 2px solid #00E5FF;
+}
+
+QTableWidget#AuditLogTable {
+    background: #0A0E1A;
+    alternate-background-color: #0D1120;
+    color: #E2E8F0;
+    gridline-color: #1A2035;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+QTableWidget#AuditLogTable QHeaderView::section {
+    background: #131B2E;
+    color: #00E5FF;
+    border: none;
+    border-bottom: 1px solid #1A2035;
+    padding: 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QTableWidget#AuditLogTable::item { padding: 4px 8px; }
+
+QTableWidget#AuditLogTable::item:selected {
+    background: rgba(0, 229, 255, 0.16);
+    color: #E2E8F0;
+}
+
+QDateEdit#AuditLogDateInput,
+QComboBox#AuditLogProtocolCombo,
+QSpinBox#AuditLogRetentionSpin,
+QDoubleSpinBox#AuditLogRetentionSpin {
+    background: #0A0E1A;
+    color: #E2E8F0;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-width: 150px;
+    min-height: 22px;
+    font-size: 12px;
+    selection-background-color: rgba(0, 229, 255, 0.22);
+    selection-color: #E2E8F0;
+}
+
+QDateEdit#AuditLogDateInput:focus,
+QComboBox#AuditLogProtocolCombo:focus,
+QSpinBox#AuditLogRetentionSpin:focus,
+QDoubleSpinBox#AuditLogRetentionSpin:focus {
+    border-color: #00E5FF;
+}
+
+QDateEdit#AuditLogDateInput {
+    min-width: 190px;
+}
+
+QGroupBox#AuditLogGroup {
+    color: #00E5FF;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+    margin-top: 8px;
+    padding: 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QGroupBox#AuditLogGroup::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 0 6px;
+}
+
+QCheckBox#AuditLogNvrCheck {
+    color: #34D399;
+    font-weight: 700;
+}
+
+QProgressBar#AuditLogStorageBar {
+    background: #0A0E1A;
+    color: #E2E8F0;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    text-align: center;
+    min-height: 20px;
+}
+
+QProgressBar#AuditLogStorageBar::chunk {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #00E5FF, stop:1 #7C3AED);
+    border-radius: 5px;
+}
+
+QLabel#AuditLogRetentionLog {
+    background: #0A0E1A;
+    color: #CBD5E1;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    padding: 8px;
+    font-size: 11px;
+}
+
+/* SettingsPage */
+/* ==============================
+   BI 看板
+   ============================== */
+QWidget#BIDashboardPage {
+    background-color: #0A0E1A;
+    color: #E5E7EB;
+}
+
+QWidget#BILineChart,
+QWidget#BIBarChart,
+QWidget#BIHeatmap {
+    qproperty-chartBackground: #0F1629;
+    qproperty-chartBorder: #1A2035;
+    qproperty-chartText: #E2E8F0;
+    qproperty-chartMutedText: #6B7280;
+    qproperty-chartTrack: #141E32;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+}
+
+/* ==============================
+   生产驾驶舱
+   ============================== */
+QWidget#ProductionDashboardPage {
+    background-color: #0A0E1A;
+    color: #E5E7EB;
+}
+
+/* ==============================
+   通知中心页
+   ============================== */
+QWidget#NotificationHubPage,
+QScrollArea#NotificationScrollArea,
+QScrollArea#NotificationScrollArea > QWidget > QWidget,
+QWidget#NotificationScrollContent {
+    background-color: #0A0E1A;
+    color: #E5E7EB;
+}
+
+QScrollArea#NotificationScrollArea {
+    border: none;
+}
+
+QScrollArea#NotificationScrollArea QScrollBar:vertical {
+    width: 4px;
+    background: transparent;
+}
+
+QScrollArea#NotificationScrollArea QScrollBar::handle:vertical {
+    background: #374151;
+    border-radius: 2px;
+}
+
+QScrollArea#NotificationScrollArea QScrollBar::add-line:vertical,
+QScrollArea#NotificationScrollArea QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QGroupBox#NotificationGroup {
+    color: #E5E7EB;
+    background: #101827;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+    margin-top: 8px;
+    padding: 10px;
+}
+
+QGroupBox#NotificationGroup::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 5px;
+    color: #00E5FF;
+    font-weight: 700;
+}
+
+QWidget#NotificationHubPage QTextEdit {
+    background: #0A0E1A;
+    color: #D1D5DB;
+    border: 1px solid #1E293B;
+    border-radius: 6px;
+}
+
+/* ==============================
+   AutoML 页
+   ============================== */
+QWidget#AutoMLPage {
+    background-color: #0A0E1A;
+    color: #E5E7EB;
+}
+
+QSplitter#AutoMLSplitter::handle {
+    background-color: #1F2937;
+    width: 1px;
+}
+
+/* ==============================
+   项目健康页
+   ============================== */
+QWidget#ProjectHealthPage,
+QWidget#HealthTabContent,
+QScrollArea#HealthTabScroll,
+QScrollArea#HealthTabScroll > QWidget > QWidget {
+    background-color: #0A0E1A;
+    color: #E5E7EB;
+}
+
+QScrollArea#HealthTabScroll {
+    border: none;
+}
+
+QTabWidget#HealthTabs::pane {
+    background: rgba(17, 24, 39, 0.65);
+    border: 1px solid rgba(0, 229, 255, 0.16);
+    border-radius: 8px;
+}
+
+/* ==============================
+   运行守护页
+   ============================== */
+QWidget#RuntimeGuardPage {
+    background: #0A0E1A;
+    color: #E5E7EB;
+}
+
+QWidget#RuntimeGuardPage QFrame#GuardCard {
+    background: #101827;
+    border: 1px solid #1E293B;
+    border-radius: 8px;
+}
+
+QWidget#RuntimeGuardPage QFrame#GuardCard[state="normal"] {
+    border-color: rgba(57, 255, 20, 0.42);
+}
+
+QWidget#RuntimeGuardPage QFrame#GuardCard[state="warning"] {
+    background: rgba(120, 53, 15, 0.22);
+    border-color: rgba(245, 158, 11, 0.72);
+}
+
+QWidget#RuntimeGuardPage QFrame#GuardCard[state="critical"] {
+    background: rgba(127, 29, 29, 0.26);
+    border-color: rgba(255, 68, 68, 0.78);
+}
+
+QWidget#RuntimeGuardPage QLabel#GuardTitle {
+    color: #00E5FF;
+    font-size: 20px;
+    font-weight: 800;
+}
+
+QWidget#RuntimeGuardPage QTabWidget#RuntimeGuardHistoryTabs::pane {
+    background: #0D1422;
+    border: 1px solid #1E293B;
+    border-radius: 6px;
+}
+
+QWidget#RuntimeGuardPage QScrollArea#RuntimeGuardAlertScroll,
+QWidget#RuntimeGuardPage QScrollArea#RuntimeGuardAlertScroll > QWidget > QWidget,
+QWidget#RuntimeGuardPage QWidget#RuntimeGuardAlertPanel {
+    background: #0D1422;
+    color: #E5E7EB;
+    border: none;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog {
+    background: #0A0E1A;
+    color: #E5E7EB;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog QLabel#RuntimeGuardRecoveryTitle {
+    color: #00E5FF;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog QLabel#RuntimeGuardRecoveryCount {
+    color: #A7F3D0;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.24);
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog QTableWidget#RuntimeGuardRecoveryTable,
+QDialog#RuntimeGuardDeliveryRecoveryDialog QTableWidget#RuntimeGuardRecoveryAuditTable {
+    background: #0D1422;
+    alternate-background-color: #101827;
+    color: #E5E7EB;
+    border: 1px solid #1E293B;
+    border-radius: 6px;
+    gridline-color: #1E293B;
+    selection-background-color: rgba(0, 229, 255, 0.16);
+    selection-color: #FFFFFF;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog QTableWidget#RuntimeGuardRecoveryTable QHeaderView::section,
+QDialog#RuntimeGuardDeliveryRecoveryDialog QTableWidget#RuntimeGuardRecoveryAuditTable QHeaderView::section {
+    background: #111827;
+    color: #94A3B8;
+    border: none;
+    border-bottom: 1px solid #263449;
+    padding: 7px 8px;
+    font-weight: 600;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog QLabel#RuntimeGuardRecoverySectionTitle {
+    color: #E5E7EB;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QDialog#RuntimeGuardDeliveryRecoveryDialog QLabel#RuntimeGuardRecoveryMetric {
+    color: #00E5FF;
+    font-size: 20px;
+    font-weight: 700;
+}
+
+QWidget#RuntimeGuardPage QTabWidget#RuntimeGuardHistoryTabs QTabBar::tab {
+    background: #101827;
+    color: #94A3B8;
+    padding: 7px 16px;
+    border: 1px solid #1E293B;
+    border-radius: 6px 6px 0 0;
+    margin-right: 2px;
+}
+
+QWidget#RuntimeGuardPage QTabWidget#RuntimeGuardHistoryTabs QTabBar::tab:selected {
+    background: #0D1422;
+    color: #00E5FF;
+    border-bottom: 2px solid #00E5FF;
+}
+
+QWidget#RuntimeGuardPage QLabel#RuntimeTrendSummary {
+    color: #E5E7EB;
+    font-weight: 600;
+}
+
+QWidget#RuntimeGuardPage QFrame#RuntimeTrendLegendGpu { background: #00E5FF; border-radius: 4px; }
+QWidget#RuntimeGuardPage QFrame#RuntimeTrendLegendTemperature { background: #39FF14; border-radius: 4px; }
+QWidget#RuntimeGuardPage QFrame#RuntimeTrendLegendPressure { background: #F59E0B; border-radius: 4px; }
+QWidget#RuntimeGuardPage QFrame#RuntimeTrendLegendDegraded { background: #FF4444; border-radius: 4px; }
+
+QWidget#RuntimeGuardPage QWidget#RuntimeTrendCanvas {
+    qproperty-chartBackground: #0D1422;
+    qproperty-gridLine: #263449;
+    qproperty-axisText: #94A3B8;
+    qproperty-gpuLine: #00E5FF;
+    qproperty-temperatureLine: #39FF14;
+    qproperty-pressureMarker: #F59E0B;
+    qproperty-degradedMarker: #FF4444;
+}
+
+QWidget#RuntimeGuardPage QLabel#RuntimeDeliveryTrendSummary {
+    color: #E5E7EB;
+    font-weight: 600;
+}
+
+QWidget#RuntimeGuardPage QFrame#RuntimeDeliveryLegendSuccess { background: #39FF14; border-radius: 4px; }
+QWidget#RuntimeGuardPage QFrame#RuntimeDeliveryLegendFailure { background: #FF4444; border-radius: 4px; }
+QWidget#RuntimeGuardPage QFrame#RuntimeDeliveryLegendSla { background: #F59E0B; border-radius: 4px; }
+
+QWidget#RuntimeGuardPage QWidget#RuntimeGuardDeliveryTrendCanvas {
+    qproperty-chartBackground: #0D1422;
+    qproperty-gridLine: #263449;
+    qproperty-axisText: #94A3B8;
+    qproperty-wxworkLine: #00E5FF;
+    qproperty-dingtalkLine: #A78BFA;
+    qproperty-smtpLine: #F59E0B;
+    qproperty-successMarker: #39FF14;
+    qproperty-failureMarker: #FF4444;
+    qproperty-slaLine: #F59E0B;
+}
+
+QWidget#SettingsPage {
+    background: #0D1321;
+    color: #E5E7EB;
+}
+
+QScrollArea#SettingsScrollArea,
+QScrollArea#SettingsScrollArea > QWidget > QWidget,
+QWidget#SettingsScrollBody {
+    background: #0A0E1A;
+    border: none;
+}
+
+QTabWidget#SettingsTabs::pane {
+    background: #0A0E1A;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+}
+
+QTabWidget#SettingsTabs QTabBar::tab {
+    background: #131B2E;
+    color: #9CA3AF;
+    padding: 8px 18px;
+    font-size: 12px;
+    border: 1px solid #1A2035;
+    border-radius: 6px 6px 0 0;
+    margin-right: 2px;
+}
+
+QTabWidget#SettingsTabs QTabBar::tab:selected {
+    background: #0A0E1A;
+    color: #00E5FF;
+    border-bottom: 2px solid #00E5FF;
+}
+
+QGroupBox#SettingsGroup {
+    background: #0A0E1A;
+    color: #00E5FF;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+    margin-top: 8px;
+    padding: 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QGroupBox#SettingsGroup::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 0 6px;
+}
+
+QTableWidget#SettingsTable {
+    background: #0A0E1A;
+    alternate-background-color: #0D1120;
+    color: #E2E8F0;
+    gridline-color: #1A2035;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    font-size: 12px;
+}
+
+QTableWidget#SettingsTable QHeaderView::section {
+    background: #131B2E;
+    color: #00E5FF;
+    border: none;
+    border-bottom: 1px solid #1A2035;
+    padding: 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QTableWidget#SettingsTable::item { padding: 4px 8px; }
+
+QTableWidget#SettingsTable::item:selected {
+    background: rgba(0, 229, 255, 0.16);
+    color: #E2E8F0;
+}
+
+/* 摄像头标定页 */
+QWidget#CalibrationPage {
+    background: #0D1321;
+    color: #E5E7EB;
+}
+
+QLabel#CalibrationPageTitle {
+    color: #E2E8F0;
+    font-size: 18px;
+    font-weight: 700;
+}
+
+QLabel#CalibrationPageIcon {
+    background: rgba(0, 229, 255, 0.12);
+    color: #00E5FF;
+    border-radius: 8px;
+    font-size: 22px;
+    font-weight: 700;
+    padding: 4px 8px;
+}
+
+QSplitter#CalibrationSplitter::handle {
+    background: #1A2035;
+}
+
+QFrame#CalibrationPreviewPanel {
+    background: #0A0E1A;
+    border: 1px solid #1A2035;
+    border-radius: 10px;
+}
+
+QLabel#CalibrationPreviewLabel {
+    color: #94A3B8;
+    font-size: 14px;
+    background: transparent;
+}
+
+QProgressBar#CalibrationProgressBar {
+    background: #0A0E1A;
+    color: #E2E8F0;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    font-size: 11px;
+    text-align: center;
+    min-height: 18px;
+}
+
+QProgressBar#CalibrationProgressBar::chunk {
+    background: #00E5FF;
+    border-radius: 5px;
+}
+
+QGroupBox#CalibrationGroup {
+    background: #0A0E1A;
+    color: #00E5FF;
+    border: 1px solid #1A2035;
+    border-radius: 8px;
+    margin-top: 8px;
+    padding: 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QGroupBox#CalibrationGroup::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+}
+
+QGroupBox#CalibrationGroup QLabel {
+    color: #E2E8F0;
+    font-size: 11px;
+    background: transparent;
+}
+
+QSpinBox#CalibrationInput,
+QDoubleSpinBox#CalibrationInput {
+    background: #0A0E1A;
+    color: #E2E8F0;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 22px;
+}
+
+QSpinBox#CalibrationInput:focus,
+QDoubleSpinBox#CalibrationInput:focus {
+    border-color: #00E5FF;
+}
+
+QTextEdit#CalibrationResultText {
+    background: #0A0E1A;
+    color: #00E5FF;
+    border: 1px solid #1A2035;
+    border-radius: 6px;
+    font-family: "Cascadia Code", "Consolas", "Courier New";
+    font-size: 11px;
+}
+
+/* 硬件资源监控卡 */
+QLabel#HardwareStatusChip {
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 3px 8px;
+}
+
+QLabel#HardwareStatusChip[status="monitoring"] {
+    color: #22D3EE;
+    background: rgba(8, 145, 178, 0.14);
+}
+
+QLabel#HardwareStatusChip[status="critical"] {
+    color: #FF6B6B;
+    background: rgba(127, 29, 29, 0.34);
+}
+
+QLabel#HardwareStatusChip[status="warning"] {
+    color: #FBBF24;
+    background: rgba(120, 53, 15, 0.30);
+}
+
+QLabel#HardwareAlertDot {
+    color: #FF4444;
+    font-size: 10px;
+    padding: 0 2px;
+}
+
+QFrame#HardwareGpuEmptyPanel {
+    background: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(75, 85, 99, 0.50);
+    border-radius: 8px;
+}
+
+QLabel#HardwareGpuEmptyTitle {
+    color: #CBD5E1;
+    font-size: 12px;
+    font-weight: 700;
+    background: transparent;
+    border: none;
+}
+
+QLabel#HardwareGpuEmptyHint,
+QLabel#HardwareGpuReadyHint {
+    color: #94A3B8;
+    font-size: 11px;
+    background: transparent;
+    border: none;
+}
+
+QLabel#HardwareTelemetryMeta {
+    color: #94A3B8;
+    font-size: 10px;
+    background: transparent;
+    border: none;
+}
+
+QLabel#HardwareMetricName {
+    color: #9CA3AF;
+    font-size: 11px;
+}
+
+QProgressBar#HardwareMetricBar {
+    background: #1F2937;
+    border: none;
+    border-radius: 3px;
+}
+
+QProgressBar#HardwareMetricBar::chunk {
+    border-radius: 3px;
+}
+
+QProgressBar#HardwareMetricBar[severity="safe"]::chunk {
+    background: #39FF14;
+}
+
+QProgressBar#HardwareMetricBar[severity="normal"]::chunk {
+    background: #00E5FF;
+}
+
+QProgressBar#HardwareMetricBar[severity="warning"]::chunk {
+    background: #F59E0B;
+}
+
+QProgressBar#HardwareMetricBar[severity="critical"]::chunk {
+    background: #FF4444;
+}
+
+QLabel#HardwareMetricValue {
+    color: #9CA3AF;
+    font-size: 11px;
+}
+
+QLabel#HardwareMetricValue[severity="warning"] {
+    color: #FBB040;
+}
+
+QLabel#HardwareMetricValue[severity="critical"] {
+    color: #FF6B6B;
+}
+
+/* 类别筛选卡 */
+QLabel#ClassFilterStatusChip {
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 3px 8px;
+}
+
+QLabel#ClassFilterStatusChip[status="empty"] {
+    color: #94A3B8;
+    background: rgba(31, 41, 55, 0.62);
+}
+
+QLabel#ClassFilterStatusChip[status="all"] {
+    color: #39FF14;
+    background: rgba(20, 83, 45, 0.28);
+}
+
+QLabel#ClassFilterStatusChip[status="none"] {
+    color: #FBB040;
+    background: rgba(120, 53, 15, 0.30);
+}
+
+QLabel#ClassFilterStatusChip[status="filtered"] {
+    color: #22D3EE;
+    background: rgba(8, 145, 178, 0.14);
+}
+
+QLabel#ClassFilterCount,
+QLabel#ClassFilterSource {
+    color: #94A3B8;
+    font-size: 10px;
+    background: transparent;
+    border: none;
+}
+
+QLineEdit#ClassFilterSearch {
+    color: #E5E7EB;
+    background: rgba(15, 23, 42, 0.70);
+    border: 1px solid rgba(34, 211, 238, 0.22);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 11px;
+}
+
+QLineEdit#ClassFilterSearch:focus {
+    border-color: rgba(34, 211, 238, 0.55);
+}
+
+QScrollArea#ClassFilterScroll,
+QWidget#ClassFilterScrollBody {
+    border: none;
+    background: transparent;
+}
+
+QCheckBox#ClassFilterCheckBox {
+    color: #D1D5DB;
+    font-size: 11px;
+    spacing: 6px;
+}
+
+/* 模型信息卡 */
+QLabel#ModelInfoStatusChip {
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 800;
+    padding: 3px 8px;
+}
+
+QLabel#ModelInfoStatusChip[status="checking"] {
+    color: #22D3EE;
+    background: rgba(8, 145, 178, 0.14);
+}
+
+QLabel#ModelInfoStatusChip[status="available"],
+QLabel#ModelInfoStatusChip[status="ready"] {
+    color: #39FF14;
+    background: rgba(20, 83, 45, 0.28);
+}
+
+QLabel#ModelInfoStatusChip[status="missing"] {
+    color: #FBB040;
+    background: rgba(120, 53, 15, 0.30);
+}
+
+QLabel#ModelInfoFieldName {
+    color: #9CA3AF;
+    font-size: 11px;
+}
+
+QLabel#ModelInfoFieldValue {
+    color: #D1D5DB;
+    font-size: 11px;
+}
+
+QFrame#ModelClassesPanel {
+    background: transparent;
+    border: none;
+}
+
+QLabel#ModelClassesTitle {
+    color: #CBD5E1;
+    font-size: 11px;
+    font-weight: 700;
+    background: transparent;
+    border: none;
+}
+
+QLabel#ModelClassesSummary {
+    color: #94A3B8;
+    font-size: 10px;
+    background: transparent;
+    border: none;
+}
+
+/* 对话框功能页占位 */
+QWidget#DialogPagePlaceholder {
+    background: #0A0E1A;
+}
+
+QLabel#DialogPagePlaceholderIcon {
+    color: #22D3EE;
+    background: rgba(8, 145, 178, 0.14);
+    border: 1px solid rgba(34, 211, 238, 0.30);
+    border-radius: 18px;
+    font-size: 18px;
+    font-weight: 800;
+}
+
+QLabel#DialogPagePlaceholderTitle {
+    color: #E5E7EB;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+QLabel#DialogPagePlaceholderDetail {
+    color: #9CA3AF;
+    font-size: 12px;
+}
+
+QWidget#StatusFpsTrend {
+    qproperty-trendBackground: #0F1629;
+    qproperty-trendLine: #00E5FF;
+}
+
+QMenu#TrayMenu {
+    background-color: #111827;
+    color: #E5E7EB;
+    border: 1px solid #374151;
+}
+
+QMenu#TrayMenu::item {
+    padding: 6px 18px 6px 14px;
+}
+
+QMenu#TrayMenu::item:selected {
+    background-color: #1F2937;
+    color: #00E5FF;
+}
+
+QMenu#TrayMenu::separator {
+    height: 1px;
+    background-color: #374151;
+    margin: 4px 8px;
+}
+
+QFrame#Card[alert="normal"] {
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 2px solid rgba(0, 229, 255, 0.3);
+}
+
+QFrame#Card[alert="active"] {
+    border: 2px solid #FF4444;
+    border-top: 2px solid #FF4444;
+}
+
+QDialog#AlertPopupWindow {
+    background-color: #0A0E1A;
+    border: 4px solid #EF4444;
+}
+
+QDialog#AlertPopupWindow[pulse="off"] {
+    border-color: rgba(239, 68, 68, 0.36);
+}
+
+QDialog#AlertPopupWindow QLabel {
+    color: #E5E7EB;
+}
+
+QFrame#AlertPopupHeader {
+    background-color: rgba(239, 68, 68, 0.12);
+    border: 1px solid #EF4444;
+    border-radius: 8px;
+}
+
+QLabel#AlertPopupIcon {
+    color: #EF4444;
+    font-size: 24px;
+    font-weight: 900;
+}
+
+QLabel#AlertPopupTitle {
+    color: #FCA5A5;
+    font-size: 16px;
+    font-weight: 800;
+}
+
+QLabel#AlertPopupSubtitle {
+    color: #CBD5E1;
+    font-size: 11px;
+}
+
+QLabel#AlertPopupCounter {
+    color: #FCA5A5;
+    font-size: 20px;
+    font-weight: 800;
+}
+
+QLabel#AlertPopupFrame {
+    background-color: #0D1117;
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    border-radius: 6px;
+    color: #CBD5E1;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QPushButton#AlertPopupMute,
+QPushButton#AlertPopupConfirm {
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 8px 20px;
+}
+
+QPushButton#AlertPopupMute {
+    background-color: rgba(107, 114, 128, 0.15);
+    border: 1px solid #6B7280;
+    color: #CBD5E1;
+}
+
+QPushButton#AlertPopupMute:hover {
+    border-color: #9CA3AF;
+    color: #F8FAFC;
+}
+
+QPushButton#AlertPopupMute:disabled {
+    background-color: rgba(31, 41, 55, 0.55);
+    color: #6B7280;
+}
+
+QPushButton#AlertPopupConfirm {
+    background-color: rgba(239, 68, 68, 0.18);
+    border: 1px solid #EF4444;
+    color: #FCA5A5;
+}
+
+QPushButton#AlertPopupConfirm:hover {
+    background-color: rgba(239, 68, 68, 0.30);
+    color: #FEE2E2;
 }

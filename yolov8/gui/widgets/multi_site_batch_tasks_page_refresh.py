@@ -3,26 +3,69 @@
 """Refresh and table population helpers for the multi-site batch tasks page."""
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTableWidgetItem
 
 from yolov8.gui.widgets.multi_site_batch_tasks_page_common import page_attr as _page_attr
 
 
+logger = logging.getLogger(__name__)
+
+
+def _set_status_label(label, text: str, object_name: str = "MutedText") -> None:
+    label.setText(text)
+    label.setStyleSheet("")
+    label.setObjectName(object_name)
+    label.style().unpolish(label)
+    label.style().polish(label)
+
+def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+    _set_status_label(self._status_lbl, text, object_name)
+
+def _set_scheduler_status(self, text: str, object_name: str = "MutedText") -> None:
+    _set_status_label(self._scheduler_status_lbl, text, object_name)
+
+def _set_refresh_error_view(self, message: str) -> None:
+    self._sites = []
+    self._overview_map = {}
+    self._tasks = []
+    self._schedules = []
+    self._queue_items = []
+    self._group_combo.blockSignals(False)
+    self._populate_site_table()
+    self._populate_task_table()
+    self._populate_schedule_table()
+    self._populate_queue_table()
+    self._detail_text.setPlainText(f"多站点批量任务中心刷新失败：{message}")
+    self._scheduler_detail_text.setPlainText(f"排程队列刷新失败：{message}")
+    self._set_status(f"批量任务中心刷新失败：{message}", "StatusErrorLabel")
+    self._set_scheduler_status(f"排程中心刷新失败：{message}", "StatusErrorLabel")
+
 def _refresh_page(self) -> None:
+    try:
+        self._refresh_page_impl()
+    except Exception as exc:
+        logger.exception("[MultiSiteBatchTasks] refresh failed")
+        self._set_refresh_error_view(str(exc))
+
+def _refresh_page_impl(self) -> None:
     current_group = self._current_group()
     self._sites = _page_attr("list_multi_site_registry_sites")(project_root=self._project_root, enabled_only=True)
     groups = _page_attr("list_multi_site_registry_groups")(project_root=self._project_root, enabled_only=True)
 
     self._group_combo.blockSignals(True)
-    self._group_combo.clear()
-    self._group_combo.addItem("全部站点", "全部站点")
-    for group_name in groups:
-        self._group_combo.addItem(group_name, group_name)
-    index = self._group_combo.findData(current_group)
-    if index >= 0:
-        self._group_combo.setCurrentIndex(index)
-    self._group_combo.blockSignals(False)
+    try:
+        self._group_combo.clear()
+        self._group_combo.addItem("全部站点", "全部站点")
+        for group_name in groups:
+            self._group_combo.addItem(group_name, group_name)
+        index = self._group_combo.findData(current_group)
+        if index >= 0:
+            self._group_combo.setCurrentIndex(index)
+    finally:
+        self._group_combo.blockSignals(False)
 
     overview = _page_attr("build_multi_site_ops_overview")(project_root=self._project_root, persist=False)
     self._overview_map = {item.site_id: item for item in overview}
@@ -37,10 +80,10 @@ def _refresh_page(self) -> None:
     self._refresh_detail_text()
     self._refresh_scheduler_detail_text()
     self._refresh_support_panel()
-    self._status_lbl.setText(
+    self._set_status(
         f"批量任务中心已刷新：{len(self._sites)} 个启用站点，{len(self._tasks)} 条执行记录。"
     )
-    self._scheduler_status_lbl.setText(
+    self._set_scheduler_status(
         f"排程中心：{len(self._schedules)} 条排程，{len(self._queue_items)} 条队列记录。"
     )
 
@@ -247,7 +290,11 @@ def _refresh_scheduler_detail_text(self) -> None:
 
 
 def install_multi_site_batch_tasks_page_refresh(page_cls: type) -> None:
+    page_cls._set_status = _set_status
+    page_cls._set_scheduler_status = _set_scheduler_status
+    page_cls._set_refresh_error_view = _set_refresh_error_view
     page_cls._refresh_page = _refresh_page
+    page_cls._refresh_page_impl = _refresh_page_impl
     page_cls._refresh_support_panel = _refresh_support_panel
     page_cls._populate_site_table = _populate_site_table
     page_cls._populate_task_table = _populate_task_table

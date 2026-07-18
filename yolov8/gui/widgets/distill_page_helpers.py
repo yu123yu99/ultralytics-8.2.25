@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DistillPage 的辅助线程与样式。"""
+"""DistillPage 的后台训练线程。"""
 from __future__ import annotations
 
 import logging
@@ -9,11 +9,6 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 logger = logging.getLogger(__name__)
-
-MUTED_LABEL_STYLE = "color:#9CA3AF; font-size:11px;"
-SECONDARY_LABEL_STYLE = "color:#6B7280; font-size:11px;"
-ACCENT_LABEL_STYLE = "color:#00E5FF; font-size:11px; font-weight:bold;"
-LOG_STYLE = "background:#0A0E1A; color:#D1D5DB; font-size:11px; border:none;"
 
 
 class _DistillThread(QThread):
@@ -115,8 +110,4 @@ class _DistillThread(QThread):
 
 __all__ = [
     "_DistillThread",
-    "ACCENT_LABEL_STYLE",
-    "LOG_STYLE",
-    "MUTED_LABEL_STYLE",
-    "SECONDARY_LABEL_STYLE",
 ]

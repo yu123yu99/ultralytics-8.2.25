@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Background task lifecycle management for ProjectHealthPage."""
+
+from __future__ import annotations
+
+import logging
+
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
+
+
+logger = logging.getLogger(__name__)
+
+_BACKGROUND_THREAD_ATTRS = (
+    "_depth_install_thread",
+    "_archive_models_thread",
+    "_field_diagnostics_thread",
+    "_ecosystem_smoke_thread",
+)
+
+
+def _is_running(thread) -> bool:
+    try:
+        return bool(thread.isRunning())
+    except RuntimeError:
+        return False
+
+
+def shutdown_background_tasks(self, timeout_ms: int | None = None) -> bool:
+    """Request cooperative shutdown and retain references to workers that outlive the timeout."""
+    if timeout_ms is None:
+        timeout_ms = get_gui_int_default(
+            "project_health.background_thread_shutdown_timeout_ms"
+        )
+    timeout_ms = max(0, int(timeout_ms))
+    all_stopped = True
+
+    for attr_name in _BACKGROUND_THREAD_ATTRS:
+        thread = getattr(self, attr_name, None)
+        if thread is None:
+            continue
+        if not _is_running(thread):
+            setattr(self, attr_name, None)
+            continue
+
+        try:
+            thread.requestInterruption()
+            thread.quit()
+            stopped = bool(thread.wait(timeout_ms))
+        except RuntimeError:
+            setattr(self, attr_name, None)
+            continue
+        except Exception:
+            logger.exception("停止项目健康后台任务失败: %s", attr_name)
+            all_stopped = False
+            continue
+
+        if stopped or not _is_running(thread):
+            setattr(self, attr_name, None)
+        else:
+            logger.warning(
+                "项目健康后台任务未在 %dms 内结束: %s",
+                timeout_ms,
+                attr_name,
+            )
+            all_stopped = False
+
+    return all_stopped
+
+
+def install_project_health_page_lifecycle(page_cls) -> None:
+    page_cls.shutdown_background_tasks = shutdown_background_tasks
+
+
+__all__ = ["install_project_health_page_lifecycle"]

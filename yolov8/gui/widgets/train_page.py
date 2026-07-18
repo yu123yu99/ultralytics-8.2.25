@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.core.train import build_training_params, resolve_training_workers
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
+from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.train_page_helpers import (
     _AugParamPanel,
     _CollapsibleSection,
@@ -40,6 +42,37 @@ from yolov8.utils.yolo_family_adapter import (
 logger = logging.getLogger(__name__)
 
 
+def _train_page_default_int(key: str) -> int:
+    return get_gui_int_default(f"train_page.{key}")
+
+
+def _train_page_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _train_page_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _train_page_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_train_toast(message: str, level: str, duration_name: str | None = None) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_train_page_default_int(
+            f"toast_{duration_name or _train_page_duration_name(level)}_duration_ms"
+        ),
+    )
+
+
 class TrainPage(QWidget):
     """训练控制与实时监控页面。"""
 
@@ -59,6 +92,7 @@ class TrainPage(QWidget):
         self._epochs_total = 0
         self._active_batch_size = 1
         self._last_train_failed = False
+        self._stop_requested = False
         self._last_synced_model_path = ""
         self._train_started_at: Optional[float] = None
         self._last_progress_snapshot: Optional[tuple[float, int, int]] = None
@@ -201,43 +235,44 @@ class TrainPage(QWidget):
         else:
             self._start_train()
 
+    def _warn_start_blocked(self, message: str) -> None:
+        self._set_status(f"状态: {message}", "StatusWarn")
+        _show_train_toast(message, "WARN")
+
+    def _error_start_blocked(self, message: str) -> None:
+        self._set_status(f"状态: {message}", "StatusError")
+        _show_train_toast(message, "ERROR")
+
     def _start_train(self) -> None:
         """启动训练。"""
-        from yolov8.gui.widgets.toast_notification import ToastNotification
         from yolov8.utils.common.path import get_path_helper
         from yolov8.utils.ops_feature_hub import check_training_resource_guard
 
         if not self._capability_profile.capability_enabled("train"):
-            ToastNotification.show_message(build_capability_hint(self._capability_profile, "train"), level="WARN")
+            _show_train_toast(build_capability_hint(self._capability_profile, "train"), "WARN")
             self._refresh_model_capability_state()
             return
         if not self._data_yaml_path:
             if task_prefers_directory_dataset(self._current_task_type()):
-                ToastNotification.show_message("请先选择分类数据集目录。", level="WARN")
+                self._warn_start_blocked("请先选择分类数据集目录。")
             else:
-                ToastNotification.show_message("请先选择数据集 YAML 文件。", level="WARN")
+                self._warn_start_blocked("请先选择数据集 YAML 文件。")
             return
         if not Path(self._data_yaml_path).exists():
-            ToastNotification.show_message(
-                f"数据集路径不存在: {Path(self._data_yaml_path).name}",
-                level="ERROR",
-            )
+            self._error_start_blocked(f"数据集路径不存在: {Path(self._data_yaml_path).name}")
             return
 
         if self._model_pt_path:
             resolved_pt = get_path_helper()._resolve_path(self._model_pt_path, create=False)
             if not resolved_pt or not resolved_pt.exists():
-                ToastNotification.show_message(
-                    f"权重文件不存在: {Path(self._model_pt_path).name}",
-                    level="ERROR",
-                )
+                self._error_start_blocked(f"权重文件不存在: {Path(self._model_pt_path).name}")
                 return
 
         guard = check_training_resource_guard()
         if not guard.allowed:
-            ToastNotification.show_message(
+            _show_train_toast(
                 "资源保护器已延后本次训练：" + "；".join(guard.issues[:2]),
-                level="WARN",
+                "WARN",
             )
             self._set_status("状态: 资源不足，训练已延后", "StatusWarn")
             return
@@ -245,6 +280,7 @@ class TrainPage(QWidget):
         self._log.clear()
         self._chart.reset()
         self._last_train_failed = False
+        self._stop_requested = False
 
         train_params = self._current_training_params()
         self._epochs_total = int(train_params["epochs"])
@@ -269,11 +305,11 @@ class TrainPage(QWidget):
             "INFO",
         )
 
+        self._set_running_state()
         if self._should_use_subprocess_training():
             self._start_train_process()
         else:
             self._start_train_thread()
-        self._set_running_state()
 
     def _start_train_thread(self) -> None:
         self._worker = _TrainWorker(
@@ -337,6 +373,7 @@ class TrainPage(QWidget):
         process.start()
 
     def _request_stop(self) -> None:
+        self._stop_requested = True
         if self._process and self._process.state() != QProcess.ProcessState.NotRunning:
             try:
                 if self._process_stop_flag_path:
@@ -411,6 +448,9 @@ class TrainPage(QWidget):
             return
         if stripped.startswith("__CODEX_ERROR__|"):
             self._on_train_error(stripped.split("|", 1)[1])
+            return
+        if stripped == "__CODEX_STOPPED__":
+            self._stop_requested = True
             return
         if stripped.startswith("__CODEX_LOG__|"):
             _, level, message = stripped.split("|", 2)
@@ -500,8 +540,6 @@ class TrainPage(QWidget):
         self._last_progress_snapshot = (now, total_progress_batches, total_batches)
 
     def _on_model_artifacts_ready(self, payload: dict) -> None:
-        from yolov8.gui.widgets.toast_notification import ToastNotification
-
         primary_path = str(payload.get("primary_rel_path", "") or "").strip()
         copied_paths = [
             str(path)
@@ -523,18 +561,23 @@ class TrainPage(QWidget):
 
         copied_names = "、".join(Path(path).name for path in copied_paths) or Path(primary_path).name
         self._log.append(f"训练产物已同步到统一模型目录: {copied_names}", "OK")
-        ToastNotification.show_message(
+        _show_train_toast(
             f"训练模型已入库，可直接用于验证：{Path(primary_path).name}",
-            level="OK",
+            "OK",
         )
         self.trained_model_synced.emit(primary_path)
 
     def _on_train_finished(self) -> None:
         self._reset_buttons()
         if not self._last_train_failed:
-            self._set_status("状态: 训练完成", "StatusDone")
-            self._stage_detail_lbl.setText("阶段: 已完成")
+            if self._stop_requested:
+                self._set_status("状态: 已停止", "StatusWarn")
+                self._stage_detail_lbl.setText("阶段: 已停止")
+            else:
+                self._set_status("状态: 训练完成", "StatusDone")
+                self._stage_detail_lbl.setText("阶段: 已完成")
         self._cleanup_thread()
+        self._stop_requested = False
 
     def _on_train_error(self, msg: str) -> None:
         self._last_train_failed = True
@@ -542,6 +585,10 @@ class TrainPage(QWidget):
         self._reset_buttons()
         self._set_status("状态: 失败", "StatusError")
         self._stage_detail_lbl.setText("阶段: 失败")
+        _show_train_toast(
+            f"训练失败: {_train_page_preview(msg, 'toast_error_message_max_chars')}",
+            "ERROR",
+        )
 
     def _shutdown_process(self, wait_ms: int = 2500) -> None:
         process = self._process

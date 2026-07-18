@@ -3,6 +3,7 @@
 """独立验收报告中心页面。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -35,6 +36,9 @@ from yolov8.utils.ops_feature_hub import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 class AcceptanceReportCenterPage(QWidget):
     """独立验收报告中心。"""
 
@@ -45,6 +49,31 @@ class AcceptanceReportCenterPage(QWidget):
         self._navigation_context: dict = {}
         self._build_ui()
         self._refresh_reports()
+
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_report_view(self, message: str) -> None:
+        self._reports = []
+        self._table.setRowCount(0)
+        set_table_empty_state(self._table, True, title="验收报告加载失败", message=message)
+        self._detail_text.setPlainText(f"验收报告台账刷新失败：{message}")
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[AcceptanceReportCenter] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_report_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
+    def _report_action_warning(self, message: str) -> None:
+        self._set_status(message, "StatusWarningLabel")
+        ToastNotification.show_message(message, level="WARN")
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -210,6 +239,8 @@ class AcceptanceReportCenterPage(QWidget):
         if keyword:
             self._keyword_edit.setText(keyword)
         self._refresh_reports(select_report_id=report_id)
+        if self._navigation_context and not self._apply_navigation_context():
+            self._report_action_warning("未找到深链上下文对应的验收报告。")
 
     def _apply_navigation_context(self) -> bool:
         context = self._navigation_context
@@ -218,62 +249,66 @@ class AcceptanceReportCenterPage(QWidget):
         target_report_id = str(context.get("report_id", "") or "")
         target_keyword = str(context.get("source_label", "") or context.get("site_name", "") or "")
         if target_report_id:
-            self._select_report(target_report_id)
-            return True
+            return self._select_report(target_report_id)
         if target_keyword:
             for record in self._reports:
                 haystack = "\n".join([record.report_id, record.summary, record.note or "", record.signed_by or ""])
                 if target_keyword in haystack:
-                    self._select_report(record.report_id)
-                    return True
+                    return self._select_report(record.report_id)
         return False
 
     def _refresh_reports(self, *_args, select_report_id: str | None = None) -> None:
-        self._reports = query_field_acceptance_reports(
-            project_root=self._project_root,
-            keyword=self._keyword_edit.text().strip(),
-            signature_status=self._signature_filter_combo.currentData() or "",
-            archived=self._archived_filter(),
-        )
-        self._table.setRowCount(len(self._reports))
-        target_id = select_report_id
-        for row_index, record in enumerate(self._reports):
-            check_item = QTableWidgetItem()
-            check_item.setCheckState(Qt.CheckState.Unchecked)
-            check_item.setData(Qt.ItemDataRole.UserRole, record.report_id)
-            self._table.setItem(row_index, 0, check_item)
-            values = [
-                record.report_id,
-                record.generated_at,
-                record.summary,
-                record.signature_status,
-                record.signed_by or "-",
-                "已归档" if record.archived else "未归档",
-                "已生成" if record.pdf_path else "未生成",
-            ]
-            for col, value in enumerate(values, start=1):
-                item = QTableWidgetItem(value)
-                if col == 1:
-                    item.setData(Qt.ItemDataRole.UserRole, record.report_id)
-                self._table.setItem(row_index, col, item)
-        if self._reports:
-            set_table_empty_state(self._table, False)
-            target_id = target_id or self._reports[0].report_id
-            self._select_report(target_id)
-            self._apply_navigation_context()
-        else:
-            empty_message = "暂无符合筛选条件的验收报告。"
-            set_table_empty_state(self._table, True, title="暂无验收报告", message=empty_message)
-            self._detail_text.setPlainText(empty_message)
-        self._status_lbl.setText(f"验收报告台账已刷新：{len(self._reports)} 条记录")
+        try:
+            self._reports = query_field_acceptance_reports(
+                project_root=self._project_root,
+                keyword=self._keyword_edit.text().strip(),
+                signature_status=self._signature_filter_combo.currentData() or "",
+                archived=self._archived_filter(),
+            )
+            self._table.setRowCount(len(self._reports))
+            target_id = select_report_id
+            for row_index, record in enumerate(self._reports):
+                check_item = QTableWidgetItem()
+                check_item.setCheckState(Qt.CheckState.Unchecked)
+                check_item.setData(Qt.ItemDataRole.UserRole, record.report_id)
+                self._table.setItem(row_index, 0, check_item)
+                values = [
+                    record.report_id,
+                    record.generated_at,
+                    record.summary,
+                    record.signature_status,
+                    record.signed_by or "-",
+                    "已归档" if record.archived else "未归档",
+                    "已生成" if record.pdf_path else "未生成",
+                ]
+                for col, value in enumerate(values, start=1):
+                    item = QTableWidgetItem(value)
+                    if col == 1:
+                        item.setData(Qt.ItemDataRole.UserRole, record.report_id)
+                    self._table.setItem(row_index, col, item)
+            if self._reports:
+                set_table_empty_state(self._table, False)
+                target_id = target_id or self._reports[0].report_id
+                if not self._select_report(target_id):
+                    self._select_report(self._reports[0].report_id)
+                self._apply_navigation_context()
+            else:
+                empty_message = "暂无符合筛选条件的验收报告。"
+                set_table_empty_state(self._table, True, title="暂无验收报告", message=empty_message)
+                self._detail_text.setPlainText(empty_message)
+            self._set_status(f"验收报告台账已刷新：{len(self._reports)} 条记录")
+        except Exception as exc:
+            self._report_action_error("刷新验收报告台账", exc, reset_view=True)
 
-    def _select_report(self, report_id: str) -> None:
+    def _select_report(self, report_id: str) -> bool:
         for row in range(self._table.rowCount()):
             item = self._table.item(row, 1)
             if item and item.data(Qt.ItemDataRole.UserRole) == report_id:
                 self._table.selectRow(row)
-                break
+                self._load_selected_report()
+                return True
         self._load_selected_report()
+        return False
 
     def _selected_report(self):
         items = self._table.selectedItems()
@@ -304,72 +339,105 @@ class AcceptanceReportCenterPage(QWidget):
         self._signer_edit.setText(record.signed_by or "")
         self._note_edit.setText(record.note or "")
         self._detail_text.setPlainText(build_field_acceptance_report_preview(record))
-        self._status_lbl.setText(f"已加载验收报告：{Path(record.markdown_path).name}")
+        self._set_status(f"已加载验收报告：{Path(record.markdown_path).name}")
 
     def _on_generate_report(self) -> None:
-        record = export_field_acceptance_report(project_root=self._project_root)
+        try:
+            record = export_field_acceptance_report(project_root=self._project_root)
+        except Exception as exc:
+            self._report_action_error("生成验收报告", exc)
+            return
         self._refresh_reports(select_report_id=record.report_id)
+        self._set_status("新的验收报告已生成")
         ToastNotification.show_message("新的验收报告已生成", level="OK")
 
     def _on_save_meta(self) -> None:
         record = self._selected_report()
         if record is None:
-            ToastNotification.show_message("请先选择一份验收报告", level="INFO")
+            self._report_action_warning("请先选择一份验收报告")
             return
-        updated = update_field_acceptance_report(
-            record.report_id,
-            project_root=self._project_root,
-            signature_status=self._signature_combo.currentData() or self._signature_combo.currentText(),
-            signed_by=self._signer_edit.text().strip(),
-            note=self._note_edit.text().strip(),
-        )
+        try:
+            updated = update_field_acceptance_report(
+                record.report_id,
+                project_root=self._project_root,
+                signature_status=self._signature_combo.currentData() or self._signature_combo.currentText(),
+                signed_by=self._signer_edit.text().strip(),
+                note=self._note_edit.text().strip(),
+            )
+        except Exception as exc:
+            self._report_action_error("保存验收报告签字信息", exc)
+            return
         self._refresh_reports(select_report_id=updated.report_id)
+        self._set_status("验收报告签字信息已保存")
         ToastNotification.show_message("验收报告签字信息已保存", level="OK")
 
     def _on_archive_report(self) -> None:
         record = self._selected_report()
         if record is None:
-            ToastNotification.show_message("请先选择一份验收报告", level="INFO")
+            self._report_action_warning("请先选择一份验收报告")
             return
-        updated = archive_field_acceptance_report(record.report_id, project_root=self._project_root)
+        try:
+            updated = archive_field_acceptance_report(record.report_id, project_root=self._project_root)
+        except Exception as exc:
+            self._report_action_error("归档验收报告", exc)
+            return
         self._refresh_reports(select_report_id=updated.report_id)
+        self._set_status("验收报告已归档")
         ToastNotification.show_message("验收报告已归档", level="OK")
 
     def _on_open_pdf_dir(self) -> None:
         record = self._selected_report()
         if record is None:
-            ToastNotification.show_message("请先选择一份验收报告", level="INFO")
+            self._report_action_warning("请先选择一份验收报告")
             return
         pdf_path = Path(record.pdf_path) if record.pdf_path else None
         if not pdf_path or not pdf_path.exists():
-            ToastNotification.show_message("当前报告尚未生成 PDF", level="WARN")
+            message = "当前报告尚未生成 PDF"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf_path.parent)))
-        self._status_lbl.setText(f"已打开 PDF 目录：{pdf_path.parent}")
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf_path.parent))):
+            self._set_status(f"已打开 PDF 目录：{pdf_path.parent}")
+        else:
+            message = "打开 PDF 目录失败，请检查系统权限"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
     def _on_open_archive_dir(self) -> None:
         record = self._selected_report()
         if record is None:
-            ToastNotification.show_message("请先选择一份验收报告", level="INFO")
+            self._report_action_warning("请先选择一份验收报告")
             return
         archive_dir = Path(record.archive_dir) if record.archive_dir else None
         if not archive_dir or not archive_dir.exists():
-            ToastNotification.show_message("当前报告尚未归档", level="WARN")
+            message = "当前报告尚未归档"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
             return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(archive_dir)))
-        self._status_lbl.setText(f"已打开归档目录：{archive_dir}")
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(archive_dir))):
+            self._set_status(f"已打开归档目录：{archive_dir}")
+        else:
+            message = "打开归档目录失败，请检查系统权限"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
     def _on_export_bundle(self) -> None:
         report_ids = self._checked_report_ids()
         if not report_ids:
-            ToastNotification.show_message("请先勾选需要批量导出的报告", level="INFO")
+            self._report_action_warning("请先勾选需要批量导出的报告")
             return
-        bundle = export_field_acceptance_report_bundle(
-            report_ids,
-            project_root=self._project_root,
-        )
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(bundle.bundle_dir))))
-        self._status_lbl.setText(f"验收报告批量导出目录：{bundle.bundle_dir}")
+        try:
+            bundle = export_field_acceptance_report_bundle(
+                report_ids,
+                project_root=self._project_root,
+            )
+        except Exception as exc:
+            self._report_action_error("批量导出验收报告", exc)
+            return
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(bundle.bundle_dir)))):
+            self._set_status(f"验收报告批量导出目录：{bundle.bundle_dir}")
+        else:
+            self._set_status("打开验收报告批量导出目录失败，请检查系统权限", "StatusErrorLabel")
         ToastNotification.show_message(f"已批量导出 {bundle.report_count} 份验收报告", level="OK")
 
 

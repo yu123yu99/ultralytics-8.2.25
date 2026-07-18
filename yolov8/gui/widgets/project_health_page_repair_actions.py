@@ -31,18 +31,49 @@ def _project_health_callable(name: str, fallback):
     return getattr(_project_health_facade(), name, fallback)
 
 
+def _set_status_label(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+
+def _show_repair_message(
+    self,
+    message: str,
+    *,
+    level: str = "INFO",
+    object_name: str = "MutedText",
+) -> None:
+        self._detail_text.setPlainText(message)
+        _set_status_label(self, message, object_name)
+        _project_health_facade().ToastNotification.show_message(message, level=level)
+
+
+def _show_repair_warning(self, message: str, *, level: str = "INFO") -> None:
+        _show_repair_message(
+            self,
+            message,
+            level=level,
+            object_name="StatusWarningLabel",
+        )
+
+
 def _refresh_repair_panel(self) -> None:
         if not hasattr(self, "_repair_combo"):
             return
 
-        self._repair_combo.blockSignals(True)
-        self._repair_combo.clear()
-        for index, issue in enumerate(self._missing_config_paths):
-            self._repair_combo.addItem(
-                f"{issue.label}: {issue.raw_path} ({issue.dotted_key})",
-                index,
-            )
-        self._repair_combo.blockSignals(False)
+        signals_were_blocked = self._repair_combo.blockSignals(True)
+        try:
+            self._repair_combo.clear()
+            for index, issue in enumerate(self._missing_config_paths):
+                self._repair_combo.addItem(
+                    f"{issue.label}: {issue.raw_path} ({issue.dotted_key})",
+                    index,
+                )
+        finally:
+            self._repair_combo.blockSignals(signals_were_blocked)
 
         has_issue = bool(self._missing_config_paths)
         self._repair_frame.setVisible(has_issue)
@@ -81,7 +112,7 @@ def _selected_config_path_issue(self) -> ConfigPathIssue | None:
 def _on_repair_config_path(self) -> None:
         issue = self._selected_config_path_issue()
         if issue is None:
-            _project_health_facade().ToastNotification.show_message("当前没有可修复的配置路径", level="INFO")
+            _show_repair_warning(self, "当前没有可修复的配置路径")
             return
 
         start_dir = str(issue.resolved_path.parent if issue.resolved_path.parent.exists() else self._root_path())
@@ -94,11 +125,17 @@ def _on_repair_config_path(self) -> None:
         if not path:
             return
 
-        stored_path = _project_health_callable('repair_config_path', repair_config_path)(
-            issue.dotted_key,
-            path,
-            project_root=self._project_root,
-        )
+        try:
+            stored_path = _project_health_callable('repair_config_path', repair_config_path)(
+                issue.dotted_key,
+                path,
+                project_root=self._project_root,
+            )
+        except Exception as exc:
+            logger.exception("配置路径修复失败")
+            message = f"{issue.label}路径修复失败: {exc}"
+            _show_repair_message(self, message, level="ERROR", object_name="StatusErrorLabel")
+            return
         _project_health_facade().ToastNotification.show_message(
             f"{issue.label}路径已更新: {stored_path}",
             level="OK",
@@ -109,79 +146,100 @@ def _on_repair_config_path(self) -> None:
 def _on_copy_config_path(self) -> None:
         issue = self._selected_config_path_issue()
         if issue is None:
-            _project_health_facade().ToastNotification.show_message("当前没有可复制的配置路径", level="INFO")
+            _show_repair_warning(self, "当前没有可复制的配置路径")
             return
 
         _project_health_facade().QApplication.clipboard().setText(str(issue.resolved_path))
-        _project_health_facade().ToastNotification.show_message(f"已复制缺失路径: {issue.label}", level="OK")
+        _show_repair_message(self, f"已复制缺失路径: {issue.label}", level="OK")
 
 
 def _on_create_config_path_dir(self) -> None:
         issue = self._selected_config_path_issue()
         if issue is None:
-            _project_health_facade().ToastNotification.show_message("当前没有可创建的目标目录", level="INFO")
+            _show_repair_warning(self, "当前没有可创建的目标目录")
             return
 
         try:
             issue.resolved_path.parent.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
             logger.exception("创建配置路径目录失败")
-            _project_health_facade().ToastNotification.show_message(f"创建目录失败: {exc}", level="ERROR")
+            _show_repair_message(
+                self,
+                f"创建目录失败: {exc}",
+                level="ERROR",
+                object_name="StatusErrorLabel",
+            )
             return
 
-        _project_health_facade().ToastNotification.show_message(f"目标目录已创建: {issue.resolved_path.parent}", level="OK")
+        _show_repair_message(self, f"目标目录已创建: {issue.resolved_path.parent}", level="OK")
 
 
 def _on_open_config_path_dir(self) -> None:
         issue = self._selected_config_path_issue()
         if issue is None:
-            _project_health_facade().ToastNotification.show_message("当前没有可打开的目标目录", level="INFO")
+            _show_repair_warning(self, "当前没有可打开的目标目录")
             return
 
         directory = issue.resolved_path.parent
         if not directory.exists():
-            _project_health_facade().ToastNotification.show_message("目标目录不存在，请先创建目标目录", level="WARN")
+            _show_repair_warning(self, "目标目录不存在，请先创建目标目录", level="WARN")
             return
 
         if _project_health_facade().QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
-            _project_health_facade().ToastNotification.show_message(f"已打开目录: {directory}", level="OK")
+            _show_repair_message(self, f"已打开目录: {directory}", level="OK")
         else:
-            _project_health_facade().ToastNotification.show_message(f"无法打开目录: {directory}", level="ERROR")
+            _show_repair_message(
+                self,
+                f"无法打开目录: {directory}",
+                level="ERROR",
+                object_name="StatusErrorLabel",
+            )
 
 
 def _on_ignore_config_path(self) -> None:
         issue = self._selected_config_path_issue()
         if issue is None:
-            _project_health_facade().ToastNotification.show_message("当前没有可忽略的配置路径", level="INFO")
+            _show_repair_warning(self, "当前没有可忽略的配置路径")
             return
 
-        _project_health_callable('ignore_config_path_issue', ignore_config_path_issue)(issue.dotted_key, project_root=self._project_root)
+        try:
+            _project_health_callable('ignore_config_path_issue', ignore_config_path_issue)(issue.dotted_key, project_root=self._project_root)
+        except Exception as exc:
+            logger.exception("忽略配置路径问题失败")
+            message = f"忽略配置项失败: {exc}"
+            _show_repair_message(self, message, level="ERROR", object_name="StatusErrorLabel")
+            return
         _project_health_facade().ToastNotification.show_message(f"已忽略配置项: {issue.label}", level="OK")
         self._refresh_health(show_toast=False)
 
 
 def _on_install_depth_model(self) -> None:
         if self._depth_install_thread and self._depth_install_thread.isRunning():
-            _project_health_facade().ToastNotification.show_message("深度模型正在安装，请稍候", level="INFO")
+            _show_repair_warning(self, "深度模型正在安装，请稍候")
             return
 
         issue = self._selected_config_path_issue()
         if issue is None or issue.dotted_key != "vision.depth.model_path":
-            _project_health_facade().ToastNotification.show_message("请先选择深度模型缺失项", level="INFO")
+            _show_repair_warning(self, "请先选择深度模型缺失项")
             return
 
         self._repair_install_depth_btn.setEnabled(False)
         self._repair_install_depth_btn.setText("正在安装...")
 
-        self._depth_install_thread = _project_health_facade()._DepthModelInstallThread(
-            self._project_root,
-            issue.resolved_path,
-            self,
-        )
-        self._depth_install_thread.install_done.connect(self._on_depth_model_installed)
-        self._depth_install_thread.install_failed.connect(self._on_depth_model_install_failed)
-        self._depth_install_thread.finished.connect(self._on_depth_model_install_finished)
-        self._depth_install_thread.start()
+        try:
+            self._depth_install_thread = _project_health_facade()._DepthModelInstallThread(
+                self._project_root,
+                issue.resolved_path,
+                self,
+            )
+            self._depth_install_thread.install_done.connect(self._on_depth_model_installed)
+            self._depth_install_thread.install_failed.connect(self._on_depth_model_install_failed)
+            self._depth_install_thread.finished.connect(self._on_depth_model_install_finished)
+            self._depth_install_thread.start()
+        except Exception as exc:
+            logger.exception("深度模型安装任务启动失败")
+            self._on_depth_model_install_finished()
+            self._on_depth_model_install_failed(f"任务启动失败: {exc}")
 
 
 def _on_depth_model_installed(self, result) -> None:
@@ -189,11 +247,14 @@ def _on_depth_model_installed(self, result) -> None:
             _project_health_facade().ToastNotification.show_message(result.message, level="OK")
             self._refresh_health(show_toast=False)
         else:
+            _set_status_label(self, result.message, "StatusErrorLabel")
             _project_health_facade().ToastNotification.show_message(result.message, level="ERROR")
 
 
 def _on_depth_model_install_failed(self, message: str) -> None:
-        _project_health_facade().ToastNotification.show_message(f"深度模型安装失败: {message}", level="ERROR")
+        error_message = f"深度模型安装失败: {message}"
+        _set_status_label(self, error_message, "StatusErrorLabel")
+        _project_health_facade().ToastNotification.show_message(error_message, level="ERROR")
 
 
 def _on_depth_model_install_finished(self) -> None:

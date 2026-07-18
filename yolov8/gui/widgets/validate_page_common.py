@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QTableWidgetItem
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QFileDialog
 
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.yolo_support_panel import populate_yolo_support_panel
 from yolov8.utils.model_artifacts import (
     find_preferred_trained_model,
     record_model_validation_result,
@@ -46,10 +47,8 @@ def _page_attr(name: str):
 
 
 __all__ = [
-    "QColor",
     "QDesktopServices",
     "QFileDialog",
-    "QTableWidgetItem",
     "Qt",
     "QUrl",
     "Path",
@@ -69,6 +68,7 @@ __all__ = [
     "list_validation_report_records",
     "logger",
     "profile_from_metrics",
+    "populate_yolo_support_panel",
     "recommend_model_for_dataset",
     "record_active_learning_batch",
     "record_model_validation_result",

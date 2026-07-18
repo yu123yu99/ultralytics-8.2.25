@@ -7,18 +7,17 @@ import json
 import logging
 from typing import Optional
 
-from PySide6.QtCore import Q_ARG, QMetaObject, QTimer, Qt
+from PySide6.QtCore import Q_ARG, QMetaObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QTableWidgetItem, QWidget
 
+from yolov8.gui.utils.text_edit import append_plain_text
+from yolov8.gui.widgets.gui_defaults import get_gui_default
 from yolov8.gui.widgets.protocol_hub_page_helpers import (
-    _CYAN,
     _ERROR,
     _MQTTConnectThread,
     _ModbusOpThread,
     _SUCCESS,
-    _TEXT_DIM,
     _TEXT_MUTED,
-    _TEXT_PRIMARY,
 )
 from yolov8.gui.widgets.protocol_hub_page_sections import (
     install_protocol_hub_page_sections,
@@ -31,6 +30,8 @@ logger = logging.getLogger(__name__)
 class ProtocolHubPage(QWidget):
     """Modbus-TCP 与 MQTT 工业协议控制中心。"""
 
+    _mqtt_message_ready = Signal(str)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._modbus: Optional[object] = None
@@ -39,6 +40,7 @@ class ProtocolHubPage(QWidget):
         self._poll_timer.timeout.connect(self._on_modbus_poll)
         self._prev_reg_vals: list[int] = []
         self._setup_ui()
+        self._mqtt_message_ready.connect(self._append_mqtt_message)
 
     def _set_status_label(self, label, text: str, color: str) -> None:
         label.setText(text)
@@ -70,7 +72,13 @@ class ProtocolHubPage(QWidget):
         )
         self._modbus.register_status_callback(self._on_mb_status_msg)
         self._mb_log.append("正在连接 Modbus 从站...")
-        ok = self._modbus.connect()
+        try:
+            ok = self._modbus.connect()
+        except Exception as exc:
+            logger.error("[ProtocolHub] Modbus connect failed: %s", exc, exc_info=True)
+            self._set_status_label(self._mb_status_lbl, "连接失败", _ERROR)
+            self._mb_log.append(f"Modbus 连接失败: {exc}")
+            return
         if ok:
             self._set_status_label(self._mb_status_lbl, "已连接", _SUCCESS)
         else:
@@ -182,7 +190,8 @@ class ProtocolHubPage(QWidget):
         config = MQTTConfig(
             host=self._mq_host.text().strip(),
             port=self._mq_port.value(),
-            client_id=self._mq_client_id.text().strip() or "yolov8_gui",
+            client_id=self._mq_client_id.text().strip()
+            or str(get_gui_default("protocol_hub.mqtt_client_id")),
             username=self._mq_user.text().strip(),
             password=self._mq_pass.text().strip(),
         )
@@ -241,7 +250,12 @@ class ProtocolHubPage(QWidget):
         topic = self._mq_pub_topic.text().strip()
         payload = self._mq_pub_payload.toPlainText().strip()
         qos = self._mq_pub_qos.currentIndex()
-        ok = self._mqtt.publish(topic, payload, qos=qos)
+        try:
+            ok = self._mqtt.publish(topic, payload, qos=qos)
+        except Exception as exc:
+            logger.error("[ProtocolHub] MQTT publish failed: %s", exc, exc_info=True)
+            self._mq_pub_log.append(f"发布失败: {exc}")
+            return
 
         import datetime
 
@@ -257,17 +271,12 @@ class ProtocolHubPage(QWidget):
             payload_str = json.dumps(payload, ensure_ascii=False, indent=2)
         else:
             payload_str = str(payload)
-        html = (
-            f'<span style="color:{_TEXT_DIM}">[{timestamp}]</span> '
-            f'<span style="color:{_CYAN}; font-weight:600">{topic}</span><br>'
-            f'<span style="color:{_TEXT_PRIMARY}">{payload_str}</span>'
+        self._mqtt_message_ready.emit(
+            f"[{timestamp}] {topic}\n{payload_str}"
         )
-        QMetaObject.invokeMethod(
-            self._mq_recv_log,
-            "append",
-            Qt.ConnectionType.QueuedConnection,
-            Q_ARG(str, html),
-        )
+
+    def _append_mqtt_message(self, message: str) -> None:
+        append_plain_text(self._mq_recv_log, message)
 
     def _on_format_json(self) -> None:
         raw = self._mq_pub_payload.toPlainText().strip()

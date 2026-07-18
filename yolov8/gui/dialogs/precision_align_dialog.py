@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QPushButton, QLineEdit, QFileDialog, QTextEdit, QMessageBox
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 class _AlignThread(QThread):
     log_msg = Signal(str)
     result_ready = Signal(dict)
@@ -43,12 +45,6 @@ class PrecisionAlignDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("🎯 模型转换精度对准验证 (Precision Alignment)")
         self.resize(550, 450)
-        self.setStyleSheet(
-            "QDialog{background:#111827;} QLabel{color:#E5E7EB;}"
-            "QPushButton{background:#374151;color:#F3F4F6;border-radius:4px;padding:6px;}"
-            "QPushButton[objectName='Primary']{background:#8B5CF6;font-weight:bold;}"
-            "QLineEdit{background:#1F2937;color:#F9FAFB;border:1px solid #4B5563;border-radius:3px;padding:3px;}"
-        )
         self._build_ui()
         
     def _build_ui(self):
@@ -60,20 +56,27 @@ class PrecisionAlignDialog(QDialog):
         self.img_edit = self._add_row(root, "测试参考图像 (Reference Img):")
         
         self.btn_run = QPushButton("⚡ 执行跨平台一致性对准测试")
-        self.btn_run.setObjectName("Primary")
+        self.btn_run.setObjectName("BtnPrimary")
+        apply_action_button_metrics(self.btn_run)
+        self.btn_run.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_run.clicked.connect(self._run)
         root.addWidget(self.btn_run)
         
         self.log_txt = QTextEdit(); self.log_txt.setReadOnly(True)
-        self.log_txt.setStyleSheet("background:#080B14; color:#A78BFA; font-family:'Cascadia Code','Consolas','Courier New';")
+        self.log_txt.setObjectName("CodeDisplay")
         root.addWidget(self.log_txt)
         
     def _add_row(self, layout, text):
         row = QHBoxLayout()
-        row.addWidget(QLabel(text))
+        label = QLabel(text)
+        label.setObjectName("FormLabel")
+        row.addWidget(label)
         e = QLineEdit()
         row.addWidget(e)
         btn = QPushButton("浏览")
+        btn.setObjectName("BtnSecondary")
+        apply_action_button_metrics(btn, fixed_width=64)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(lambda: e.setText(QFileDialog.getOpenFileName(self, "选择模型文件")[0]))
         row.addWidget(btn)
         layout.addLayout(row)

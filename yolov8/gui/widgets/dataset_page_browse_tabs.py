@@ -32,13 +32,47 @@ from yolov8.gui.widgets.dataset_page_workers import (
     _DeduplicationThread,
     _SplitMergeThread,
 )
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.utils.ops_feature_hub import record_active_learning_sample
 
 
+def _dataset_browse_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_browse.{key}")
+
+
+def _dataset_browse_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _dataset_browse_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _dataset_browse_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_dataset_browse_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_dataset_browse_default_int(
+            f"toast_{duration_name or _dataset_browse_duration_name(level)}_duration_ms"
+        ),
+    )
+
+
 def _small_label(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+    label.setObjectName("MutedText")
     label.setFixedWidth(72)
     return label
 
@@ -53,7 +87,7 @@ def _build_viewer_tab(self) -> QWidget:
     top = QHBoxLayout()
     top.addWidget(_small_label("图像目录:"))
     self._vw_dir_lbl = QLabel("— 未选择 —")
-    self._vw_dir_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._vw_dir_lbl.setObjectName("MutedText")
     self._vw_dir_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Preferred,
@@ -69,7 +103,7 @@ def _build_viewer_tab(self) -> QWidget:
 
     top.addWidget(_small_label("data.yaml:"))
     self._vw_yaml_lbl = QLabel("（可选）")
-    self._vw_yaml_lbl.setStyleSheet("color:#6B7280; font-size:10px;")
+    self._vw_yaml_lbl.setObjectName("MutedText")
     top.addWidget(self._vw_yaml_lbl)
 
     btn_yaml = QPushButton("选择")
@@ -85,25 +119,20 @@ def _build_viewer_tab(self) -> QWidget:
 
     self._vw_list = QListWidget()
     self._vw_list.setFixedWidth(160)
-    self._vw_list.setStyleSheet(
-        "QListWidget{background:#111827;color:#D1D5DB;font-size:10px;border:none;}"
-        "QListWidget::item:selected{background:#1E3A5F;color:#00E5FF;}"
-    )
     self._vw_list.currentRowChanged.connect(self._on_vw_select)
     body.addWidget(self._vw_list)
 
     preview_frame = QWidget()
-    preview_frame.setStyleSheet("background:#0D1117;border-radius:6px;")
     preview_layout = QVBoxLayout(preview_frame)
     preview_layout.setContentsMargins(4, 4, 4, 4)
 
     self._vw_img_lbl = QLabel("→ 从左侧选择图片")
     self._vw_img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    self._vw_img_lbl.setStyleSheet("color:#374151;font-size:11px;")
+    self._vw_img_lbl.setObjectName("MutedText")
     preview_layout.addWidget(self._vw_img_lbl, 1)
 
     self._vw_info = QLabel("")
-    self._vw_info.setStyleSheet("color:#6B7280;font-size:9px;padding:2px;")
+    self._vw_info.setObjectName("MutedText")
     preview_layout.addWidget(self._vw_info)
     body.addWidget(preview_frame, 1)
     layout.addLayout(body, 1)
@@ -117,20 +146,14 @@ def _build_viewer_tab(self) -> QWidget:
     nav.addStretch()
 
     self._vw_hard_btn = QPushButton("⚠️ 标记为难例")
-    self._vw_hard_btn.setObjectName("BtnWarn")
-    self._vw_hard_btn.setStyleSheet(
-        "QPushButton#BtnWarn{background:#78350F;color:#FCD34D;"
-        "border:none;border-radius:6px;padding:5px 14px;font-size:11px;}"
-        "QPushButton#BtnWarn:hover{background:#92400E;}"
-        "QPushButton#BtnWarn:disabled{background:#1F2937;color:#4B5563;}"
-    )
+    self._vw_hard_btn.setObjectName("BtnWarning")
     self._vw_hard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self._vw_hard_btn.setEnabled(False)
     self._vw_hard_btn.clicked.connect(self._on_vw_mark_hard)
     nav.addWidget(self._vw_hard_btn)
 
     self._vw_hard_count = QLabel("难例: 0")
-    self._vw_hard_count.setStyleSheet("color:#F59E0B;font-size:10px;")
+    self._vw_hard_count.setObjectName("StatusWarningLabel")
     nav.addWidget(self._vw_hard_count)
     nav.addStretch()
 
@@ -294,7 +317,7 @@ def _on_vw_mark_hard(self) -> None:
     img_path = self._vw_imgs[row]
     key = str(img_path)
     if key in self._vw_hard_set:
-        ToastNotification.show_message("已标记为难例", level="WARN")
+        _show_dataset_browse_toast("已标记为难例", "WARN")
         return
 
     out_dir = img_path.parent.parent / "hard_examples"
@@ -325,7 +348,7 @@ def _on_vw_mark_hard(self) -> None:
         )
     except Exception:
         pass
-    ToastNotification.show_message(f"已标记难例（{img_path.name}），保存至 {out_dir.name}/", level="OK")
+    _show_dataset_browse_toast(f"已标记难例（{img_path.name}），保存至 {out_dir.name}/", "OK")
 
 
 def _build_splitmerge_tab(self) -> QWidget:
@@ -336,11 +359,6 @@ def _build_splitmerge_tab(self) -> QWidget:
     root.setContentsMargins(10, 10, 10, 10)
 
     tabs = QTabWidget()
-    tabs.setStyleSheet(
-        "QTabBar::tab{background:#1F2937;color:#6B7280;padding:4px 12px;border:none;font-size:10px;}"
-        "QTabBar::tab:selected{color:#00E5FF;border-bottom:2px solid #00E5FF;}"
-        "QTabWidget::pane{border:1px solid #1F2937;}"
-    )
 
     split_tab = QWidget()
     split_layout = QVBoxLayout(split_tab)
@@ -350,7 +368,7 @@ def _build_splitmerge_tab(self) -> QWidget:
     row1 = QHBoxLayout()
     row1.addWidget(_small_label("数据集目录:"))
     self._sp_dir_lbl = QLabel("— 未选择 —")
-    self._sp_dir_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._sp_dir_lbl.setObjectName("MutedText")
     self._sp_dir_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Preferred,
@@ -385,9 +403,7 @@ def _build_splitmerge_tab(self) -> QWidget:
 
     self._sp_log = QTextEdit()
     self._sp_log.setReadOnly(True)
-    self._sp_log.setStyleSheet(
-        "background:#0A0E1A;color:#D1D5DB;font-size:10px;border:none;"
-    )
+    self._sp_log.setObjectName("CodeDisplay")
     split_layout.addWidget(self._sp_log, 1)
 
     btn_split = QPushButton("✂️ 开始切分")
@@ -410,7 +426,7 @@ def _build_splitmerge_tab(self) -> QWidget:
         row = QHBoxLayout()
         row.addWidget(_small_label(label_text))
         label = QLabel("— 未选择 —")
-        label.setStyleSheet("color:#6B7280; font-size:11px;")
+        label.setObjectName("MutedText")
         label.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
@@ -427,9 +443,7 @@ def _build_splitmerge_tab(self) -> QWidget:
 
     self._mg_log = QTextEdit()
     self._mg_log.setReadOnly(True)
-    self._mg_log.setStyleSheet(
-        "background:#0A0E1A;color:#D1D5DB;font-size:10px;border:none;"
-    )
+    self._mg_log.setObjectName("CodeDisplay")
     merge_layout.addWidget(self._mg_log, 1)
 
     btn_merge = QPushButton("🔆 开始合并")
@@ -453,7 +467,7 @@ def _on_sp_browse(self) -> None:
 def _on_sp_start(self) -> None:
     dataset_dir = getattr(self, "_sp_dir", "")
     if not dataset_dir:
-        ToastNotification.show_message("请先选择数据集目录", level="WARN")
+        _show_dataset_browse_toast("请先选择数据集目录", "WARN")
         return
 
     train_ratio = self._sp_train.value()
@@ -461,11 +475,11 @@ def _on_sp_start(self) -> None:
     test_ratio = self._sp_test.value()
     total = train_ratio + val_ratio + test_ratio
     if abs(total - 1.0) > 0.01:
-        ToastNotification.show_message(f"比例之和应为 1.0，当前为 {total:.2f}", level="WARN")
+        _show_dataset_browse_toast(f"比例之和应为 1.0，当前为 {total:.2f}", "WARN")
         return
 
     self._sp_log.clear()
-    self._sp_log.append("⏳ 正在切分，请稍候…")
+    self._append_plain_log(self._sp_log, "⏳ 正在切分，请稍候…")
     self._thread = _SplitMergeThread(
         "split",
         dataset_dir,
@@ -477,13 +491,14 @@ def _on_sp_start(self) -> None:
         parent=self,
     )
     self._thread.log_msg.connect(
-        lambda message: self._sp_log.append(
-            f'<span style="color:#D1D5DB;font-size:10px;">{message}</span>'
-        )
+        lambda message: self._append_plain_log(self._sp_log, message)
     )
-    self._thread.finished_ok.connect(lambda: ToastNotification.show_message("切分完成", level="OK"))
+    self._thread.finished_ok.connect(lambda: _show_dataset_browse_toast("切分完成", "OK"))
     self._thread.error_occurred.connect(
-        lambda message: ToastNotification.show_message(f"切分失败: {message[:60]}", level="ERROR")
+        lambda message: _show_dataset_browse_toast(
+            f"切分失败: {_dataset_browse_preview(message, 'toast_error_message_max_chars')}",
+            "ERROR",
+        )
     )
     self._thread.start()
 
@@ -500,20 +515,21 @@ def _on_mg_start(self) -> None:
     dir_b = getattr(self, "_mg_dir_b", "")
     out_dir = getattr(self, "_mg_out", "")
     if not dir_a or not dir_b or not out_dir:
-        ToastNotification.show_message("请选择 A、B 数据集目录及输出目录", level="WARN")
+        _show_dataset_browse_toast("请选择 A、B 数据集目录及输出目录", "WARN")
         return
 
     self._mg_log.clear()
-    self._mg_log.append("⏳ 正在合并，请稍候…")
+    self._append_plain_log(self._mg_log, "⏳ 正在合并，请稍候…")
     self._thread = _SplitMergeThread("merge", dir_a, dir_b, out_dir, 0, 0, 0, parent=self)
     self._thread.log_msg.connect(
-        lambda message: self._mg_log.append(
-            f'<span style="color:#D1D5DB;font-size:10px;">{message}</span>'
-        )
+        lambda message: self._append_plain_log(self._mg_log, message)
     )
-    self._thread.finished_ok.connect(lambda: ToastNotification.show_message("合并完成", level="OK"))
+    self._thread.finished_ok.connect(lambda: _show_dataset_browse_toast("合并完成", "OK"))
     self._thread.error_occurred.connect(
-        lambda message: ToastNotification.show_message(f"合并失败: {message[:60]}", level="ERROR")
+        lambda message: _show_dataset_browse_toast(
+            f"合并失败: {_dataset_browse_preview(message, 'toast_error_message_max_chars')}",
+            "ERROR",
+        )
     )
     self._thread.start()
 
@@ -529,13 +545,13 @@ def _build_dedup_tab(self) -> QWidget:
         "利用 pHash 扫描数据集中的重复或高度相似图片，并支持一键删除多余图片及对应标注。"
     )
     hint.setWordWrap(True)
-    hint.setStyleSheet("color:#6B7280; font-size:10px; padding-bottom:4px;")
+    hint.setObjectName("MutedText")
     layout.addWidget(hint)
 
     top = QHBoxLayout()
     top.addWidget(_small_label("图片目录:"))
     self._dd_dir_lbl = QLabel("— 未选择 —")
-    self._dd_dir_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+    self._dd_dir_lbl.setObjectName("MutedText")
     self._dd_dir_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Preferred,
@@ -568,28 +584,17 @@ def _build_dedup_tab(self) -> QWidget:
     self._dd_progress.setRange(0, 100)
     self._dd_progress.setValue(0)
     self._dd_progress.setFixedHeight(8)
-    self._dd_progress.setStyleSheet(
-        "QProgressBar{background:#1F2937;border-radius:4px;border:none;}"
-        "QProgressBar::chunk{background:#F59E0B;border-radius:4px;}"
-    )
+    self._dd_progress.setObjectName("ProgressWarn")
     layout.addWidget(self._dd_progress)
 
     self._dd_result = QListWidget()
     self._dd_result.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-    self._dd_result.setStyleSheet(
-        "QListWidget{background:#0D1117;color:#D1D5DB;font-size:10px;border:none;}"
-        "QListWidget::item{padding:2px 4px;border-bottom:1px solid #1F2937;}"
-    )
     layout.addWidget(self._dd_result, 1)
 
     btn_row = QHBoxLayout()
     btn_row.addStretch()
     self._dd_btn_del = QPushButton("🗏 删除勾选的重复图片")
     self._dd_btn_del.setObjectName("BtnDanger")
-    self._dd_btn_del.setStyleSheet(
-        "QPushButton#BtnDanger{background:#7F1D1D;color:#FCA5A5;border:none;border-radius:6px;padding:5px 14px;}"
-        "QPushButton#BtnDanger:hover{background:#991B1B;}"
-    )
     self._dd_btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
     self._dd_btn_del.setEnabled(False)
     self._dd_btn_del.clicked.connect(self._on_dd_delete)
@@ -610,7 +615,7 @@ def _on_dd_browse(self) -> None:
 def _on_dd_scan(self) -> None:
     dedup_dir = getattr(self, "_dd_dir", "")
     if not dedup_dir:
-        ToastNotification.show_message("请先选择图片目录", level="WARN")
+        _show_dataset_browse_toast("请先选择图片目录", "WARN")
         return
 
     self._dd_result.clear()
@@ -624,7 +629,10 @@ def _on_dd_scan(self) -> None:
     self._thread.progress.connect(self._dd_progress.setValue)
     self._thread.finished_ok.connect(self._on_dd_done)
     self._thread.error_occurred.connect(
-        lambda message: ToastNotification.show_message(f"扫描失败: {message[:60]}", level="ERROR")
+        lambda message: _show_dataset_browse_toast(
+            f"扫描失败: {_dataset_browse_preview(message, 'toast_error_message_max_chars')}",
+            "ERROR",
+        )
     )
     self._thread.finished.connect(
         lambda: (
@@ -639,13 +647,13 @@ def _on_dd_done(self, groups: list) -> None:
     self._dd_dup_groups = [list(map(Path, group)) for group in groups]
     if not self._dd_dup_groups:
         self._dd_result.addItem("✅ 未发现重复图片")
-        ToastNotification.show_message("未发现重复图片", level="OK")
+        _show_dataset_browse_toast("未发现重复图片", "OK")
         return
 
     total_dup = sum(len(group) - 1 for group in self._dd_dup_groups)
-    ToastNotification.show_message(
+    _show_dataset_browse_toast(
         f"发现 {len(self._dd_dup_groups)} 组重复，共 {total_dup} 张待删",
-        level="WARN",
+        "WARN",
     )
 
     for index, group in enumerate(self._dd_dup_groups, start=1):
@@ -680,7 +688,7 @@ def _on_dd_delete(self) -> None:
                 to_delete.append(Path(path_str))
 
     if not to_delete:
-        ToastNotification.show_message("未勾选任何图片", level="WARN")
+        _show_dataset_browse_toast("未勾选任何图片", "WARN")
         return
 
     deleted = 0
@@ -699,7 +707,7 @@ def _on_dd_delete(self) -> None:
         except Exception:
             pass
 
-    ToastNotification.show_message(f"已删除 {deleted} 张重复图片（及对应标注）", level="OK")
+    _show_dataset_browse_toast(f"已删除 {deleted} 张重复图片（及对应标注）", "OK")
     self._on_dd_scan()
 
 

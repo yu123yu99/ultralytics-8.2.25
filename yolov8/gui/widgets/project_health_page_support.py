@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import Callable
@@ -15,6 +16,24 @@ from yolov8.utils.yolo_ecosystem_capability_smoke import EcosystemCapabilitySmok
 from yolov8.utils.yolo_family_adapter import build_yolo_support_matrix
 
 
+logger = logging.getLogger(__name__)
+
+
+_ECOSYSTEM_SMOKE_RESULT_FIELDS = (
+    "display_name",
+    "predict_enabled",
+    "predict_count",
+    "predict_reason",
+    "track_enabled",
+    "track_ids",
+    "track_reason",
+    "export_enabled",
+    "export_format",
+    "export_output_path",
+    "export_reason",
+)
+
+
 def _project_health_attr(page, name: str, fallback):
     module = sys.modules.get(page.__class__.__module__)
     return getattr(module, name, fallback)
@@ -22,6 +41,52 @@ def _project_health_attr(page, name: str, fallback):
 
 def _project_health_callable(page, name: str, fallback: Callable) -> Callable:
     return _project_health_attr(page, name, fallback)
+
+
+def _set_status_label(self, text: str, object_name: str = "MutedText") -> None:
+    self._status_lbl.setText(text)
+    self._status_lbl.setStyleSheet("")
+    self._status_lbl.setObjectName(object_name)
+    self._status_lbl.style().unpolish(self._status_lbl)
+    self._status_lbl.style().polish(self._status_lbl)
+
+
+def _show_ecosystem_smoke_message(
+    self,
+    message: str,
+    *,
+    object_name: str = "MutedText",
+    toast_level: str | None = None,
+) -> None:
+    self._detail_text.setPlainText(message)
+    _set_status_label(self, message, object_name)
+    if toast_level:
+        ToastNotification.show_message(message, level=toast_level)
+
+
+def _validate_ecosystem_smoke_results(results: list[EcosystemCapabilitySmokeResult]) -> None:
+    for index, result in enumerate(results, start=1):
+        missing_fields = [
+            field_name
+            for field_name in _ECOSYSTEM_SMOKE_RESULT_FIELDS
+            if not hasattr(result, field_name)
+        ]
+        if missing_fields:
+            display_name = getattr(result, "display_name", f"第 {index} 条结果")
+            raise ValueError(f"{display_name} 缺少字段: {', '.join(missing_fields)}")
+
+
+def _show_ecosystem_smoke_failure(self, message: str) -> None:
+    self._ecosystem_smoke_results = []
+    self._ecosystem_smoke_completed = True
+    self._ecosystem_smoke_error = message
+    self._refresh_ecosystem_capability_smoke_panel()
+    _show_ecosystem_smoke_message(
+        self,
+        message,
+        object_name="StatusErrorLabel",
+        toast_level="ERROR",
+    )
 
 
 def _refresh_yolo_support_panel(self) -> None:
@@ -81,16 +146,32 @@ def _set_ecosystem_capability_smoke_state(self, running: bool) -> None:
 
 def _request_refresh_ecosystem_capability_smoke_panel(self) -> None:
     if self._ecosystem_smoke_thread and self._ecosystem_smoke_thread.isRunning():
-        ToastNotification.show_message("外部生态能力 Smoke 正在运行，请稍候。", level="INFO")
+        message = "外部生态能力 Smoke 正在运行，请稍候。"
+        _show_ecosystem_smoke_message(
+            self,
+            message,
+            object_name="StatusWarningLabel",
+            toast_level="INFO",
+        )
         return
 
     self._set_ecosystem_capability_smoke_state(True)
-    self._status_lbl.setText("正在后台执行外部生态能力 Smoke，请稍候查看真实推理、跟踪、导出证明。")
-    self._ecosystem_smoke_thread = _project_health_attr(self, "_EcosystemCapabilitySmokeThread", _EcosystemCapabilitySmokeThread)(self._project_root, self)
-    self._ecosystem_smoke_thread.smoke_done.connect(self._on_ecosystem_capability_smoke_done)
-    self._ecosystem_smoke_thread.smoke_failed.connect(self._on_ecosystem_capability_smoke_failed)
-    self._ecosystem_smoke_thread.finished.connect(self._on_ecosystem_capability_smoke_finished)
-    self._ecosystem_smoke_thread.start()
+    self._ecosystem_smoke_completed = False
+    _show_ecosystem_smoke_message(self, "正在后台执行外部生态能力 Smoke，请稍候查看真实推理、跟踪、导出证明。")
+    try:
+        self._ecosystem_smoke_thread = _project_health_attr(
+            self,
+            "_EcosystemCapabilitySmokeThread",
+            _EcosystemCapabilitySmokeThread,
+        )(self._project_root, self)
+        self._ecosystem_smoke_thread.smoke_done.connect(self._on_ecosystem_capability_smoke_done)
+        self._ecosystem_smoke_thread.smoke_failed.connect(self._on_ecosystem_capability_smoke_failed)
+        self._ecosystem_smoke_thread.finished.connect(self._on_ecosystem_capability_smoke_finished)
+        self._ecosystem_smoke_thread.start()
+    except Exception as exc:
+        logger.exception("外部生态能力 Smoke 任务启动失败")
+        self._on_ecosystem_capability_smoke_finished()
+        self._on_ecosystem_capability_smoke_failed(f"任务启动失败: {exc}")
 
 def _refresh_ecosystem_capability_smoke_panel(self) -> None:
     table = getattr(self, "_support_smoke_table", None)
@@ -108,6 +189,24 @@ def _refresh_ecosystem_capability_smoke_panel(self) -> None:
             table.setItem(0, col, item)
         if summary is not None:
             summary.setText(f"外部生态能力 Smoke 执行失败：{self._ecosystem_smoke_error}")
+        return
+
+    if not self._ecosystem_smoke_results and self._ecosystem_smoke_completed:
+        table.setRowCount(1)
+        values = [
+            "外部生态 Smoke",
+            "未返回",
+            "未返回",
+            "未返回",
+            "Smoke 已完成，但没有返回任何能力结果。",
+        ]
+        for col, value in enumerate(values):
+            item = QTableWidgetItem(str(value))
+            if 1 <= col <= 3:
+                item.setForeground(QColor("#F59E0B"))
+            table.setItem(0, col, item)
+        if summary is not None:
+            summary.setText("外部生态能力 Smoke 已执行，但没有返回任何能力结果。")
         return
 
     if not self._ecosystem_smoke_results:
@@ -178,17 +277,32 @@ def _refresh_ecosystem_capability_smoke_panel(self) -> None:
         )
 
 def _on_ecosystem_capability_smoke_done(self, results: list[EcosystemCapabilitySmokeResult]) -> None:
-    self._ecosystem_smoke_results = list(results)
+    smoke_results = list(results)
+    try:
+        _validate_ecosystem_smoke_results(smoke_results)
+    except ValueError as exc:
+        logger.exception("外部生态能力 Smoke 结果解析失败")
+        _show_ecosystem_smoke_failure(self, f"外部生态能力 Smoke 结果解析失败: {exc}")
+        return
+
+    self._ecosystem_smoke_results = smoke_results
+    self._ecosystem_smoke_completed = True
     self._ecosystem_smoke_error = ""
     self._refresh_ecosystem_capability_smoke_panel()
-    ToastNotification.show_message("外部生态能力 Smoke 已完成，健康中心已刷新运行证明。", level="OK")
+    if not self._ecosystem_smoke_results:
+        message = "外部生态能力 Smoke 已执行，但没有返回任何能力结果。"
+        _show_ecosystem_smoke_message(
+            self,
+            message,
+            object_name="StatusWarningLabel",
+            toast_level="WARN",
+        )
+        return
+    message = "外部生态能力 Smoke 已完成，健康中心已刷新运行证明。"
+    _show_ecosystem_smoke_message(self, message, toast_level="OK")
 
 def _on_ecosystem_capability_smoke_failed(self, message: str) -> None:
-    self._ecosystem_smoke_results = []
-    self._ecosystem_smoke_error = message
-    self._refresh_ecosystem_capability_smoke_panel()
-    self._status_lbl.setText(f"外部生态能力 Smoke 执行失败：{message}")
-    ToastNotification.show_message(f"外部生态能力 Smoke 执行失败：{message}", level="ERROR")
+    _show_ecosystem_smoke_failure(self, f"外部生态能力 Smoke 执行失败：{message}")
 
 def _on_ecosystem_capability_smoke_finished(self) -> None:
     self._set_ecosystem_capability_smoke_state(False)

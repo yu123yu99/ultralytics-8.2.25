@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""增量训练页面后台线程与共享样式。"""
+"""增量训练页面后台线程。"""
 from __future__ import annotations
 
 import logging
@@ -9,18 +9,6 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 logger = logging.getLogger(__name__)
-
-_GROUP_BOX_STYLE = (
-    "QGroupBox{color:#9CA3AF;font-size:11px;"
-    "border:1px solid #1F2937;border-radius:6px;margin-top:6px;padding:8px;}"
-    "QGroupBox::title{subcontrol-origin:margin;left:8px;}"
-)
-_MUTED_TEXT_STYLE = "color:#9CA3AF; font-size:11px;"
-_HINT_TEXT_STYLE = "color:#6B7280; font-size:11px;"
-_LOG_STYLE = (
-    "background:#080B14; color:#9CA3AF;"
-    "font-family:'Cascadia Code','Consolas','Courier New'; font-size:11px; border:none;"
-)
 
 
 class _IncrementalThread(QThread):
@@ -160,9 +148,5 @@ class _ForgettingEvalThread(QThread):
 
 __all__ = [
     "_ForgettingEvalThread",
-    "_GROUP_BOX_STYLE",
-    "_HINT_TEXT_STYLE",
     "_IncrementalThread",
-    "_LOG_STYLE",
-    "_MUTED_TEXT_STYLE",
 ]

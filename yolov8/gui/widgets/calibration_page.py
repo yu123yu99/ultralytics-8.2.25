@@ -46,6 +46,13 @@ class CalibrationPage(QWidget):
 
         self._setup_ui()
 
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
     def _on_start(self) -> None:
         self._board_w = self._board_w_sb.value()
         self._board_h = self._board_h_sb.value()
@@ -65,8 +72,9 @@ class CalibrationPage(QWidget):
 
         self._btn_start.setEnabled(False)
         self._btn_stop.setEnabled(True)
-        self._status_lbl.setText(
-            "正在打开摄像头并采集棋盘格图像，请将棋盘格置于镜头前并保持不同角度。"
+        self._set_status(
+            "正在打开摄像头并采集棋盘格图像，请将棋盘格置于镜头前并保持不同角度。",
+            "StatusWarningLabel",
         )
 
     def _on_stop(self) -> None:
@@ -79,13 +87,15 @@ class CalibrationPage(QWidget):
         count = len(self._obj_points)
         if count >= get_gui_int_default("calibration.min_frames_to_calibrate"):
             self._btn_calib.setEnabled(True)
-            self._status_lbl.setText(
-                f"已停止采集，共获得 {count} 张有效标定图像，可以开始计算标定。"
+            self._set_status(
+                f"已停止采集，共获得 {count} 张有效标定图像，可以开始计算标定。",
+                "StatusSuccessLabel",
             )
         else:
             recommended_frames = get_gui_int_default("calibration.recommended_frames")
-            self._status_lbl.setText(
-                f"当前仅采集 {count} 张有效标定图像，建议至少采集 {recommended_frames} 张后再计算。"
+            self._set_status(
+                f"当前仅采集 {count} 张有效标定图像，建议至少采集 {recommended_frames} 张后再计算。",
+                "StatusWarningLabel",
             )
 
     def _on_frame(self, frame: np.ndarray, found: bool, corners) -> None:
@@ -112,7 +122,7 @@ class CalibrationPage(QWidget):
                 )
                 if count >= self._target_frames:
                     self._btn_calib.setEnabled(True)
-                    self._status_lbl.setText("采集完成，可以开始计算标定。")
+                    self._set_status("采集完成，可以开始计算标定。", "StatusSuccessLabel")
                     self._on_stop()
 
         self._show_frame(display)
@@ -131,14 +141,14 @@ class CalibrationPage(QWidget):
         self._preview_lbl.setPixmap(pixmap)
 
     def _on_status(self, msg: str) -> None:
-        self._status_lbl.setText(msg)
+        self._set_status(msg, "MutedText")
 
     def _on_calibrate(self) -> None:
         if not self._obj_points or not self._image_size:
             QMessageBox.warning(self, "无法标定", "请先采集有效棋盘格图像。")
             return
 
-        self._status_lbl.setText("正在计算相机内参，请稍候...")
+        self._set_status("正在计算相机内参，请稍候...", "StatusWarningLabel")
         self._btn_calib.setEnabled(False)
 
         self._calib_thread = _CalibThread(
@@ -151,11 +161,13 @@ class CalibrationPage(QWidget):
         self, rms: float, matrix: Optional[np.ndarray], dist: Optional[np.ndarray], msg: str
     ) -> None:
         self._btn_calib.setEnabled(True)
-        self._status_lbl.setText(msg)
 
         if matrix is None:
+            self._set_status(msg, "StatusErrorLabel")
             self._result_text.setPlainText(msg)
             return
+
+        self._set_status(msg, "StatusSuccessLabel")
 
         self._calib_result_K = matrix
         self._calib_result_dist = dist
@@ -207,10 +219,12 @@ class CalibrationPage(QWidget):
                 f"  fx={matrix[0,0]:.2f}  fy={matrix[1,1]:.2f}\n"
                 f"  cx={matrix[0,2]:.2f}  cy={matrix[1,2]:.2f}",
             )
-            self._status_lbl.setText(
-                "相机内参已保存到 config.yaml。请重启或重新加载配置后生效。"
+            self._set_status(
+                "相机内参已保存到 config.yaml。请重启或重新加载配置后生效。",
+                "StatusSuccessLabel",
             )
         except Exception as exc:
+            self._set_status(f"保存失败: {exc}", "StatusErrorLabel")
             QMessageBox.critical(self, "保存失败", str(exc))
 
     def _on_reset(self) -> None:
@@ -226,7 +240,7 @@ class CalibrationPage(QWidget):
         self._result_text.clear()
         self._btn_calib.setEnabled(False)
         self._btn_save.setEnabled(False)
-        self._status_lbl.setText("已重置标定状态，请重新开始预览。")
+        self._set_status("已重置标定状态，请重新开始预览。", "MutedText")
 
     def closeEvent(self, event) -> None:
         if self._capture_thread and self._capture_thread.isRunning():

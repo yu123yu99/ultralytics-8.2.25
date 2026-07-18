@@ -66,7 +66,13 @@ def _delete_schedule(self) -> None:
     if schedule is None:
         _page_attr("ToastNotification").show_message("请先选择要删除的排程。", level="INFO")
         return
-    if not _page_attr("delete_multi_site_batch_schedule")(schedule.schedule_id, project_root=self._project_root):
+    try:
+        deleted = _page_attr("delete_multi_site_batch_schedule")(schedule.schedule_id, project_root=self._project_root)
+    except Exception as exc:
+        self._set_scheduler_status(f"删除排程失败：{exc}", "StatusErrorLabel")
+        _page_attr("ToastNotification").show_message(f"删除排程失败：{exc}", level="ERROR")
+        return
+    if not deleted:
         _page_attr("ToastNotification").show_message("未找到要删除的排程记录。", level="WARN")
         return
     self._refresh_page()

@@ -1,222 +1,194 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Helpers for MultiCamPage."""
+"""Thread adapter for the multi-camera page."""
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from typing import Any, Callable, Sequence
 
 import cv2
+import numpy as np
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
+
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.core.multi_camera_runtime import MultiCameraRuntime
 
 logger = logging.getLogger(__name__)
 
 
 class _MultiCamThread(QThread):
-    """Background thread for multi-camera inference and event aggregation."""
+    """Run the unified multi-camera runtime outside the GUI thread."""
 
     frame_ready = Signal(int, QImage)
     stats_updated = Signal(dict)
+    started_ready = Signal(dict)
+    alert_event = Signal(dict)
     reid_event = Signal(int, int, str, int)
     error_occurred = Signal(str)
 
     def __init__(
         self,
         model_path: str,
-        cam_count: int,
+        camera_sources: Sequence[str] | int,
         conf: float,
         enable_reid: bool = True,
         enable_nvr: bool = True,
+        *,
+        config: Any = None,
+        runtime_factory: Callable[..., Any] = MultiCameraRuntime,
         parent=None,
     ) -> None:
         super().__init__(parent)
+        if isinstance(camera_sources, int):
+            camera_sources = [str(index) for index in range(camera_sources)]
         self.model_path = model_path
-        self.cam_count = cam_count
-        self.conf = conf
-        self.enable_reid = enable_reid
-        self.enable_nvr = enable_nvr
-        self._running = False
+        self.camera_sources = [str(source).strip() for source in camera_sources]
+        self.cam_count = len(self.camera_sources)
+        self.conf = float(conf)
+        self.enable_reid = bool(enable_reid)
+        self.enable_nvr = bool(enable_nvr)
+        self.config = config or GUIConfigManager()
+        self._runtime_factory = runtime_factory
+        self._stop_event = threading.Event()
         self._show_frames = True
-        self._reid_engine = None
-        self._nvr = None
+        self._runtime = None
 
     def set_show_frames(self, visible: bool) -> None:
-        self._show_frames = visible
+        self._show_frames = bool(visible)
 
     def stop(self) -> None:
-        self._running = False
+        self._stop_event.set()
+        self.requestInterruption()
 
     def run(self) -> None:
-        self._running = True
-        caps = []
-        nvr_started = False
+        if self._stop_event.is_set() or self.isInterruptionRequested():
+            return
+        runtime = None
         try:
-            from ultralytics import YOLO
-            import torch
-
-            device = "cuda:0" if torch.cuda.is_available() else "cpu"
-            model = YOLO(self.model_path)
-
-            if self.enable_reid:
-                from yolov8.core.reid_tracker import CrossCameraReID
-
-                self._reid_engine = CrossCameraReID()
-                self._reid_engine.register_callback(
-                    lambda cf, ct, cls, gid: self.reid_event.emit(cf, ct, cls, gid)
-                )
-
-            from yolov8.core.alert_rule_engine import AlertRuleEngine
-
-            self._alert_engine = AlertRuleEngine()
-            self._alert_engine.load_rules()
-
-            if self.enable_nvr:
-                from yolov8.core.nvr_clipper import NVRClipper
-
-                self._nvr = NVRClipper.instance()
-                if self._nvr:
-                    self._nvr.start()
-                    nvr_started = True
-                    logger.info("[MultiCamThread] NVR clipper started")
-
-            caps = [cv2.VideoCapture(index) for index in range(self.cam_count)]
-            fps_timer = time.time()
-            fps_counter = 0
-            total_dets = 0
-            local_track_id = 0
-
-            while self._running:
-                for cam_id, cap in enumerate(caps):
-                    if not cap.isOpened():
-                        continue
-                    ret, frame = cap.read()
-                    if not ret:
-                        continue
-
-                    results = model(frame, conf=self.conf, device=device, verbose=False)
-                    boxes = results[0].boxes
-                    n_det = len(boxes) if boxes else 0
-                    total_dets += n_det
-
-                    if self._nvr and cam_id == 0:
-                        self._nvr.push_frame(frame)
-
-                    if boxes is not None and n_det > 0:
-                        detections = []
-                        for box in boxes:
-                            cls_id = int(box.cls[0])
-                            cls_name = results[0].names.get(cls_id, f"cls{cls_id}")
-                            conf = float(box.conf[0])
-                            bbox = box.xyxyn[0].tolist()
-                            detections.append(
-                                {
-                                    "class_name": cls_name,
-                                    "conf": conf,
-                                    "bbox": bbox,
-                                }
-                            )
-
-                        events = self._alert_engine.evaluate(detections, cam_id=cam_id)
-                        if events:
-                            from yolov8.core.alert_popup_bridge import AlertPopupBridge
-
-                            for event in events:
-                                AlertPopupBridge.instance().trigger(
-                                    {
-                                        "rule_id": event.rule_id,
-                                        "rule_name": event.rule_name,
-                                        "cam_id": event.cam_id,
-                                        "timestamp": event.triggered_at,
-                                        "matched_classes": event.matched_classes,
-                                    }
-                                )
-                                if self._nvr:
-                                    self._nvr.trigger_clip(
-                                        alert_db_id=None,
-                                        rule_id=event.rule_id,
-                                        rule_name=event.rule_name,
-                                        triggered_at=event.triggered_at,
-                                    )
-
-                    if self._reid_engine and boxes is not None:
-                        for box in boxes:
-                            bbox = tuple(int(value) for value in box.xyxy[0].tolist())
-                            cls_id = int(box.cls[0])
-                            cls_name = results[0].names.get(cls_id, f"cls{cls_id}")
-                            local_track_id += 1
-                            self._reid_engine.update(
-                                cam_id=cam_id,
-                                local_track_id=local_track_id % 10000,
-                                class_name=cls_name,
-                                bbox=bbox,
-                                frame=frame,
-                            )
-
-                    if self._show_frames:
-                        annotated = results[0].plot()
-                        if self._reid_engine:
-                            groups = self._reid_engine.get_cross_camera_groups()
-                            if groups:
-                                cv2.putText(
-                                    annotated,
-                                    f"Cross-cam groups: {len(groups)}",
-                                    (8, annotated.shape[0] - 10),
-                                    cv2.FONT_HERSHEY_SIMPLEX,
-                                    0.5,
-                                    (0, 255, 180),
-                                    1,
-                                    cv2.LINE_AA,
-                                )
-                        rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
-                        h, w, ch = rgb.shape
-                        image = QImage(
-                            rgb.data,
-                            w,
-                            h,
-                            ch * w,
-                            QImage.Format.Format_RGB888,
-                        ).copy()
-                        self.frame_ready.emit(cam_id, image)
-
-                fps_counter += 1
-                elapsed = time.time() - fps_timer
-                if elapsed >= 1.0:
-                    current_fps = fps_counter / elapsed
-                    fps_counter = 0
-                    fps_timer = time.time()
-                    cross_groups = (
-                        len(self._reid_engine.get_cross_camera_groups())
-                        if self._reid_engine
-                        else 0
-                    )
-                    self.stats_updated.emit(
-                        {
-                            "fps": round(current_fps, 1),
-                            "total_dets": total_dets,
-                            "cam_count": self.cam_count,
-                            "cross_groups": cross_groups,
-                        }
-                    )
-                    total_dets = 0
-
+            runtime = self._runtime_factory(
+                model_path=self.model_path,
+                camera_sources=self.camera_sources,
+                confidence=self.conf,
+                config=self.config,
+                enable_reid=self.enable_reid,
+                enable_nvr=self.enable_nvr,
+                alert_callback=self.alert_event.emit,
+                reid_callback=self.reid_event.emit,
+            )
+            self._runtime = runtime
+            if self._stop_event.is_set() or self.isInterruptionRequested():
+                return
+            runtime.start()
+            self._run_loop(runtime)
         except Exception as exc:
-            logger.error("MultiCamThread error: %s", exc, exc_info=True)
+            logger.error("Multi-camera worker failed: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
         finally:
-            self._running = False
-            for cap in caps:
+            self._stop_event.set()
+            if runtime is not None:
                 try:
-                    cap.release()
+                    runtime.close()
                 except Exception as exc:
-                    logger.debug("MultiCamThread failed to release camera: %s", exc)
-            if nvr_started and self._nvr is not None:
-                stop = getattr(self._nvr, "stop", None)
-                if callable(stop):
-                    try:
-                        stop()
-                    except Exception as exc:
-                        logger.debug("MultiCamThread failed to stop NVR clipper: %s", exc)
+                    logger.warning("Failed to close multi-camera runtime: %s", exc)
+            self._runtime = None
+
+    def _run_loop(self, runtime: Any) -> None:
+        startup_timeout = float(
+            self.config.get("multi_camera.startup_timeout_sec")
+        )
+        idle_wait = float(self.config.get("multi_camera.idle_wait_sec"))
+        stats_interval = float(
+            self.config.get("multi_camera.stats_interval_sec")
+        )
+        online_frame_age = float(
+            self.config.get("multi_camera.online_frame_age_sec")
+        )
+        started_at = time.monotonic()
+        stats_started_at = started_at
+        ready_camera_ids: set[int] = set()
+        ready_emitted = False
+        processed_frames = 0
+        detections = 0
+
+        while not self._stop_event.is_set() and not self.isInterruptionRequested():
+            batch = runtime.process_once()
+            now = time.monotonic()
+            if batch:
+                ready_camera_ids.update(batch)
+                if not ready_emitted:
+                    ready_emitted = True
+                    self.started_ready.emit(
+                        {
+                            "ready_camera_ids": sorted(ready_camera_ids),
+                            "configured_camera_count": self.cam_count,
+                        }
+                    )
+                for camera_id, item in batch.items():
+                    processed_frames += 1
+                    detections += int(item.detection_count)
+                    if self._show_frames:
+                        self.frame_ready.emit(
+                            camera_id,
+                            _bgr_to_qimage(item.annotated_frame),
+                        )
+            elif not ready_emitted and now - started_at >= startup_timeout:
+                raise TimeoutError(
+                    f"No camera produced a frame within {startup_timeout:.1f} seconds"
+                )
+
+            if now - stats_started_at >= stats_interval:
+                elapsed = max(now - stats_started_at, 1e-9)
+                status = runtime.get_status()
+                online = sum(
+                    1
+                    for item in status
+                    if item.get("is_running")
+                    and item.get("last_frame_age_sec") is not None
+                    and float(item["last_frame_age_sec"]) <= online_frame_age
+                )
+                reconnecting = sum(
+                    1 for item in status if item.get("is_reconnecting")
+                )
+                self.stats_updated.emit(
+                    {
+                        "fps": round(processed_frames / elapsed, 1),
+                        "detections_per_sec": round(detections / elapsed, 1),
+                        "total_dets": detections,
+                        "cam_count": self.cam_count,
+                        "online_cameras": online,
+                        "offline_cameras": max(0, self.cam_count - online),
+                        "reconnecting_cameras": reconnecting,
+                        "reconnect_count": sum(
+                            int(item.get("reconnect_count", 0)) for item in status
+                        ),
+                        "cross_groups": runtime.get_cross_camera_group_count(),
+                        "error_count": runtime.get_detection_error_count(),
+                        "nvr_active": self.enable_nvr,
+                        "stream_status": status,
+                    }
+                )
+                stats_started_at = now
+                processed_frames = 0
+                detections = 0
+
+            if not batch:
+                self._stop_event.wait(idle_wait)
+
+
+def _bgr_to_qimage(frame: np.ndarray) -> QImage:
+    if frame is None or frame.ndim != 3 or frame.shape[2] != 3:
+        raise ValueError("annotated camera frame must be a BGR image")
+    rgb = np.ascontiguousarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    height, width, channels = rgb.shape
+    return QImage(
+        rgb.data,
+        width,
+        height,
+        channels * width,
+        QImage.Format.Format_RGB888,
+    ).copy()
 
 
 __all__ = ["_MultiCamThread"]

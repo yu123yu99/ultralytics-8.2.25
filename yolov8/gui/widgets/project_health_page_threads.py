@@ -46,14 +46,20 @@ class _DepthModelInstallThread(QThread):
         self._target_path = target_path
 
     def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
         try:
             result = _project_health_callable('install_depth_model', _install_depth_model)(
                 project_root=self._project_root,
                 target_path=self._target_path,
             )
         except Exception as exc:
+            if self.isInterruptionRequested():
+                return
             logger.exception("深度模型安装线程异常")
             self.install_failed.emit(str(exc))
+            return
+        if self.isInterruptionRequested():
             return
         self.install_done.emit(result)
 
@@ -69,11 +75,17 @@ class _ArchiveTrainingModelsThread(QThread):
         self._project_root = project_root
 
     def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
         try:
             result = _project_health_callable('archive_historical_training_models', _archive_historical_training_models)(project_root=self._project_root)
         except Exception as exc:
+            if self.isInterruptionRequested():
+                return
             logger.exception("历史训练模型归档线程异常")
             self.archive_failed.emit(str(exc))
+            return
+        if self.isInterruptionRequested():
             return
         self.archive_done.emit(result)
 
@@ -89,11 +101,17 @@ class _FieldDiagnosticsThread(QThread):
         self._project_root = project_root
 
     def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
         try:
             results = _project_health_callable('collect_field_diagnostics', _collect_field_diagnostics)(self._project_root)
         except Exception as exc:
+            if self.isInterruptionRequested():
+                return
             logger.exception("一键实机自检线程异常")
             self.diagnostics_failed.emit(str(exc))
+            return
+        if self.isInterruptionRequested():
             return
         self.diagnostics_done.emit(results)
 
@@ -109,10 +127,16 @@ class _EcosystemCapabilitySmokeThread(QThread):
         self._project_root = project_root
 
     def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
         try:
             results = _project_health_callable('run_all_ecosystem_capability_smokes', _run_all_ecosystem_capability_smokes)(project_root=self._project_root)
         except Exception as exc:
+            if self.isInterruptionRequested():
+                return
             logger.exception("外部生态能力 smoke 执行异常")
             self.smoke_failed.emit(str(exc))
+            return
+        if self.isInterruptionRequested():
             return
         self.smoke_done.emit(results)

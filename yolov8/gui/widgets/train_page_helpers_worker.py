@@ -71,9 +71,7 @@ class _TrainWorker(QObject):
             )
             epochs    = train_params["epochs"]
             batch     = train_params["batch"]
-            lr0       = train_params.get("lr0")
             device    = train_params["device"]
-            optimizer = train_params["optimizer"]
             amp       = train_params["amp"]
             workers   = train_params["workers"]
             cache_mode = _helper_attr('_normalize_training_cache')(self._config.get("training.cache", "disk"))
@@ -269,6 +267,13 @@ class _TrainWorker(QObject):
                     _helper_attr("logger").debug(f"TrainWorker lr snapshot failed: {exc}", exc_info=True)
                     return 0.0
 
+            def _apply_stop_request(state_obj) -> bool:
+                return apply_training_stop_request(
+                    self._stop_flag.is_set,
+                    stop_requested,
+                    state_obj,
+                )
+
             def on_pretrain_routine_end(trainer):
                 try:
                     total_batches["value"] = int(len(trainer.train_loader))
@@ -285,6 +290,7 @@ class _TrainWorker(QObject):
             model.add_callback("on_pretrain_routine_end", on_pretrain_routine_end)
 
             def on_train_epoch_start(trainer):
+                _apply_stop_request(trainer)
                 self.batch_progress.emit(
                     _current_epoch(trainer),
                     total_epochs,
@@ -296,9 +302,7 @@ class _TrainWorker(QObject):
                 )
 
             def on_train_epoch_end(trainer):
-                if self._stop_flag.is_set():
-                    stop_requested["value"] = True
-                    trainer.stop = True
+                _apply_stop_request(trainer)
                 ep   = _current_epoch(trainer)
                 tl   = _loss_snapshot(trainer)
                 metric_map = getattr(trainer, "metrics", {}) if hasattr(trainer, "metrics") else {}
@@ -318,9 +322,7 @@ class _TrainWorker(QObject):
             model.add_callback("on_train_epoch_end", on_train_epoch_end)
 
             def on_train_batch_end(trainer):
-                if self._stop_flag.is_set():
-                    stop_requested["value"] = True
-                    trainer.stop = True
+                _apply_stop_request(trainer)
                 current_batch = _current_batch_index(trainer)
                 self.batch_progress.emit(
                     _current_epoch(trainer),
@@ -349,6 +351,7 @@ class _TrainWorker(QObject):
             model.add_callback("on_model_save", on_model_save)
 
             def on_val_start(trainer):
+                _apply_stop_request(trainer)
                 self.batch_progress.emit(
                     _current_epoch(trainer),
                     total_epochs,
@@ -362,6 +365,7 @@ class _TrainWorker(QObject):
             model.add_callback("on_val_start", on_val_start)
 
             def on_fit_epoch_end(trainer):
+                _apply_stop_request(trainer)
                 self.batch_progress.emit(
                     _current_epoch(trainer),
                     total_epochs,
@@ -375,21 +379,16 @@ class _TrainWorker(QObject):
             model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
 
             # ── 组装训练关键字参数（含增强超参）──────────────────────────
-            train_kwargs: dict = dict(
-                data=data_cfg,
-                epochs=epochs,
-                batch=batch,
-                imgsz=int(train_params["imgsz"]),
+            train_params["amp"] = amp
+            train_kwargs = _helper_attr('build_ultralytics_training_kwargs')(
+                train_params,
+                data_config=data_cfg,
                 device=device,
-                optimizer=optimizer,
-                amp=amp,
                 workers=workers,
                 cache=effective_cache_mode,
                 resume=self._resume,
                 verbose=True,
             )
-            if lr0 is not None:
-                train_kwargs["lr0"] = lr0
 
             # 透传增强参数到 ultralytics model.train()
             aug_key_map = {
@@ -430,7 +429,11 @@ class _TrainWorker(QObject):
 
             self.log_line.emit("训练开始，日志实时转发中...", "OK")
             train_result = model.train(**train_kwargs)
-            self.log_line.emit("训练完成！", "OK")
+            stopped = stop_requested["value"] or self._stop_flag.is_set()
+            self.log_line.emit(
+                "训练已按用户请求停止" if stopped else "训练完成！",
+                "WARN" if stopped else "OK",
+            )
 
             save_dir = getattr(train_result, "save_dir", None)
             if not save_dir:

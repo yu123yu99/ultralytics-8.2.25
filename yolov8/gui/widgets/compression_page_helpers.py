@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 from PySide6.QtCore import QThread, Signal
 
@@ -23,6 +24,7 @@ class _CompressionThread(QThread):
         quant_type: str,
         prune_ratio: float,
         min_accuracy: float,
+        data_config: str,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -32,13 +34,17 @@ class _CompressionThread(QThread):
         self._quant_type = quant_type
         self._prune_ratio = prune_ratio
         self._min_accuracy = min_accuracy
+        self._data_config = data_config
 
     def run(self) -> None:
+        attached_loggers: list[tuple[logging.Logger, int]] = []
         try:
             from yolov8.optimization.compression_pipeline import CompressionPipeline
+            from yolov8.optimization.compression_pipeline_config import (
+                load_compression_pipeline_config,
+            )
             from yolov8.optimization.compression_types import (
                 CompressionMethod,
-                CompressionPipelineConfig,
             )
 
             class _Handler(logging.Handler):
@@ -59,29 +65,45 @@ class _CompressionThread(QThread):
                 "yolov8.optimization.optimizer",
             ):
                 log = logging.getLogger(logger_name)
+                attached_loggers.append((log, log.level))
                 log.addHandler(handler)
                 log.setLevel(logging.INFO)
 
             method_map = {
                 "quantization": CompressionMethod.QUANTIZATION,
                 "pruning": CompressionMethod.PRUNING,
-                "distillation": CompressionMethod.DISTILLATION,
             }
             methods = [method_map[m] for m in self._methods if m in method_map]
 
-            cfg = CompressionPipelineConfig(
+            base_config = load_compression_pipeline_config()
+            cfg = replace(
+                base_config,
                 methods=methods,
                 min_accuracy=self._min_accuracy,
-                quantization_config={"type": self._quant_type, "imgsz": 640},
-                pruning_config={"ratio": self._prune_ratio, "method": "l1"},
+                quantization_config={
+                    **base_config.quantization_config,
+                    "type": self._quant_type,
+                },
+                pruning_config={
+                    **base_config.pruning_config,
+                    "ratio": self._prune_ratio,
+                },
             )
 
             pipeline = CompressionPipeline(model_path=self._model_path, config=cfg)
-            result = pipeline.run_pipeline(output_dir=self._output_dir)
+            result = pipeline.run_pipeline(
+                data_config=self._data_config,
+                output_dir=self._output_dir,
+                should_stop=self.isInterruptionRequested,
+            )
             self.finished_ok.emit(result)
         except Exception as exc:
             logger.error("联合压缩线程执行失败: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
+        finally:
+            for log, previous_level in attached_loggers:
+                log.removeHandler(handler)
+                log.setLevel(previous_level)
 
 
 __all__ = ["_CompressionThread"]

@@ -12,6 +12,7 @@ import os
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 
 
 class ToastNotification(QWidget):
@@ -34,7 +35,7 @@ class ToastNotification(QWidget):
         self,
         message: str,
         level: str = "INFO",
-        duration_ms: int = 3000,
+        duration_ms: int | None = None,
         parent=None,
         suppress_effects: bool = False,
     ) -> None:
@@ -47,6 +48,15 @@ class ToastNotification(QWidget):
         self._fade_out_anim: QPropertyAnimation | None = None
         self._close_timer: QTimer | None = None
         self._fade_timer: QTimer | None = None
+        self._duration_ms = (
+            get_gui_int_default("toast.duration_ms")
+            if duration_ms is None
+            else int(duration_ms)
+        )
+        self._fade_in_duration_ms = get_gui_int_default("toast.fade_in_duration_ms")
+        self._fade_out_duration_ms = get_gui_int_default("toast.fade_out_duration_ms")
+        self._fade_out_lead_ms = get_gui_int_default("toast.fade_out_lead_ms")
+        self._screen_margin_px = get_gui_int_default("toast.screen_margin_px")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
         if not suppress_effects:
@@ -75,10 +85,10 @@ class ToastNotification(QWidget):
             self._close_timer = QTimer(self)
             self._close_timer.setSingleShot(True)
             self._close_timer.timeout.connect(self.close)
-            self._close_timer.start(duration_ms)
+            self._close_timer.start(self._duration_ms)
 
             self._anim = QPropertyAnimation(self, b"windowOpacity", self)
-            self._anim.setDuration(300)
+            self._anim.setDuration(self._fade_in_duration_ms)
             self._anim.setStartValue(0.0)
             self._anim.setEndValue(0.92)
             self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -86,7 +96,7 @@ class ToastNotification(QWidget):
             self._fade_timer = QTimer(self)
             self._fade_timer.setSingleShot(True)
             self._fade_timer.timeout.connect(self._start_fade_out)
-            self._fade_timer.start(max(200, duration_ms - 400))
+            self._fade_timer.start(max(0, self._duration_ms - self._fade_out_lead_ms))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -111,15 +121,15 @@ class ToastNotification(QWidget):
             return
         geometry = screen.availableGeometry()
         self.move(
-            geometry.right() - self.width() - 20,
-            geometry.bottom() - self.height() - 20,
+            geometry.right() - self.width() - self._screen_margin_px,
+            geometry.bottom() - self.height() - self._screen_margin_px,
         )
 
     def _start_fade_out(self) -> None:
         if self._suppress_effects:
             return
         self._fade_out_anim = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade_out_anim.setDuration(380)
+        self._fade_out_anim.setDuration(self._fade_out_duration_ms)
         self._fade_out_anim.setStartValue(0.92)
         self._fade_out_anim.setEndValue(0.0)
         self._fade_out_anim.setEasingCurve(QEasingCurve.Type.InCubic)
@@ -140,7 +150,7 @@ class ToastNotification(QWidget):
         cls,
         message: str,
         level: str = "INFO",
-        duration_ms: int = 3000,
+        duration_ms: int | None = None,
         parent=None,
     ) -> "ToastNotification":
         """

@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
 
 ActionDefinition = tuple[str, Callable[[], None], str]
 KeyboardHint = tuple[str, str]
@@ -63,6 +65,7 @@ def _button(
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     button.setAccessibleName(text.replace("\n", " "))
+    apply_action_button_metrics(button)
     if width is not None:
         button.setFixedWidth(width)
     return button

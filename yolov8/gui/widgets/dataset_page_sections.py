@@ -48,6 +48,7 @@ def _secondary_button(text: str, width: int) -> QPushButton:
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)

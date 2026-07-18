@@ -3,6 +3,7 @@
 """多站点运维地图/拓扑页。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QUrl, Signal
@@ -31,6 +32,9 @@ from yolov8.gui.widgets.yolo_support_panel import (
 )
 from yolov8.utils.ops_feature_hub import build_multi_site_topology_snapshot
 from yolov8.utils.yolo_family_adapter import build_model_profile
+
+
+logger = logging.getLogger(__name__)
 
 
 def _value(obj, name: str, default=""):
@@ -269,6 +273,39 @@ class MultiSiteTopologyPage(QWidget):
     def _current_risk_filter(self) -> str:
         return str(self._risk_combo.currentData() or "")
 
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_topology_view(self, message: str) -> None:
+        self._snapshot = None
+        self._all_nodes = []
+        self._visible_nodes = []
+        self._visible_edges = []
+        self._node_map = {}
+        self._selected_node_id = ""
+        self._last_open_path = ""
+        self._summary_lbl.setText(f"生成拓扑失败：{message}")
+        self._site_table.setRowCount(0)
+        self._canvas.set_topology([], [], selected_node_id="")
+        self._detail_text.setPlainText(f"多站点拓扑快照生成失败：{message}")
+        self._update_action_buttons()
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[MultiSiteTopology] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_topology_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
+    def _report_navigation_warning(self, message: str) -> None:
+        self._set_status(message, "StatusWarningLabel")
+        ToastNotification.show_message(message, level="WARN")
+
     def _selected_node(self):
         return self._node_map.get(self._selected_node_id)
 
@@ -299,14 +336,16 @@ class MultiSiteTopologyPage(QWidget):
         current_group = self._current_group_filter()
         groups = sorted({str(_value(node, "group_name", "") or "").strip() for node in self._all_nodes if str(_value(node, "group_name", "") or "").strip()})
         self._group_combo.blockSignals(True)
-        self._group_combo.clear()
-        self._group_combo.addItem("全部区域", "")
-        for item in groups:
-            self._group_combo.addItem(item, item)
-        index = self._group_combo.findData(current_group)
-        if index >= 0:
-            self._group_combo.setCurrentIndex(index)
-        self._group_combo.blockSignals(False)
+        try:
+            self._group_combo.clear()
+            self._group_combo.addItem("全部区域", "")
+            for item in groups:
+                self._group_combo.addItem(item, item)
+            index = self._group_combo.findData(current_group)
+            if index >= 0:
+                self._group_combo.setCurrentIndex(index)
+        finally:
+            self._group_combo.blockSignals(False)
 
     def _match_site_node(self, node) -> bool:
         group_filter = self._current_group_filter()
@@ -528,51 +567,49 @@ class MultiSiteTopologyPage(QWidget):
     def _jump_camera_policy(self) -> None:
         node = self._selected_node()
         if node is None:
-            ToastNotification.show_message("请先选择一个站点或摄像头组节点。", level="WARN")
+            self._report_navigation_warning("请先选择一个站点或摄像头组节点。")
             return
         context = self._build_navigation_context(node, target_page="rtsp_manager")
         if self._switch_page("rtsp_manager", context):
-            self._status_lbl.setText(f"已从节点“{_value(node, 'label', '-') }”跳转到摄像头策略页。")
+            self._set_status(f"已从节点“{_value(node, 'label', '-') }”跳转到摄像头策略页。")
             ToastNotification.show_message("已跳转到摄像头策略页。", level="OK")
         else:
-            ToastNotification.show_message("未找到摄像头策略页入口，请从导航栏手动打开。", level="WARN")
+            self._report_navigation_warning("未找到摄像头策略页入口，请从导航栏手动打开。")
 
     def _jump_ticket_center(self) -> None:
         node = self._selected_node()
         if node is None:
-            ToastNotification.show_message("请先选择一个拓扑节点。", level="WARN")
+            self._report_navigation_warning("请先选择一个拓扑节点。")
             return
         context = self._build_navigation_context(node, target_page="ops_closed_loop")
         if self._switch_page("ops_closed_loop", context):
-            self._status_lbl.setText(f"已从节点“{_value(node, 'label', '-') }”跳转到运维闭环页。")
+            self._set_status(f"已从节点“{_value(node, 'label', '-') }”跳转到运维闭环页。")
             ToastNotification.show_message("已跳转到运维闭环页。", level="OK")
         else:
-            ToastNotification.show_message("未找到运维闭环页入口，请从导航栏手动打开。", level="WARN")
+            self._report_navigation_warning("未找到运维闭环页入口，请从导航栏手动打开。")
 
     def _jump_deep_context_page(self) -> None:
         node = self._selected_node()
         if node is None:
-            ToastNotification.show_message("请先选择一个拓扑节点。", level="WARN")
+            self._report_navigation_warning("请先选择一个拓扑节点。")
             return
         page_id = str(self._deep_jump_combo.currentData() or "")
         page_name = self._deep_jump_combo.currentText() or "目标页面"
         if not page_id:
-            ToastNotification.show_message("请先选择要深链定位的目标页面。", level="WARN")
+            self._report_navigation_warning("请先选择要深链定位的目标页面。")
             return
         context = self._build_navigation_context(node, target_page=page_id)
         if self._switch_page(page_id, context):
-            self._status_lbl.setText(f"已从节点“{_value(node, 'label', '-') }”深链定位到{page_name}。")
+            self._set_status(f"已从节点“{_value(node, 'label', '-') }”深链定位到{page_name}。")
             ToastNotification.show_message(f"已深链定位到{page_name}。", level="OK")
         else:
-            ToastNotification.show_message(f"未找到{page_name}入口，请从导航栏手动打开。", level="WARN")
+            self._report_navigation_warning(f"未找到{page_name}入口，请从导航栏手动打开。")
 
     def _refresh_page(self) -> None:
         try:
             self._snapshot = build_multi_site_topology_snapshot(project_root=self._project_root)
         except Exception as exc:
-            ToastNotification.show_message(f"生成多站点拓扑失败：{exc}", level="WARN")
-            self._summary_lbl.setText(f"生成拓扑失败：{exc}")
-            self._status_lbl.setText(f"生成拓扑失败：{exc}")
+            self._report_action_error("生成多站点拓扑", exc, reset_view=True)
             return
         self._last_open_path = self._snapshot.markdown_path
         self._all_nodes = list(self._snapshot.nodes or [])
@@ -583,21 +620,25 @@ class MultiSiteTopologyPage(QWidget):
         )
         self._populate_group_filters()
         self._apply_filters()
-        self._status_lbl.setText(f"多站点拓扑快照已刷新：{self._snapshot.generated_at}")
+        self._set_status(f"多站点拓扑快照已刷新：{self._snapshot.generated_at}")
         ToastNotification.show_message("多站点拓扑快照已生成。", level="OK")
 
     def _open_report(self) -> None:
         if not self._last_open_path:
-            ToastNotification.show_message("暂无可打开的拓扑报告。", level="WARN")
+            self._report_navigation_warning("暂无可打开的拓扑报告。")
             return
         path = Path(self._last_open_path)
         if not path.exists():
-            ToastNotification.show_message("拓扑报告不存在，请重新生成。", level="WARN")
+            message = "拓扑报告不存在，请重新生成。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
             return
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             ToastNotification.show_message("已打开拓扑报告。", level="OK")
         else:
-            ToastNotification.show_message("打开拓扑报告失败，请检查系统权限。", level="WARN")
+            message = "打开拓扑报告失败，请检查系统权限。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
 
 __all__ = ["MultiSiteTopologyPage"]

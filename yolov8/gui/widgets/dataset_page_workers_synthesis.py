@@ -5,6 +5,11 @@
 from __future__ import annotations
 
 from yolov8.gui.widgets.dataset_page_workers_common import *  # noqa: F403
+from yolov8.gui.widgets.gui_defaults import get_gui_default
+
+
+def _load_cluster_plot_palette(theme: str) -> dict:
+    return dict(get_gui_default(f"dataset_cluster_plot.{theme}"))
 
 class _ClusterThread(QThread):
     progress = Signal(int)
@@ -12,10 +17,11 @@ class _ClusterThread(QThread):
     finished_ok = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, img_dir: str, max_imgs: int = 500, parent=None):
+    def __init__(self, img_dir: str, max_imgs: int, plot_theme: str, parent=None):
         super().__init__(parent)
         self._img_dir = Path(img_dir)
         self._max_imgs = max_imgs
+        self._plot_theme = plot_theme
 
     def run(self) -> None:
         try:
@@ -65,17 +71,18 @@ class _ClusterThread(QThread):
                         centroids[cluster_index] = xy[mask].mean(axis=0)
 
             self.progress.emit(90)
-            colors = ["#00E5FF", "#A78BFA", "#34D399", "#F59E0B", "#F87171"]
+            palette = _load_cluster_plot_palette(self._plot_theme)
+            colors = list(palette["series"])
             plt.rcParams.update(
                 {
-                    "figure.facecolor": "#0D1117",
-                    "axes.facecolor": "#111827",
-                    "axes.edgecolor": "#374151",
-                    "text.color": "#D1D5DB",
-                    "axes.labelcolor": "#9CA3AF",
-                    "xtick.color": "#6B7280",
-                    "ytick.color": "#6B7280",
-                    "grid.color": "#1F2937",
+                    "figure.facecolor": palette["figure_facecolor"],
+                    "axes.facecolor": palette["axes_facecolor"],
+                    "axes.edgecolor": palette["axes_edgecolor"],
+                    "text.color": palette["text_color"],
+                    "axes.labelcolor": palette["label_color"],
+                    "xtick.color": palette["tick_color"],
+                    "ytick.color": palette["tick_color"],
+                    "grid.color": palette["grid_color"],
                 }
             )
             fig, ax = plt.subplots(figsize=(6, 4.5))

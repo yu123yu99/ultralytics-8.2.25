@@ -13,41 +13,28 @@
 """
 from __future__ import annotations
 
-import csv
+import json
 import os
 import subprocess
 import sys
-import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QDate, QThread, QTimer, Qt
+from PySide6.QtCore import QThread, QTimer, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
-    QDateEdit,
     QFileDialog,
-    QGridLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
-    QScrollArea,
-    QSplitter,
-    QTabWidget,
-    QTableWidget,
     QTableWidgetItem,
-    QVBoxLayout,
     QWidget,
 )
 
 from yolov8.gui.widgets.audit_log_page_helpers import (
     _QueryThread,
-    _SummaryCard,
-    _make_table,
+    _SummaryCard as _SummaryCard,
+    _make_table as _make_table,
 )
 from yolov8.gui.widgets.audit_log_page_sections import (
     install_audit_log_page_sections,
@@ -61,16 +48,28 @@ from yolov8.utils.ops_feature_hub import (
 )
 
 # 视觉常量
-_BG        = "#0D1117"
-_SURFACE   = "#161B22"
-_BORDER    = "#30363D"
 _CYAN      = "#58A6FF"
 _GREEN     = "#3FB950"
 _YELLOW    = "#D29922"
 _RED       = "#F85149"
-_TEXT      = "#E6EDF3"
 _TEXT_DIM  = "#8B949E"
-_CARD_BG   = "#1C2128"
+
+_EVIDENCE_STATUS = {
+    "disabled": ("未启用", _TEXT_DIM),
+    "failed": ("生成失败", _RED),
+    "pending": ("生成中", _YELLOW),
+    "ready": ("已就绪", _GREEN),
+}
+
+_OPS_STATUS_LABELS = {
+    "configured": "配置已更新",
+    "failed": "切换失败",
+    "interrupted": "切换中断",
+    "requested": "切换请求",
+    "succeeded": "切换成功",
+    "unchanged": "无需切换",
+    "validation_rejected": "校验拒绝",
+}
 
 class AuditLogPage(QWidget):
     """工业巡检审计日志追溯面板。"""
@@ -90,6 +89,13 @@ class AuditLogPage(QWidget):
     # 业务逻辑
     # ------------------------------------------------------------------
 
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
     def _get_time_range(self):
         start_dt = self._date_start.date().toPython()
         end_dt   = self._date_end.date().toPython() + timedelta(days=1)
@@ -102,22 +108,23 @@ class AuditLogPage(QWidget):
             from yolov8.core.audit_logger import AuditLogger
             al = AuditLogger.instance()
         except Exception as exc:
-            self._status_lbl.setText(f"❌ 无法连接审计数据库: {exc}")
+            self._set_status(f"❌ 无法连接审计数据库: {exc}", "StatusErrorLabel")
             return
 
         start, end = self._get_time_range()
         proto_filter = self._proto_combo.currentText()
         proto = None if proto_filter == "全部" else proto_filter
 
-        self._status_lbl.setText("⏳ 正在查询数据库…")
+        self._set_status("⏳ 正在查询数据库…", "StatusWarningLabel")
         self._btn_query.setEnabled(False)
 
         def _do_query():
             alerts = al.query_alerts(start, end)
             dets   = al.query_detections(start, end)
             ops    = al.query_protocol_ops(start, end, protocol=proto)
+            ops_events = al.query_ops_events(start, end)
             summary = al.get_stats_summary(start, end)
-            return [alerts, dets, ops, summary]
+            return [alerts, dets, ops, ops_events, summary]
 
         self._query_thread = _QueryThread(_do_query, parent=self)
         self._query_thread.finished.connect(self._on_query_done)
@@ -126,16 +133,21 @@ class AuditLogPage(QWidget):
     def _on_query_done(self, results: list):
         self._btn_query.setEnabled(True)
         if not results or len(results) < 4:
-            self._status_lbl.setText("⚠️ 查询无结果")
+            self._set_status("⚠️ 查询无结果", "StatusWarningLabel")
             return
 
-        alerts, dets, ops, summary = results
+        if len(results) >= 5:
+            alerts, dets, ops, ops_events, summary = results[:5]
+        else:
+            alerts, dets, ops, summary = results
+            ops_events = []
 
         # 更新摘要卡片
         self._card_alerts.set_value(str(summary.get("alert_count", 0)))
         self._card_frames.set_value(str(summary.get("frame_count", 0)))
         self._card_avg_ms.set_value(f"{summary.get('avg_inference_ms', 0):.1f} ms")
         self._card_ops.set_value(str(summary.get("protocol_ops", 0)))
+        self._card_ops_events.set_value(str(summary.get("ops_events", len(ops_events))))
 
         # 填充报警事件表
         self._fill_alerts_table(alerts)
@@ -143,11 +155,14 @@ class AuditLogPage(QWidget):
         self._fill_dets_table(dets)
         # 填充协议操作表
         self._fill_ops_table(ops)
+        self._fill_ops_events_table(ops_events)
         self._refresh_ticket_table()
 
-        total = len(alerts) + len(dets) + len(ops)
-        self._status_lbl.setText(
-            f"✅ 查询完成：报警 {len(alerts)} 条，检测统计 {len(dets)} 条，协议操作 {len(ops)} 条，共 {total} 条记录"
+        total = len(alerts) + len(dets) + len(ops) + len(ops_events)
+        self._set_status(
+            f"✅ 查询完成：报警 {len(alerts)} 条，检测统计 {len(dets)} 条，"
+            f"协议操作 {len(ops)} 条，运维事件 {len(ops_events)} 条，共 {total} 条记录",
+            "StatusSuccessLabel",
         )
 
     def _fill_alerts_table(self, rows: List[Dict]):
@@ -157,38 +172,54 @@ class AuditLogPage(QWidget):
         for i, row in enumerate(rows):
             ts_str = datetime.fromtimestamp(row.get("triggered_at", 0)).strftime("%Y-%m-%d %H:%M:%S")
             clip_path = row.get("clip_path") or ""
+            clip_status = str(row.get("clip_status") or "").strip().lower()
+            if not clip_status:
+                clip_status = "ready" if clip_path else "disabled"
+            status_text, status_color = _EVIDENCE_STATUS.get(
+                clip_status,
+                (clip_status or "未知", _TEXT_DIM),
+            )
+            if clip_status == "ready" and not Path(clip_path).is_file():
+                status_text, status_color = "文件缺失", _RED
+            clip_error = str(row.get("clip_error") or "")
             vals = [
                 str(row.get("id", "")),
                 ts_str,
+                f"CAM {row.get('camera_id', 0)}",
                 row.get("rule_name", ""),
                 str(row.get("matched_count", 0)),
                 row.get("matched_classes", ""),
                 row.get("actions_executed", ""),
                 str(row.get("modbus_addr", "")),
                 row.get("mqtt_topic", "") or "",
-                "",  # 录像取证列占位
+                status_text,
+                "",
+                clip_error,
             ]
             for j, val in enumerate(vals):
                 item = QTableWidgetItem(val)
-                if j == 2:
+                if j == 3:
                     item.setForeground(QColor(_RED))
+                elif j == 9:
+                    item.setForeground(QColor(status_color))
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                elif j == 11 and clip_error:
+                    item.setForeground(QColor(_RED))
+                    item.setToolTip(clip_error)
                 tbl.setItem(i, j, item)
 
             # 录像列：放入播放按鈕或状态提示
             if clip_path:
                 btn = QPushButton("▶ 播放")
-                btn.setStyleSheet(
-                    f"background:{_GREEN}22; color:{_GREEN}; border:1px solid {_GREEN}55;"
-                    f" border-radius:4px; padding:2px 8px; font-size:11px;"
-                )
+                btn.setObjectName("BtnSecondary")
+                btn.setToolTip(clip_path)
                 btn.clicked.connect(lambda _, p=clip_path: self._play_clip(p))
-                tbl.setCellWidget(i, 8, btn)
+                tbl.setCellWidget(i, 10, btn)
             else:
-                nvr_on = self._nvr_chk.isChecked()
-                placeholder = QTableWidgetItem("录制中..." if nvr_on else "—")
+                placeholder = QTableWidgetItem("—")
                 placeholder.setForeground(QColor(_TEXT_DIM))
                 placeholder.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                tbl.setItem(i, 8, placeholder)
+                tbl.setItem(i, 10, placeholder)
 
     def _fill_dets_table(self, rows: List[Dict]):
         tbl = self._tbl_dets
@@ -233,6 +264,42 @@ class AuditLogPage(QWidget):
                 if j == 6:
                     item.setForeground(QColor(_GREEN if success else _RED))
                 tbl.setItem(i, j, item)
+
+    def _fill_ops_events_table(self, rows: List[Dict]):
+        table = self._tbl_ops_events
+        table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            payload_value = row.get("payload", "")
+            try:
+                payload = json.loads(payload_value) if isinstance(payload_value, str) else payload_value
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            status = str(payload.get("status", ""))
+            error_or_detail = str(payload.get("error") or payload_value or "")
+            values = [
+                str(row.get("id", "")),
+                datetime.fromtimestamp(row.get("ts", 0)).strftime("%Y-%m-%d %H:%M:%S"),
+                str(row.get("event_type", "")),
+                _OPS_STATUS_LABELS.get(status, status),
+                str(payload.get("operator", "")),
+                str(payload.get("requested_model", "")),
+                str(payload.get("previous_model", "")),
+                str(payload.get("restored_model", "")),
+                error_or_detail[:120],
+                str(payload.get("operation_id", "")),
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 3:
+                    if status in {"succeeded", "configured", "unchanged"}:
+                        item.setForeground(QColor(_GREEN))
+                    elif status in {"failed", "validation_rejected"}:
+                        item.setForeground(QColor(_RED))
+                    elif status == "interrupted":
+                        item.setForeground(QColor(_YELLOW))
+                table.setItem(row_index, column, item)
 
     def _selected_alert_row(self) -> Optional[Dict]:
         items = self._tbl_alerts.selectedItems()
@@ -284,7 +351,7 @@ class AuditLogPage(QWidget):
         ticket = self._selected_ticket_record()
         if ticket is None:
             return
-        self._status_lbl.setText(build_alert_ticket_summary(ticket))
+        self._set_status(build_alert_ticket_summary(ticket), "MutedText")
 
     def _on_create_ticket_from_alert(self) -> None:
         alert_row = self._selected_alert_row()
@@ -293,7 +360,7 @@ class AuditLogPage(QWidget):
             return
         ticket = create_alert_ticket(alert_row)
         self._refresh_ticket_table()
-        self._status_lbl.setText(f"✅ 已生成工单：{ticket.ticket_id}")
+        self._set_status(f"✅ 已生成工单：{ticket.ticket_id}", "StatusSuccessLabel")
 
     def _on_mark_ticket_resolved(self) -> None:
         ticket = self._selected_ticket_record()
@@ -307,7 +374,7 @@ class AuditLogPage(QWidget):
             is_false_positive=False,
         )
         self._refresh_ticket_table()
-        self._status_lbl.setText(f"✅ 工单已标记为已处理：{updated.ticket_id}")
+        self._set_status(f"✅ 工单已标记为已处理：{updated.ticket_id}", "StatusSuccessLabel")
 
     def _on_mark_ticket_false_positive(self) -> None:
         ticket = self._selected_ticket_record()
@@ -321,14 +388,14 @@ class AuditLogPage(QWidget):
             is_false_positive=True,
         )
         self._refresh_ticket_table()
-        self._status_lbl.setText(f"⚠️ 工单已标记为误报：{updated.ticket_id}")
+        self._set_status(f"⚠️ 工单已标记为误报：{updated.ticket_id}", "StatusWarningLabel")
 
     def _on_export(self):
         tab_idx = self._tabs.currentIndex()
-        if tab_idx >= 3:   # 存储配额 Tab 无 CSV 导出
+        if tab_idx >= 4:   # 工单与存储配额 Tab 无 CSV 导出
             return
-        table_name = ["alert_events", "detection_stats", "protocol_ops"][tab_idx]
-        tab_label  = ["报警事件", "检测统计", "协议操作"][tab_idx]
+        table_name = ["alert_events", "detection_stats", "protocol_ops", "ops_events"][tab_idx]
+        tab_label  = ["报警事件", "检测统计", "协议操作", "运维事件"][tab_idx]
 
         path, _ = QFileDialog.getSaveFileName(
             self, f"导出{tab_label} CSV",
@@ -367,9 +434,10 @@ class AuditLogPage(QWidget):
                     status=selected_ticket.status,
                     review_report_path=report.markdown_path,
                 )
-                self._refresh_ticket_table()
-            self._status_lbl.setText(
-                f"✅ 复盘报告已导出：{report.event_count} 条事件，{report.markdown_path}"
+            self._refresh_ticket_table()
+            self._set_status(
+                f"✅ 复盘报告已导出：{report.event_count} 条事件，{report.markdown_path}",
+                "StatusSuccessLabel",
             )
             QMessageBox.information(
                 self,
@@ -378,35 +446,65 @@ class AuditLogPage(QWidget):
                 f"同时导出 CSV 和 JSON，事件数：{report.event_count}",
             )
         except Exception as exc:
+            self._set_status(f"❌ 复盘报告导出失败: {exc}", "StatusErrorLabel")
             QMessageBox.critical(self, "复盘报告导出失败", str(exc))
 
     # ── NVR 取证接口 ───────────────────────────────────────
 
     def _on_nvr_toggle(self, checked: bool) -> None:
         """切换 NVR 录像取证开关。"""
+        clipper = None
         try:
             if checked:
                 from yolov8.core.nvr_clipper import NVRClipper
-                clipper = NVRClipper.instance()
-                clipper.start()
+                from yolov8.core.alert_rule_engine import AlertRuleEngine
+                from yolov8.utils.common.env_config import get_config_manager
+
+                cfg = get_config_manager()
+                clipper = NVRClipper.instance_from_config(cfg)
                 clipper.set_enabled(True)
+                clipper.start()
+                AlertRuleEngine.instance().enable_nvr(True)
                 self._nvr_dir_lbl.setText(f"录像目录: {clipper.clips_dir}")
-                self._status_lbl.setText(
-                    "✅ NVR 取证录像已开启，可在报警事件表中点击《▶ 播放》查看录像"
+                self._set_status(
+                    "✅ NVR 取证录像已开启，可在报警事件表中点击《▶ 播放》查看录像",
+                    "StatusSuccessLabel",
                 )
             else:
                 from yolov8.core.nvr_clipper import NVRClipper
-                NVRClipper.instance().set_enabled(False)
-                self._status_lbl.setText("⚪️ NVR 取证录像已关闭")
+                from yolov8.core.alert_rule_engine import AlertRuleEngine
+
+                AlertRuleEngine.instance().enable_nvr(False)
+                clipper = NVRClipper.existing_instance()
+                if clipper is not None:
+                    clipper.set_enabled(False)
+                    if not clipper.stop():
+                        raise RuntimeError("NVR 录像线程未在配置时限内退出")
+                self._nvr_buf_lbl.setText("缓冲帧数: 0")
+                self._set_status("⚪️ NVR 取证录像已关闭", "MutedText")
         except Exception as exc:
-            self._status_lbl.setText(f"❌ NVR 初始化失败: {exc}")
+            if checked:
+                try:
+                    from yolov8.core.alert_rule_engine import AlertRuleEngine
+
+                    AlertRuleEngine.instance().enable_nvr(False)
+                    if clipper is not None:
+                        clipper.set_enabled(False)
+                        clipper.stop()
+                except Exception:
+                    pass
+                previous = self._nvr_chk.blockSignals(True)
+                self._nvr_chk.setChecked(False)
+                self._nvr_chk.blockSignals(previous)
+            self._set_status(f"❌ NVR 切换失败: {exc}", "StatusErrorLabel")
 
     def _refresh_nvr_stats(self) -> None:
         """定时刷新 NVR 内存缓冲帧数显示。"""
         try:
             from yolov8.core.nvr_clipper import NVRClipper
-            if NVRClipper._instance is not None:
-                self._nvr_buf_lbl.setText(f"缓冲帧数: {NVRClipper._instance.buffer_size}")
+            clipper = NVRClipper.existing_instance()
+            if clipper is not None:
+                self._nvr_buf_lbl.setText(f"缓冲帧数: {clipper.buffer_size}")
         except Exception:
             pass
 
@@ -433,7 +531,13 @@ class AuditLogPage(QWidget):
         from pathlib import Path
         try:
             from yolov8.core.nvr_clipper import NVRClipper
-            clips_dir = NVRClipper.instance().clips_dir
+            clipper = NVRClipper.existing_instance()
+            if clipper is not None:
+                clips_dir = clipper.clips_dir
+            else:
+                from yolov8.utils.common.env_config import get_config_manager
+
+                clips_dir = Path(str(get_config_manager().get("nvr.clip_dir")))
         except Exception:
             clips_dir = Path("data/nvr_clips")
         clips_dir.mkdir(parents=True, exist_ok=True)

@@ -3,7 +3,11 @@
 """Helper classes and shared UI constants for ProtocolHubPage."""
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import QThread, Signal
+
+logger = logging.getLogger(__name__)
 
 _BG_PRIMARY = "#0A0E1A"
 _BG_CARD = "#0F1629"
@@ -89,7 +93,13 @@ class _MQTTConnectThread(QThread):
 
     def run(self) -> None:
         self.log_line.emit("Connecting to MQTT broker...")
-        ok = self._client.connect()
+        try:
+            ok = self._client.connect()
+        except Exception as exc:
+            logger.error("[ProtocolHub] MQTT connect failed: %s", exc, exc_info=True)
+            self.connected_ok.emit(False)
+            self.log_line.emit(f"MQTT connection failed: {exc}")
+            return
         self.connected_ok.emit(ok)
         self.log_line.emit("MQTT connected" if ok else "MQTT connection failed")
 

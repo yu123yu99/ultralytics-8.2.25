@@ -20,6 +20,11 @@ from PySide6.QtCore  import QObject, Signal
 from PySide6.QtGui   import QImage, QPixmap
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.gui_defaults import (
+    get_gui_default,
+    get_gui_float_default,
+    get_gui_int_default,
+)
 from yolov8.utils.common.path   import get_path_helper
 
 logger = logging.getLogger(__name__)
@@ -44,9 +49,19 @@ class VideoRecorder(QObject):
         self._config    = GUIConfigManager()
         self._recording = False
         self._writer: cv2.VideoWriter | None = None
-        self._queue: Queue[np.ndarray | None] = Queue(maxsize=64)
+        self._queue: Queue[np.ndarray | None] = Queue(
+            maxsize=max(1, get_gui_int_default("video_recorder.queue_size"))
+        )
         self._thread: threading.Thread | None = None
         self._out_path: Path | None = None
+        self._writer_join_timeout_sec = max(
+            0.0,
+            get_gui_float_default("video_recorder.writer_join_timeout_sec"),
+        )
+        self._frame_wait_timeout_sec = max(
+            0.01,
+            get_gui_float_default("video_recorder.frame_wait_timeout_sec"),
+        )
 
     # ------------------------------------------------------------------
     # 公有 API
@@ -56,36 +71,57 @@ class VideoRecorder(QObject):
     def is_recording(self) -> bool:
         return self._recording
 
-    def start_recording(self, fps: float = 25.0, width: int = 1280, height: int = 720) -> None:
+    def start_recording(
+        self,
+        fps: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> bool:
         """开始录制。需要在推理线程启动后调用。"""
         if self._recording:
-            return
+            return True
 
         out_dir = get_path_helper().get_video_output_dir(create=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self._out_path = out_dir / f"inference_{ts}.mp4"
+        self._out_path = out_dir / self._recording_filename()
 
-        fourcc = cv2.VideoWriter.fourcc(*"mp4v")
         try:
-            self._writer = cv2.VideoWriter(str(self._out_path), fourcc, fps, (width, height))
+            fourcc = cv2.VideoWriter.fourcc(*self._fourcc())
+            target_fps = float(
+                fps if fps is not None else get_gui_float_default("video_recorder.default_fps")
+            )
+            target_width = max(
+                1,
+                int(width if width is not None else get_gui_int_default("video_recorder.default_width")),
+            )
+            target_height = max(
+                1,
+                int(height if height is not None else get_gui_int_default("video_recorder.default_height")),
+            )
+            self._writer = cv2.VideoWriter(
+                str(self._out_path),
+                fourcc,
+                target_fps,
+                (target_width, target_height),
+            )
             if not self._writer.isOpened():
                 self._writer.release()
                 self._writer = None
                 self.error_occurred.emit(f"VideoWriter 无法打开: {self._out_path}")
-                return
+                return False
         except Exception as exc:
             if self._writer:
                 self._writer.release()
                 self._writer = None
             self.error_occurred.emit(f"VideoWriter 初始化异常: {exc}")
             logger.error("VideoRecorder: VideoWriter 创建失败: %s", exc)
-            return
+            return False
 
         self._recording = True
         self._thread = threading.Thread(target=self._write_loop, daemon=True, name="VideoWriteThread")
         self._thread.start()
         self.recording_started.emit(str(self._out_path))
         logger.info("VideoRecorder: 开始录制 → %s", self._out_path)
+        return True
 
     def stop_recording(self) -> None:
         """停止录制并刷新写入缓冲区。"""
@@ -94,7 +130,7 @@ class VideoRecorder(QObject):
         self._recording = False
         self._queue.put(None)  # 哨兵，终止写入线程
         if self._thread:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=self._writer_join_timeout_sec)
         if self._writer:
             self._writer.release()
             self._writer = None
@@ -120,7 +156,7 @@ class VideoRecorder(QObject):
     def _write_loop(self) -> None:
         while True:
             try:
-                frame = self._queue.get(timeout=2.0)
+                frame = self._queue.get(timeout=self._frame_wait_timeout_sec)
             except Empty:
                 if not self._recording:
                     break
@@ -144,3 +180,29 @@ class VideoRecorder(QObject):
         except Exception as exc:
             logger.debug("Pixmap 转换失败: %s", exc)
             return None
+
+    @staticmethod
+    def _default_string(key: str) -> str:
+        return str(get_gui_default(f"video_recorder.{key}"))
+
+    def _recording_timestamp(self, moment: datetime | None = None) -> str:
+        return (moment or datetime.now()).strftime(self._default_string("timestamp_format"))
+
+    def _recording_extension(self) -> str:
+        extension = self._default_string("extension")
+        if extension and not extension.startswith("."):
+            extension = f".{extension}"
+        return extension
+
+    def _recording_filename(self, moment: datetime | None = None) -> str:
+        return (
+            f"{self._default_string('file_prefix')}"
+            f"{self._recording_timestamp(moment)}"
+            f"{self._recording_extension()}"
+        )
+
+    def _fourcc(self) -> str:
+        value = self._default_string("fourcc")
+        if len(value) != 4:
+            raise ValueError("video_recorder.fourcc must contain exactly 4 characters")
+        return value

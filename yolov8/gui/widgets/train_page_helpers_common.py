@@ -27,7 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
-from yolov8.core.train import build_training_params
+from yolov8.core.train import (
+    apply_training_stop_request,
+    build_training_params,
+    build_ultralytics_training_kwargs,
+)
 from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.model_artifacts import sync_training_run_models
 from yolov8.utils.training_amp_guard import DEFAULT_AMP_PROBE_WEIGHTS, prepare_amp_for_training
@@ -113,6 +117,8 @@ __all__ = [
     'QWidget',
     'GUIConfigManager',
     'build_training_params',
+    'build_ultralytics_training_kwargs',
+    'apply_training_stop_request',
     'get_path_helper',
     'sync_training_run_models',
     'DEFAULT_AMP_PROBE_WEIGHTS',

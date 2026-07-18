@@ -14,12 +14,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from yolov8.gui.widgets.api_server_page_helpers import (
-    LOG_STYLE,
-    MUTED_LABEL_STYLE,
-    SECONDARY_LABEL_STYLE,
-    URL_LABEL_STYLE,
-)
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import (
     get_gui_bool_default,
@@ -30,7 +24,7 @@ from yolov8.gui.widgets.gui_defaults import (
 
 def _mklbl(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet(MUTED_LABEL_STYLE)
+    label.setObjectName("MutedText")
     return label
 
 
@@ -42,7 +36,7 @@ def _build_config_panel(self) -> QFrame:
 
     layout.addWidget(self._mklbl("主机:"))
     self._host_lbl = QLabel(str(get_gui_default("api_server.host")))
-    self._host_lbl.setStyleSheet(MUTED_LABEL_STYLE)
+    self._host_lbl.setObjectName("MutedText")
     layout.addWidget(self._host_lbl)
 
     layout.addWidget(self._mklbl("REST 端口:"))
@@ -53,19 +47,18 @@ def _build_config_panel(self) -> QFrame:
     layout.addWidget(self._port_spin)
 
     self._grpc_chk = QCheckBox("启用 gRPC")
-    self._grpc_chk.setStyleSheet(MUTED_LABEL_STYLE)
     self._grpc_chk.setChecked(bool(self._config.get("api.grpc_enabled", get_gui_bool_default("api_server.grpc_enabled"))))
     layout.addWidget(self._grpc_chk)
 
     layout.addStretch()
 
     self._status_dot = QLabel("●")
-    self._status_dot.setStyleSheet("color:#374151; font-size:16px;")
+    self._status_dot.setObjectName("StatusDotIdle")
     self._status_dot.setToolTip("当前服务状态")
     layout.addWidget(self._status_dot)
 
     self._status_lbl = QLabel("已停止")
-    self._status_lbl.setStyleSheet(SECONDARY_LABEL_STYLE)
+    self._status_lbl.setObjectName("MutedText")
     self._status_lbl.setFixedWidth(70)
     layout.addWidget(self._status_lbl)
 
@@ -89,11 +82,11 @@ def _build_health_row(self) -> QHBoxLayout:
     row = QHBoxLayout()
 
     self._url_lbl = QLabel("")
-    self._url_lbl.setStyleSheet(URL_LABEL_STYLE)
+    self._url_lbl.setObjectName("SectionTitle")
     row.addWidget(self._url_lbl)
 
     self._health_lbl = QLabel("")
-    self._health_lbl.setStyleSheet(SECONDARY_LABEL_STYLE)
+    self._health_lbl.setObjectName("MutedText")
     row.addWidget(self._health_lbl, 1)
 
     return row
@@ -113,7 +106,6 @@ def _build_log_panel(self) -> QFrame:
     self._log_edit = QTextEdit()
     self._log_edit.setReadOnly(True)
     self._log_edit.setObjectName("CodeDisplay")
-    self._log_edit.setStyleSheet(LOG_STYLE)
     layout.addWidget(self._log_edit, 1)
 
     clear_row = QHBoxLayout()
@@ -129,6 +121,7 @@ def _build_log_panel(self) -> QFrame:
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)

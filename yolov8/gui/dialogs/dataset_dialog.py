@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.utils.text_edit import append_plain_text
 
 
 class DatasetDialog(QDialog):
@@ -96,7 +97,7 @@ class DatasetDialog(QDialog):
         self._log.clear()
         dataset_dir = Path(self._path_edit.text().strip())
         if not dataset_dir.exists():
-            self._log_line(f"[ERROR] 路径不存在: {dataset_dir}", "#FF4444")
+            self._log_line(f"[ERROR] 路径不存在: {dataset_dir}")
             return
 
         issues: list[str] = []
@@ -115,14 +116,14 @@ class DatasetDialog(QDialog):
                 issues.append(f"缺失 labels/{split}")
 
         for msg in ok:
-            self._log_line(f"[OK]    {msg}", "#39FF14")
+            self._log_line(f"[OK]    {msg}")
         for msg in issues:
-            self._log_line(f"[WARN]  {msg}", "#F59E0B")
+            self._log_line(f"[WARN]  {msg}")
 
         if not issues:
-            self._log_line("\n校验通过 — 目录结构符合 YOLO 格式要求。", "#39FF14")
+            self._log_line("\n校验通过 — 目录结构符合 YOLO 格式要求。")
         else:
-            self._log_line(f"\n发现 {len(issues)} 个问题，请参考提示修复后重试。", "#F59E0B")
+            self._log_line(f"\n发现 {len(issues)} 个问题，请参考提示修复后重试。")
 
-    def _log_line(self, text: str, color: str) -> None:
-        self._log.append(f'<span style="color:{color}; font-size:11px;">{text}</span>')
+    def _log_line(self, text: str, color: str | None = None) -> None:
+        append_plain_text(self._log, text)

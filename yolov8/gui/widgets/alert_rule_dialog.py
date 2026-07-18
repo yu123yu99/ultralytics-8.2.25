@@ -158,7 +158,9 @@ class _RuleEditDialog(QDialog):
         self._tts_text     = QLineEdit()
         self._tts_text.setPlaceholderText("语音播报文本（留空 = 规则名称）")
         self._webhook_url  = QLineEdit()
-        self._webhook_url.setPlaceholderText("http://localhost:9000/alert")
+        self._webhook_url.setPlaceholderText(
+            str(get_gui_default("alert_rules.webhook_url_placeholder"))
+        )
         self._serial_cmd   = QLineEdit()
         self._serial_cmd.setPlaceholderText("HEX 指令（如 FF 01 00）")
         self._modbus_addr = QSpinBox(); self._modbus_addr.setRange(0, 65535)

@@ -227,7 +227,7 @@ class LazyTabCenterPage(QWidget):
                 if page is not None:
                     self._record_recent_tab(tab_id)
                 if page is not None and context:
-                    self._forward_context(page, dict(context))
+                    self._forward_context_safely(tab_id, page, dict(context))
                 self._refresh_status_summary()
                 return page
         return None
@@ -284,6 +284,12 @@ class LazyTabCenterPage(QWidget):
             if callable(handler):
                 handler(dict(context))
                 return
+
+    def _forward_context_safely(self, tab_id: str, page: QWidget, context: dict) -> None:
+        try:
+            self._forward_context(page, context)
+        except Exception:
+            logger.exception("Failed to forward navigation context to center tab %s", tab_id)
 
 
 __all__ = ["LazyTabCenterPage", "SummaryDefinition", "TabDefinition"]

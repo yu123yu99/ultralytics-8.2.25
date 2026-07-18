@@ -17,35 +17,28 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from yolov8.gui.widgets.incremental_train_page_helpers import (
-    _GROUP_BOX_STYLE,
-    _HINT_TEXT_STYLE,
-    _LOG_STYLE,
-    _MUTED_TEXT_STYLE,
-)
 from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel
 
 
 def _mklbl(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet(_MUTED_TEXT_STYLE)
+    label.setObjectName("MutedText")
     return label
 
 
 def _placeholder_label(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet(_HINT_TEXT_STYLE)
+    label.setObjectName("MutedText")
     label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     return label
 
 
 def _make_group_box(title: str) -> QGroupBox:
-    box = QGroupBox(title)
-    box.setStyleSheet(_GROUP_BOX_STYLE)
-    return box
+    return QGroupBox(title)
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
@@ -58,7 +51,7 @@ def _build_ui(self) -> None:
         "在基础模型上使用新数据继续微调，并通过知识蒸馏和层冻结降低灾难性遗忘。"
         "训练完成后，可以在旧验证集上对比更新后模型与基础模型的表现。"
     )
-    desc.setStyleSheet(_HINT_TEXT_STYLE)
+    desc.setObjectName("MutedText")
     desc.setWordWrap(True)
     root.addWidget(desc)
 
@@ -138,7 +131,6 @@ def _build_ui(self) -> None:
         "启用基础模型知识蒸馏"
     )
     self._distill_chk.setChecked(True)
-    self._distill_chk.setStyleSheet(_MUTED_TEXT_STYLE)
     cfg_layout.addRow("", self._distill_chk)
     root.addWidget(cfg_box)
 
@@ -158,7 +150,6 @@ def _build_ui(self) -> None:
     self._log_edit = QTextEdit()
     self._log_edit.setReadOnly(True)
     self._log_edit.setObjectName("CodeDisplay")
-    self._log_edit.setStyleSheet(_LOG_STYLE)
     root.addWidget(self._log_edit, 2)
 
     root.addWidget(
@@ -203,7 +194,7 @@ def _build_ui(self) -> None:
     eval_layout.addWidget(self._btn_eval)
 
     self._eval_result_lbl = QLabel("")
-    self._eval_result_lbl.setStyleSheet("color:#D1D5DB; font-size:11px;")
+    self._eval_result_lbl.setObjectName("MutedText")
     self._eval_result_lbl.setWordWrap(True)
     eval_layout.addWidget(self._eval_result_lbl)
     root.addWidget(eval_box)

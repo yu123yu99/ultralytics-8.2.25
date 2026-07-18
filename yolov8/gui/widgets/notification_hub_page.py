@@ -23,6 +23,13 @@ from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_d
 
 logger = logging.getLogger(__name__)
 
+_STATUS_OBJECT_NAMES = {
+    _MUTED: "MutedText",
+    _SUCCESS: "StatusSuccessLabel",
+    _WARN: "StatusWarningLabel",
+    _ERROR: "StatusErrorLabel",
+}
+
 
 class NotificationHubPage(QWidget):
     """通知通道配置页面。"""
@@ -36,53 +43,106 @@ class NotificationHubPage(QWidget):
 
     def _set_status(self, msg: str, color: str = _MUTED) -> None:
         self._status_lbl.setText(msg)
-        self._status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(_STATUS_OBJECT_NAMES.get(color, "MutedText"))
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
 
-    def _load_values(self) -> None:
+    def _load_values(self) -> bool:
         config = self._config
-        self._wx_enabled.setChecked(bool(config.get("notification.wxwork.enabled", False)))
-        self._wx_url.setText(str(config.get("notification.wxwork.webhook_url", "")))
+        try:
+            self._wx_enabled.setChecked(bool(config.get("notification.wxwork.enabled", False)))
+            self._wx_url.setText(str(config.get("notification.wxwork.webhook_url", "")))
 
-        self._dd_enabled.setChecked(bool(config.get("notification.dingtalk.enabled", False)))
-        self._dd_url.setText(str(config.get("notification.dingtalk.webhook_url", "")))
-        self._dd_mobiles.setText(str(config.get("notification.dingtalk.at_mobiles", "")))
+            self._dd_enabled.setChecked(bool(config.get("notification.dingtalk.enabled", False)))
+            self._dd_url.setText(str(config.get("notification.dingtalk.webhook_url", "")))
+            self._dd_mobiles.setText(str(config.get("notification.dingtalk.at_mobiles", "")))
 
-        self._smtp_enabled.setChecked(bool(config.get("notification.smtp.enabled", False)))
-        self._smtp_host.setText(str(config.get("notification.smtp.host", "")))
-        self._smtp_port.setValue(
-            int(config.get("notification.smtp.port", get_gui_int_default("notification_hub.smtp_port")))
-        )
-        self._smtp_user.setText(str(config.get("notification.smtp.username", "")))
-        self._smtp_pass.setText(str(config.get("notification.smtp.password", "")))
-        self._smtp_to.setText(str(config.get("notification.smtp.to", "")))
+            self._smtp_enabled.setChecked(bool(config.get("notification.smtp.enabled", False)))
+            self._smtp_host.setText(str(config.get("notification.smtp.host", "")))
+            self._smtp_port.setValue(
+                int(config.get("notification.smtp.port", get_gui_int_default("notification_hub.smtp_port")))
+            )
+            smtp_security = str(
+                config.get(
+                    "notification.smtp.security",
+                    "ssl",
+                )
+                or "ssl"
+            ).strip().lower()
+            security_index = self._smtp_security.findData(smtp_security)
+            self._smtp_security.setCurrentIndex(max(security_index, 0))
+            self._smtp_auth_enabled.setChecked(
+                bool(config.get("notification.smtp.auth_enabled", True))
+            )
+            self._smtp_verify_tls.setChecked(
+                bool(config.get("notification.smtp.verify_tls", True))
+            )
+            self._smtp_timeout.setValue(
+                float(
+                    config.get(
+                        "notification.smtp.timeout_sec",
+                        get_gui_float_default("notification_hub.smtp.timeout_sec"),
+                    )
+                )
+            )
+            self._smtp_user.setText(str(config.get("notification.smtp.username", "")))
+            self._smtp_pass.setText(str(config.get("notification.smtp.password", "")))
+            self._smtp_to.setText(str(config.get("notification.smtp.to", "")))
 
-        self._cooldown.setValue(
-            float(config.get("notification.cooldown_min", get_gui_float_default("notification_hub.cooldown_min")))
-        )
-        template = config.get("notification.template", "")
-        self._template.setPlainText(str(template) if template else "")
+            self._cooldown.setValue(
+                float(config.get("notification.cooldown_min", get_gui_float_default("notification_hub.cooldown_min")))
+            )
+            template = config.get("notification.template", "")
+            self._template.setPlainText(str(template) if template else "")
+        except Exception as exc:
+            logger.error("[NotifPage] notification config load failed: %s", exc, exc_info=True)
+            self._set_status(f"配置加载失败: {exc}", _ERROR)
+            return False
+        return True
 
-    def _save_values(self) -> None:
+    def _save_values(self) -> bool:
         config = self._config
-        config.set("notification.wxwork.enabled", self._wx_enabled.isChecked())
-        config.set("notification.wxwork.webhook_url", self._wx_url.text().strip())
-        config.set("notification.dingtalk.enabled", self._dd_enabled.isChecked())
-        config.set("notification.dingtalk.webhook_url", self._dd_url.text().strip())
-        config.set("notification.dingtalk.at_mobiles", self._dd_mobiles.text().strip())
-        config.set("notification.smtp.enabled", self._smtp_enabled.isChecked())
-        config.set("notification.smtp.host", self._smtp_host.text().strip())
-        config.set("notification.smtp.port", self._smtp_port.value())
-        config.set("notification.smtp.username", self._smtp_user.text().strip())
-        config.set("notification.smtp.password", self._smtp_pass.text().strip())
-        config.set("notification.smtp.to", self._smtp_to.text().strip())
-        config.set("notification.cooldown_min", self._cooldown.value())
-        config.set("notification.template", self._template.toPlainText().strip())
-        config.save()
+        try:
+            config.set("notification.wxwork.enabled", self._wx_enabled.isChecked())
+            config.set("notification.wxwork.webhook_url", self._wx_url.text().strip())
+            config.set("notification.dingtalk.enabled", self._dd_enabled.isChecked())
+            config.set("notification.dingtalk.webhook_url", self._dd_url.text().strip())
+            config.set("notification.dingtalk.at_mobiles", self._dd_mobiles.text().strip())
+            config.set("notification.smtp.enabled", self._smtp_enabled.isChecked())
+            config.set("notification.smtp.host", self._smtp_host.text().strip())
+            config.set("notification.smtp.port", self._smtp_port.value())
+            config.set(
+                "notification.smtp.security",
+                str(self._smtp_security.currentData() or "ssl"),
+            )
+            config.set(
+                "notification.smtp.auth_enabled",
+                self._smtp_auth_enabled.isChecked(),
+            )
+            config.set(
+                "notification.smtp.verify_tls",
+                self._smtp_verify_tls.isChecked(),
+            )
+            config.set("notification.smtp.timeout_sec", self._smtp_timeout.value())
+            config.set("notification.smtp.username", self._smtp_user.text().strip())
+            config.set("notification.smtp.password", self._smtp_pass.text().strip())
+            config.set("notification.smtp.to", self._smtp_to.text().strip())
+            config.set("notification.cooldown_min", self._cooldown.value())
+            config.set("notification.template", self._template.toPlainText().strip())
+            config.save()
+        except Exception as exc:
+            logger.error("[NotifPage] notification config save failed: %s", exc, exc_info=True)
+            self._set_status(f"配置保存失败: {exc}", _ERROR)
+            return False
         self._set_status("配置已保存", _SUCCESS)
         logger.info("[NotifPage] notification config saved")
+        return True
 
     def _on_test_send(self) -> None:
-        self._save_values()
+        if not self._save_values():
+            self._btn_test.setEnabled(True)
+            return
         self._btn_test.setEnabled(False)
         self._set_status("正在发送测试通知...", _WARN)
 

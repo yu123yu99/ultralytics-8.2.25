@@ -18,7 +18,10 @@ class ValidatePageExportMixin:
 
     def _on_export_start(self) -> None:
         if self._export_thread and self._export_thread.isRunning():
-            ToastNotification.show_message("导出任务正在运行，请稍候", level="WARN")
+            self._export_thread.request_stop()
+            self._btn_export.setEnabled(False)
+            self._btn_export.setText("正在停止...")
+            self._exp_log_lbl.setText("正在停止导出，请稍候...")
             return
 
         if not self._model_path:
@@ -38,7 +41,8 @@ class ValidatePageExportMixin:
 
         self._exp_progress.setRange(0, 0)   # busy indicator
         self._exp_log_lbl.setText("准备推理...")
-        self._btn_export.setEnabled(False)
+        self._btn_export.setEnabled(True)
+        self._btn_export.setText("停止导出")
 
         self._export_thread = _page_attr("_MisDetectExportThread")(
             model_path=self._model_path,
@@ -54,16 +58,9 @@ class ValidatePageExportMixin:
             lambda msg: self._exp_log_lbl.setText(msg[-60:] if len(msg) > 60 else msg)
         )
         self._export_thread.finished_ok.connect(self._on_export_done)
-        self._export_thread.error_occurred.connect(
-            lambda e: (
-                self._exp_log_lbl.setText(f"❌ {e[:60]}"),
-                self._btn_export.setEnabled(True),
-                self._exp_progress.setRange(0, 100),
-            )
-        )
-        self._export_thread.finished.connect(
-            lambda: self._btn_export.setEnabled(True)
-        )
+        self._export_thread.stopped.connect(self._on_export_stopped)
+        self._export_thread.error_occurred.connect(self._on_export_error)
+        self._export_thread.finished.connect(self._on_export_thread_finished)
         self._export_thread.start()
 
     def _on_export_progress(self, cur: int, total: int, name: str) -> None:
@@ -92,6 +89,22 @@ class ValidatePageExportMixin:
             f"漏检导出完成！共 {count} 张，已加入主动学习样本池 {queued_count} 张 → {Path(output_dir).name}",
             level="OK",
         )
+
+    def _on_export_stopped(self, output_dir: str, count: int) -> None:
+        self._exp_progress.setRange(0, 100)
+        self._exp_log_lbl.setText(f"已停止，保留 {count} 个样本 → {Path(output_dir).name}")
+        ToastNotification.show_message(
+            f"漏检导出已停止，已保留 {count} 个样本",
+            level="WARN",
+        )
+
+    def _on_export_error(self, message: str) -> None:
+        self._exp_progress.setRange(0, 100)
+        self._exp_log_lbl.setText(f"❌ {message[:60]}")
+
+    def _on_export_thread_finished(self) -> None:
+        self._btn_export.setEnabled(self._can_export_hard_examples())
+        self._btn_export.setText("导出漏检图片")
 
 
 __all__ = ["ValidatePageExportMixin"]

@@ -3,6 +3,7 @@
 """多站点注册表与同步中心页面。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -35,6 +36,9 @@ from yolov8.utils.ops_feature_hub import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 class MultiSiteRegistryPage(QWidget):
     """多站点注册表与同步中心。"""
 
@@ -46,10 +50,50 @@ class MultiSiteRegistryPage(QWidget):
         self._sync_records = []
         self._baseline_templates = []
         self._three_way_diffs = []
+        self._overview_map = {}
         self._navigation_context: dict = {}
         self._last_open_path = ""
         self._build_ui()
         self._refresh_page()
+
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_center_view(self, message: str) -> None:
+        self._sites = []
+        self._previews = []
+        self._sync_records = []
+        self._baseline_templates = []
+        self._three_way_diffs = []
+        self._overview_map = {}
+        self._registry_table.setRowCount(0)
+        self._preview_table.setRowCount(0)
+        self._three_way_table.setRowCount(0)
+        self._camera_diff_table.setRowCount(0)
+        self._rule_diff_table.setRowCount(0)
+        self._baseline_template_combo.blockSignals(True)
+        try:
+            self._baseline_template_combo.clear()
+            self._baseline_template_combo.addItem("自动选择最新基线", "")
+        finally:
+            self._baseline_template_combo.blockSignals(False)
+        self._detail_text.setPlainText(f"多站点中心刷新失败：{message}")
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[MultiSiteRegistry] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_center_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
+    def _report_action_warning(self, message: str) -> None:
+        self._set_status(message, "StatusWarningLabel")
+        ToastNotification.show_message(message, level="WARN")
 
 
     def _browse_site_path(self) -> None:
@@ -322,10 +366,18 @@ class MultiSiteRegistryPage(QWidget):
 
     def _preview_selected_sites(self) -> None:
         site_ids = self._selected_site_ids()
-        self._previews = build_multi_site_sync_previews(project_root=self._project_root, target_site_ids=site_ids or None)
+        try:
+            self._previews = build_multi_site_sync_previews(
+                project_root=self._project_root,
+                target_site_ids=site_ids or None,
+            )
+        except Exception as exc:
+            self._report_action_error("生成多站点差异预览", exc)
+            return
         self._populate_preview_table()
         self._refresh_detail_text()
         target_text = f"{len(self._previews)} 个站点"
+        self._set_status(f"差异预览已刷新：{target_text}")
         ToastNotification.show_message(f"差异预览已刷新：{target_text}", level="OK")
 
     def _refresh_baseline_template_combo(self, selected_id: str = "") -> None:
@@ -354,12 +406,13 @@ class MultiSiteRegistryPage(QWidget):
                 note="通过多站点注册表保存的站点配置基线模板。",
             )
         except Exception as exc:
-            ToastNotification.show_message(f"保存基线模板失败：{exc}", level="ERROR")
+            self._report_action_error("保存基线模板", exc)
             return
         self._baseline_templates = list(list_multi_site_baseline_templates(project_root=self._project_root, limit=50))
         self._refresh_baseline_template_combo(template.template_id)
         self._baseline_name_edit.setText(template.name)
         self._refresh_detail_text()
+        self._set_status(f"已保存站点配置基线：{template.name}")
         ToastNotification.show_message(f"已保存站点配置基线：{template.name}", level="OK")
 
     def _build_three_way_diff(self) -> None:
@@ -373,17 +426,18 @@ class MultiSiteRegistryPage(QWidget):
                 )
             )
         except Exception as exc:
-            ToastNotification.show_message(f"生成三方对比失败：{exc}", level="ERROR")
+            self._report_action_error("生成三方对比", exc)
             return
         self._populate_three_way_table()
         self._populate_merge_detail_tables()
         self._refresh_detail_text()
+        self._set_status(f"站点配置三方对比已生成：{len(self._three_way_diffs)} 个站点")
         ToastNotification.show_message(f"站点配置三方对比已生成：{len(self._three_way_diffs)} 个站点", level="OK")
 
     def _apply_three_way_merge(self) -> None:
         site_ids = self._selected_three_way_site_ids() or self._resolve_target_site_ids()
         if not site_ids:
-            ToastNotification.show_message("请先选择要合并的站点", level="WARN")
+            self._report_action_warning("请先选择要合并的站点")
             return
         try:
             records = apply_multi_site_three_way_merge(
@@ -395,9 +449,10 @@ class MultiSiteRegistryPage(QWidget):
                 selected_rule_ids=self._selected_checked_ids(self._rule_diff_table),
             )
         except Exception as exc:
-            ToastNotification.show_message(f"三方对比合并失败：{exc}", level="ERROR")
+            self._report_action_error("三方对比合并", exc)
             return
         if not records:
+            self._set_status("当前没有需要合并的差异项", "StatusWarningLabel")
             ToastNotification.show_message("当前没有需要合并的差异项", level="INFO")
             return
         self._last_open_path = records[0].report_path
@@ -407,17 +462,22 @@ class MultiSiteRegistryPage(QWidget):
     def _sync_selected_sites(self) -> None:
         site_ids = self._resolve_target_site_ids()
         if not site_ids:
-            ToastNotification.show_message("请先选择要同步的站点", level="WARN")
+            self._report_action_warning("请先选择要同步的站点")
             return
-        records = sync_multi_site_configuration(
-            project_root=self._project_root,
-            target_site_ids=site_ids,
-            sync_default_model=self._sync_default_model_cb.isChecked(),
-            sync_camera_policies=self._sync_camera_policy_cb.isChecked(),
-            sync_alert_rules=self._sync_alert_rule_cb.isChecked(),
-            note="通过多站点注册表与同步中心同步到选中站点。",
-        )
+        try:
+            records = sync_multi_site_configuration(
+                project_root=self._project_root,
+                target_site_ids=site_ids,
+                sync_default_model=self._sync_default_model_cb.isChecked(),
+                sync_camera_policies=self._sync_camera_policy_cb.isChecked(),
+                sync_alert_rules=self._sync_alert_rule_cb.isChecked(),
+                note="通过多站点注册表与同步中心同步到选中站点。",
+            )
+        except Exception as exc:
+            self._report_action_error("同步多站点配置", exc)
+            return
         if not records:
+            self._set_status("当前没有可同步的已启用站点", "StatusWarningLabel")
             ToastNotification.show_message("当前没有可同步的已启用站点", level="INFO")
             return
         self._last_open_path = records[0].report_path
@@ -425,14 +485,19 @@ class MultiSiteRegistryPage(QWidget):
         ToastNotification.show_message(f"多站点同步已完成：{len(records)} 个站点", level="OK")
 
     def _sync_all_sites(self) -> None:
-        records = sync_multi_site_configuration(
-            project_root=self._project_root,
-            sync_default_model=self._sync_default_model_cb.isChecked(),
-            sync_camera_policies=self._sync_camera_policy_cb.isChecked(),
-            sync_alert_rules=self._sync_alert_rule_cb.isChecked(),
-            note="通过多站点注册表与同步中心同步到全部启用站点。",
-        )
+        try:
+            records = sync_multi_site_configuration(
+                project_root=self._project_root,
+                sync_default_model=self._sync_default_model_cb.isChecked(),
+                sync_camera_policies=self._sync_camera_policy_cb.isChecked(),
+                sync_alert_rules=self._sync_alert_rule_cb.isChecked(),
+                note="通过多站点注册表与同步中心同步到全部启用站点。",
+            )
+        except Exception as exc:
+            self._report_action_error("同步全部站点配置", exc)
+            return
         if not records:
+            self._set_status("当前没有可同步的已启用站点", "StatusWarningLabel")
             ToastNotification.show_message("当前没有可同步的已启用站点", level="INFO")
             return
         self._last_open_path = records[0].report_path
@@ -440,13 +505,18 @@ class MultiSiteRegistryPage(QWidget):
         ToastNotification.show_message(f"全部启用站点同步完成：{len(records)} 个站点", level="OK")
 
     def _export_sync_report(self) -> None:
-        bundle = export_multi_site_sync_report(
-            project_root=self._project_root,
-            target_site_ids=self._resolve_target_site_ids() or None,
-            health_filter=self._current_health_filter(),
-        )
+        try:
+            bundle = export_multi_site_sync_report(
+                project_root=self._project_root,
+                target_site_ids=self._resolve_target_site_ids() or None,
+                health_filter=self._current_health_filter(),
+            )
+        except Exception as exc:
+            self._report_action_error("导出多站点筛选报告", exc)
+            return
         self._last_open_path = bundle.markdown_path
         self._refresh_detail_text()
+        self._set_status(f"多站点筛选报告已导出：{bundle.target_count} 个站点")
         ToastNotification.show_message(
             f"多站点筛选报告已导出：{bundle.target_count} 个站点",
             level="OK",
@@ -454,33 +524,40 @@ class MultiSiteRegistryPage(QWidget):
 
     def _open_last_report(self) -> None:
         if not self._last_open_path:
-            ToastNotification.show_message("暂无可打开的同步报告", level="WARN")
+            self._report_action_warning("暂无可打开的同步报告")
             return
         path = Path(self._last_open_path)
         if not path.exists():
-            ToastNotification.show_message("最近同步报告不存在，请重新生成", level="WARN")
+            self._report_action_warning("最近同步报告不存在，请重新生成")
             return
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self._set_status("已打开最近同步报告")
             ToastNotification.show_message("已打开最近同步报告", level="OK")
         else:
-            ToastNotification.show_message("打开同步报告失败，请检查系统权限", level="WARN")
+            message = "打开同步报告失败，请检查系统权限"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
     def _refresh_page(self, *, select_site_id: str = "") -> None:
-        self._sites = list_multi_site_registry_sites(project_root=self._project_root)
-        overview_items = build_multi_site_ops_overview(project_root=self._project_root, persist=False)
-        self._overview_map = {item.site_id: item for item in overview_items}
-        self._previews = build_multi_site_sync_previews(project_root=self._project_root)
-        self._sync_records = list_multi_site_sync_records(project_root=self._project_root, limit=20)
-        self._baseline_templates = list(list_multi_site_baseline_templates(project_root=self._project_root, limit=50))
-        self._three_way_diffs = list(list_multi_site_three_way_diffs(project_root=self._project_root, limit=50))
-        self._refresh_baseline_template_combo()
-        self._populate_registry_table(select_site_id=select_site_id)
-        self._populate_preview_table()
-        self._populate_three_way_table()
-        self._populate_merge_detail_tables()
-        if not self._apply_navigation_context():
-            self._refresh_detail_text()
-        self._status_lbl.setText(
+        try:
+            self._sites = list_multi_site_registry_sites(project_root=self._project_root)
+            overview_items = build_multi_site_ops_overview(project_root=self._project_root, persist=False)
+            self._overview_map = {item.site_id: item for item in overview_items}
+            self._previews = build_multi_site_sync_previews(project_root=self._project_root)
+            self._sync_records = list_multi_site_sync_records(project_root=self._project_root, limit=20)
+            self._baseline_templates = list(list_multi_site_baseline_templates(project_root=self._project_root, limit=50))
+            self._three_way_diffs = list(list_multi_site_three_way_diffs(project_root=self._project_root, limit=50))
+            self._refresh_baseline_template_combo()
+            self._populate_registry_table(select_site_id=select_site_id)
+            self._populate_preview_table()
+            self._populate_three_way_table()
+            self._populate_merge_detail_tables()
+            if not self._apply_navigation_context():
+                self._refresh_detail_text()
+        except Exception as exc:
+            self._report_action_error("刷新多站点中心", exc, reset_view=True)
+            return
+        self._set_status(
             f"多站点中心已刷新：{len(self._sites)} 个注册站点，{len(self._previews)} 个同步预览对象，"
             f"{len(self._three_way_diffs)} 条三方对比记录。"
         )

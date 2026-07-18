@@ -19,6 +19,11 @@ from yolov8.gui.widgets.gui_defaults import (
     get_gui_float_default,
     get_gui_int_default,
 )
+from yolov8.gui.widgets.operation_status import (
+    STATUS_ERROR,
+    STATUS_SUCCESS,
+    set_status_label,
+)
 from yolov8.gui.widgets.toast_notification import ToastNotification
 
 logger = logging.getLogger(__name__)
@@ -32,6 +37,7 @@ class ApiServerPage(QWidget):
         self._config = GUIConfigManager()
         self._uv_thread: Optional[_UvicornThread] = None
         self._grpc_thread: Optional[_GrpcThread] = None
+        self._last_start_error = ""
         self._build_ui()
 
         self._health_timer = QTimer(self)
@@ -42,6 +48,7 @@ class ApiServerPage(QWidget):
         if self._uv_thread and self._uv_thread.isRunning():
             return
 
+        self._last_start_error = ""
         port = self._port_spin.value()
         grpc_enabled = self._grpc_chk.isChecked()
         self._config.set("api.port", port)
@@ -53,13 +60,13 @@ class ApiServerPage(QWidget):
         self._btn_stop.setEnabled(True)
         self._port_spin.setEnabled(False)
         self._grpc_chk.setEnabled(False)
-        self._health_lbl.setText("等待服务健康检查...")
-        self._health_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+        set_status_label(self._health_lbl, "等待服务健康检查...", "MutedText")
 
         host = str(get_gui_default("api_server.host"))
         self._uv_thread = _UvicornThread(host, port, parent=self)
         self._uv_thread.log_line.connect(self._append_log)
         self._uv_thread.started_ok.connect(self._on_started)
+        self._uv_thread.error_occurred.connect(self._on_start_error)
         self._uv_thread.stopped.connect(self._on_stopped)
         self._uv_thread.start()
 
@@ -79,8 +86,8 @@ class ApiServerPage(QWidget):
         self._health_timer.stop()
 
     def _on_started(self, port: int) -> None:
-        self._status_dot.setStyleSheet("color:#10B981; font-size:16px;")
-        self._status_lbl.setText("运行中")
+        set_status_label(self._status_dot, "●", "StatusDot")
+        set_status_label(self._status_lbl, "运行中", STATUS_SUCCESS)
         url = f"http://{get_gui_default('api_server.host')}:{port}"
         self._url_lbl.setText(url)
         self._health_timer.start()
@@ -89,9 +96,37 @@ class ApiServerPage(QWidget):
             level="OK",
         )
 
+    def _restore_idle_controls(self) -> None:
+        set_status_label(self._status_dot, "●", "StatusDotIdle")
+        self._btn_start.setEnabled(True)
+        self._btn_stop.setEnabled(False)
+        self._port_spin.setEnabled(True)
+        self._grpc_chk.setEnabled(True)
+        self._health_timer.stop()
+
+    def _on_start_error(self, error: str) -> None:
+        self._last_start_error = str(error or "unknown error")
+        self._restore_idle_controls()
+        set_status_label(self._status_lbl, "启动失败", STATUS_ERROR)
+        self._url_lbl.setText("")
+        set_status_label(
+            self._health_lbl,
+            f"启动失败: {self._last_start_error}",
+            STATUS_ERROR,
+        )
+        self._append_log(f"[错误] API 服务启动失败: {self._last_start_error}")
+        ToastNotification.show_message(
+            f"API 服务启动失败: {self._last_start_error}",
+            level="ERROR",
+        )
+
     def _on_stopped(self) -> None:
-        self._status_dot.setStyleSheet("color:#374151; font-size:16px;")
-        self._status_lbl.setText("已停止")
+        if self._last_start_error:
+            self._restore_idle_controls()
+            self._last_start_error = ""
+            return
+        set_status_label(self._status_dot, "●", "StatusDotIdle")
+        set_status_label(self._status_lbl, "已停止", "MutedText")
         self._url_lbl.setText("")
         self._health_lbl.setText("")
         self._btn_start.setEnabled(True)
@@ -120,14 +155,16 @@ class ApiServerPage(QWidget):
                 timeout=get_gui_float_default("api_server.health_timeout_sec"),
             ) as response:
                 if response.status == 200:
-                    self._health_lbl.setText("健康检查通过: /health 可用")
-                    self._health_lbl.setStyleSheet("color:#10B981; font-size:11px;")
+                    set_status_label(
+                        self._health_lbl,
+                        "健康检查通过: /health 可用",
+                        STATUS_SUCCESS,
+                    )
                     return
         except Exception:
             logger.debug("健康检查失败。", exc_info=True)
 
-        self._health_lbl.setText("健康检查超时。")
-        self._health_lbl.setStyleSheet("color:#EF4444; font-size:11px;")
+        set_status_label(self._health_lbl, "健康检查超时。", STATUS_ERROR)
 
 
     def closeEvent(self, event) -> None:
