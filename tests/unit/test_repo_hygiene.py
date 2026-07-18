@@ -68,12 +68,16 @@ def test_local_artifact_ignore_rules_cover_training_outputs():
         "/tests/pytest_tmp*/",
         "datasets/**/*.cache",
         "datasets/**/*.npy",
+        "!yolov8/weights/",
+        "yolov8/weights/*",
+        "!yolov8/weights/.gitkeep",
         "*.engine",
         "*.torchscript",
         "wandb/",
         "mlruns/",
     ):
         assert expected in gitignore
+    assert (ROOT / "yolov8" / "weights" / ".gitkeep").is_file()
 
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for expected in ('"datasets"', '"runs"', '"weights"', '"output"'):

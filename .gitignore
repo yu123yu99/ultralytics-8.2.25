@@ -190,6 +190,9 @@ runs/
 # yolov8/config/datasets/ or another tracked config directory instead.
 /datasets/
 weights/
+!yolov8/weights/
+yolov8/weights/*
+!yolov8/weights/.gitkeep
 minicpm-v-2/
 assets/weights/
 .tmp_yolox_repo/
