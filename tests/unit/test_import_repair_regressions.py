@@ -27,8 +27,26 @@ def test_gesture_engine_uses_pyside6_and_remains_base_plugin_compatible():
     from yolov8.plugins.gesture_engine import GestureEngine
 
     class Config:
-        def get(self, _key, default=None):
-            return default
+        values = {
+            "plugins.gesture.enabled": False,
+            "plugins.gesture.camera_index": 0,
+            "plugins.gesture.model_path": "yolov8/weights/hand_landmarker.task",
+            "plugins.gesture.model_url": "https://example.test/hand_landmarker.task",
+            "plugins.gesture.model_sha256": "test-sha256",
+            "plugins.gesture.auto_download_model": False,
+            "plugins.gesture.download_timeout_sec": 10.0,
+            "plugins.gesture.download_chunk_bytes": 1024,
+            "plugins.gesture.max_num_hands": 1,
+            "plugins.gesture.sensitivity": 0.7,
+            "plugins.gesture.tracking_sensitivity": 0.5,
+            "plugins.gesture.debounce_frames": 5,
+            "plugins.gesture.thread_sleep_ms": 30,
+            "plugins.gesture.gesture_map": {},
+            "plugins.gesture.stop_timeout_ms": 3000,
+        }
+
+        def get(self, key, default=None):
+            return self.values.get(key, default)
 
     engine = GestureEngine(Config())
 

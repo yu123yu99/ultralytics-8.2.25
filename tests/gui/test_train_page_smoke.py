@@ -1,4 +1,5 @@
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 from yolov8.gui.widgets import toast_notification as toast_module
@@ -209,6 +210,135 @@ def test_train_page_resource_guard_blocks_start(qtbot, monkeypatch, tmp_path):
     assert page._thread is None
     assert page._status_lbl.objectName() == "StatusWarn"
     assert notifications[-1][1] == "WARN"
+
+
+def test_train_page_missing_dataset_reports_status_warning(qtbot, monkeypatch):
+    notifications = []
+    monkeypatch.setattr(
+        toast_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = train_page_module.TrainPage()
+    qtbot.addWidget(page)
+    page._data_yaml_path = ""
+    page._model_pt_path = ""
+
+    page._start_train()
+
+    assert page._thread is None
+    assert page._status_lbl.objectName() == "StatusWarn"
+    assert "请先选择数据集" in page._status_lbl.text()
+    assert notifications[-1][1] == "WARN"
+
+
+def test_train_page_missing_dataset_file_reports_status_error(qtbot, monkeypatch, tmp_path):
+    notifications = []
+    monkeypatch.setattr(
+        toast_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = train_page_module.TrainPage()
+    qtbot.addWidget(page)
+    page._data_yaml_path = str(tmp_path / "missing_data.yaml")
+    page._model_pt_path = ""
+
+    page._start_train()
+
+    assert page._thread is None
+    assert page._status_lbl.objectName() == "StatusError"
+    assert "数据集路径不存在" in page._status_lbl.text()
+    assert "missing_data.yaml" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_train_page_missing_model_file_reports_status_error(qtbot, monkeypatch, tmp_path):
+    data_yaml = tmp_path / "data.yaml"
+    data_yaml.write_text("path: .\ntrain: images\nval: images\n", encoding="utf-8")
+    notifications = []
+    monkeypatch.setattr(
+        toast_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = train_page_module.TrainPage()
+    qtbot.addWidget(page)
+    page._data_yaml_path = str(data_yaml)
+    page._model_pt_path = str(tmp_path / "missing_model.pt")
+
+    page._start_train()
+
+    assert page._thread is None
+    assert page._status_lbl.objectName() == "StatusError"
+    assert "权重文件不存在" in page._status_lbl.text()
+    assert "missing_model.pt" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_train_page_feedback_uses_configured_preview_and_toast_duration(
+    qtbot, monkeypatch, tmp_path
+):
+    defaults = {
+        "train_page.toast_error_message_max_chars": 4,
+        "train_page.toast_error_duration_ms": 1400,
+        "train_page.toast_success_duration_ms": 1200,
+        "train_page.toast_warning_duration_ms": 1300,
+        "train_page.toast_info_duration_ms": 1100,
+    }
+    monkeypatch.setattr(
+        train_page_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    notifications = []
+    monkeypatch.setattr(
+        toast_module.ToastNotification,
+        "show_message",
+        staticmethod(
+            lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+                (message, level, duration_ms)
+            )
+        ),
+    )
+
+    page = train_page_module.TrainPage()
+    qtbot.addWidget(page)
+
+    page._data_yaml_path = ""
+    page._model_pt_path = ""
+    page._start_train()
+    assert notifications[-1][1] == "WARN"
+    assert notifications[-1][2] == 1300
+
+    page._data_yaml_path = str(tmp_path / "missing_data.yaml")
+    page._start_train()
+    assert notifications[-1][1] == "ERROR"
+    assert notifications[-1][2] == 1400
+
+    saved = {}
+    monkeypatch.setattr(page._config, "set", lambda key, value: saved.__setitem__(key, value))
+    monkeypatch.setattr(page._config, "save", lambda: saved.__setitem__("_saved", True))
+    page._on_model_artifacts_ready({"primary_rel_path": "yolov8/weights/best.pt"})
+    assert notifications[-1][1] == "OK"
+    assert notifications[-1][2] == 1200
+
+    page._on_train_error("abcdefghij")
+    assert notifications[-1][0].endswith("abcd...")
+    assert notifications[-1][1] == "ERROR"
+    assert notifications[-1][2] == 1400
+
+
+def test_train_page_feedback_has_no_inline_toast_or_error_slice():
+    source = Path(train_page_module.__file__).read_text(encoding="utf-8")
+
+    assert "msg[:40]" not in source
+    assert "message[:40]" not in source
+    assert 'ToastNotification.show_message("请先选择数据集 YAML 文件。"' not in source
 
 
 def test_train_page_classification_dataset_uses_directory_picker(qtbot, monkeypatch, tmp_path):
@@ -489,6 +619,28 @@ def test_train_page_parses_runtime_marker(qtbot):
 
     assert page._runtime_workers_detail_lbl.text() == "Workers: 2"
     assert page._runtime_cache_detail_lbl.text() == "Cache: disk"
+
+
+def test_train_page_reports_graceful_stop_instead_of_completion(qtbot):
+    page = train_page_module.TrainPage()
+    qtbot.addWidget(page)
+    page._stop_requested = True
+
+    page._on_train_finished()
+
+    assert page._status_lbl.objectName() == "StatusWarn"
+    assert "已停止" in page._status_lbl.text()
+    assert "已停止" in page._stage_detail_lbl.text()
+    assert page._stop_requested is False
+
+
+def test_train_page_parses_subprocess_stopped_marker(qtbot):
+    page = train_page_module.TrainPage()
+    qtbot.addWidget(page)
+
+    page._handle_process_output_line("__CODEX_STOPPED__\n")
+
+    assert page._stop_requested is True
 
 
 def test_train_page_stop_all_requests_graceful_process_stop_by_default(qtbot):

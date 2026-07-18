@@ -7,6 +7,34 @@ from yolov8.gui.widgets import multi_site_health_trend_page as page_module
 from yolov8.gui.widgets.nav_bar import NavBar
 
 
+def _trend_bundle(tmp_path, **kwargs):
+    return SimpleNamespace(
+        report_id=kwargs.get("report_id", "health_001"),
+        generated_at=kwargs.get("generated_at", "2026-04-22 10:00:00"),
+        period_days=kwargs.get("period_days", 7),
+        site_filter=kwargs.get("site_filter", ""),
+        point_count=kwargs.get("point_count", 1),
+        markdown_path=str(kwargs.get("markdown_path", tmp_path / "health.md")),
+        json_path=str(kwargs.get("json_path", tmp_path / "health.json")),
+        predictions=kwargs.get("predictions", []),
+        points=kwargs.get(
+            "points",
+            [
+                SimpleNamespace(
+                    date_label="2026-04-22",
+                    site_name="site-a",
+                    group_name="group-a",
+                    risk_score=18.0,
+                    risk_level="低",
+                    open_ticket_total=0,
+                    alert_total=1,
+                    latest_stability_status="稳定",
+                )
+            ],
+        ),
+    )
+
+
 def test_multi_site_health_trend_page_refreshes_report_and_runs_followups(qtbot, monkeypatch, tmp_path):
     notifications = []
     capture_calls = []
@@ -156,3 +184,94 @@ def test_multi_site_health_trend_page_support_matrix_visible(qtbot, monkeypatch,
     assert page._support_table.rowCount() > 0
     assert page._support_summary_lbl.text()
     assert page._support_table.item(0, 0).text()
+
+
+def test_multi_site_health_trend_page_refresh_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        page_module,
+        "list_multi_site_registry_sites",
+        lambda **kwargs: (_ for _ in ()).throw(OSError("health registry locked")),
+    )
+    monkeypatch.setattr(page_module, "list_multi_site_registry_groups", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "generate_multi_site_health_trend_report", lambda **kwargs: _trend_bundle(tmp_path))
+    monkeypatch.setattr(page_module, "run_multi_site_health_prediction_followups", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_health_prediction_followups", lambda **kwargs: [])
+
+    page = page_module.MultiSiteHealthTrendPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    assert "health registry locked" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert page._group_combo.signalsBlocked() is False
+    assert page._site_combo.signalsBlocked() is False
+    assert page._trend_table.rowCount() == 0
+    assert page._prediction_table.rowCount() == 0
+    assert "health registry locked" in page._detail_text.toPlainText()
+
+
+def test_multi_site_health_trend_page_capture_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    notifications = []
+    monkeypatch.setattr(
+        page_module,
+        "list_multi_site_registry_sites",
+        lambda **kwargs: [SimpleNamespace(site_id="site_a", site_name="site-a", group_name="group-a", enabled=True)],
+    )
+    monkeypatch.setattr(page_module, "list_multi_site_registry_groups", lambda **kwargs: ["group-a"])
+    monkeypatch.setattr(page_module, "generate_multi_site_health_trend_report", lambda **kwargs: _trend_bundle(tmp_path))
+    monkeypatch.setattr(page_module, "run_multi_site_health_prediction_followups", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_health_prediction_followups", lambda **kwargs: [])
+    monkeypatch.setattr(
+        page_module,
+        "record_multi_site_health_snapshot",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("snapshot writer locked")),
+    )
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.MultiSiteHealthTrendPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._capture_snapshot()
+
+    assert "snapshot writer locked" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert notifications[-1][1] == "ERROR"
+    assert "snapshot writer locked" in notifications[-1][0]
+
+
+def test_multi_site_health_trend_page_open_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    notifications = []
+    report_path = tmp_path / "health.md"
+    report_path.write_text("# health", encoding="utf-8")
+    monkeypatch.setattr(
+        page_module,
+        "list_multi_site_registry_sites",
+        lambda **kwargs: [SimpleNamespace(site_id="site_a", site_name="site-a", group_name="group-a", enabled=True)],
+    )
+    monkeypatch.setattr(page_module, "list_multi_site_registry_groups", lambda **kwargs: ["group-a"])
+    monkeypatch.setattr(
+        page_module,
+        "generate_multi_site_health_trend_report",
+        lambda **kwargs: _trend_bundle(tmp_path, markdown_path=report_path),
+    )
+    monkeypatch.setattr(page_module, "run_multi_site_health_prediction_followups", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_health_prediction_followups", lambda **kwargs: [])
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    monkeypatch.setattr(page_module.QDesktopServices, "openUrl", staticmethod(lambda url: False))
+
+    page = page_module.MultiSiteHealthTrendPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._open_last_report()
+
+    assert "打开趋势报告失败" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert notifications[-1][1] == "ERROR"
+    assert "打开趋势报告失败" in notifications[-1][0]

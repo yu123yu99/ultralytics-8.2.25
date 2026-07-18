@@ -12,6 +12,7 @@ from yolov8.gui.main_window.layout_manager import LayoutManager
 from yolov8.gui.widgets.command_palette_dialog import CommandPaletteDialog
 from yolov8.gui.widgets.dataset_page import DatasetPage
 from yolov8.gui.widgets.industrial_access_center_page import IndustrialAccessCenterPage
+from yolov8.gui.widgets.lazy_tab_center_page import LazyTabCenterPage
 from yolov8.gui.widgets.model_delivery_page import ModelDeliveryCenterPage
 from yolov8.gui.widgets.model_evaluation_center_page import ModelEvaluationCenterPage
 from yolov8.gui.widgets.multi_site_ops_center_page import MultiSiteOpsCenterPage
@@ -79,6 +80,20 @@ HIDDEN_PLUGIN_ECOSYSTEM_ENTRIES = {
 }
 
 
+class _ContextFailurePage(QWidget):
+    def apply_navigation_context(self, context):
+        raise RuntimeError("context handler failed")
+
+
+class _ContextFailureCenterPage(LazyTabCenterPage):
+    TITLE = "上下文失败中心"
+    SHOW_OVERVIEW = False
+    TAB_DEFS = (("failing_context", "失败上下文", "unused", "UnusedPage"),)
+
+    def _make_factory(self, module_path: str, class_name: str):
+        return lambda: _ContextFailurePage(parent=self)
+
+
 def _nav_ids() -> list[str]:
     return [page_id for _title, _expanded, items in NavBar._SECTIONS for page_id, _label, _icon in items]
 
@@ -139,6 +154,8 @@ def test_nav_visual_state_can_expand_collapsed_sidebar(qtbot):
 
     assert nav.maximumWidth() == nav._COLLAPSED_W
     assert "\u60ac\u505c\u5de6\u4fa7\u5bfc\u822a\u53ef\u5c55\u5f00\u6587\u5b57" in nav._buttons["home"].statusTip()
+    assert all(button.accessibleName() for button in nav._buttons.values())
+    assert nav._buttons["home"].accessibleName() == "主控台"
 
     nav._apply_visual_collapsed_state(False, animated=False)
 
@@ -259,6 +276,39 @@ def test_layout_manager_get_page_resolves_hidden_alias_to_center_tab(qtbot):
     assert "acceptance_report_center" not in manager._pages
 
 
+def test_main_window_command_target_opens_alert_and_rtsp_center_tabs(qtbot):
+    container = QWidget()
+    qtbot.addWidget(container)
+    manager = LayoutManager(container)
+
+    class _NavBar:
+        def blockSignals(self, _blocked):
+            return False
+
+        def set_page(self, _page_id):
+            return None
+
+    class _Window:
+        nav_bar = _NavBar()
+        _layout_manager = manager
+
+        @staticmethod
+        def open_quick_action(_page_id):
+            return False
+
+    window = _Window()
+
+    MainWindow._open_command_target(window, "alert_rule")
+    safety_center = manager._pages["safety_audit_center"]
+    assert _current_center_tab_id(safety_center) == "alert_rule"
+    assert manager.get_loaded_center_tab("safety_audit_center", "alert_rule") is not None
+
+    MainWindow._open_command_target(window, "rtsp_manager")
+    industrial_center = manager._pages["industrial_access_center"]
+    assert _current_center_tab_id(industrial_center) == "rtsp_manager"
+    assert manager.get_loaded_center_tab("industrial_access_center", "rtsp_manager") is not None
+
+
 def _current_center_tab_id(page) -> str:
     if hasattr(page, "_tab_id_for_index"):
         return page._tab_id_for_index(page._tabs.currentIndex())
@@ -296,6 +346,20 @@ def test_center_pages_start_with_overview_and_track_recent_tabs(qtbot):
     assert "多模型对比" in page._recent_lbl.text()
     assert page._status_value_labels["已加载模块"].text() == "1"
     assert page._status_value_labels["最近使用"].text() == "1"
+
+
+def test_lazy_center_keeps_tab_open_when_child_context_handler_fails(qtbot):
+    page = _ContextFailureCenterPage()
+    qtbot.addWidget(page)
+
+    loaded = page.set_current_tab(
+        "failing_context",
+        context={"target_tab": "failing_context", "site_id": "site_a"},
+    )
+
+    assert loaded is not None
+    assert page._tabs.currentIndex() == 0
+    assert page._loaded_pages["failing_context"] is loaded
 
 
 def test_center_overview_uses_real_business_status_sources(qtbot, monkeypatch):

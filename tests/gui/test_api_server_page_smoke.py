@@ -58,6 +58,39 @@ def test_api_server_page_started_and_stopped_update_status(qtbot, monkeypatch):
     assert notifications[-1][1] == "INFO"
 
 
+def test_api_server_page_start_failure_recovers_controls_and_reports_error(qtbot, monkeypatch):
+    page = api_server_page_module.ApiServerPage()
+    qtbot.addWidget(page)
+
+    notifications = []
+    monkeypatch.setattr(
+        api_server_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO": notifications.append((message, level)),
+    )
+
+    page._btn_start.setEnabled(False)
+    page._btn_stop.setEnabled(True)
+    page._port_spin.setEnabled(False)
+    page._grpc_chk.setEnabled(False)
+    page._health_timer.start()
+
+    page._on_start_error("address already in use")
+    page._on_stopped()
+
+    assert page._status_lbl.text() == "启动失败"
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert page._health_lbl.objectName() == "StatusErrorLabel"
+    assert "address already in use" in page._health_lbl.text()
+    assert "address already in use" in page._log_edit.toPlainText()
+    assert page._btn_start.isEnabled() is True
+    assert page._btn_stop.isEnabled() is False
+    assert page._port_spin.isEnabled() is True
+    assert page._grpc_chk.isEnabled() is True
+    assert page._health_timer.isActive() is False
+    assert notifications[-1][1] == "ERROR"
+
+
 def test_api_server_page_health_check_updates_label(qtbot, monkeypatch):
     page = api_server_page_module.ApiServerPage()
     qtbot.addWidget(page)
@@ -116,3 +149,24 @@ def test_uvicorn_thread_creates_api_app_when_module_global_is_uninitialized(monk
 
     assert captured["config"]["app"] is created_app
     assert captured["server_ran"] is True
+
+
+def test_uvicorn_thread_emits_start_error_when_api_app_unavailable(monkeypatch):
+    from yolov8.api import server as api_server_module
+
+    monkeypatch.setattr(api_server_module, "app", None)
+    monkeypatch.setattr(api_server_module, "create_app", lambda: None)
+
+    thread = api_server_page_module._UvicornThread("127.0.0.1", 8123)
+    errors = []
+    logs = []
+    stopped = []
+    thread.error_occurred.connect(errors.append)
+    thread.log_line.connect(logs.append)
+    thread.stopped.connect(lambda: stopped.append(True))
+
+    thread.run()
+
+    assert errors == ["API application is not available"]
+    assert "[错误] API application is not available" in logs
+    assert stopped == [True]

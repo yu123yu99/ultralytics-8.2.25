@@ -58,7 +58,7 @@ def test_data_flywheel_rejects_sample_when_vlm_query_raises(monkeypatch):
 
     class FailingRouter:
         def __init__(self, cfg):
-            pass
+            self.cfg = cfg
 
         def query(self, request):
             raise RuntimeError("vlm query failed")

@@ -130,6 +130,9 @@ def test_audit_logger_uses_configured_runtime_parameters(tmp_path, monkeypatch):
             "audit.batch_size": 7,
             "audit.flush_interval_sec": 0.34,
             "audit.writer_join_timeout_sec": 1.2,
+            "audit.queue_maxsize": 123,
+            "audit.alert_enqueue_timeout_sec": 0.2,
+            "audit.clip_error_max_chars": 321,
         }
     )
 
@@ -162,7 +165,8 @@ def test_audit_logger_uses_configured_runtime_parameters(tmp_path, monkeypatch):
 
     class FakeThread:
         def __init__(self, *args, **kwargs):
-            pass
+            self.args = args
+            self.kwargs = kwargs
 
         def start(self):
             return None
@@ -181,6 +185,9 @@ def test_audit_logger_uses_configured_runtime_parameters(tmp_path, monkeypatch):
     assert logger._queue_get_timeout_sec == 0.12
     assert logger._batch_size == 7
     assert logger._flush_interval_sec == 0.34
+    assert logger._queue.maxsize == 123
+    assert logger._alert_enqueue_timeout_sec == 0.2
+    assert logger._clip_error_max_chars == 321
     assert connect_calls[0]["timeout"] == 8.0
     assert connect_calls[1]["timeout"] == 8.0
     assert connect_calls[-1]["join_timeout"] == 1.2
@@ -204,6 +211,9 @@ def test_runtime_defaults_are_declared_in_unified_config_files():
         assert data["audit"]["batch_size"] == 50
         assert data["audit"]["flush_interval_sec"] == 0.5
         assert data["audit"]["writer_join_timeout_sec"] == 5.0
+        assert data["audit"]["queue_maxsize"] == 10000
+        assert data["audit"]["alert_enqueue_timeout_sec"] == 0.25
+        assert data["audit"]["clip_error_max_chars"] == 1000
 
         assert data["blackbox"]["vlm_report"]["enabled"] is True
         assert data["blackbox"]["vlm_report"]["backend"] == "mock"

@@ -1,23 +1,56 @@
+from pathlib import Path
 from types import SimpleNamespace
+
+from PySide6.QtCore import Qt
 
 from yolov8.gui.widgets import validate_page as validate_page_module
 from yolov8.gui.widgets import validate_page_helpers as validate_helpers_module
+from yolov8.gui.widgets import validate_page_run as validate_page_run_module
+from yolov8.utils.common import path as path_module
 from yolov8.utils.yolo_legacy_runtime import LegacyRuntimeInfo, LegacyValResult
 
 
 class _SupportProfileStub:
-    def __init__(self, version: str, task_label: str, enabled: set[str], reason: str = "", notes=None):
+    def __init__(
+        self,
+        version: str,
+        task_label: str,
+        enabled: set[str],
+        reason: str = "",
+        notes=None,
+        *,
+        family: str = "",
+        task_type: str = "",
+    ):
         self.version = version
         self.task_label = task_label
         self._enabled = set(enabled)
         self._reason = reason
         self.notes = list(notes or [])
+        self.family = family
+        self.task_type = task_type
 
     def capability_enabled(self, capability: str) -> bool:
         return capability in self._enabled
 
     def capability_reason(self, capability: str) -> str:
         return "" if capability in self._enabled else self._reason
+
+
+def test_attach_modern_validation_metadata_uses_runtime_save_dir(tmp_path):
+    metrics_dir = tmp_path / "metrics-output"
+    validator_dir = tmp_path / "validator-output"
+    model = SimpleNamespace(validator=SimpleNamespace(save_dir=validator_dir))
+
+    payload = validate_helpers_module._attach_modern_validation_metadata(
+        {}, SimpleNamespace(save_dir=metrics_dir), model
+    )
+    fallback_payload = validate_helpers_module._attach_modern_validation_metadata(
+        {}, SimpleNamespace(), model
+    )
+
+    assert Path(payload["validation_save_dir"]) == metrics_dir.resolve()
+    assert Path(fallback_payload["validation_save_dir"]) == validator_dir.resolve()
 
 
 def test_validate_page_uses_extracted_helpers_and_sections(qtbot):
@@ -28,6 +61,7 @@ def test_validate_page_uses_extracted_helpers_and_sections(qtbot):
     assert validate_page_module._ValidateThread.__module__.endswith(
         "validate_page_helpers"
     )
+    assert validate_page_module._ValidateThread.run.__qualname__ == "_ValidateThread.run"
     assert validate_page_module._MisDetectExportThread.__module__.endswith(
         "validate_page_helpers"
     )
@@ -37,6 +71,147 @@ def test_validate_page_uses_extracted_helpers_and_sections(qtbot):
     )
     assert page._btn_val.text() == "开始验证"
     assert "mAP50" in page._result_labels
+    assert page._support_panel.objectName() == "Card"
+    assert page._support_table.verticalHeader().isHidden()
+
+
+def test_validate_page_shutdown_waits_for_workers_and_releases_references(qtbot):
+    class _Worker:
+        def __init__(self, *, export=False):
+            self.running = True
+            self.requested = False
+            self.wait_calls = []
+            self.export = export
+
+        def isRunning(self):
+            return self.running
+
+        def requestInterruption(self):
+            self.requested = True
+
+        def request_stop(self):
+            self.requested = True
+
+        def wait(self, timeout):
+            self.wait_calls.append(timeout)
+            self.running = False
+            return True
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    validation_worker = _Worker()
+    export_worker = _Worker(export=True)
+    page._thread = validation_worker
+    page._export_thread = export_worker
+
+    assert page.shutdown_background_tasks(timeout_ms=100) is True
+    assert validation_worker.requested is True
+    assert export_worker.requested is True
+    assert validation_worker.wait_calls
+    assert export_worker.wait_calls
+    assert page._thread is None
+    assert page._export_thread is None
+
+
+def test_validate_page_shutdown_retains_running_worker_after_timeout(qtbot):
+    class _Worker:
+        requested = False
+
+        @staticmethod
+        def isRunning():
+            return True
+
+        def requestInterruption(self):
+            self.requested = True
+
+        @staticmethod
+        def wait(_timeout):
+            return False
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    worker = _Worker()
+    page._thread = worker
+
+    assert page.shutdown_background_tasks(timeout_ms=0) is False
+    assert worker.requested is True
+    assert page._thread is worker
+
+
+def test_validate_page_close_does_not_require_shutdown_timeout_without_workers(qtbot, monkeypatch):
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    monkeypatch.setattr(page._config, "get", lambda _key, default=None: default)
+
+    assert page.close() is True
+
+
+def test_validate_page_invalid_shutdown_timeout_keeps_running_worker_attached(qtbot, monkeypatch):
+    class _Worker:
+        requested = False
+
+        @staticmethod
+        def isRunning():
+            return True
+
+        def requestInterruption(self):
+            self.requested = True
+
+        @staticmethod
+        def wait(_timeout):
+            raise AssertionError("invalid timeout must not enter a blocking wait")
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    worker = _Worker()
+    page._thread = worker
+    monkeypatch.setattr(page._config, "get", lambda _key, default=None: "invalid")
+
+    assert page.shutdown_background_tasks() is False
+    assert worker.requested is True
+    assert page._thread is worker
+
+
+def test_validate_page_running_export_button_requests_stop(qtbot):
+    class _Worker:
+        requested = False
+
+        @staticmethod
+        def isRunning():
+            return True
+
+        def request_stop(self):
+            self.requested = True
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    worker = _Worker()
+    page._export_thread = worker
+
+    page._on_export_start()
+
+    assert worker.requested is True
+    assert page._btn_export.isEnabled() is False
+    assert page._btn_export.text() == "正在停止..."
+
+    page._on_export_thread_finished()
+    assert page._btn_export.isEnabled() is True
+    assert page._btn_export.text() == "导出漏检图片"
+
+
+def test_validate_page_hard_export_requires_ultralytics_detection_profile(qtbot):
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    page._capability_profile = SimpleNamespace(
+        task_type="detect",
+        loader_name="LegacyRuntimeBridge",
+        capability_enabled=lambda _name: True,
+    )
+
+    assert page._can_export_hard_examples() is False
+
+    page._capability_profile.loader_name = "YOLO"
+    assert page._can_export_hard_examples() is True
 
 
 def test_validate_thread_uses_validation_config(monkeypatch):
@@ -142,6 +317,58 @@ def test_validate_page_support_matrix_visible(qtbot, monkeypatch):
     assert "2 个家族/任务条目" in page._support_summary_lbl.text()
 
 
+def test_validate_page_support_matrix_uses_theme_selection_for_current_profile(qtbot, monkeypatch):
+    profiles = [
+        _SupportProfileStub(
+            "YOLO26",
+            "detect",
+            {"train", "validate", "predict"},
+            family="yolo26",
+            task_type="detect",
+        ),
+        _SupportProfileStub(
+            "YOLOv8",
+            "detect",
+            {"train", "validate", "predict"},
+            family="yolov8",
+            task_type="detect",
+        ),
+    ]
+    monkeypatch.setattr(
+        validate_page_module,
+        "build_yolo_support_matrix",
+        lambda config=None: profiles,
+    )
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    page._capability_profile = profiles[1]
+
+    page._refresh_support_panel()
+
+    assert [index.row() for index in page._support_table.selectionModel().selectedRows()] == [1]
+    assert all(
+        page._support_table.item(1, column).background().style() == Qt.BrushStyle.NoBrush
+        for column in range(page._support_table.columnCount())
+    )
+
+
+def test_validate_page_scrolls_to_read_support_matrix_on_compact_viewport(qtbot):
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    page.resize(900, 600)
+    page.show()
+    qtbot.waitExposed(page)
+
+    scroll_bar = page._content_scroll.verticalScrollBar()
+    assert scroll_bar.maximum() > 0
+    assert page._support_table.minimumHeight() == 220
+
+    page._content_scroll.ensureWidgetVisible(page._support_table)
+    qtbot.waitUntil(lambda: scroll_bar.value() > 0)
+
+    assert page._support_table.viewport().height() >= page._support_table.rowHeight(0)
+
+
 def test_validate_page_can_switch_to_recent_trained_model(qtbot, monkeypatch):
     class _DummyConfig:
         def get(self, key: str, default=None):
@@ -178,6 +405,33 @@ def test_validate_page_can_switch_to_recent_trained_model(qtbot, monkeypatch):
     assert page._model_path == "yolov8/weights/shape3_best.pt"
     assert page._model_path_lbl.text() == "shape3_best.pt"
     assert notifications[-1] == ("已切换到最近训练模型：shape3_best.pt", "OK")
+
+
+def test_validate_page_recovers_from_missing_config_default(qtbot, monkeypatch, tmp_path):
+    weights_dir = tmp_path / "yolov8" / "weights"
+    weights_dir.mkdir(parents=True)
+    (weights_dir / "manual_custom.pt").write_bytes(b"manual")
+
+    class _DummyConfig:
+        def get(self, key: str, default=None):
+            if key in {"paths.data_config", "training.model_path"}:
+                return ""
+            return default
+
+        def get_model_path(self, default: str = "yolov8/weights/yolov8n.pt") -> str:
+            return "yolov8/weights/missing_default.pt"
+
+    class _PathHelper:
+        project_root = tmp_path
+
+    monkeypatch.setattr(validate_page_module, "GUIConfigManager", lambda: _DummyConfig())
+    monkeypatch.setattr(path_module, "get_path_helper", lambda: _PathHelper())
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+
+    assert page._model_path == "yolov8/weights/manual_custom.pt"
+    assert page._model_path_lbl.text() == "manual_custom.pt"
 
 
 def test_validate_page_can_switch_to_recommended_model(qtbot, monkeypatch):
@@ -256,6 +510,11 @@ def test_validate_page_records_result_to_model_library(qtbot, monkeypatch):
     monkeypatch.setattr(validate_page_module, "find_preferred_trained_model", lambda _cfg: "")
     monkeypatch.setattr(
         validate_page_module,
+        "resolve_available_model_path",
+        lambda cfg: cfg.get_model_path(),
+    )
+    monkeypatch.setattr(
+        validate_page_module,
         "record_model_validation_result",
         lambda model_path, data_path, result: saved.append((model_path, data_path, result)),
     )
@@ -286,6 +545,88 @@ def test_validate_page_records_result_to_model_library(qtbot, monkeypatch):
         "目标检测验证完成 mAP50=0.8800 / Precision=0.8200 / Recall=0.7900，已记录到模型库排行榜并生成中文报告",
         "OK",
     )
+
+
+def test_validate_page_error_feedback_uses_configured_preview_and_toast_duration(qtbot, monkeypatch):
+    defaults = {
+        "validate_page.progress_error_preview_max_chars": 6,
+        "validate_page.toast_error_message_max_chars": 4,
+        "validate_page.toast_error_duration_ms": 1400,
+    }
+    monkeypatch.setattr(
+        validate_page_run_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    notifications = []
+    monkeypatch.setattr(
+        validate_page_run_module.ToastNotification,
+        "show_message",
+        staticmethod(
+            lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+                (message, level, duration_ms)
+            )
+        ),
+    )
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+
+    page._on_error("abcdefghij")
+
+    assert page._progress_msg.text().endswith("abcdef...")
+    assert notifications[-1][0].endswith("abcd...")
+    assert notifications[-1][1] == "ERROR"
+    assert notifications[-1][2] == 1400
+
+
+def test_validate_page_warning_feedback_previews_exception_and_uses_duration(qtbot, monkeypatch):
+    defaults = {
+        "validate_page.progress_error_preview_max_chars": 6,
+        "validate_page.toast_error_message_max_chars": 4,
+        "validate_page.toast_warning_duration_ms": 1300,
+    }
+    monkeypatch.setattr(
+        validate_page_run_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        validate_page_module,
+        "record_model_validation_result",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("abcdefghij")),
+    )
+    notifications = []
+    monkeypatch.setattr(
+        validate_page_run_module.ToastNotification,
+        "show_message",
+        staticmethod(
+            lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+                (message, level, duration_ms)
+            )
+        ),
+    )
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    page._model_path = "yolov8/weights/custom_best.pt"
+    page._data_path = "data/test.yaml"
+
+    page._on_result({"mAP50": 0.88, "Precision": 0.82, "Recall": 0.79})
+
+    assert notifications[-1][0].endswith("abcd...")
+    assert notifications[-1][1] == "WARN"
+    assert notifications[-1][2] == 1300
+
+
+def test_validate_page_has_no_inline_error_preview_slices():
+    source = Path(validate_page_run_module.__file__).read_text(encoding="utf-8")
+
+    assert "msg[:80]" not in source
+    assert "msg[:40]" not in source
+    assert "：{exc}" not in source
 
 
 def test_validate_page_classification_result_uses_dynamic_metric_cards(qtbot, monkeypatch):

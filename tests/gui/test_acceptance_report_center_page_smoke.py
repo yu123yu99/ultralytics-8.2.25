@@ -39,6 +39,35 @@ def _make_report(tmp_path: Path, report_id: str, generated_at: str, **overrides)
     return SimpleNamespace(**data)
 
 
+def _install_acceptance_dependencies(monkeypatch, tmp_path, *, reports=None, bundle=None):
+    reports = list(reports) if reports is not None else [_make_report(tmp_path, "report_1", "2026-04-21 12:00:00")]
+    bundle = bundle or SimpleNamespace(
+        bundle_dir=str(tmp_path / "bundle"),
+        manifest_path=str(tmp_path / "bundle" / "manifest.md"),
+        zip_path=str(tmp_path / "bundle" / "bundle.zip"),
+        report_count=len(reports),
+    )
+    monkeypatch.setattr(page_module, "query_field_acceptance_reports", lambda **_kwargs: list(reports))
+    monkeypatch.setattr(
+        page_module,
+        "build_field_acceptance_report_preview",
+        lambda record: f"验收报告中心\n签字状态：{record.signature_status}\n备注：{record.note or '-'}",
+    )
+    monkeypatch.setattr(
+        page_module,
+        "export_field_acceptance_report",
+        lambda **_kwargs: reports[0] if reports else _make_report(tmp_path, "report_generated", "2026-04-21 13:00:00"),
+    )
+    monkeypatch.setattr(page_module, "update_field_acceptance_report", lambda report_id, **_kwargs: reports[0])
+    monkeypatch.setattr(
+        page_module,
+        "archive_field_acceptance_report",
+        lambda report_id, **_kwargs: SimpleNamespace(**(reports[0].__dict__ | {"archived": True})),
+    )
+    monkeypatch.setattr(page_module, "export_field_acceptance_report_bundle", lambda report_ids, **_kwargs: bundle)
+    monkeypatch.setattr(page_module.QDesktopServices, "openUrl", staticmethod(lambda _url: True))
+
+
 def test_acceptance_report_center_page_can_manage_reports(qtbot, monkeypatch, tmp_path):
     state = [
         _make_report(tmp_path, "report_1", "2026-04-21 12:00:00"),
@@ -194,3 +223,207 @@ def test_acceptance_report_center_page_registered_in_navigation_and_layout(qtbot
     assert page.__class__.__name__ == "AcceptanceReportCenterPage"
     assert page._table.property("empty") is True
     assert page._table.property("emptyTitle") == "暂无验收报告"
+
+
+def test_acceptance_report_center_refresh_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    assert page._table.rowCount() == 1
+
+    def _raise_refresh_error(**_kwargs):
+        raise RuntimeError("acceptance index locked")
+
+    monkeypatch.setattr(page_module, "query_field_acceptance_reports", _raise_refresh_error)
+
+    page._refresh_reports()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "刷新验收报告台账失败" in page._status_lbl.text()
+    assert "acceptance index locked" in page._status_lbl.text()
+    assert page._table.rowCount() == 0
+    assert "acceptance index locked" in page._detail_text.toPlainText()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_generate_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    def _raise_generate_error(**_kwargs):
+        raise RuntimeError("export worker failed")
+
+    monkeypatch.setattr(page_module, "export_field_acceptance_report", _raise_generate_error)
+
+    page._on_generate_report()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "生成验收报告失败" in page._status_lbl.text()
+    assert "export worker failed" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_save_meta_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._table.selectRow(0)
+
+    def _raise_update_error(*_args, **_kwargs):
+        raise RuntimeError("signature store locked")
+
+    monkeypatch.setattr(page_module, "update_field_acceptance_report", _raise_update_error)
+
+    page._on_save_meta()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "保存验收报告签字信息失败" in page._status_lbl.text()
+    assert "signature store locked" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_archive_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._table.selectRow(0)
+
+    def _raise_archive_error(*_args, **_kwargs):
+        raise RuntimeError("archive target readonly")
+
+    monkeypatch.setattr(page_module, "archive_field_acceptance_report", _raise_archive_error)
+
+    page._on_archive_report()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "归档验收报告失败" in page._status_lbl.text()
+    assert "archive target readonly" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_open_pdf_failure_reports_status(qtbot, monkeypatch, tmp_path):
+    report = _make_report(tmp_path, "report_1", "2026-04-21 12:00:00", pdf_path=str(tmp_path / "missing.pdf"))
+    _install_acceptance_dependencies(monkeypatch, tmp_path, reports=[report])
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._table.selectRow(0)
+
+    page._on_open_pdf_dir()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "当前报告尚未生成 PDF" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_open_archive_failure_reports_status(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._table.selectRow(0)
+
+    page._on_open_archive_dir()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "当前报告尚未归档" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_export_bundle_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._table.item(0, 0).setCheckState(page_module.Qt.CheckState.Checked)
+
+    def _raise_bundle_error(*_args, **_kwargs):
+        raise RuntimeError("bundle writer locked")
+
+    monkeypatch.setattr(page_module, "export_field_acceptance_report_bundle", _raise_bundle_error)
+
+    page._on_export_bundle()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "批量导出验收报告失败" in page._status_lbl.text()
+    assert "bundle writer locked" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_acceptance_report_center_without_selection_reports_warning(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path, reports=[])
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._on_save_meta()
+    assert page._status_lbl.objectName() == "StatusWarningLabel"
+    assert "请先选择一份验收报告" in page._status_lbl.text()
+
+    page._on_export_bundle()
+    assert page._status_lbl.objectName() == "StatusWarningLabel"
+    assert "请先勾选需要批量导出的报告" in page._status_lbl.text()
+    assert notifications[-1][1] == "WARN"
+
+
+def test_acceptance_report_center_navigation_miss_reports_warning(qtbot, monkeypatch, tmp_path):
+    _install_acceptance_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.AcceptanceReportCenterPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page.apply_navigation_context({"report_id": "missing_report"})
+
+    assert page._status_lbl.objectName() == "StatusWarningLabel"
+    assert "未找到深链上下文对应的验收报告" in page._status_lbl.text()
+    assert notifications[-1][1] == "WARN"

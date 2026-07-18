@@ -10,6 +10,10 @@ from yolov8.attention_modules import config_history as config_history_module
 from yolov8.attention_modules.attention_combiner import ParallelAttentionCombiner
 from yolov8.attention_modules.attention_utils import register_attention_to_layers
 from yolov8.attention_modules.config_history import AttentionConfigHistory
+from yolov8.attention_modules.remover import (
+    remove_all_attention,
+    remove_attention_from_model,
+)
 
 
 class ScaleModule(nn.Module):
@@ -135,3 +139,32 @@ def test_register_attention_to_layers_uses_inferred_channels_and_skips_duplicate
     layer = model.model.model[0]
     assert layer.demo_attention.channels == 4
     assert len(model._attention_hooks) == 1
+
+
+def test_remove_attention_detaches_only_selected_layer_hooks() -> None:
+    model = DummyYoloModel()
+    register_attention_to_layers(
+        model,
+        ChannelAwareAttention,
+        "Demo",
+        default_indices=[0, 1],
+    )
+    first_layer, second_layer = model.model.model
+
+    assert len(model._attention_hooks) == 2
+    assert len(first_layer._forward_hooks) == 1
+    assert len(second_layer._forward_hooks) == 1
+
+    removed = remove_attention_from_model(model, layer_indices=[0])
+
+    assert removed == 1
+    assert not hasattr(first_layer, "demo_attention")
+    assert hasattr(second_layer, "demo_attention")
+    assert len(model._attention_hooks) == 1
+    assert len(first_layer._forward_hooks) == 0
+    assert len(second_layer._forward_hooks) == 1
+
+    assert remove_all_attention(model) == 1
+    assert not hasattr(second_layer, "demo_attention")
+    assert model._attention_hooks == []
+    assert len(second_layer._forward_hooks) == 0

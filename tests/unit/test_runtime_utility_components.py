@@ -160,6 +160,30 @@ def test_simple_tracker_uses_configurable_frame_rate_for_velocity() -> None:
     np.testing.assert_allclose(second[0]["velocity"], np.array([10.0, 0.0, 0.0]))
 
 
+def test_simple_tracker_does_not_reuse_track_across_classes() -> None:
+    tracker = SimpleTracker(iou_threshold=0.1, max_age=2)
+    first = tracker.update(
+        [{"bbox": (0, 0, 10, 10), "class_id": 0, "label": "person"}]
+    )
+    second = tracker.update(
+        [{"bbox": (0, 0, 10, 10), "class_id": 1, "label": "vehicle"}]
+    )
+
+    assert first[0]["track_id"] != second[0]["track_id"]
+
+
+def test_simple_tracker_reuses_track_for_same_class() -> None:
+    tracker = SimpleTracker(iou_threshold=0.1, max_age=2)
+    first = tracker.update(
+        [{"bbox": (0, 0, 10, 10), "class_id": 0, "label": "person"}]
+    )
+    second = tracker.update(
+        [{"bbox": (1, 1, 11, 11), "class_id": 0, "label": "person"}]
+    )
+
+    assert first[0]["track_id"] == second[0]["track_id"]
+
+
 def test_simple_tracker_rejects_invalid_frame_rate() -> None:
     with pytest.raises(ValueError, match="frame_rate"):
         SimpleTracker(frame_rate=0)

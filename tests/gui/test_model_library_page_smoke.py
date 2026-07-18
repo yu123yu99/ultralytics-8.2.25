@@ -223,13 +223,13 @@ def test_model_library_page_action_buttons_follow_capability_matrix(qtbot, monke
         if path_text.endswith("manual_custom.pt"):
             return _SupportProfileStub(
                 "YOLOv4/Darknet",
-                "鐩爣妫€娴?",
+                "目标检测",
                 {"train", "validate", "report", "leaderboard"},
                 reason="当前模型暂未接入统一推理 / A/B / 发布链路。",
             )
         return _SupportProfileStub(
             "YOLO26",
-            "鐩爣妫€娴?",
+            "目标检测",
             {"train", "validate", "predict", "track", "export", "report", "leaderboard", "ab_test", "release"},
         )
 

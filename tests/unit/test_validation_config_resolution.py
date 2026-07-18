@@ -134,6 +134,31 @@ def test_build_validation_params_ignores_none_overrides():
     assert params["save_json"] is False
 
 
+def test_build_validation_params_forwards_output_and_worker_controls():
+    cfg = _Config(
+        {
+            "validation.imgsz": 320,
+            "validation.batch": 2,
+            "validation.device": "cpu",
+            "validation.conf": 0.001,
+            "validation.iou": 0.6,
+            "validation.plots": False,
+            "validation.save_json": False,
+            "validation.workers": 1,
+            "validation.project": "runs/custom-val",
+            "validation.name": "acceptance",
+            "validation.exist_ok": True,
+        }
+    )
+
+    params = build_validation_params(cfg, "data.yaml")
+
+    assert params["workers"] == 1
+    assert params["project"] == "runs/custom-val"
+    assert params["name"] == "acceptance"
+    assert params["exist_ok"] is True
+
+
 def test_resolve_validation_device_auto_prefers_cuda_zero_when_available():
     assert resolve_validation_device("auto", cuda_available=lambda: True) == "0"
 

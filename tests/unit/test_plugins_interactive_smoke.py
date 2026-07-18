@@ -5,7 +5,7 @@
 """
 import sys
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 # ── 动态伪装与 Mock 垫片装载 ───────────────────────────────────────────────────
 
@@ -29,6 +29,8 @@ def setup_module(module):
     _original_modules['cv2'] = sys.modules.get('cv2')
     _original_modules['mediapipe'] = sys.modules.get('mediapipe')
     _original_modules['speech_recognition'] = sys.modules.get('speech_recognition')
+    _original_modules['pyaudio'] = sys.modules.get('pyaudio')
+    _original_modules['whisper'] = sys.modules.get('whisper')
 
     # 1. 伪装 mediapipe
     mock_mp = MagicMock()
@@ -47,6 +49,9 @@ def setup_module(module):
     mock_sr.Recognizer.return_value = mock_recognizer
     mock_sr.Microphone.return_value = mock_mic
     sys.modules['speech_recognition'] = mock_sr
+    sys.modules['pyaudio'] = MagicMock()
+    sys.modules['whisper'] = MagicMock()
+    sys.modules['whisper'].load_model.return_value.transcribe.return_value = {"text": "小牛启动"}
 
     # 现在安全导入我们的插件
     from yolov8.plugins.gesture_engine import GestureEngine as GE
@@ -68,17 +73,13 @@ def safe_connect(signal, cb):
     """
     通用信号槽绑定。
     若是真实的 Qt 信号，注入 DirectConnection 机制以在 Headless 环境下实现跨线程同步触发槽；
-    若是退避的模拟 pyqtSignal 机制，使用常规单参 connect。
+    若是无 Qt 环境下的降级信号，使用常规单参 connect。
     """
     try:
         from PySide6.QtCore import Qt
         signal.connect(cb, Qt.ConnectionType.DirectConnection)
     except Exception:
-        try:
-            from PyQt6.QtCore import Qt
-            signal.connect(cb, Qt.ConnectionType.DirectConnection)
-        except Exception:
-            signal.connect(cb)
+        signal.connect(cb)
 
 # ── 仿真测试用例 ──────────────────────────────────────────────────────────────
 
@@ -94,8 +95,18 @@ def test_gesture_engine_debounce_and_signals():
     config = DummyConfig({
         "plugins.gesture.enabled": True,
         "plugins.gesture.camera_index": 0,
+        "plugins.gesture.model_path": "yolov8/weights/hand_landmarker.task",
+        "plugins.gesture.model_url": "https://example.test/hand_landmarker.task",
+        "plugins.gesture.model_sha256": "test-sha256",
+        "plugins.gesture.auto_download_model": False,
+        "plugins.gesture.download_timeout_sec": 10.0,
+        "plugins.gesture.download_chunk_bytes": 1024,
+        "plugins.gesture.max_num_hands": 1,
+        "plugins.gesture.sensitivity": 0.7,
+        "plugins.gesture.tracking_sensitivity": 0.5,
         "plugins.gesture.debounce_frames": 3,
         "plugins.gesture.thread_sleep_ms": 5,
+        "plugins.gesture.stop_timeout_ms": 3000,
         "plugins.gesture.gesture_map": {"thumbs_up": "tts_action"}
     })
     
@@ -121,20 +132,51 @@ def test_gesture_engine_debounce_and_signals():
     safe_connect(engine.gesture_detected, lambda g: detected_gestures.append(g))
     safe_connect(engine.action_triggered, lambda a: triggered_actions.append(a))
     
-    # 开启线程
-    engine.start()
-    assert engine.is_running is True
-    
-    # 稍微给线程主循环一些切片时间以完成循环
-    time.sleep(0.3)
-    
-    # 关闭线程
-    engine.stop()
+    with patch("yolov8.plugins.gesture_engine.MediaPipeTasksHandTracker", return_value=MagicMock()):
+        # 开启线程
+        engine.start()
+        assert engine.is_running is True
+
+        # 稍微给线程主循环一些切片时间以完成循环
+        time.sleep(0.3)
+
+        # 关闭线程
+        engine.stop()
     assert engine.is_running is False
     
     # 验证信号已被正确发射且防抖判定成功
     assert "thumbs_up" in detected_gestures
     assert "tts_action" in triggered_actions
+
+
+def test_gesture_engine_resets_running_state_when_camera_open_fails():
+    config = DummyConfig({
+        "plugins.gesture.enabled": True,
+        "plugins.gesture.camera_index": 7,
+        "plugins.gesture.model_path": "yolov8/weights/hand_landmarker.task",
+        "plugins.gesture.model_url": "https://example.test/hand_landmarker.task",
+        "plugins.gesture.model_sha256": "test-sha256",
+        "plugins.gesture.auto_download_model": False,
+        "plugins.gesture.download_timeout_sec": 10.0,
+        "plugins.gesture.download_chunk_bytes": 1024,
+        "plugins.gesture.max_num_hands": 1,
+        "plugins.gesture.sensitivity": 0.7,
+        "plugins.gesture.tracking_sensitivity": 0.5,
+        "plugins.gesture.debounce_frames": 5,
+        "plugins.gesture.thread_sleep_ms": 5,
+        "plugins.gesture.gesture_map": {},
+        "plugins.gesture.stop_timeout_ms": 3000,
+    })
+    mock_cv2.VideoCapture.return_value.isOpened.return_value = False
+    engine = GestureEngine(cfg=config)
+
+    try:
+        engine.start()
+        assert engine.wait(1000) is True
+        assert engine.is_running is False
+        mock_cv2.VideoCapture.return_value.release.assert_called()
+    finally:
+        mock_cv2.VideoCapture.return_value.isOpened.return_value = True
 
 
 def test_voice_assistant_listen_timeout_and_wake_signals():
@@ -144,7 +186,14 @@ def test_voice_assistant_listen_timeout_and_wake_signals():
         "plugins.voice_assistant.wake_word": "小牛",
         "plugins.voice_assistant.listen_timeout": 0.05,
         "plugins.voice_assistant.phrase_time_limit": 0.1,
-        "plugins.voice_assistant.asr_backend": "whisper"
+        "plugins.voice_assistant.asr_backend": "whisper",
+        "plugins.voice_assistant.languages.google": "zh-CN",
+        "plugins.voice_assistant.languages.sphinx": "en-US",
+        "plugins.voice_assistant.languages.whisper": "chinese",
+        "plugins.voice_assistant.whisper_model": "base",
+        "plugins.voice_assistant.whisper_device": "auto",
+        "plugins.voice_assistant.ambient_noise_duration": 0.01,
+        "plugins.voice_assistant.stop_timeout_ms": 3000,
     })
     
     assistant = VoiceAssistantPlugin(cfg=config)
@@ -153,16 +202,15 @@ def test_voice_assistant_listen_timeout_and_wake_signals():
     mock_sr.WaitTimeoutError = Exception
     mock_sr.UnknownValueError = Exception
     
-    # 设定 ASR 识别出的语句为“小牛启动”
-    mock_recognizer.recognize_google.return_value = "小牛启动"
-    
     # 强制 _recognizer.listen 只被调用 1 次，随后抛出超时错误以防死循环
     listen_called = False
+    fake_audio = MagicMock()
+    fake_audio.get_raw_data.return_value = b"\x00\x00" * 160
     def mock_listen(source, timeout, phrase_time_limit):
         nonlocal listen_called
         if not listen_called:
             listen_called = True
-            return "fake-audio"
+            return fake_audio
         raise Exception("Timeout-Exit")
         
     mock_recognizer.listen = mock_listen

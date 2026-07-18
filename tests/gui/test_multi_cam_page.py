@@ -1,8 +1,12 @@
 import pytest
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 from yolov8.gui.widgets import multi_cam_page as multi_cam_page_module
-from yolov8.gui.widgets import multi_cam_page_helpers
 from PySide6.QtGui import QImage, QPixmap
+from yolov8.gui.core.multi_camera_runtime import ProcessedCameraFrame
 
 
 @pytest.fixture
@@ -23,6 +27,7 @@ def test_multi_cam_page_initialization(multi_cam_page):
     )
     assert multi_cam_page._btn_run.text() == "开始"
     assert multi_cam_page._thread is None
+    assert multi_cam_page._source_edit.text() == "0; 1"
 
 
 def test_multi_cam_page_spinbox_changes_grid(multi_cam_page, qtbot):
@@ -34,6 +39,26 @@ def test_multi_cam_page_spinbox_changes_grid(multi_cam_page, qtbot):
     assert len(multi_cam_page._displays) == 4
     for label in multi_cam_page._displays:
         assert "等待中" in label.text()
+
+
+def test_reid_event_log_preserves_dynamic_text_and_inherits_theme(
+    multi_cam_page,
+):
+    multi_cam_page._on_reid_event(
+        "<i>from</i>",
+        "<u>to</u>",
+        "<b>person</b>",
+        "<em>gid</em>",
+    )
+
+    plain_text = multi_cam_page._reid_log.toPlainText()
+    rich_text = multi_cam_page._reid_log.toHtml().lower()
+    assert "<i>from</i>" in plain_text
+    assert "<u>to</u>" in plain_text
+    assert "<b>person</b>" in plain_text
+    assert "GID=<em>gid</em>" in plain_text
+    for color in ("#6b7280", "#00e5ff", "#f59e0b", "#10b981", "#7c3aed"):
+        assert color not in rich_text
 
 
 def test_cleanup_thread_releases_memory(multi_cam_page):
@@ -57,51 +82,220 @@ def test_on_frame_accepts_worker_qimage_and_keeps_ui_pixmap(multi_cam_page):
     assert multi_cam_page._displays[0].pixmap() is not None
 
 
-def test_multicam_thread_releases_captures_after_read_error(monkeypatch):
-    released = []
-
-    class FakeCap:
-        def isOpened(self):
-            return True
-
-        def read(self):
-            raise RuntimeError("camera read failed")
-
-        def release(self):
-            released.append(True)
-
-    class FakeYOLO:
-        def __init__(self, _model_path):
-            pass
-
-    class FakeAlertEngine:
-        def load_rules(self):
-            pass
-
-    monkeypatch.setitem(
-        __import__("sys").modules,
-        "ultralytics",
-        type("FakeUltralytics", (), {"YOLO": FakeYOLO}),
+def test_multi_cam_page_error_feedback_uses_configured_preview_and_toast_duration(
+    multi_cam_page,
+    monkeypatch,
+):
+    defaults = {
+        "multi_cam_page.status_error_preview_max_chars": 6,
+        "multi_cam_page.toast_error_message_max_chars": 4,
+        "multi_cam_page.toast_error_duration_ms": 1400,
+    }
+    monkeypatch.setattr(
+        multi_cam_page_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
     )
-    monkeypatch.setitem(
-        __import__("sys").modules,
-        "torch",
-        type("FakeTorch", (), {"cuda": type("Cuda", (), {"is_available": staticmethod(lambda: False)})}),
+    notifications = []
+    monkeypatch.setattr(
+        multi_cam_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+            (message, level, duration_ms)
+        ),
     )
-    monkeypatch.setitem(
-        __import__("sys").modules,
-        "yolov8.core.alert_rule_engine",
-        type("FakeAlertRuleModule", (), {"AlertRuleEngine": FakeAlertEngine}),
-    )
-    monkeypatch.setattr(multi_cam_page_helpers.cv2, "VideoCapture", lambda _index: FakeCap())
 
+    multi_cam_page._on_error("abcdefghij")
+
+    assert multi_cam_page._stat_lbl.text().endswith("abcdef...")
+    assert notifications[-1][0].endswith("abcd...")
+    assert notifications[-1][1] == "ERROR"
+    assert notifications[-1][2] == 1400
+
+
+def test_multi_cam_page_finished_toast_uses_configured_duration(
+    multi_cam_page,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        multi_cam_page_module,
+        "get_gui_int_default",
+        lambda key: {"multi_cam_page.toast_info_duration_ms": 1100}[key],
+        raising=False,
+    )
+    notifications = []
+    monkeypatch.setattr(
+        multi_cam_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+            (message, level, duration_ms)
+        ),
+    )
+
+    multi_cam_page._on_finished()
+
+    assert notifications[-1][1] == "INFO"
+    assert notifications[-1][2] == 1100
+
+
+def test_multi_cam_page_error_status_is_not_overwritten_by_finished(
+    multi_cam_page,
+    monkeypatch,
+):
+    defaults = {
+        "multi_cam_page.status_error_preview_max_chars": 6,
+        "multi_cam_page.toast_error_message_max_chars": 4,
+        "multi_cam_page.toast_error_duration_ms": 1400,
+        "multi_cam_page.toast_info_duration_ms": 1100,
+    }
+    monkeypatch.setattr(
+        multi_cam_page_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    notifications = []
+    monkeypatch.setattr(
+        multi_cam_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+            (message, level, duration_ms)
+        ),
+    )
+
+    multi_cam_page._on_error("abcdefghij")
+    error_status = multi_cam_page._stat_lbl.text()
+    multi_cam_page._on_finished()
+
+    assert multi_cam_page._stat_lbl.text() == error_status
+    assert notifications[-1][1] == "ERROR"
+    assert notifications[-1][2] == 1400
+
+
+def test_multi_cam_page_has_no_inline_error_preview_slices():
+    source = Path(multi_cam_page_module.__file__).read_text(encoding="utf-8")
+
+    assert "msg[:60]" not in source
+    assert "msg[:40]" not in source
+
+
+def test_camera_source_parser_supports_index_rtsp_and_file_sources():
+    sources = multi_cam_page_module._parse_camera_sources(
+        "0; rtsp://127.0.0.1/live\nD:/videos/demo.mp4",
+        4,
+    )
+
+    assert sources == ["0", "rtsp://127.0.0.1/live", "D:/videos/demo.mp4"]
+
+
+def test_camera_source_parser_rejects_duplicates():
+    with pytest.raises(ValueError, match="不能重复"):
+        multi_cam_page_module._parse_camera_sources("0; 0", 4)
+
+
+def test_multicam_thread_closes_unified_runtime_after_stop():
+    class FakeConfig:
+        values = {
+            "multi_camera.startup_timeout_sec": 1.0,
+            "multi_camera.idle_wait_sec": 0.001,
+            "multi_camera.stats_interval_sec": 0.001,
+            "multi_camera.online_frame_age_sec": 1.0,
+        }
+
+        def get(self, key, default=None):
+            return self.values.get(key, default)
+
+    class FakeRuntime:
+        def __init__(self):
+            self.started = False
+            self.closed = False
+
+        def start(self):
+            self.started = True
+
+        def process_once(self):
+            frame = np.zeros((8, 8, 3), dtype=np.uint8)
+            return {
+                0: ProcessedCameraFrame(0, frame, frame, 1),
+            }
+
+        def get_status(self):
+            return [
+                {
+                    "channel_id": "0",
+                    "is_running": True,
+                    "is_reconnecting": False,
+                    "last_frame_age_sec": 0.0,
+                    "reconnect_count": 0,
+                }
+            ]
+
+        def get_cross_camera_group_count(self):
+            return 0
+
+        def get_detection_error_count(self):
+            return 0
+
+        def close(self):
+            self.closed = True
+
+    runtime = FakeRuntime()
     thread = multi_cam_page_module._MultiCamThread(
         "dummy.pt",
-        1,
+        ["0"],
         0.25,
         enable_reid=False,
         enable_nvr=False,
+        config=FakeConfig(),
+        runtime_factory=lambda **_kwargs: runtime,
     )
+    ready_states = []
+
+    def stop_after_ready(state):
+        ready_states.append(state)
+        thread.stop()
+
+    thread.started_ready.connect(stop_after_ready)
     thread.run()
 
-    assert released == [True]
+    assert runtime.started
+    assert runtime.closed
+    assert ready_states[0]["ready_camera_ids"] == [0]
+
+
+def test_multicam_thread_stopped_before_run_does_not_create_runtime():
+    created = []
+    thread = multi_cam_page_module._MultiCamThread(
+        "dummy.pt",
+        ["0"],
+        0.25,
+        config=SimpleNamespace(get=lambda _key, default=None: default),
+        runtime_factory=lambda **_kwargs: created.append(True),
+    )
+
+    thread.stop()
+    thread.run()
+
+    assert created == []
+
+
+def test_stream_status_clears_stale_camera_frame(multi_cam_page):
+    image = QImage(8, 8, QImage.Format.Format_RGB888)
+    image.fill(0)
+    multi_cam_page._on_frame(0, image)
+
+    multi_cam_page._apply_stream_status(
+        [
+            {
+                "channel_id": "0",
+                "is_running": True,
+                "is_reconnecting": True,
+                "last_frame_age_sec": 10.0,
+                "error_msg": "source unavailable",
+            }
+        ]
+    )
+
+    assert 0 not in multi_cam_page._latest_frames
+    assert "重连中" in multi_cam_page._displays[0].text()

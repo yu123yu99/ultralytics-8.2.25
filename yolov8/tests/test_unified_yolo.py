@@ -55,8 +55,7 @@ class TestUnifiedYOLO:
         """测试加载不存在的模型"""
         from yolov8.core.unified_yolo import load_model
         
-        # 应该抛出FileNotFoundError或类似异常
-        with pytest.raises(Exception):
+        with pytest.raises(FileNotFoundError):
             load_model("nonexistent_model.pt")
 
 

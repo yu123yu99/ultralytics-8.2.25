@@ -79,10 +79,11 @@ def test_vlm_manager_structured_analysis_falls_back_to_valid_backend(monkeypatch
         lock = nullcontext()
 
         def __init__(self, *args, **kwargs) -> None:
-            pass
+            self.args = args
+            self.kwargs = kwargs
 
         def attach(self) -> None:
-            pass
+            self.attached = True
 
     class ErrorBackend:
         def analyze_image(self, image_path: str, prompt: str) -> str:

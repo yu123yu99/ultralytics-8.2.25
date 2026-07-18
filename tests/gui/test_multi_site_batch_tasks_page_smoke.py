@@ -46,6 +46,25 @@ def _task(**kwargs):
     )
 
 
+def _schedule(**kwargs):
+    return SimpleNamespace(
+        schedule_id=kwargs.get("schedule_id", "schedule_001"),
+        enabled=kwargs.get("enabled", True),
+        priority=kwargs.get("priority", 5),
+        task_type=kwargs.get("task_type", "validate"),
+        site_group=kwargs.get("site_group", "华东"),
+        hour=kwargs.get("hour", 2),
+        minute=kwargs.get("minute", 0),
+        concurrency_key=kwargs.get("concurrency_key", "validate"),
+        resource_guard_enabled=kwargs.get("resource_guard_enabled", True),
+        retry_limit=kwargs.get("retry_limit", 1),
+        retry_interval_minutes=kwargs.get("retry_interval_minutes", 30),
+        next_run_at=kwargs.get("next_run_at", "2026-04-23 02:00:00"),
+        last_status=kwargs.get("last_status", "待执行"),
+        note=kwargs.get("note", "夜间批量验证"),
+    )
+
+
 def test_multi_site_batch_tasks_page_can_execute_group_task(qtbot, monkeypatch, tmp_path):
     notifications = []
     execute_calls = []
@@ -169,3 +188,64 @@ def test_multi_site_batch_tasks_page_support_matrix_visible(qtbot, monkeypatch, 
     assert page._support_table.rowCount() > 0
     assert page._support_summary_lbl.text()
     assert page._support_table.item(0, 0).text()
+
+
+def test_multi_site_batch_tasks_page_refresh_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        page_module,
+        "list_multi_site_registry_sites",
+        lambda **kwargs: (_ for _ in ()).throw(OSError("registry unavailable")),
+    )
+    monkeypatch.setattr(page_module, "list_multi_site_registry_groups", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "build_multi_site_ops_overview", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_batch_tasks", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_batch_schedules", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_batch_queue_items", lambda **kwargs: [])
+
+    page = page_module.MultiSiteBatchTasksPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    assert "registry unavailable" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert page._group_combo.signalsBlocked() is False
+    assert page._site_table.rowCount() == 0
+    assert page._task_table.rowCount() == 0
+    assert "registry unavailable" in page._detail_text.toPlainText()
+
+
+def test_multi_site_batch_tasks_page_delete_schedule_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    notifications = []
+    monkeypatch.setattr(
+        page_module,
+        "list_multi_site_registry_sites",
+        lambda **kwargs: [_site(site_id="site_a", site_name="site-a", project_root=str(tmp_path / "site_a"))],
+    )
+    monkeypatch.setattr(page_module, "list_multi_site_registry_groups", lambda **kwargs: ["华东"])
+    monkeypatch.setattr(
+        page_module,
+        "build_multi_site_ops_overview",
+        lambda **kwargs: [SimpleNamespace(site_id="site_a", latest_stability_status="stable", risk_score=12.0, open_ticket_total=1)],
+    )
+    monkeypatch.setattr(page_module, "list_multi_site_batch_tasks", lambda **kwargs: [])
+    monkeypatch.setattr(page_module, "list_multi_site_batch_schedules", lambda **kwargs: [_schedule()])
+    monkeypatch.setattr(page_module, "list_multi_site_batch_queue_items", lambda **kwargs: [])
+    monkeypatch.setattr(
+        page_module,
+        "delete_multi_site_batch_schedule",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("delete schedule locked")),
+    )
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.MultiSiteBatchTasksPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._delete_schedule()
+
+    assert "delete schedule locked" in page._scheduler_status_lbl.text()
+    assert page._scheduler_status_lbl.objectName() == "StatusErrorLabel"
+    assert notifications[-1][1] == "ERROR"
+    assert "delete schedule locked" in notifications[-1][0]

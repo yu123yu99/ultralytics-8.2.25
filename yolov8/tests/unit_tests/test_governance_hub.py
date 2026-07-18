@@ -21,7 +21,7 @@ class TestModelGovernanceHub(unittest.TestCase):
         self.node_id = "test_node_01"
         self.hub = ModelGovernanceHub(node_id=self.node_id)
         # 确保 logs 目录存在且清理测试相关的日志
-        self.log_file = Path("logs/events.jsonl")
+        self.log_file = Path(os.environ.get("YOLO_EVENTBUS_LOG_FILE", "logs/events.jsonl"))
         if self.log_file.exists():
             try:
                 self.log_file.unlink()
@@ -124,7 +124,9 @@ class TestModelGovernanceHub(unittest.TestCase):
         }
         event_bus.publish("TEST_PERSISTENT_TOPIC", test_payload, sender="TestRunner")
 
-        time.sleep(0.2)
+        deadline = time.time() + 1.0
+        while time.time() < deadline and not self.log_file.exists():
+            time.sleep(0.05)
 
         # 验证日志文件生成
         self.assertTrue(self.log_file.exists())

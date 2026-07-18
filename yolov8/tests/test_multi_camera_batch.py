@@ -12,10 +12,40 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from yolov8.core.multi_camera_detector import MultiCameraDetector
+from yolov8.core.multi_camera_detector import CameraStream, MultiCameraDetector
 
 
 class TestMultiCameraDetector(unittest.TestCase):
+    def test_camera_stream_only_returns_new_source_frames_and_accepts_new_session(self):
+        frame = np.zeros((12, 16, 3), dtype=np.uint8)
+
+        class PacketManager:
+            def __init__(self):
+                self.packets = [
+                    (frame, "session-a", 1, 1.0),
+                    (frame, "session-a", 1, 1.0),
+                    (frame, "session-a", 2, 1.1),
+                    (frame, "session-b", 1, 2.0),
+                ]
+
+            def get_frame_packet(self, _channel_id):
+                return self.packets.pop(0)
+
+        stream = CameraStream(
+            source="rtsp://camera",
+            camera_id=0,
+            model=object(),
+            rtsp_manager=PacketManager(),
+        )
+        stream.is_running = True
+
+        self.assertTrue(stream.read_frame()[0])
+        self.assertFalse(stream.read_frame()[0])
+        self.assertTrue(stream.read_frame()[0])
+        self.assertEqual(stream.frame_count, 2)
+        self.assertTrue(stream.read_frame()[0])
+        self.assertEqual(stream.frame_count, 1)
+
     def test_batch_inference_and_stream_manager(self):
         # 1. 模拟 YOLO 模型
         mock_model = MagicMock()
@@ -84,8 +114,77 @@ class TestMultiCameraDetector(unittest.TestCase):
 
         # 6. 停止流
         detector.stop()
-        self.assertEqual(mock_rtsp_manager.stop_stream.call_count, 2)
         self.assertEqual(mock_rtsp_manager.remove_stream.call_count, 2)
+
+    def test_start_failure_rolls_back_already_started_streams(self):
+        mock_manager = MagicMock()
+        mock_manager.start_stream.side_effect = [True, False]
+
+        with patch("ultralytics.YOLO") as mock_yolo_class:
+            mock_yolo_class.return_value = MagicMock()
+            detector = MultiCameraDetector(
+                model_path="dummy_path.pt",
+                camera_sources=["0", "1"],
+                rtsp_manager=mock_manager,
+            )
+
+        with self.assertRaises(RuntimeError):
+            detector.start()
+
+        self.assertFalse(detector.is_running)
+        self.assertTrue(all(not stream.is_running for stream in detector.camera_streams))
+        self.assertEqual(mock_manager.remove_stream.call_count, 2)
+
+    def test_waiting_for_a_new_frame_is_not_counted_as_an_error(self):
+        class FakeEngine:
+            model = object()
+
+            def predict_raw(self, *_args, **_kwargs):
+                raise AssertionError("inference must not run without a new frame")
+
+        class EmptyPacketManager:
+            def get_frame_packet(self, _channel_id):
+                return None
+
+        detector = MultiCameraDetector(
+            model_path="dummy_path.pt",
+            camera_sources=["0"],
+            rtsp_manager=EmptyPacketManager(),
+            inference_engine=FakeEngine(),
+        )
+        detector.camera_streams[0].is_running = True
+
+        self.assertEqual(detector.detect_all(), {})
+        self.assertEqual(detector.stats["error_count"], 0)
+        self.assertEqual(detector.stats["total_frames"], 0)
+        self.assertEqual(list(detector.stats["fps_history"]), [])
+
+    def test_close_releases_detector_owned_engine(self):
+        class FakeEngine:
+            def __init__(self, config):
+                self.config = config
+                self.model = object()
+                self.released = False
+
+            def load_model(self, model_path):
+                return None
+
+            def release(self):
+                self.released = True
+
+        with patch(
+            "yolov8.core.inference.inference_engine.InferenceEngine",
+            FakeEngine,
+        ):
+            detector = MultiCameraDetector(
+                model_path="dummy_path.pt",
+                camera_sources=[],
+            )
+
+        engine = detector.engine
+        detector.close()
+
+        self.assertTrue(engine.released)
 
 
 if __name__ == "__main__":

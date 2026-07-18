@@ -453,14 +453,11 @@ def test_realtime_stream_local_video_and_invalid_source_reconnect(qtbot, monkeyp
     monkeypatch.setattr(manager_module, "_BACKOFF_MAX_SEC", 0.05)
     invalid_manager = manager_module.RTSPStreamManager()
     invalid_manager.add_stream("bad", str(tmp_path / "missing.mp4"), label="Broken source", fps_target=30)
-    assert invalid_manager.start_stream("bad") is True
-    qtbot.waitUntil(
-        lambda: invalid_manager.get_status()[0]["reconnect_count"] >= 1
-        or bool(invalid_manager.get_status()[0]["error_msg"]),
-        timeout=10000,
-    )
+    assert invalid_manager.start_stream("bad") is False
     bad_status = invalid_manager.get_status()[0]
-    assert bad_status["error_msg"] or bad_status["is_reconnecting"]
+    assert "本地源文件不存在" in bad_status["error_msg"]
+    assert bad_status["is_reconnecting"] is False
+    assert bad_status["reconnect_count"] == 0
     invalid_manager.stop_stream("bad")
 
     monkeypatch.setattr(

@@ -51,7 +51,7 @@ class TestCommandBase:
             
             @classmethod
             def add_arguments(cls, parser):
-                pass
+                return None
         
         cmd = TestCommand()
         # 默认应该返回True
@@ -74,7 +74,7 @@ class TestCommandBase:
             
             @classmethod
             def add_arguments(cls, parser):
-                pass
+                return None
         
         cmd = TestCommand()
         cmd.run(test=True)

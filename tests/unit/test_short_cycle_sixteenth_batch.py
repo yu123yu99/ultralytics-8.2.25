@@ -177,7 +177,8 @@ def test_depth_exporter_tensorrt_builds_with_sanitized_workspace(
         num_errors = 0
 
         def __init__(self, _network, _logger) -> None:
-            pass
+            self.network = _network
+            self.logger = _logger
 
         def parse(self, data: bytes) -> bool:
             return data == b"onnx"

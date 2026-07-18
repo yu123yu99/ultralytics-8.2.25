@@ -1,78 +1,134 @@
 # -*- coding: utf-8 -*-
-"""
-yolov8/tests/test_exporter_pipeline.py — 模型导出 Pipeline 单元测试
-"""
-import os
-import pytest
 from unittest.mock import MagicMock, patch
 
 from yolov8.deployment.exporter_pipeline import ModelExportPipeline
 
 
-def test_exporter_pipeline_onnx_and_trt_success():
-    """测试在 CPU/CUDA 支持完备下，模型转换成功"""
+def test_exporter_pipeline_onnx_and_trt_success(tmp_path):
     pipeline = ModelExportPipeline()
+    model_path = tmp_path / "dummy.pt"
+    model_path.write_bytes(b"model")
+    onnx_path = tmp_path / "dummy.onnx"
+    engine_path = tmp_path / "dummy.engine"
 
     test_config = {
         "gui.defaults.deploy.export_onnx_enabled": True,
-        "gui.defaults.deploy.trt_fp16_enabled": True
+        "gui.defaults.deploy.trt_fp16_enabled": True,
     }
 
-    # 针对性打桩 os.path.exists，仅对 dummy.pt 返回 True，其他真实路径原样保留，防止影响 OpenCV 载入
-    original_exists = os.path.exists
-    def mock_exists(path):
-        if "dummy.pt" in str(path):
-            return True
-        return original_exists(path)
+    def export_side_effect(format, **_kwargs):
+        if format == "onnx":
+            onnx_path.write_bytes(b"onnx")
+            return str(onnx_path)
+        if format == "engine":
+            engine_path.write_bytes(b"engine")
+            return str(engine_path)
+        raise AssertionError(format)
 
-    # 1. 测试在 CPU/CUDA 支持完备下，模型转换成功
-    with patch("os.path.exists", side_effect=mock_exists), \
-         patch("ultralytics.YOLO") as mock_yolo, \
-         patch("torch.cuda.is_available", return_value=True), \
-         patch.object(pipeline, "_cfg_get", side_effect=lambda key, default: test_config.get(key, default)):
-        
+    with patch("ultralytics.YOLO") as mock_yolo, patch("torch.cuda.is_available", return_value=True), patch.object(
+        pipeline,
+        "_cfg_get",
+        side_effect=lambda key, default: test_config.get(key, default),
+    ):
         mock_model = MagicMock()
-        mock_model.export.side_effect = lambda format, **kw: f"dummy.{format}"
+        mock_model.export.side_effect = export_side_effect
         mock_yolo.return_value = mock_model
 
-        res = pipeline.run_export_pipeline("dummy.pt")
-        
-        assert res["status"] == "success"
-        assert res["onnx_path"] == "dummy.onnx"
-        assert res["engine_path"] == "dummy.engine"
-        assert any("ONNX export success" in log for log in res["logs"])
-        assert any("TensorRT export success" in log for log in res["logs"])
+        res = pipeline.run_export_pipeline(str(model_path))
+
+    assert res["status"] == "success"
+    assert res["onnx_path"] == str(onnx_path)
+    assert res["engine_path"] == str(engine_path)
+    assert any("ONNX export success" in log for log in res["logs"])
+    assert any("TensorRT export success" in log for log in res["logs"])
 
 
-def test_exporter_pipeline_no_cuda_fallback():
-    """测试没有 GPU/CUDA 时，TensorRT 导出自动安全降级，系统保持部分成功"""
+def test_exporter_pipeline_no_cuda_fallback(tmp_path):
     pipeline = ModelExportPipeline()
+    model_path = tmp_path / "dummy.pt"
+    model_path.write_bytes(b"model")
+    onnx_path = tmp_path / "dummy.onnx"
 
     test_config = {
         "gui.defaults.deploy.export_onnx_enabled": True,
-        "gui.defaults.deploy.trt_fp16_enabled": True
+        "gui.defaults.deploy.trt_fp16_enabled": True,
     }
 
-    # 针对性打桩 os.path.exists
-    original_exists = os.path.exists
-    def mock_exists(path):
-        if "dummy.pt" in str(path):
-            return True
-        return original_exists(path)
-
-    # 2. 模拟没有 CUDA
-    with patch("os.path.exists", side_effect=mock_exists), \
-         patch("ultralytics.YOLO") as mock_yolo, \
-         patch("torch.cuda.is_available", return_value=False), \
-         patch.object(pipeline, "_cfg_get", side_effect=lambda key, default: test_config.get(key, default)):
-        
+    with patch("ultralytics.YOLO") as mock_yolo, patch("torch.cuda.is_available", return_value=False), patch.object(
+        pipeline,
+        "_cfg_get",
+        side_effect=lambda key, default: test_config.get(key, default),
+    ):
         mock_model = MagicMock()
-        mock_model.export.side_effect = lambda format, **kw: f"dummy.{format}"
+
+        def export_onnx(format, **_kw):
+            assert format == "onnx"
+            onnx_path.write_bytes(b"onnx")
+            return str(onnx_path)
+
+        mock_model.export.side_effect = export_onnx
         mock_yolo.return_value = mock_model
 
-        res = pipeline.run_export_pipeline("dummy.pt")
-        
-        assert res["status"] == "partial_success"
-        assert res["onnx_path"] == "dummy.onnx"
-        assert res["engine_path"] is None
-        assert any("TensorRT export warning" in log for log in res["logs"])
+        res = pipeline.run_export_pipeline(str(model_path))
+
+    assert res["status"] == "partial_success"
+    assert res["onnx_path"] == str(onnx_path)
+    assert res["engine_path"] is None
+    assert any("TensorRT export warning" in log for log in res["logs"])
+
+
+def test_exporter_pipeline_fails_when_onnx_artifact_is_missing(tmp_path):
+    pipeline = ModelExportPipeline()
+    model_path = tmp_path / "model.pt"
+    model_path.write_bytes(b"model")
+    missing_onnx = tmp_path / "missing.onnx"
+
+    test_config = {
+        "gui.defaults.deploy.export_onnx_enabled": True,
+        "gui.defaults.deploy.trt_fp16_enabled": False,
+    }
+
+    with patch("ultralytics.YOLO") as mock_yolo, patch.object(
+        pipeline,
+        "_cfg_get",
+        side_effect=lambda key, default: test_config.get(key, default),
+    ):
+        mock_model = MagicMock()
+        mock_model.export.return_value = str(missing_onnx)
+        mock_yolo.return_value = mock_model
+
+        res = pipeline.run_export_pipeline(str(model_path))
+
+    assert res["status"] == "failed"
+    assert res["onnx_path"] is None
+    assert any("ONNX export failed" in log for log in res["logs"])
+
+
+def test_exporter_pipeline_marks_partial_when_tensorrt_artifact_is_missing(tmp_path):
+    pipeline = ModelExportPipeline()
+    model_path = tmp_path / "model.pt"
+    model_path.write_bytes(b"model")
+    onnx_path = tmp_path / "model.onnx"
+    onnx_path.write_bytes(b"onnx")
+    missing_engine = tmp_path / "missing.engine"
+
+    test_config = {
+        "gui.defaults.deploy.export_onnx_enabled": True,
+        "gui.defaults.deploy.trt_fp16_enabled": True,
+    }
+
+    with patch("ultralytics.YOLO") as mock_yolo, patch("torch.cuda.is_available", return_value=True), patch.object(
+        pipeline,
+        "_cfg_get",
+        side_effect=lambda key, default: test_config.get(key, default),
+    ):
+        mock_model = MagicMock()
+        mock_model.export.side_effect = [str(onnx_path), str(missing_engine)]
+        mock_yolo.return_value = mock_model
+
+        res = pipeline.run_export_pipeline(str(model_path))
+
+    assert res["status"] == "partial_success"
+    assert res["onnx_path"] == str(onnx_path)
+    assert res["engine_path"] is None
+    assert any("TensorRT export failed" in log for log in res["logs"])

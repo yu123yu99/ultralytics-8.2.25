@@ -31,6 +31,9 @@ def test_prepare_yolo_nas_smoke_dataset_creates_detect_layout(tmp_path):
     data_yaml = Path(prepare_yolo_nas_smoke_dataset(tmp_path))
     payload = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))
 
+    assert "path" not in payload
+    assert payload["train"] == "images/train"
+    assert payload["val"] == "images/val"
     assert payload["nc"] == 80
     assert len(payload["names"]) == 80
     assert (data_yaml.parent / "labels" / "train" / "bus.txt").read_text(encoding="utf-8").strip() == "5 0.5 0.5 0.4 0.4"

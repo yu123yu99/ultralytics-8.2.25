@@ -1,7 +1,12 @@
 import types
 
+from yolov8.apps.alert_rule_engine import AlertRuleEngine
 from yolov8.gui.widgets import alert_rule_page as alert_rule_page_module
-from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
+from yolov8.gui.widgets.gui_defaults import (
+    get_gui_default,
+    get_gui_float_default,
+    get_gui_int_default,
+)
 
 
 def test_alert_rule_page_uses_extracted_dialog(qtbot, monkeypatch):
@@ -28,6 +33,9 @@ def test_alert_rule_page_uses_extracted_dialog(qtbot, monkeypatch):
     assert dialog._min_conf.value() == get_gui_float_default("alert_rules.condition_min_conf")
     assert dialog._cooldown.value() == get_gui_float_default("alert_rules.cooldown_sec")
     assert page._test_conf.value() == get_gui_float_default("alert_rules.test_conf")
+    assert dialog._webhook_url.placeholderText() == str(
+        get_gui_default("alert_rules.webhook_url_placeholder")
+    )
 
 
 def test_alert_rule_page_add_rule_accepts_dialog_without_qdialog_global(qtbot, monkeypatch):
@@ -41,7 +49,8 @@ def test_alert_rule_page_add_rule_accepts_dialog_without_qdialog_global(qtbot, m
         DialogCode = types.SimpleNamespace(Accepted=1)
 
         def __init__(self, *args, **kwargs):
-            pass
+            self.args = args
+            self.kwargs = kwargs
 
         def exec(self):
             return 1
@@ -66,6 +75,61 @@ def test_alert_rule_page_add_rule_accepts_dialog_without_qdialog_global(qtbot, m
 
     assert len(added) == 1
     assert page._rule_count_lbl.text() == "规则：1 条"
+
+
+def test_alert_rule_page_engine_init_delay_uses_config_default(qtbot, monkeypatch):
+    delays = []
+    monkeypatch.setattr(
+        alert_rule_page_module.QTimer,
+        "singleShot",
+        lambda delay, callback: delays.append(delay),
+    )
+
+    page = alert_rule_page_module.AlertRulePage()
+    qtbot.addWidget(page)
+
+    assert delays == [get_gui_int_default("alert_rules.engine_init_delay_ms")]
+
+
+def test_alert_rule_page_uses_shared_runtime_engine_and_unregisters_listener(
+    qtbot,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        alert_rule_page_module.QTimer,
+        "singleShot",
+        lambda *_args, **_kwargs: None,
+    )
+    listeners = []
+
+    class FakeEngine:
+        def load_rules(self):
+            return 0
+
+        def register_listener(self, callback):
+            listeners.append(callback)
+
+        def unregister_listener(self, callback):
+            listeners.remove(callback)
+
+        def get_rules(self):
+            return []
+
+    engine = FakeEngine()
+    monkeypatch.setattr(
+        AlertRuleEngine,
+        "instance",
+        classmethod(lambda _cls, **_kwargs: engine),
+    )
+    page = alert_rule_page_module.AlertRulePage()
+    qtbot.addWidget(page)
+
+    page._init_engine()
+    assert page._engine is engine
+    assert listeners == [page._on_alert_event]
+
+    page.close()
+    assert listeners == []
 
 
 def test_alert_rule_page_runtime_test_rule_updates_event_log(qtbot, monkeypatch):
@@ -126,4 +190,5 @@ def test_alert_rule_page_can_run_replay_simulation(qtbot, monkeypatch):
     assert "仿真回放" in page._event_log.toPlainText()
     assert "筛选" in page._event_log.toPlainText()
     assert "误报风险 1" in page._event_log.toPlainText()
+    assert page._status.objectName() == "StatusSuccessLabel"
     assert notifications[-1] == ("告警策略仿真回放已完成", "OK")

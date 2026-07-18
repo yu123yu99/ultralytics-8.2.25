@@ -1,8 +1,34 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 from yolov8.gui.widgets import dataset_page as dataset_page_module
 from yolov8.gui.widgets import dataset_page_augment_tabs as augment_module
+from yolov8.gui.widgets import dataset_page_augment_presets as augment_presets_module
+from yolov8.gui.widgets import dataset_page_augment_run as augment_run_module
 from yolov8.gui.widgets.gui_defaults import get_gui_bool_default, get_gui_int_default
+
+
+class _FakeSignal:
+    def connect(self, callback):
+        self._callback = callback
+
+    def emit(self, *args):
+        self._callback(*args)
+
+
+class _FakeAugmentWorker:
+    def __init__(self, *args, **kwargs):
+        self.log_msg = _FakeSignal()
+        self.progress = _FakeSignal()
+        self.result_ready = _FakeSignal()
+        self.error_occurred = _FakeSignal()
+        self.finished = _FakeSignal()
+
+    def isRunning(self):
+        return False
+
+    def start(self):
+        return None
 
 
 def test_dataset_page_augment_preset_center(qtbot, monkeypatch):
@@ -107,3 +133,109 @@ def test_dataset_page_augment_preset_center(qtbot, monkeypatch):
     text = page._a_log.toPlainText()
     assert "增强策略预设对比" in text
     assert "仅预设开启" in text
+
+
+def test_dataset_page_augment_preset_feedback_uses_configured_toast_duration(
+    qtbot, monkeypatch
+):
+    defaults = {
+        "dataset_page_augment.toast_error_message_max_chars": 4,
+        "dataset_page_augment.toast_error_duration_ms": 1400,
+        "dataset_page_augment.toast_success_duration_ms": 1200,
+        "dataset_page_augment.toast_warning_duration_ms": 1300,
+    }
+    monkeypatch.setattr(
+        augment_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    monkeypatch.setattr(augment_module, "list_dataset_augmentation_presets", lambda **_kwargs: [])
+    notifications = []
+    monkeypatch.setattr(
+        augment_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+            (message, level, duration_ms)
+        ),
+    )
+
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._a_preset_combo.clear()
+    page._a_preset_combo.addItem("请选择预设", "")
+
+    page._save_augmentation_preset()
+    assert notifications[-1][1] == "WARN"
+    assert notifications[-1][2] == 1300
+
+    record = SimpleNamespace(
+        preset_id="preset_saved",
+        name="night",
+        task_type="detect",
+        strategies=page._current_augmentation_preset_payload()["strategies"],
+        num_per_image=page._a_num.value(),
+        copy_original=page._a_copy_orig.isChecked(),
+        summary="saved",
+    )
+    monkeypatch.setattr(
+        augment_module,
+        "save_dataset_augmentation_preset",
+        lambda *_args, **_kwargs: record,
+    )
+
+    page._a_preset_name_edit.setText("night")
+    page._save_augmentation_preset()
+    assert notifications[-1][1] == "OK"
+    assert notifications[-1][2] == 1200
+
+
+def test_dataset_page_augment_run_feedback_uses_configured_preview_and_duration(
+    qtbot, monkeypatch, tmp_path
+):
+    defaults = {
+        "dataset_page_augment.toast_error_message_max_chars": 4,
+        "dataset_page_augment.toast_error_duration_ms": 1400,
+        "dataset_page_augment.toast_success_duration_ms": 1200,
+        "dataset_page_augment.toast_warning_duration_ms": 1300,
+    }
+    monkeypatch.setattr(
+        augment_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    monkeypatch.setattr(augment_module, "_AugmentThread", _FakeAugmentWorker)
+    notifications = []
+    monkeypatch.setattr(
+        augment_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+            (message, level, duration_ms)
+        ),
+    )
+
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._a_img_path = str(tmp_path / "images")
+    page._a_lbl_path = str(tmp_path / "labels")
+    page._aug_flip_h.setChecked(True)
+
+    page._on_augment_run()
+    page._thread.error_occurred.emit("abcdefghij")
+    assert notifications[-1][0].endswith("abcd...")
+    assert notifications[-1][1] == "ERROR"
+    assert notifications[-1][2] == 1400
+
+    page._thread.result_ready.emit({"augmented_images": 7})
+    assert notifications[-1][1] == "OK"
+    assert notifications[-1][2] == 1200
+
+
+def test_dataset_page_augment_feedback_has_no_inline_toast_or_error_slice():
+    preset_source = Path(augment_presets_module.__file__).read_text(encoding="utf-8")
+    run_source = Path(augment_run_module.__file__).read_text(encoding="utf-8")
+
+    assert "_augment_tabs_facade().ToastNotification.show_message" not in preset_source
+    assert "_augment_tabs_facade().ToastNotification.show_message" not in run_source
+    assert "message[:50]" not in run_source

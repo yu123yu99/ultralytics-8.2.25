@@ -243,7 +243,7 @@ def test_data_flywheel_counts_only_configured_images_and_matches_labels(monkeypa
 
     class FakePseudoLabeler:
         def __init__(self, *_args, **_kwargs) -> None:
-            pass
+            return None
 
         def generate_yolo_labels(self, unlabeled_dir, output_labels_dir, **_kwargs) -> None:
             for copied_image in Path(unlabeled_dir).iterdir():
@@ -287,7 +287,7 @@ def test_data_flywheel_records_pseudo_label_failure(monkeypatch, tmp_path) -> No
 
     class FailingPseudoLabeler:
         def __init__(self, *_args, **_kwargs) -> None:
-            pass
+            return None
 
         def generate_yolo_labels(self, *_args, **_kwargs) -> None:
             raise RuntimeError("teacher offline")
@@ -326,7 +326,7 @@ def test_data_flywheel_vlm_rejection_prevents_commit(monkeypatch, tmp_path) -> N
 
     class FakePseudoLabeler:
         def __init__(self, *_args, **_kwargs) -> None:
-            pass
+            return None
 
         def generate_yolo_labels(self, unlabeled_dir, output_labels_dir, **_kwargs) -> None:
             image = next(Path(unlabeled_dir).glob("*.jpg"))

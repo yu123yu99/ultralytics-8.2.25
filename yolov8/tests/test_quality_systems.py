@@ -141,7 +141,7 @@ class TestConfigValidator:
             }
         }
         
-        with pytest.raises(Exception):  # Pydantic会抛出ValidationError
+        with pytest.raises(ValueError):
             SystemConfig(**invalid_config)
     
     def test_config_file_operations(self):

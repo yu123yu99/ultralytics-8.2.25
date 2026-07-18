@@ -16,7 +16,7 @@ class Logger:
         self.warnings: list[str] = []
 
     def debug(self, *_args, **_kwargs) -> None:
-        pass
+        return None
 
     def error(self, message, *args, **_kwargs) -> None:
         self.errors.append(str(message) % args if args else str(message))

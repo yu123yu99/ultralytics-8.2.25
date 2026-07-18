@@ -1,3 +1,5 @@
+from PySide6.QtWidgets import QWidget
+
 from yolov8.gui.widgets import settings_page as settings_page_module
 
 
@@ -27,6 +29,7 @@ def test_settings_page_uses_extracted_helpers_and_sections(qtbot, monkeypatch):
     assert hasattr(page, "_ppyoloe_export_python_edit")
     assert page._yolo_support_table.rowCount() > 0
     assert page._yolo_support_table.columnCount() == 12
+    assert page.findChild(QWidget, "SettingsScrollBody") is not None
 
 
 def test_settings_page_save_values_updates_config(qtbot, monkeypatch):

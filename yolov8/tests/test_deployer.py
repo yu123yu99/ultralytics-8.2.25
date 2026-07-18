@@ -162,11 +162,16 @@ class TestDeployer:
                     return mock_orig_rpt
                 return mock_onnx_rpt
 
+            class FakeModelOptimizer:
+                def __init__(self, model_path, **_kwargs):
+                    self.model_path = model_path
+
+                def export(self, format, **kwargs):
+                    return mock_export(format, **kwargs)
+
             from unittest.mock import patch
-            
-            with patch("yolov8.optimization.optimizer.ModelOptimizer.export", side_effect=mock_export), \
-                 patch("yolov8.optimization.optimizer.ModelOptimizer.get_recommended_model", return_value="dummy.pt"), \
-                 patch("ultralytics.YOLO"), \
+
+            with patch("yolov8.deployment.deployer.ModelOptimizer", FakeModelOptimizer), \
                  patch("yolov8.optimization.benchmark.PerformanceBenchmark.benchmark_model", side_effect=mock_benchmark_model):
                      
                 optimized_model = deployer.optimize_model(str(dummy_pt), run_benchmark=True)

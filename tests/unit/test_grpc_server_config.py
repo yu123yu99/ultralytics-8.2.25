@@ -1,4 +1,6 @@
 import builtins
+import base64
+import json
 import threading
 
 import pytest
@@ -17,9 +19,13 @@ class _Config:
 class _FakeGrpcServer:
     def __init__(self):
         self.addresses = []
+        self.generic_handlers = []
         self.started = False
         self.waited = False
         self.stopped_with = None
+
+    def add_generic_rpc_handlers(self, handlers):
+        self.generic_handlers.extend(handlers)
 
     def add_insecure_port(self, address):
         self.addresses.append(address)
@@ -128,6 +134,15 @@ def test_serve_uses_config_without_printing(monkeypatch):
                 "config_manager": config_manager,
             }
 
+        def Predict(self, request, context):
+            return {}
+
+        def PredictBatch(self, request, context):
+            return {}
+
+        def StreamPredict(self, request_iterator, context):
+            yield from ()
+
     cfg = _Config(
         {
             "prediction.model_path": "weights/grpc.pt",
@@ -145,6 +160,7 @@ def test_serve_uses_config_without_printing(monkeypatch):
     grpc_server.serve(config_manager=cfg)
 
     assert fake_server.addresses == ["127.0.0.1:61000"]
+    assert fake_server.generic_handlers
     assert fake_server.started is True
     assert fake_server.waited is True
     assert constructed["servicer"] == {
@@ -181,6 +197,15 @@ def test_serve_accepts_gui_stop_event_and_stops_server(monkeypatch):
                 "config_manager": config_manager,
             }
 
+        def Predict(self, request, context):
+            return {}
+
+        def PredictBatch(self, request, context):
+            return {}
+
+        def StreamPredict(self, request_iterator, context):
+            yield from ()
+
     cfg = _Config(
         {
             "prediction.model_path": "weights/grpc.pt",
@@ -200,6 +225,7 @@ def test_serve_accepts_gui_stop_event_and_stops_server(monkeypatch):
     grpc_server.serve(config_manager=cfg, stop_event=stop_event)
 
     assert fake_server.started is True
+    assert fake_server.generic_handlers
     assert fake_server.waited is True
     assert fake_server.wait_calls == 1
     assert fake_server.wait_timeout == pytest.approx(0.05)
@@ -236,3 +262,41 @@ def test_resolve_grpc_server_config_requires_complete_config():
 
     with pytest.raises(ValueError, match="Missing gRPC server configuration"):
         grpc_server.resolve_grpc_server_config(config_manager=cfg)
+
+
+def test_register_model_service_adds_callable_handlers():
+    fake_server = _FakeGrpcServer()
+
+    class FakeServicer:
+        def Predict(self, request, context):
+            return {"success": True}
+
+        def PredictBatch(self, request, context):
+            return {"success": True, "results": []}
+
+        def StreamPredict(self, request_iterator, context):
+            yield from ()
+
+    grpc_server.register_model_service(fake_server, FakeServicer())
+
+    assert len(fake_server.generic_handlers) == 1
+
+
+def test_json_predict_request_supports_base64_payload():
+    payload = json.dumps(
+        {
+            "image_data": base64.b64encode(b"image-bytes").decode("ascii"),
+            "frame_id": "frame-001",
+        }
+    ).encode("utf-8")
+
+    request = grpc_server._deserialize_predict_request(payload)
+
+    assert request.image_data == b"image-bytes"
+    assert request.frame_id == "frame-001"
+
+
+def test_json_response_serializer_keeps_chinese_text():
+    encoded = grpc_server._serialize_json_response({"success": False, "error": "推理失败"})
+
+    assert json.loads(encoded.decode("utf-8")) == {"success": False, "error": "推理失败"}

@@ -1,6 +1,8 @@
 from yolov8.gui.widgets import audit_log_page as audit_log_page_module
 from yolov8.gui.widgets import audit_log_page_sections as audit_sections_module
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
+from yolov8.apps.alert_rule_engine import AlertRuleEngine
+from yolov8.apps.nvr_clipper import NVRClipper
 
 
 def test_audit_log_page_uses_extracted_helpers(qtbot, monkeypatch):
@@ -44,6 +46,153 @@ def test_audit_log_page_retention_run_smoke(qtbot, monkeypatch):
 
     assert page._ret_run_btn.isEnabled() is False
     assert "正在执行存储巡检" in page._ret_log.text()
+
+
+def test_audit_log_page_displays_model_switch_ops_event(qtbot, monkeypatch):
+    monkeypatch.setattr(audit_log_page_module.QTimer, "singleShot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(audit_log_page_module, "list_alert_tickets", lambda: [])
+    page = audit_log_page_module.AuditLogPage()
+    qtbot.addWidget(page)
+
+    page._on_query_done(
+        [
+            [],
+            [],
+            [],
+            [
+                {
+                    "id": 7,
+                    "ts": 1_700_000_000,
+                    "event_type": "runtime_model_switch",
+                    "payload": (
+                        '{"operation_id":"switch-007","status":"failed",'
+                        '"operator":"值班员","requested_model":"weights/new.pt",'
+                        '"previous_model":"weights/old.pt",'
+                        '"restored_model":"weights/old.pt","error":"load failed"}'
+                    ),
+                    "prev_hash": "a",
+                    "curr_hash": "b",
+                }
+            ],
+            {
+                "alert_count": 0,
+                "frame_count": 0,
+                "avg_inference_ms": 0,
+                "protocol_ops": 0,
+                "ops_events": 1,
+            },
+        ]
+    )
+
+    assert page._tbl_ops_events.rowCount() == 1
+    assert page._tbl_ops_events.item(0, 3).text() == "切换失败"
+    assert page._tbl_ops_events.item(0, 5).text() == "weights/new.pt"
+    assert page._tbl_ops_events.item(0, 7).text() == "weights/old.pt"
+    assert page._tbl_ops_events.item(0, 8).text() == "load failed"
+    assert page._tbl_ops_events.item(0, 9).text() == "switch-007"
+
+
+def test_audit_log_page_displays_camera_and_evidence_lifecycle(
+    qtbot,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(audit_log_page_module.QTimer, "singleShot", lambda *_args, **_kwargs: None)
+    page = audit_log_page_module.AuditLogPage()
+    qtbot.addWidget(page)
+    clip_path = tmp_path / "clip.mp4"
+    clip_path.write_bytes(b"video")
+
+    page._fill_alerts_table(
+        [
+            {
+                "id": 1,
+                "triggered_at": 1_700_000_000,
+                "camera_id": 3,
+                "rule_name": "人员闯入",
+                "matched_count": 1,
+                "matched_classes": '["person"]',
+                "actions_executed": '["log"]',
+                "clip_status": "ready",
+                "clip_path": str(clip_path),
+            },
+            {
+                "id": 2,
+                "triggered_at": 1_700_000_001,
+                "camera_id": 4,
+                "rule_name": "安全帽",
+                "matched_count": 1,
+                "matched_classes": '["no_helmet"]',
+                "actions_executed": '["log"]',
+                "clip_status": "failed",
+                "clip_error": "disk full",
+            },
+        ]
+    )
+
+    assert page._tbl_alerts.columnCount() == 12
+    assert page._tbl_alerts.item(0, 2).text() == "CAM 3"
+    assert page._tbl_alerts.item(0, 9).text() == "已就绪"
+    assert page._tbl_alerts.cellWidget(0, 10).toolTip() == str(clip_path)
+    assert page._tbl_alerts.item(1, 9).text() == "生成失败"
+    assert page._tbl_alerts.item(1, 11).text() == "disk full"
+    assert page._tbl_alerts.item(1, 11).toolTip() == "disk full"
+
+
+def test_audit_log_nvr_toggle_controls_clipper_and_rule_engine(qtbot, monkeypatch):
+    monkeypatch.setattr(audit_log_page_module.QTimer, "singleShot", lambda *_args, **_kwargs: None)
+    calls = []
+
+    class FakeNVR:
+        clips_dir = "clips"
+
+        def set_enabled(self, enabled):
+            calls.append(("enabled", enabled))
+
+        def start(self):
+            calls.append(("start",))
+
+        def stop(self):
+            calls.append(("stop",))
+            return True
+
+    class FakeEngine:
+        def enable_nvr(self, enabled):
+            calls.append(("engine", enabled))
+
+    nvr = FakeNVR()
+    engine = FakeEngine()
+    passed_configs = []
+    monkeypatch.setattr(
+        NVRClipper,
+        "instance_from_config",
+        classmethod(lambda _cls, cfg: passed_configs.append(cfg) or nvr),
+    )
+    monkeypatch.setattr(
+        NVRClipper,
+        "existing_instance",
+        classmethod(lambda _cls: nvr),
+    )
+    monkeypatch.setattr(
+        AlertRuleEngine,
+        "instance",
+        classmethod(lambda _cls, **_kwargs: engine),
+    )
+
+    page = audit_log_page_module.AuditLogPage()
+    qtbot.addWidget(page)
+    page._on_nvr_toggle(True)
+    page._on_nvr_toggle(False)
+
+    assert len(passed_configs) == 1
+    assert calls == [
+        ("enabled", True),
+        ("start",),
+        ("engine", True),
+        ("engine", False),
+        ("enabled", False),
+        ("stop",),
+    ]
 
 
 def test_audit_log_page_exports_review_report(qtbot, monkeypatch):

@@ -99,8 +99,7 @@ def test_label_cleaner_audits_configured_extensions_recursively(monkeypatch, tmp
     _write_raw_image(nested / "sample.RAWIMG")
     (labels / "sample.txt").write_text("", encoding="utf-8")
 
-    cleaner = object.__new__(module.LabelCleaner)
-    cleaner.model = Model()
+    cleaner = module.LabelCleaner(model=Model())
 
     result = cleaner.audit_dataset(str(images), str(labels))
 

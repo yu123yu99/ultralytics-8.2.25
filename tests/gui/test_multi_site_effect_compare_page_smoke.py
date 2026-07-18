@@ -7,21 +7,21 @@ from yolov8.gui.widgets import multi_site_effect_compare_page as page_module
 from yolov8.gui.widgets.nav_bar import NavBar
 
 
-def _report():
+def _report(**kwargs):
     return SimpleNamespace(
-        report_id="effect_001",
-        generated_at="2026-04-22 10:00:00",
-        model_path="weights/release.pt",
-        dataset_name="施工数据集",
-        before_fps=18.0,
-        after_fps=22.0,
-        improved_sites=1,
-        regressed_sites=0,
-        verdict="多站点效果整体改善",
-        markdown_path="effect.md",
-        html_path="effect.html",
-        pdf_path="effect.pdf",
-        suggestions=["建议继续观察。"],
+        report_id=kwargs.get("report_id", "effect_001"),
+        generated_at=kwargs.get("generated_at", "2026-04-22 10:00:00"),
+        model_path=kwargs.get("model_path", "weights/release.pt"),
+        dataset_name=kwargs.get("dataset_name", "施工数据集"),
+        before_fps=kwargs.get("before_fps", 18.0),
+        after_fps=kwargs.get("after_fps", 22.0),
+        improved_sites=kwargs.get("improved_sites", 1),
+        regressed_sites=kwargs.get("regressed_sites", 0),
+        verdict=kwargs.get("verdict", "多站点效果整体改善"),
+        markdown_path=kwargs.get("markdown_path", "effect.md"),
+        html_path=kwargs.get("html_path", "effect.html"),
+        pdf_path=kwargs.get("pdf_path", "effect.pdf"),
+        suggestions=kwargs.get("suggestions", ["建议继续观察。"]),
         rows=[
             {
                 "site_id": "site_a",
@@ -105,3 +105,100 @@ def test_multi_site_effect_compare_page_registered_in_navigation_and_layout(qtbo
         "multi_site_ops_center",
         {"multi_site_tab": "multi_site_effect_compare"},
     )
+
+
+def test_multi_site_effect_compare_page_refresh_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    report = _report()
+    notifications = []
+    monkeypatch.setattr(page_module, "list_multi_site_effect_comparison_reports", lambda **kwargs: [report])
+    monkeypatch.setattr(page_module, "build_multi_site_effect_comparison_report", lambda **kwargs: report)
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.MultiSiteEffectComparePage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    assert page._table.rowCount() == 1
+
+    def _raise_refresh_error(**_kwargs):
+        raise RuntimeError("effect index locked")
+
+    monkeypatch.setattr(page_module, "list_multi_site_effect_comparison_reports", _raise_refresh_error)
+
+    page._refresh_page()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "刷新多站点效果对比失败" in page._status_lbl.text()
+    assert "effect index locked" in page._status_lbl.text()
+    assert page._table.rowCount() == 0
+    assert page._camera_table.rowCount() == 0
+    assert page._class_table.rowCount() == 0
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_effect_compare_page_generate_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    report = _report()
+    notifications = []
+    monkeypatch.setattr(page_module, "list_multi_site_effect_comparison_reports", lambda **kwargs: [report])
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.MultiSiteEffectComparePage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    def _raise_generate_error(**_kwargs):
+        raise RuntimeError("comparison worker failed")
+
+    monkeypatch.setattr(page_module, "build_multi_site_effect_comparison_report", _raise_generate_error)
+
+    page._generate_report()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "生成多站点效果对比失败" in page._status_lbl.text()
+    assert "comparison worker failed" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_effect_compare_page_open_failure_reports_status(qtbot, monkeypatch, tmp_path):
+    notifications = []
+    monkeypatch.setattr(page_module, "list_multi_site_effect_comparison_reports", lambda **kwargs: [])
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.MultiSiteEffectComparePage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._open_report()
+
+    assert page._status_lbl.objectName() == "StatusWarningLabel"
+    assert "请先生成一份效果对比报告" in page._status_lbl.text()
+    assert notifications[-1][1] == "WARN"
+
+
+def test_multi_site_effect_compare_page_navigation_miss_reports_status(qtbot, monkeypatch, tmp_path):
+    report = _report()
+    notifications = []
+    monkeypatch.setattr(page_module, "list_multi_site_effect_comparison_reports", lambda **kwargs: [report])
+    monkeypatch.setattr(page_module, "build_multi_site_effect_comparison_report", lambda **kwargs: report)
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.MultiSiteEffectComparePage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page.apply_navigation_context({"site_id": "site_missing", "camera_id": "cam_missing"})
+
+    assert page._status_lbl.objectName() == "StatusWarningLabel"
+    assert "未找到深链上下文对应的站点或摄像头" in page._status_lbl.text()
+    assert notifications[-1][1] == "WARN"

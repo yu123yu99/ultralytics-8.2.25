@@ -1,7 +1,7 @@
 import unittest
 import os
 import sys
-import shutil
+import tempfile
 from pathlib import Path
 
 # Ensure project root is in path
@@ -12,7 +12,8 @@ from yolov8.utils.common.file import ensure_dir_exists, calculate_file_hash
 
 class TestUtils(unittest.TestCase):
     def setUp(self):
-        self.test_dir = Path("test_temp_utils")
+        self.temp_dir = tempfile.TemporaryDirectory(prefix="yolov8_test_utils_")
+        self.test_dir = Path(self.temp_dir.name)
         ensure_dir_exists(self.test_dir)
         self.config_path = self.test_dir / "test_config.yaml"
         # 强制重置 ConfigManager 单例并指定测试文件
@@ -21,8 +22,9 @@ class TestUtils(unittest.TestCase):
         self.cm = ConfigManager(str(self.config_path))
 
     def tearDown(self):
-        if self.test_dir.exists():
-            shutil.rmtree(self.test_dir)
+        ConfigManager._instance = None
+        ConfigManager._config = None
+        self.temp_dir.cleanup()
 
     def test_config_manager(self):
         """Test ConfigManager singleton and IO"""
