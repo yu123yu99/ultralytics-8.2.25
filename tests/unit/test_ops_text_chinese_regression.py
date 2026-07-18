@@ -2,10 +2,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from yolov8.utils import ops_asset, ops_feature_hub as hub, ops_inbox, ops_policy
+from yolov8.utils.common.repo_hygiene import load_text_encoding_guard_config
 
-from .test_project_health_guards import KNOWN_MOJIBAKE_TOKENS
-
-
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_TEXT_ENCODING_GUARD = load_text_encoding_guard_config(PROJECT_ROOT / "config" / "repo_hygiene.yaml")
+KNOWN_MOJIBAKE_TOKENS = tuple(_TEXT_ENCODING_GUARD.get("known_mojibake_tokens", ()))
 FORBIDDEN_ENGLISH_RUNTIME_TERMS = (
     "Start",
     "Stop",
