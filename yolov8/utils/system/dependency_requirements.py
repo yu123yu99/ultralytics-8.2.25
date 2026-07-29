@@ -19,12 +19,16 @@ IMPORT_NAME_BY_DISTRIBUTION = {
     "opencv-python": "cv2",
     "opencv-python-headless": "cv2",
     "pillow": "PIL",
+    "grpcio": "grpc",
+    "paho-mqtt": "paho.mqtt.client",
     "pyjwt": "jwt",
     "pyqt6-fluent-widgets": "qfluentwidgets",
     "pyyaml": "yaml",
     "pyside6": "PySide6",
     "pyside6-fluent-widgets": "qfluentwidgets",
+    "scikit-learn": "sklearn",
     "scikit-optimize": "skopt",
+    "umap-learn": "umap",
 }
 
 

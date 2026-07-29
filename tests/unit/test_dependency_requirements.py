@@ -74,4 +74,8 @@ def test_default_import_names_cover_non_matching_distributions() -> None:
     assert dependency_module.default_import_name("Pillow") == "PIL"
     assert dependency_module.default_import_name("PySide6") == "PySide6"
     assert dependency_module.default_import_name("PySide6-Fluent-Widgets") == "qfluentwidgets"
+    assert dependency_module.default_import_name("grpcio") == "grpc"
+    assert dependency_module.default_import_name("paho-mqtt") == "paho.mqtt.client"
+    assert dependency_module.default_import_name("scikit-learn") == "sklearn"
+    assert dependency_module.default_import_name("umap-learn") == "umap"
     assert dependency_module.default_import_name("ordinary-package") == "ordinary_package"

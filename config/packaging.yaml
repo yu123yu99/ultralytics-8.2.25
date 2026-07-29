@@ -1,0 +1,163 @@
+schema_version: 1
+default_profile: core
+entry_point: yolov8/gui/main.py
+runtime_config: config.yaml
+styles_source: yolov8/gui/styles
+output_root: dist/gui
+work_root: build/pyinstaller
+
+profiles:
+  core:
+    application_name: YOLO_Vision_Center
+    runtime_overrides:
+      prediction:
+        backend: torch
+        tensorrt:
+          enabled: false
+    collect_binaries: []
+    excludes:
+      - _pytest
+      - pytest
+      - pytestqt
+      - coverage
+      - black
+      - flake8
+      - isort
+      - mypy
+      - pylint
+      - ruff
+      - IPython
+      - jedi
+      - sphinx
+      - docutils
+      - notebook
+      - jupyter
+      - jupyter_client
+      - jupyter_core
+      - Cython
+      - tkinter
+      - _tkinter
+      - torchaudio
+      - soundfile
+      - timm
+      - datasets
+      - huggingface_hub
+      - polars
+      - _polars_runtime_32
+      - paddle
+      - paddleocr
+      - openvino
+      - super_gradients
+      - data_gradients
+      - transformers
+      - accelerate
+      - sentencepiece
+      - tensorflow
+      - keras
+      - jax
+      - jaxlib
+      - anthropic
+      - google.generativeai
+      - openai
+      - boto3
+      - botocore
+      - sagemaker
+      - ray
+      - wandb
+      - tensorrt
+      - tensorrt_libs
+      - tensorrt_cu11
+      - onnxruntime
+      - onnx
+      - onnxsim
+      - onnxslim
+      - nvidia
+
+  accelerated:
+    application_name: YOLO_Vision_Center_GPU
+    runtime_overrides: {}
+    collect_binaries:
+      - nvidia.cuda_runtime
+      - nvidia.cublas
+      - nvidia.cudnn
+    excludes:
+      - _pytest
+      - pytest
+      - pytestqt
+      - coverage
+      - black
+      - flake8
+      - isort
+      - mypy
+      - pylint
+      - ruff
+      - IPython
+      - jedi
+      - sphinx
+      - docutils
+      - notebook
+      - jupyter
+      - jupyter_client
+      - jupyter_core
+      - Cython
+      - tkinter
+      - _tkinter
+      - torchaudio
+      - soundfile
+      - timm
+      - datasets
+      - huggingface_hub
+      - polars
+      - _polars_runtime_32
+      - paddle
+      - paddleocr
+      - openvino
+      - super_gradients
+      - data_gradients
+      - transformers
+      - accelerate
+      - sentencepiece
+      - tensorflow
+      - keras
+      - jax
+      - jaxlib
+      - anthropic
+      - google.generativeai
+      - openai
+      - boto3
+      - botocore
+      - sagemaker
+      - ray
+      - wandb
+
+  full:
+    application_name: YOLO_Vision_Center_Full
+    runtime_overrides: {}
+    collect_binaries:
+      - nvidia.cuda_runtime
+      - nvidia.cublas
+      - nvidia.cudnn
+    excludes:
+      - _pytest
+      - pytest
+      - pytestqt
+      - coverage
+      - black
+      - flake8
+      - isort
+      - mypy
+      - pylint
+      - ruff
+      - IPython
+      - jedi
+      - sphinx
+      - docutils
+      - notebook
+      - jupyter
+      - jupyter_client
+      - jupyter_core
+      - Cython
+      - tkinter
+      - _tkinter
+      - torchaudio
+      - soundfile
