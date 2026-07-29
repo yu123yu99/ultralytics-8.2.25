@@ -6,10 +6,8 @@ This section contains practical examples for common use cases.
 .. toctree::
    :maxdepth: 2
 
-   training
-   inference
-   vlm_usage
-   performance
+   ../EXAMPLES
+   ../REFACTORING_EXAMPLES
 
 Training Examples
 -----------------
@@ -20,7 +18,7 @@ Basic Training
 .. code-block:: python
 
    from yolov8.commands import TrainCommand
-   from yolov8.utils.config_schema import YOLOConfig
+   from yolov8.utils.system.config_schema import YOLOConfig
 
    config = YOLOConfig()
    cmd = TrainCommand(config=config)
@@ -125,7 +123,7 @@ Parallel Processing
 
 .. code-block:: python
 
-   from yolov8.utils.performance_utils import ParallelProcessor
+   from yolov8.utils.common.performance_utils import ParallelProcessor
 
    processor = ParallelProcessor(num_workers=4)
    results = processor.process_batch(items, process_func)
@@ -135,7 +133,7 @@ Memory Management
 
 .. code-block:: python
 
-   from yolov8.utils.performance_utils import MemoryManager
+   from yolov8.utils.common.performance_utils import MemoryManager
 
    memory_manager = MemoryManager()
    memory_manager.log_memory_usage()

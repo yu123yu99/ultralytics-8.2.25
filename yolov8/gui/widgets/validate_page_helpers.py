@@ -3,14 +3,18 @@
 """ValidatePage 抽出的后台线程。"""
 from __future__ import annotations
 
+import json
 import logging
 import shutil
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.core.hard_example_export import resolve_validation_image_samples
 from yolov8.core.val import build_validation_params
+from yolov8.utils.common.file import atomic_write
 from yolov8.utils.yolo_family_adapter import (
     build_validation_metric_cards,
     extract_validation_metrics,
@@ -35,6 +39,10 @@ from yolov8.utils.yolo_ecosystem_runtime import (
 logger = logging.getLogger(__name__)
 
 
+class _ValidationCancelled(Exception):
+    """Internal marker used to stop validation without reporting an error."""
+
+
 def _runtime_primary_metric_label(task_type: str) -> str:
     normalized = str(task_type or "").strip().lower()
     if normalized == "classify":
@@ -56,8 +64,8 @@ def _get_config_value(config, *keys: str, default=None):
                 value = fallback_config.get(key, None)
                 if value not in (None, ""):
                     return value
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Validation fallback configuration lookup failed: %s", exc)
     return default
 
 
@@ -104,9 +112,20 @@ def _build_runtime_validation_payload(
     return payload
 
 
+def _attach_modern_validation_metadata(payload: dict, metrics, model) -> dict:
+    """Attach runtime evidence exposed by the Ultralytics validator."""
+    save_dir = getattr(metrics, "save_dir", None)
+    if not save_dir:
+        save_dir = getattr(getattr(model, "validator", None), "save_dir", None)
+    if save_dir:
+        payload["validation_save_dir"] = str(Path(save_dir).expanduser().resolve())
+    return payload
+
+
 class _ValidateThread(QThread):
     progress_changed = Signal(int, str)
     result_ready = Signal(dict)
+    cancelled = Signal()
     error_occurred = Signal(str)
 
     def __init__(
@@ -129,9 +148,28 @@ class _ValidateThread(QThread):
         self.plots = self.validation_params["plots"]
         self.save_json = self.validation_params["save_json"]
         self.workers = self.validation_params["workers"]
+        self._stop_event = threading.Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _cancellation_requested(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
+
+    def _raise_if_cancelled(self, *_args) -> None:
+        if self._cancellation_requested():
+            raise _ValidationCancelled
+
+    def _model_validation_kwargs(self, device: str) -> dict:
+        kwargs = dict(self.validation_params)
+        kwargs["device"] = device
+        kwargs["verbose"] = False
+        return kwargs
 
     def run(self) -> None:
         try:
+            self._raise_if_cancelled()
             self.progress_changed.emit(10, "加载模型运行环境...")
             import torch
 
@@ -142,14 +180,22 @@ class _ValidateThread(QThread):
                 runtime = discover_legacy_runtime(family, config=self._config)
                 if not runtime.can_val:
                     raise RuntimeError(runtime.describe())
-                if task_type != "detect":
+                if not legacy_task_bridge_ready(
+                    family,
+                    task_type=task_type,
+                    runtime=runtime,
+                    model_path=self.model_path,
+                ):
                     raise RuntimeError(
-                        f"{runtime.display_name} legacy runtime 当前仅接入旧版目标检测验证链路，"
-                        f"暂不支持 {task_type} 任务。"
+                        build_legacy_bridge_reason(
+                            runtime,
+                            task_type=task_type,
+                            model_path=self.model_path,
+                        )
                     )
                 self.progress_changed.emit(
                     50,
-                    f"执行{runtime.display_name}旧版目标检测验证（可能需要几分钟）...",
+                    f"执行{runtime.display_name}{task_type_to_label(task_type)}验证（可能需要几分钟）...",
                 )
                 result = run_legacy_validation(
                     runtime,
@@ -160,22 +206,16 @@ class _ValidateThread(QThread):
                     device=resolve_validation_device(self.device, torch),
                     workers=self.workers,
                     on_line=lambda line: logger.info("[legacy-val] %s", line),
+                    stop_check=self._cancellation_requested,
                 )
-                payload = {
-                    **result.metrics,
-                    "task_type": "detect",
-                    "task_label": "目标检测",
-                    "family": family,
-                    "version": runtime.display_name,
-                    "primary_metric_label": "mAP50",
-                    "display_metrics": [
-                        ("mAP50", result.metrics.get("mAP50", 0.0)),
-                        ("mAP50-95", result.metrics.get("mAP50-95", 0.0)),
-                        ("Precision", result.metrics.get("Precision", 0.0)),
-                        ("Recall", result.metrics.get("Recall", 0.0)),
-                    ],
-                    "model_loader": "LegacyRuntimeBridge",
-                }
+                self._raise_if_cancelled()
+                payload = _build_runtime_validation_payload(
+                    result.metrics,
+                    task_type=task_type,
+                    family=family,
+                    version=runtime.display_name,
+                    model_loader="LegacyRuntimeBridge",
+                )
                 self.progress_changed.emit(100, "完成")
                 self.result_ready.emit(payload)
                 return
@@ -200,27 +240,22 @@ class _ValidateThread(QThread):
                     batch=self.batch,
                     device=resolve_validation_device(self.device, torch),
                     on_line=lambda line: logger.info("[ecosystem-val] %s", line),
+                    stop_check=self._cancellation_requested,
                 )
-                payload = {
-                    **result.metrics,
-                    "task_type": "detect",
-                    "task_label": "目标检测",
-                    "family": family,
-                    "version": runtime.display_name,
-                    "primary_metric_label": "mAP50",
-                    "display_metrics": [
-                        ("mAP50", result.metrics.get("mAP50", 0.0)),
-                        ("mAP50-95", result.metrics.get("mAP50-95", 0.0)),
-                        ("Precision", result.metrics.get("Precision", 0.0)),
-                        ("Recall", result.metrics.get("Recall", 0.0)),
-                    ],
-                    "model_loader": "EcosystemRuntimeBridge",
-                }
+                self._raise_if_cancelled()
+                payload = _build_runtime_validation_payload(
+                    result.metrics,
+                    task_type="detect",
+                    family=family,
+                    version=runtime.display_name,
+                    model_loader="EcosystemRuntimeBridge",
+                )
                 self.progress_changed.emit(100, "完成")
                 self.result_ready.emit(payload)
                 return
 
             model, profile = load_yolo_family_model(self.model_path)
+            self._raise_if_cancelled()
             if not profile.supports_val:
                 raise RuntimeError(
                     f"当前模型家族 {profile.version}（{profile.task_label}）暂不支持统一验证入口"
@@ -231,18 +266,16 @@ class _ValidateThread(QThread):
                 50,
                 f"执行{profile.task_label}验证（{profile.version}，可能需要几分钟）...",
             )
-            metrics = model.val(
-                data=self.data_config,
-                imgsz=self.imgsz,
-                batch=self.batch,
-                device=device,
-                workers=self.workers,
-                conf=self.conf,
-                iou=self.iou,
-                plots=self.plots,
-                save_json=self.save_json,
-                verbose=False,
-            )
+            add_callback = getattr(model, "add_callback", None)
+            if callable(add_callback):
+                for event_name in (
+                    "on_val_start",
+                    "on_val_batch_start",
+                    "on_val_batch_end",
+                ):
+                    add_callback(event_name, self._raise_if_cancelled)
+            metrics = model.val(**self._model_validation_kwargs(device))
+            self._raise_if_cancelled()
 
             self.progress_changed.emit(90, "整理验证结果...")
             result = extract_validation_metrics(
@@ -252,199 +285,17 @@ class _ValidateThread(QThread):
                 version=profile.version,
             )
             result["model_loader"] = profile.loader_name
+            _attach_modern_validation_metadata(result, metrics, model)
             self.progress_changed.emit(100, "完成")
             self.result_ready.emit(result)
+        except _ValidationCancelled:
+            self.cancelled.emit()
         except Exception as exc:
+            if self._cancellation_requested():
+                self.cancelled.emit()
+                return
             logger.error("ValidateThread 错误: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
-
-
-def _validate_thread_run(self: "_ValidateThread") -> None:
-    try:
-        self.progress_changed.emit(10, "加载模型运行环境...")
-        import torch
-
-        self.progress_changed.emit(30, "加载模型权重...")
-        family = infer_model_family(self.model_path)
-        task_type = infer_model_task_type(self.model_path)
-        if family in LEGACY_YOLO_FAMILIES:
-            runtime = discover_legacy_runtime(family, config=self._config)
-            if not runtime.can_val:
-                raise RuntimeError(runtime.describe())
-            if not legacy_task_bridge_ready(
-                family,
-                task_type=task_type,
-                runtime=runtime,
-                model_path=self.model_path,
-            ):
-                raise RuntimeError(
-                    build_legacy_bridge_reason(
-                        runtime,
-                        task_type=task_type,
-                        model_path=self.model_path,
-                    )
-                )
-            self.progress_changed.emit(
-                50,
-                f"执行{runtime.display_name}{task_type_to_label(task_type)}验证（可能需要几分钟）...",
-            )
-            result = run_legacy_validation(
-                runtime,
-                weights=self.model_path,
-                data=self.data_config,
-                imgsz=self.imgsz,
-                batch=self.batch,
-                device=resolve_validation_device(self.device, torch),
-                workers=self.workers,
-                on_line=lambda line: logger.info("[legacy-val] %s", line),
-            )
-            payload = _build_runtime_validation_payload(
-                result.metrics,
-                task_type=task_type,
-                family=family,
-                version=runtime.display_name,
-                model_loader="LegacyRuntimeBridge",
-            )
-            self.progress_changed.emit(100, "完成")
-            self.result_ready.emit(payload)
-            return
-
-        if family in EXTERNAL_YOLO_FAMILIES:
-            runtime = discover_ecosystem_runtime(family, config=self._config)
-            if not runtime.can_val:
-                raise RuntimeError(runtime.describe())
-            if task_type != "detect":
-                raise RuntimeError(
-                    f"{runtime.display_name} 外部生态当前仅接入 detect 验证桥接，"
-                    f"暂不支持 {task_type} 任务。"
-                )
-            self.progress_changed.emit(
-                50,
-                f"执行{runtime.display_name}外部生态目标检测验证（可能需要几分钟）...",
-            )
-            result = run_ecosystem_validation(
-                runtime,
-                weights=self.model_path,
-                data=self.data_config,
-                imgsz=self.imgsz,
-                batch=self.batch,
-                device=resolve_validation_device(self.device, torch),
-                on_line=lambda line: logger.info("[ecosystem-val] %s", line),
-            )
-            payload = _build_runtime_validation_payload(
-                result.metrics,
-                task_type="detect",
-                family=family,
-                version=runtime.display_name,
-                model_loader="EcosystemRuntimeBridge",
-            )
-            self.progress_changed.emit(100, "完成")
-            self.result_ready.emit(payload)
-            return
-
-        model, profile = load_yolo_family_model(self.model_path)
-        if not profile.supports_val:
-            raise RuntimeError(
-                f"当前模型家族 {profile.version}（{profile.task_label}）暂不支持统一验证入口"
-            )
-        device = resolve_validation_device(self.device, torch)
-
-        self.progress_changed.emit(
-            50,
-            f"执行{profile.task_label}验证（{profile.version}，可能需要几分钟）...",
-        )
-        metrics = model.val(
-            data=self.data_config,
-            imgsz=self.imgsz,
-            batch=self.batch,
-            device=device,
-            workers=self.workers,
-            conf=self.conf,
-            iou=self.iou,
-            plots=self.plots,
-            save_json=self.save_json,
-            verbose=False,
-        )
-
-        self.progress_changed.emit(90, "整理验证结果...")
-        result = extract_validation_metrics(
-            metrics,
-            task_type=profile.task_type,
-            family=profile.family,
-            version=profile.version,
-        )
-        result["model_loader"] = profile.loader_name
-        self.progress_changed.emit(100, "完成")
-        self.result_ready.emit(result)
-    except Exception as exc:
-        logger.error("ValidateThread 错误: %s", exc, exc_info=True)
-        self.error_occurred.emit(str(exc))
-
-
-_ValidateThread.run = _validate_thread_run
-
-
-_ORIGINAL_VALIDATE_THREAD_RUN = _ValidateThread.run
-
-
-def _validate_thread_run_v2(self: "_ValidateThread") -> None:
-    try:
-        self.progress_changed.emit(10, "加载模型运行环境...")
-        import torch
-
-        self.progress_changed.emit(30, "加载模型权重...")
-        family = infer_model_family(self.model_path)
-        task_type = infer_model_task_type(self.model_path)
-        if family in LEGACY_YOLO_FAMILIES:
-            runtime = discover_legacy_runtime(family, config=self._config)
-            if not runtime.can_val:
-                raise RuntimeError(runtime.describe())
-            if not legacy_task_bridge_ready(
-                family,
-                task_type=task_type,
-                runtime=runtime,
-                model_path=self.model_path,
-            ):
-                raise RuntimeError(
-                    build_legacy_bridge_reason(
-                        runtime,
-                        task_type=task_type,
-                        model_path=self.model_path,
-                    )
-                )
-            self.progress_changed.emit(
-                50,
-                f"执行 {runtime.display_name} {task_type_to_label(task_type)} 验证（可能需要几分钟）...",
-            )
-            result = run_legacy_validation(
-                runtime,
-                weights=self.model_path,
-                data=self.data_config,
-                imgsz=self.imgsz,
-                batch=self.batch,
-                device=resolve_validation_device(self.device, torch),
-                workers=self.workers,
-                on_line=lambda line: logger.info("[legacy-val] %s", line),
-            )
-            payload = _build_runtime_validation_payload(
-                result.metrics,
-                task_type=task_type,
-                family=family,
-                version=runtime.display_name,
-                model_loader="LegacyRuntimeBridge",
-            )
-            self.progress_changed.emit(100, "完成")
-            self.result_ready.emit(payload)
-            return
-    except Exception as exc:
-        logger.error("ValidateThread 错误: %s", exc, exc_info=True)
-        self.error_occurred.emit(str(exc))
-        return
-
-    _ORIGINAL_VALIDATE_THREAD_RUN(self)
-
-
-_ValidateThread.run = _validate_thread_run_v2
 
 
 class _MisDetectExportThread(QThread):
@@ -458,6 +309,8 @@ class _MisDetectExportThread(QThread):
     progress_changed = Signal(int, int, str)
     log_line = Signal(str)
     finished_ok = Signal(str, int)
+    partial_result = Signal(str, int, int, str)
+    stopped = Signal(str, int)
     error_occurred = Signal(str)
 
     def __init__(
@@ -490,6 +343,47 @@ class _MisDetectExportThread(QThread):
             if max_export is not None
             else _get_config_value(self._config, "validation.hard_example_export.max_export")
         )
+        self._imgsz = int(_get_config_value(self._config, "validation.imgsz", "training.imgsz"))
+        self._report_filename = str(
+            _get_config_value(
+                self._config,
+                "validation.hard_example_export.report_filename",
+            )
+        )
+        self._max_failure_records = int(
+            _get_config_value(
+                self._config,
+                "validation.hard_example_export.max_failure_records",
+            )
+        )
+
+    def _write_report(
+        self,
+        output_dir: Path,
+        *,
+        total: int,
+        processed: int,
+        exported: int,
+        failure_count: int,
+        failures: list[dict[str, str]],
+    ) -> Path:
+        report_path = output_dir / self._report_filename
+        payload = {
+            "status": "partial" if failure_count else "completed",
+            "total_images": total,
+            "processed_images": processed,
+            "exported_images": exported,
+            "failed_images": failure_count,
+            "omitted_failure_records": max(failure_count - len(failures), 0),
+            "failures": failures,
+        }
+        content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        if not atomic_write(report_path, content, encoding="utf-8"):
+            raise RuntimeError(f"无法写入困难样本导出报告：{report_path}")
+        return report_path
+
+    def request_stop(self) -> None:
+        self.requestInterruption()
 
     @staticmethod
     def _load_gt_boxes(label_path: Path):
@@ -543,45 +437,12 @@ class _MisDetectExportThread(QThread):
         try:
             import torch
             from ultralytics import YOLO
-            import yaml
 
             self.log_line.emit("解析 data.yaml ...")
-            cfg_path = Path(self._data_config)
-            with open(cfg_path, encoding="utf-8") as fh:
-                data_cfg = yaml.safe_load(fh)
-
-            val_field = data_cfg.get("val", "")
-            if not val_field:
-                self.error_occurred.emit("data.yaml 缺少 val 字段")
-                return
-
-            val_path = Path(val_field)
-            if not val_path.is_absolute():
-                val_path = cfg_path.parent / val_path
-            val_path = val_path.resolve()
-
-            img_dir = val_path / "images" if (val_path / "images").exists() else val_path
-            img_files = sorted(
-                [
-                    p
-                    for p in img_dir.rglob("*")
-                    if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-                ]
-            )
-            if not img_files:
-                self.error_occurred.emit(f"验证集图片目录为空：{img_dir}")
-                return
-
-            lbl_dir = Path(str(img_dir).replace("images", "labels", 1))
+            samples = resolve_validation_image_samples(self._data_config)
+            labeled_count = sum(sample.label_path.is_file() for sample in samples)
             self.log_line.emit(
-                f"验证图片：{len(img_files)} 张 | 标注：{lbl_dir.name if lbl_dir.exists() else '未找到'}"
-            )
-
-            self.log_line.emit("加载模型...")
-            model = YOLO(self._model_path)
-            device = resolve_validation_device(
-                _get_config_value(self._config, "validation.device", "prediction.device"),
-                torch,
+                f"验证图片：{len(samples)} 张 | 有效标注：{labeled_count} 张"
             )
 
             out = Path(self._output_dir)
@@ -589,19 +450,43 @@ class _MisDetectExportThread(QThread):
             out_lbl = out / "labels"
             out_img.mkdir(parents=True, exist_ok=True)
             out_lbl.mkdir(parents=True, exist_ok=True)
+            if self.isInterruptionRequested():
+                self.log_line.emit("导出已按用户请求停止")
+                self.stopped.emit(str(out), 0)
+                return
+
+            self.log_line.emit("加载模型...")
+            family = infer_model_family(self._model_path)
+            if family in LEGACY_YOLO_FAMILIES or family in EXTERNAL_YOLO_FAMILIES:
+                raise RuntimeError(
+                    "漏检导出要求模型返回 Ultralytics Results.boxes，当前模型需使用对应生态的专用难例导出桥。"
+                )
+            model = YOLO(self._model_path)
+            device = resolve_validation_device(
+                _get_config_value(self._config, "validation.device", "prediction.device"),
+                torch,
+            )
 
             exported = 0
-            total = len(img_files)
-            for idx, img_path in enumerate(img_files):
+            total = len(samples)
+            processed = 0
+            failure_count = 0
+            failures: list[dict[str, str]] = []
+            for idx, sample in enumerate(samples):
+                if self.isInterruptionRequested():
+                    self.log_line.emit(f"导出已停止，已保留 {exported} 个样本")
+                    self.stopped.emit(str(out), exported)
+                    return
+                img_path = sample.image_path
+                lbl_path = sample.label_path
                 self.progress_changed.emit(idx + 1, total, img_path.name)
-
-                lbl_path = lbl_dir / f"{img_path.stem}.txt"
                 gt_boxes = self._load_gt_boxes(lbl_path)
 
                 try:
                     results = model.predict(
                         source=str(img_path),
                         conf=self._conf_thresh,
+                        imgsz=self._imgsz,
                         device=device,
                         verbose=False,
                     )
@@ -620,18 +505,47 @@ class _MisDetectExportThread(QThread):
                         h = (y2 - y1) / img_h
                         pred_boxes.append([int(cls_ids[i]), xc, yc, w, h])
                 except Exception as exc:
+                    failure_count += 1
+                    if len(failures) < self._max_failure_records:
+                        failures.append(
+                            {"image": str(img_path), "error": str(exc)}
+                        )
                     self.log_line.emit(f"  [WARN] 推理失败 {img_path.name}: {exc}")
                     continue
 
+                processed += 1
+
                 if self._is_miss(gt_boxes, pred_boxes):
-                    shutil.copy2(img_path, out_img / img_path.name)
+                    target_image = out_img / sample.output_relative_path
+                    target_label = out_lbl / sample.output_relative_path.with_suffix(".txt")
+                    target_image.parent.mkdir(parents=True, exist_ok=True)
+                    target_label.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(img_path, target_image)
                     if lbl_path.exists():
-                        shutil.copy2(lbl_path, out_lbl / lbl_path.name)
+                        shutil.copy2(lbl_path, target_label)
                     exported += 1
                     self.log_line.emit(f"  已导出漏检样本: {img_path.name}")
                     if self._max_export > 0 and exported >= self._max_export:
                         self.log_line.emit(f"  已达到最大导出数量 {self._max_export}，提前终止")
                         break
+
+            report_path = self._write_report(
+                out,
+                total=total,
+                processed=processed,
+                exported=exported,
+                failure_count=failure_count,
+                failures=failures,
+            )
+            if failure_count:
+                self.log_line.emit(
+                    f"导出部分完成：成功处理={processed}，推理失败={failure_count}，"
+                    f"漏检导出={exported}，报告={report_path}"
+                )
+                self.partial_result.emit(
+                    str(out), exported, failure_count, str(report_path)
+                )
+                return
 
             self.log_line.emit(
                 f"\n导出完成：总图={total}，漏检导出={exported}，目录={str(out)}"

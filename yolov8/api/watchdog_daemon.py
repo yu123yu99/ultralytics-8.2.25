@@ -6,18 +6,25 @@
   - 遇到多次连续故障或端口假死，强制 Kill 掉残留的旧进程
   - 自动重新拉起服务进程，交接生命周期，确保“永不停产”的超强容灾能力
 """
-import os
-import sys
-import json
-import time
 import argparse
-import subprocess
-import urllib.request
-import urllib.error
-from urllib.parse import urlparse
+import csv
+import io
 import logging
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
+
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
+from yolov8.utils.common.process_utils import (
+    prepare_subprocess_command,
+    resolve_executable,
+)
 from yolov8.utils.system.runtime_defaults import (
     resolve_watchdog_health_url,
     resolve_watchdog_timeout_sec,
@@ -32,6 +39,48 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger("WatchdogDaemon")
+
+
+def _windows_system_executable(name: str) -> str:
+    return resolve_executable(name, windows_system_subdir="System32")
+
+
+def _validate_target_pid(pid: int) -> int:
+    pid = int(pid)
+    if pid <= 0:
+        raise ValueError(f"PID must be positive: {pid}")
+    if pid == os.getpid():
+        raise ValueError("watchdog refuses to terminate its own process")
+    return pid
+
+
+def _parse_restart_command(restart_cmd: str) -> list[str]:
+    if not restart_cmd.strip():
+        project_root = Path(__file__).resolve().parents[2]
+        return [str(Path(sys.executable).resolve()), str(project_root / "main.py")]
+
+    return prepare_subprocess_command(restart_cmd)
+
+
+def _windows_pid_is_running(pid: int) -> bool:
+    tasklist = _windows_system_executable("tasklist")
+    result = subprocess.run(  # noqa: S603 - fixed executable and validated PID
+        [tasklist, "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and any(
+        len(row) > 1 and row[1].strip() == str(pid)
+        for row in csv.reader(io.StringIO(result.stdout))
+    )
+
+
+def _endpoint_port(endpoint: str) -> Optional[int]:
+    _, separator, value = endpoint.rpartition(":")
+    if not separator or not value.isdigit():
+        return None
+    return int(value)
 
 
 def _port_from_health_url(health_url: str) -> Optional[int]:
@@ -53,12 +102,14 @@ def _kill_process_and_children(pid: int):
     """
     强杀指定进程及其所有子进程 (Windows 平台适配)
     """
+    pid = _validate_target_pid(pid)
     logger.info(f"正在尝试强杀故障进程: PID={pid}")
     try:
         # 在 Windows 上使用 taskkill /T 递归杀子进程
         if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
+            taskkill = _windows_system_executable("taskkill")
+            subprocess.run(  # noqa: S603 - fixed executable and validated PID
+                [taskkill, "/F", "/T", "/PID", str(pid)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False
@@ -77,10 +128,10 @@ def check_api_health(url: str, timeout: float) -> bool:
     向 API 发送 HTTP 健康检查请求 (无第三方库依赖)
     """
     try:
-        req = urllib.request.Request(url, method="GET")
+        req = build_http_request(url, method="GET")
         # 强设 User-Agent 规避某些防御性网关拦截
         req.add_header("User-Agent", "YOLOv8-Watchdog-Agent/1.0")
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with open_http_url(req, timeout=timeout) as response:
             if response.status == 200:
                 return True
     except urllib.error.HTTPError as he:
@@ -107,6 +158,9 @@ def run_daemon(
     logger.info(f"看门狗守护进程已独立启动 | 监听目标: {health_url}")
     logger.info(f"关联父进程 PID: {parent_pid} | 检查周期: {check_interval}秒 | 失败门限: {max_failures}次")
 
+    if parent_pid is not None:
+        parent_pid = _validate_target_pid(parent_pid)
+
     consecutive_failures = 0
 
     while True:
@@ -115,13 +169,7 @@ def run_daemon(
             try:
                 # 在 Windows 上，仅通过 os.kill(pid, 0) 是不行的，可以使用 psutil 或更简单的通过 tasklist
                 if sys.platform == "win32":
-                    res = subprocess.run(
-                        ["tasklist", "/FI", f"PID eq {parent_pid}", "/NH"],
-                        capture_output=True,
-                        text=True,
-                        check=False
-                    )
-                    parent_alive = str(parent_pid) in res.stdout
+                    parent_alive = _windows_pid_is_running(parent_pid)
                 else:
                     os.kill(parent_pid, 0)
                     parent_alive = True
@@ -170,9 +218,9 @@ def clean_port_occupation(port: int):
     """
     if sys.platform == "win32":
         try:
-            # 查找占用指定端口的 PID 并强杀之
-            res = subprocess.run(
-                ["cmd", "/c", f"netstat -ano | findstr :{port}"],
+            netstat = _windows_system_executable("netstat")
+            res = subprocess.run(  # noqa: S603 - fixed executable and arguments
+                [netstat, "-ano"],
                 capture_output=True,
                 text=True,
                 check=False
@@ -181,15 +229,16 @@ def clean_port_occupation(port: int):
             pids = set()
             for line in lines:
                 parts = line.strip().split()
-                if len(parts) >= 5:
+                if len(parts) >= 4 and _endpoint_port(parts[1]) == port:
                     pid_str = parts[-1]
-                    if pid_str.isdigit() and int(pid_str) != os.getpid():
+                    if pid_str.isdigit() and int(pid_str) > 0 and int(pid_str) != os.getpid():
                         pids.add(int(pid_str))
             
             for pid in pids:
                 logger.info(f"发现残留端口占用进程 PID={pid}，正在强杀释放端口...")
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)],
+                taskkill = _windows_system_executable("taskkill")
+                subprocess.run(  # noqa: S603 - fixed executable and parsed PID
+                    [taskkill, "/F", "/PID", str(pid)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False
@@ -204,23 +253,16 @@ def trigger_recovery(config_path: str, parent_pid: Optional[int], restart_cmd: s
     """
     logger.info("🔧 正在执行自愈拉起程序...")
     
-    # 获取运行命令
-    if restart_cmd:
-        cmd = restart_cmd.split()
-    else:
-        # 默认使用主进程 python 解析器拉起 main.py
-        python_exe = sys.executable or "python"
-        cmd = [python_exe, "main.py"]
-
-    logger.info(f"重新拉起服务。命令: {' '.join(cmd)}")
     try:
+        cmd = _parse_restart_command(restart_cmd)
+        logger.info(f"重新拉起服务。命令: {' '.join(cmd)}")
         # 使用 Popen 后台运行新服务，完全脱离当前看门狗的阻塞
         # 在 Windows 上使用 creationflags 防止子窗口阻塞
         creation_flags = 0
         if sys.platform == "win32":
             creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
 
-        subprocess.Popen(
+        subprocess.Popen(  # noqa: S603 - executable resolved before launch
             cmd,
             creationflags=creation_flags,
             close_fds=True
@@ -260,6 +302,9 @@ def main():
     # 提取参数
     wd_cfg = cfg.get("watchdog", {})
     enabled = wd_cfg.get("enabled", False)
+    if not enabled:
+        logger.info("看门狗已在配置中禁用，守护进程不启动。")
+        return
     
     # 单元测试或参数传入重写
     check_interval = args.check_interval or float(wd_cfg.get("check_interval_sec", 10.0))

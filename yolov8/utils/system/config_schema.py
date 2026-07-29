@@ -5,7 +5,7 @@
 使用 Pydantic 进行配置验证
 """
 
-from typing import Optional, Dict, Any, List, Union
+from typing import Optional, Dict, Any, List, Literal, Union
 from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 
@@ -73,7 +73,7 @@ class TrainingConfig(BaseModel):
         if v > 128:
             import warnings
 
-            warnings.warn(f"批次大小 {v} 较大，可能导致内存不足")
+            warnings.warn(f"批次大小 {v} 较大，可能导致内存不足", stacklevel=3)
         return v
 
 
@@ -133,8 +133,16 @@ class ClusterConfig(BaseModel):
     enabled: bool = Field(default=False, description="是否启用集群模式")
     node_name: str = Field(default="node-auto", description="节点名称")
     port: int = Field(default=50051, ge=1024, le=65535, description="集群通信端口")
-    task_bind_host: str = Field(default="0.0.0.0", description="TCP 任务分发监听地址")
+    task_bind_host: str = Field(
+        default="0.0.0.0",  # noqa: S104 - cluster is opt-in and authenticated
+        description="TCP 任务分发监听地址",
+    )
     task_port: int = Field(default=57422, ge=1024, le=65535, description="TCP 任务分发端口")
+    consistency_secret_env: str = Field(
+        default="YOLOV8_CLUSTER_SECRET",
+        min_length=1,
+        description="集群一致性 HMAC 密钥的环境变量名",
+    )
     discovery_enabled: bool = Field(default=True, description="是否启用自动发现")
     offload_threshold: float = Field(default=0.95, ge=0.5, le=1.0, description="触发任务卸载的负载阈值")
 
@@ -180,9 +188,33 @@ class OCRPluginConfig(BaseModel):
     lang: str = Field(default="ch", description="识别语言")
     use_angle_cls: bool = Field(default=True, description="启用文字方向分类")
     use_gpu: bool = Field(default=True, description="是否使用 GPU")
-    fallback_mode: str = Field(default="vlm", description="降级模式 (vlm, mock)")
+    fallback_mode: Literal["vlm", "mock"] = Field(
+        default="vlm", description="降级模式 (vlm, mock)"
+    )
     roi_classes: List[str] = Field(default_factory=list, description="需要 OCR 的 YOLO 类别")
     conf_threshold: float = Field(default=0.5, ge=0.0, le=1.0, description="置信度阈值")
+    vlm_prompt: str = Field(
+        default=(
+            "Extract and output any characters, codes, numbers or text visible "
+            "in this image region directly, without adding any conversational filler."
+        ),
+        description="VLM 降级识别提示词",
+    )
+    vlm_confidence: float = Field(
+        default=0.9,
+        strict=True,
+        ge=0.0,
+        le=1.0,
+        description="VLM 降级结果置信度",
+    )
+
+    @field_validator("vlm_prompt")
+    @classmethod
+    def validate_vlm_prompt(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("VLM OCR prompt must not be empty")
+        return normalized
 
     model_config = {"extra": "allow", "validate_assignment": True}
 
@@ -264,12 +296,73 @@ class AlertConfig(BaseModel):
 class AuditConfig(BaseModel):
     """审计日志运行配置"""
 
-    db_path: str = Field(default="data/audit.db")
-    sqlite_timeout_sec: float = Field(default=5.0)
-    queue_get_timeout_sec: float = Field(default=0.5)
-    batch_size: int = Field(default=50)
-    flush_interval_sec: float = Field(default=0.5)
-    writer_join_timeout_sec: float = Field(default=5.0)
+    db_path: str = Field(default="data/audit.db", min_length=1)
+    sqlite_timeout_sec: float = Field(default=5.0, gt=0)
+    queue_get_timeout_sec: float = Field(default=0.5, gt=0)
+    batch_size: int = Field(default=50, ge=1)
+    flush_interval_sec: float = Field(default=0.5, gt=0)
+    writer_join_timeout_sec: float = Field(default=5.0, gt=0)
+    queue_maxsize: int = Field(default=10000, ge=1)
+    alert_enqueue_timeout_sec: float = Field(default=0.25, ge=0)
+    clip_error_max_chars: int = Field(default=1000, ge=1)
+    write_retry_attempts: int = Field(default=3, ge=0)
+    write_retry_initial_delay_sec: float = Field(default=0.05, ge=0)
+    write_retry_backoff: float = Field(default=2.0, ge=1.0)
+    write_retry_max_delay_sec: float = Field(default=1.0, gt=0)
+    alert_query_limit: int = Field(default=1000, ge=1)
+    detection_query_limit: int = Field(default=5000, ge=1)
+    protocol_query_limit: int = Field(default=2000, ge=1)
+    ops_query_limit: int = Field(default=2000, ge=1)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class NotificationWebhookConfig(BaseModel):
+    """Webhook 通知通道配置。"""
+
+    enabled: bool = Field(default=False)
+    webhook_url: str = Field(default="")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class NotificationDingTalkConfig(NotificationWebhookConfig):
+    """钉钉通知通道配置。"""
+
+    at_mobiles: str = Field(default="")
+
+
+class NotificationSMTPConfig(BaseModel):
+    """SMTP 通知通道配置。"""
+
+    enabled: bool = Field(default=False)
+    host: str = Field(default="")
+    port: int = Field(default=465, ge=1, le=65535)
+    username: str = Field(default="")
+    password: str = Field(default="")
+    to: str = Field(default="")
+    subject: str = Field(default="【工业AI】安全报警通知", min_length=1)
+    security: str = Field(default="ssl", pattern="^(ssl|starttls|plain)$")
+    auth_enabled: bool = Field(default=True)
+    verify_tls: bool = Field(default=True)
+    timeout_sec: float = Field(default=15.0, gt=0)
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
+class NotificationConfig(BaseModel):
+    """通知投递队列、节流和通道配置。"""
+
+    cooldown_min: float = Field(default=5.0, ge=0)
+    timeout_sec: float = Field(default=10.0, gt=0)
+    worker_count: int = Field(default=4, ge=1)
+    queue_maxsize: int = Field(default=256, ge=1)
+    enqueue_timeout_sec: float = Field(default=0.1, ge=0)
+    shutdown_timeout_sec: float = Field(default=20.0, gt=0)
+    template: str = Field(default="")
+    wxwork: NotificationWebhookConfig = Field(default_factory=NotificationWebhookConfig)
+    dingtalk: NotificationDingTalkConfig = Field(default_factory=NotificationDingTalkConfig)
+    smtp: NotificationSMTPConfig = Field(default_factory=NotificationSMTPConfig)
 
     model_config = {"extra": "allow", "validate_assignment": True}
 
@@ -349,6 +442,7 @@ class YOLOConfig(BaseModel):
     auto_finetune: AutoFinetuneConfig = Field(default_factory=AutoFinetuneConfig)
     alert: AlertConfig = Field(default_factory=AlertConfig)
     audit: AuditConfig = Field(default_factory=AuditConfig)
+    notification: NotificationConfig = Field(default_factory=NotificationConfig)
     blackbox: BlackboxConfig = Field(default_factory=BlackboxConfig)
     watchdog: WatchdogConfig = Field(default_factory=WatchdogConfig)
     online_calibration: OnlineCalibrationConfig = Field(default_factory=OnlineCalibrationConfig)
@@ -442,7 +536,6 @@ def load_config_with_validation(config_path: str = "yolov8/config.yaml") -> YOLO
         ValueError: 配置验证失败
     """
     import yaml
-    import os
 
     # 加载 YAML 配置
     config_file = Path(config_path)
@@ -459,7 +552,7 @@ def load_config_with_validation(config_path: str = "yolov8/config.yaml") -> YOLO
     try:
         config = YOLOConfig(**yaml_config)
     except Exception as e:
-        raise ValueError(f"配置解析失败: {e}")
+        raise ValueError(f"配置解析失败: {e}") from e
 
     # 验证配置
     errors = config.validate()
@@ -478,6 +571,21 @@ def validate_config(config_dict: dict) -> bool:
     if errors:
         return False
     return True
+
+
+def _parse_env_override_value(value: str) -> str | bool | int | float:
+    text = value.strip()
+    lowered = text.lower()
+    if lowered in {"true", "false"}:
+        return lowered == "true"
+    if text and text.lstrip("+-").isdigit():
+        return int(text)
+    if any(marker in lowered for marker in (".", "e")):
+        try:
+            return float(text)
+        except ValueError:
+            pass
+    return text
 
 
 def _apply_env_overrides(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -508,15 +616,8 @@ def _apply_env_overrides(config: Dict[str, Any]) -> Dict[str, Any]:
         key = "_".join(parts[1:])
 
         # 应用覆盖
-        if section in config:
-            # 类型转换
-            if env_value.lower() in ["true", "false"]:
-                env_value = env_value.lower() == "true"
-            elif env_value.isdigit():
-                env_value = int(env_value)
-            elif env_value.replace(".", "", 1).isdigit():
-                env_value = float(env_value)
-
-            config[section][key] = env_value
+        section_config = config.get(section)
+        if isinstance(section_config, dict):
+            section_config[key] = _parse_env_override_value(env_value)
 
     return config

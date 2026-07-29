@@ -16,9 +16,15 @@ from pathlib import Path
 from typing import Any
 
 from yolov8.config.config_utils   import GUIConfigManager
+from yolov8.gui.widgets.gui_defaults import get_gui_default
 from yolov8.utils.common.path     import get_path_helper
 
 logger = logging.getLogger(__name__)
+
+_EXPORTER_EXTENSION_KEYS = {
+    "csv": "csv_extension",
+    "json": "json_extension",
+}
 
 
 class InferenceExporter:
@@ -36,7 +42,7 @@ class InferenceExporter:
     def __init__(self) -> None:
         self._config  = GUIConfigManager()
         self._records: list[dict[str, Any]] = []
-        self._session_start = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self._session_start = self._new_session_start()
 
     # ------------------------------------------------------------------
     # 数据积累
@@ -62,10 +68,15 @@ class InferenceExporter:
 
         self._records.append(row)
 
+    @property
+    def record_count(self) -> int:
+        """Return the number of inference frames available for export."""
+        return len(self._records)
+
     def clear(self) -> None:
         """清空已记录的数据（新推理会话开始时调用）。"""
         self._records.clear()
-        self._session_start = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self._session_start = self._new_session_start()
 
     # ------------------------------------------------------------------
     # 导出
@@ -78,12 +89,10 @@ class InferenceExporter:
         Returns:
             实际保存的 Path。
         """
-        out_path = self._default_path("csv") if path is None else Path(path)
+        out_path = self._default_path("csv") if path is None else self._with_default_extension(path, "csv")
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        if not self._records:
-            logger.warning("InferenceExporter: 没有可导出的记录。")
-            return out_path
+        self._require_records()
 
         all_keys: list[str] = list(dict.fromkeys(k for row in self._records for k in row))
         with out_path.open("w", newline="", encoding="utf-8") as f:
@@ -101,8 +110,9 @@ class InferenceExporter:
         Returns:
             实际保存的 Path。
         """
-        out_path = self._default_path("json") if path is None else Path(path)
+        out_path = self._default_path("json") if path is None else self._with_default_extension(path, "json")
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        self._require_records()
 
         payload = {
             "session":  self._session_start,
@@ -119,6 +129,32 @@ class InferenceExporter:
     # 私有辅助
     # ------------------------------------------------------------------
 
-    def _default_path(self, ext: str) -> Path:
+    def _default_string(self, key: str) -> str:
+        return str(get_gui_default(f"inference_exporter.{key}"))
+
+    def _require_records(self) -> None:
+        if self._records:
+            return
+        message = "没有可导出的推理记录"
+        logger.warning("InferenceExporter: %s。", message)
+        raise ValueError(message)
+
+    def _new_session_start(self) -> str:
+        return datetime.now().strftime(self._default_string("session_timestamp_format"))
+
+    def _extension_for(self, export_format: str) -> str:
+        extension = self._default_string(_EXPORTER_EXTENSION_KEYS[export_format])
+        if extension and not extension.startswith("."):
+            extension = f".{extension}"
+        return extension
+
+    def _with_default_extension(self, path: Path | str, export_format: str) -> Path:
+        out_path = Path(path)
+        return out_path if out_path.suffix else out_path.with_suffix(self._extension_for(export_format))
+
+    def _default_path(self, export_format: str) -> Path:
         report_dir = get_path_helper().get_report_dir(create=True)
-        return report_dir / f"inference_{self._session_start}.{ext}"
+        return (
+            report_dir
+            / f"{self._default_string('file_prefix')}{self._session_start}{self._extension_for(export_format)}"
+        )

@@ -6,7 +6,7 @@ yolov8/vlm/llava_backend.py — 由VLM智能体维护
 import os
 import logging
 import time
-from typing import List, Dict, Any, Optional, Union
+from typing import List, Dict, Any, Optional
 
 from yolov8.vlm.vlm_schema import VLMRequest, VLMResponse, VLMBackend as VLMBackendEnum
 from yolov8.vlm.vlm_manager import VLMBackend
@@ -99,8 +99,8 @@ class LLaVABackend(VLMBackend):
                 from yolov8.utils.system.system_health import health_svc
                 if health_svc:
                     health_svc.register_warning("LLaVA本地权重加载失败，已降级为 Mock 模式")
-            except Exception:
-                pass
+            except Exception as health_exc:
+                logger.warning("Failed to register LLaVA fallback health warning: %s", health_exc)
 
     def analyze_image(self, image_path: str, prompt: str) -> str:
         """实现 VLMBackend 定义的抽象图像分析接口"""
@@ -143,7 +143,7 @@ class LLaVABackend(VLMBackend):
                 import torch
 
                 image = None
-                if getattr(request, "image_path", None) and os.path.exists(request.image_path):
+                if request.image_path and os.path.exists(request.image_path):
                     image = Image.open(request.image_path)
                 elif getattr(request, "frame", None) is not None:
                     image = Image.fromarray(request.frame[..., ::-1])

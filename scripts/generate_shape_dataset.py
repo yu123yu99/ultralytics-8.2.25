@@ -144,7 +144,7 @@ def generate_v3_professional(
     bg_dir = os.environ.get("FACTORY_BG_DIR", bg_dir or "").strip()
     bg_images = _load_bg_images(bg_dir)
 
-    print(f"💎 正在启动【v3.0 专业版】生成引擎...")
+    print("💎 正在启动【v3.0 专业版】生成引擎...")
 
     for i in range(num_images):
         split = "train" if i < num_images * (1 - val_ratio) else "val"
@@ -233,7 +233,8 @@ def generate_v3_professional(
         with open(f"{output_dir}/{split}/labels/img_{i}.txt", "w") as f:
             f.write("\n".join(labels))
             
-        if (i+1) % 100 == 0: print(f"已生成: {i+1}/{num_images}")
+        if (i + 1) % 100 == 0:
+            print(f"已生成: {i + 1}/{num_images}")
 
     # 完善 data.yaml
     with open(f"{output_dir}/data.yaml", "w") as f:

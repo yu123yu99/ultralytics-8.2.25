@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import logging
 import platform
 import shutil
 import sys
@@ -21,6 +22,9 @@ from yolov8.gui.widgets.project_health_page_check_models import (
     UNIFIED_MODEL_DIR,
     HealthCheckResult,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _page_api():
@@ -121,8 +125,8 @@ def _check_runtime_dirs(root: Path) -> HealthCheckResult:
     for name in names:
         try:
             (root / name).mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Unable to create runtime directory %s: %s", root / name, exc)
     missing = [name for name in names if not (root / name).exists()]
     if missing:
         return HealthCheckResult(

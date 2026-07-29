@@ -5,11 +5,17 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import logging
 import platform
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
+from yolov8.utils.common.runtime_paths import (
+    is_source_checkout,
+    resolve_runtime_path,
+)
 from yolov8.utils.health_check.check_models import (
     KNOWN_MOJIBAKE_TOKENS,
     MODEL_ASSET_SUFFIXES,
@@ -23,21 +29,37 @@ from yolov8.utils.health_check.check_models import (
 )
 from yolov8.utils.environment_version_guard import collect_runtime_version_status
 
+
+logger = logging.getLogger(__name__)
+
+
+def _is_source_runtime() -> bool:
+    return not getattr(sys, "frozen", False) and is_source_checkout()
+
+
 def _check_project_root(root: Path) -> HealthCheckResult:
-    import sys
-    if getattr(sys, 'frozen', False):
-        required = [root / "config.yaml"]
-    else:
+    if _is_source_runtime():
         required = [root / "yolov8", root / "tests", root / "config.yaml"]
-    missing = [path.name for path in required if not path.exists()]
-    if missing:
+        missing = [path.name for path in required if not path.exists()]
+        if missing:
+            return HealthCheckResult(
+                "项目根目录",
+                STATUS_FAIL,
+                f"缺少关键路径: {', '.join(missing)}",
+                "请确认当前工作目录是否为项目根目录。",
+            )
+        return HealthCheckResult("项目根目录", STATUS_OK, str(root))
+
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
         return HealthCheckResult(
-            "项目根目录",
+            "运行目录",
             STATUS_FAIL,
-            f"缺少关键路径: {', '.join(missing)}",
-            "请确认当前工作目录是否为项目根目录。",
+            f"无法创建用户运行目录 {root}: {exc}",
+            "请通过 YOLOV8_HOME 指定一个可写目录。",
         )
-    return HealthCheckResult("项目根目录", STATUS_OK, str(root))
+    return HealthCheckResult("运行目录", STATUS_OK, f"用户运行目录: {root}")
 
 def _check_python_environment() -> HealthCheckResult:
     exe = Path(sys.executable)
@@ -60,9 +82,12 @@ def _check_runtime_version_alignment(root: Path) -> HealthCheckResult:
     return HealthCheckResult("运行时版本", status, detail, suggestion)
 
 def _check_pytest_config(root: Path) -> HealthCheckResult:
-    import sys
-    if getattr(sys, 'frozen', False):
-        return HealthCheckResult("测试配置", STATUS_OK, "打包环境自动豁免测试配置检测")
+    if not _is_source_runtime():
+        return HealthCheckResult(
+            "测试配置",
+            STATUS_OK,
+            "安装发行版由包元数据管理，不要求携带源码测试配置",
+        )
     pytest_ini = root / "pytest.ini"
     pyproject = root / "pyproject.toml"
     if not pytest_ini.exists():
@@ -83,7 +108,11 @@ def _check_pytest_config(root: Path) -> HealthCheckResult:
     return HealthCheckResult("测试配置", STATUS_OK, "pytest 配置来源统一为 pytest.ini")
 
 def _check_model_assets(root: Path) -> HealthCheckResult:
-    weights_dir = root / UNIFIED_MODEL_DIR
+    weights_dir = resolve_runtime_path(
+        UNIFIED_MODEL_DIR,
+        runtime_root=root,
+        package_fallback=not _is_source_runtime(),
+    )
     if not weights_dir.exists():
         return HealthCheckResult(
             "模型资产",
@@ -116,8 +145,8 @@ def _check_runtime_dirs(root: Path) -> HealthCheckResult:
     for name in names:
         try:
             (root / name).mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Unable to create runtime directory %s: %s", root / name, exc)
     missing = [name for name in names if not (root / name).exists()]
     if missing:
         return HealthCheckResult(
@@ -166,9 +195,12 @@ def _check_disk_space(root: Path) -> HealthCheckResult:
     return HealthCheckResult("磁盘空间", STATUS_OK, detail)
 
 def _check_requirement_files(root: Path) -> HealthCheckResult:
-    import sys
-    if getattr(sys, 'frozen', False):
-        return HealthCheckResult("依赖清单", STATUS_OK, "打包环境已内置所有关键依赖")
+    if not _is_source_runtime():
+        return HealthCheckResult(
+            "依赖清单",
+            STATUS_OK,
+            "安装发行版依赖由包元数据管理",
+        )
     required = ["requirements.txt", "requirements-gui.txt", "requirements-test.txt"]
     missing = [name for name in required if not (root / name).exists()]
     if missing:
@@ -243,13 +275,24 @@ def _check_cuda_runtime() -> HealthCheckResult:
             "请在终端中单独验证 torch.cuda.is_available()。",
         )
 
-def _check_text_integrity(root: Path) -> HealthCheckResult:
+def _check_text_integrity(
+    root: Path,
+    *,
+    stop_requested: Callable[[], bool] | None = None,
+) -> HealthCheckResult:
     hits: list[str] = []
     scanned = 0
     roots = (root / "yolov8", root / "main.py", root / "pytest.ini", root / "pyproject.toml")
 
     for base in roots:
         for path in _iter_text_files(root, base):
+            if stop_requested is not None and stop_requested():
+                return HealthCheckResult(
+                    "文本编码",
+                    STATUS_WARN,
+                    f"检查已取消，取消前已扫描 {scanned} 个文本文件",
+                    "需要完整结果时请重新执行项目健康检查。",
+                )
             scanned += 1
             try:
                 text = path.read_text(encoding="utf-8")

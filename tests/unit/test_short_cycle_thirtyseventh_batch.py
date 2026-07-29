@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+
+import pytest
 
 
 class BadPathLike(os.PathLike):
@@ -16,7 +17,7 @@ class Logger:
         self.warnings: list[str] = []
 
     def debug(self, *_args, **_kwargs) -> None:
-        pass
+        return None
 
     def error(self, message, *args, **_kwargs) -> None:
         self.errors.append(str(message) % args if args else str(message))
@@ -42,15 +43,13 @@ class CallableBackend:
         return '{"level":"low","reason":"clear","threat_type":"none"}'
 
 
-def test_packager_resolves_bad_pathlike_package_root_to_default() -> None:
+def test_packager_rejects_bad_or_empty_package_root() -> None:
     from yolov8.deployment.packaging_utils import DeploymentPackager
 
-    assert DeploymentPackager._resolve_package_root(BadPathLike()) == Path(
-        "deploy_package"
-    )
-    assert DeploymentPackager._resolve_package_root("") == Path(
-        "deploy_package"
-    )
+    with pytest.raises(ValueError, match="deployment.package_dir"):
+        DeploymentPackager._resolve_package_root(BadPathLike())
+    with pytest.raises(ValueError, match="deployment.package_dir"):
+        DeploymentPackager._resolve_package_root("")
 
 
 def test_workflow_utils_reject_empty_and_bad_paths(monkeypatch, tmp_path):

@@ -2,14 +2,20 @@
 模型量化模块
 负责模型量化(INT8, FP16, 动态量化等)
 """
-import os
+
 import logging
-import torch
+import os
+import tempfile
 from pathlib import Path
-from typing import Optional, Any
-from torch.utils.data import DataLoader
+from typing import Any, Optional, Union
+
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
 
 from .base import BaseOptimizer, load_yolo_model, get_config_value
+from .quantization_artifact import validate_quantized_onnx_artifact
 
 
 class ModelQuantizer(BaseOptimizer):
@@ -17,234 +23,264 @@ class ModelQuantizer(BaseOptimizer):
     模型量化器
     支持INT8量化、FP16量化、动态量化等
     """
-    
+
     def __init__(
         self,
         model_path: str,
         logger: Optional[logging.Logger] = None,
         config_manager: Optional[Any] = None,
-        yolo_class: Optional[Any] = None
+        yolo_class: Optional[Any] = None,
+        model_instance: Optional[Any] = None,
     ):
         """初始化模型量化器"""
         super().__init__(model_path, logger, config_manager)
-        self.model = load_yolo_model(model_path, logger, yolo_class)
+        self.model = (
+            model_instance
+            if model_instance is not None
+            else load_yolo_model(model_path, logger, yolo_class)
+        )
+        self._filesystem_retry_settings = load_filesystem_retry_settings(
+            self.config
+        )
         self._total_quantizations = 0
-    
-    def optimize(self, quant_type: str = 'dynamic', **kwargs) -> str:
+
+    def _persistence_retry_settings(self):
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings(getattr(self, "config", None))
+            self._filesystem_retry_settings = settings
+        return settings
+
+    def optimize(self, quant_type: str = "dynamic", **kwargs) -> str:
         """
         执行量化操作
-        
+
         Args:
             quant_type: 量化类型 ('int8', 'fp16', 'dynamic')
             **kwargs: 其他参数
-            
+
         Returns:
             量化后的模型路径
         """
         quant_map = {
-            'int8': self.quantize_int8,
-            'fp16': self.quantize_fp16,
-            'dynamic': self.dynamic_quantization,
-            'static': self.static_quantization,
+            "int8": self.quantize_int8,
+            "fp16": self.quantize_fp16,
+            "dynamic": self.dynamic_quantization,
+            "static": self.static_quantization,
         }
-        
+
         quant_func = quant_map.get(quant_type.lower())
         if quant_func is None:
             self.logger.error(f"不支持的量化类型: {quant_type}")
-            return self.model_path
-        
+            raise ValueError(f"不支持的量化类型: {quant_type}")
+
         return quant_func(**kwargs)
-    
+
     def quantize_int8(
         self,
         imgsz: Optional[int] = None,
-        calibration_data: Optional[DataLoader] = None
+        calibration_data: Optional[Union[str, os.PathLike]] = None,
     ) -> str:
         """
         INT8量化(通过ONNX实现)
-        
+
         Args:
             imgsz: 输入图像尺寸
-            calibration_data: 用于校准的数据集加载器
-            
+            calibration_data: 用于静态量化校准的数据集配置或图像目录
+
         Returns:
             量化后的模型路径
         """
         # 从配置获取默认值
         if imgsz is None:
-            imgsz = get_config_value(self.config, 'optimization.imgsz', 640)
-        
-        # 如果没有提供校准数据,使用动态量化作为替代
-        if calibration_data is None:
-            self.logger.warning("未提供校准数据集,INT8量化需要校准数据进行参数校准")
-            self.logger.warning("改用动态量化方案,这可以获得接近INT8的加速效果")
-            return self.dynamic_quantization()
-        
-        self.logger.info("开始INT8量化...")
-        
+            imgsz = get_config_value(self.config, "optimization.imgsz", 640)
+
+        self.logger.info("开始 ONNX INT8 量化...")
+
         # 导出为ONNX格式
         from .exporter import ModelExporter
-        exporter = ModelExporter(self.model_path, self.logger, self.config)
+
+        exporter = ModelExporter(
+            self.model_path, self.logger, self.config, model_instance=self.model
+        )
         onnx_path = exporter.export_onnx(imgsz=imgsz)
-        
-        if not onnx_path.endswith('.onnx'):
-            self.logger.warning("INT8量化失败,返回原模型")
-            return self.model_path
-        
-        # 尝试使用ONNX Runtime进行INT8量化
+
+        onnx_path = Path(onnx_path)
+        if onnx_path.suffix.lower() != ".onnx" or not onnx_path.is_file():
+            raise RuntimeError("INT8量化失败：ONNX 导出器未生成有效文件")
+
+        quantized_path = onnx_path.with_name(f"{onnx_path.stem}_int8.onnx")
+        with tempfile.NamedTemporaryFile(
+            suffix=".onnx",
+            prefix=f".{onnx_path.stem}_int8_",
+            dir=onnx_path.parent,
+            delete=False,
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+
+        mode = "static" if calibration_data is not None else "dynamic"
         try:
-            import onnx
-            from onnxruntime.quantization import quantize_dynamic, QuantType
-            
-            self.logger.info("使用ONNX Runtime进行INT8量化")
-            
-            # 执行动态量化
-            quantized_path = onnx_path.replace('.onnx', '_int8.onnx')
-            quantize_dynamic(
-                onnx_path,
-                quantized_path,
-                weight_type=QuantType.QUInt8
+            retry_filesystem_access_error(
+                lambda: temp_path.unlink(missing_ok=True),
+                self._persistence_retry_settings(),
             )
-            
-            if os.path.exists(quantized_path):
-                self.logger.info(f"INT8量化完成: {quantized_path}")
-                self.logger.info(f"原始模型: {self.get_model_size(onnx_path):.2f} MB")
-                self.logger.info(f"量化后模型: {self.get_model_size(quantized_path):.2f} MB")
-                self._total_quantizations += 1
-                return quantized_path
+            from onnxruntime.quantization import (
+                QuantFormat,
+                QuantType,
+                quantize_dynamic,
+                quantize_static,
+            )
+
+            if calibration_data is not None:
+                from .quantization_calibration import (
+                    build_onnx_calibration_reader,
+                )
+
+                max_images = get_config_value(
+                    self.config,
+                    "compression_pipeline.quantization.calibration_samples",
+                    32,
+                )
+                reader = build_onnx_calibration_reader(
+                    str(onnx_path),
+                    calibration_data,
+                    image_size=imgsz,
+                    max_images=int(max_images),
+                    config=self.config,
+                )
+                self.logger.info(
+                    "使用 ONNX Runtime QDQ 静态量化，校准源: %s",
+                    calibration_data,
+                )
+                quantize_static(
+                    str(onnx_path),
+                    str(temp_path),
+                    reader,
+                    quant_format=QuantFormat.QDQ,
+                    activation_type=QuantType.QUInt8,
+                    weight_type=QuantType.QInt8,
+                    per_channel=True,
+                    op_types_to_quantize=["Conv", "MatMul", "Gemm"],
+                )
             else:
-                self.logger.warning("INT8量化失败,返回ONNX模型")
-                return onnx_path
-        
-        except ImportError:
-            self.logger.warning("未安装onnxruntime包,无法进行真正的INT8量化")
-            self.logger.warning("请安装: pip install onnx onnxruntime")
-            return onnx_path
+                self.logger.warning(
+                    "未提供校准数据，仅动态量化 MatMul/Gemm 权重"
+                )
+                quantize_dynamic(
+                    str(onnx_path),
+                    str(temp_path),
+                    weight_type=QuantType.QInt8,
+                    op_types_to_quantize=["MatMul", "Gemm"],
+                )
+
+            artifact = validate_quantized_onnx_artifact(temp_path, mode=mode)
+            retry_filesystem_access_error(
+                lambda: os.replace(temp_path, quantized_path),
+                self._persistence_retry_settings(),
+            )
+            self.logger.info(
+                "INT8量化完成: %s (%d 个量化节点)",
+                quantized_path,
+                artifact.quantized_node_count,
+            )
+            self.logger.info(f"原始模型: {self.get_model_size(str(onnx_path)):.2f} MB")
+            self.logger.info(
+                f"量化后模型: {self.get_model_size(str(quantized_path)):.2f} MB"
+            )
+            self._total_quantizations += 1
+            return str(quantized_path)
+
+        except ImportError as exc:
+            raise RuntimeError(
+                "INT8量化需要安装 onnx 和 onnxruntime"
+            ) from exc
         except Exception as e:
-            self.logger.warning(f"INT8量化失败: {e}")
-            self.logger.warning("返回ONNX格式模型")
-            return onnx_path
-    
+            self.logger.error(f"INT8量化失败: {e}", exc_info=True)
+            raise
+        finally:
+            if temp_path.exists():
+                try:
+                    retry_filesystem_access_error(
+                        lambda: temp_path.unlink(missing_ok=True),
+                        self._persistence_retry_settings(),
+                    )
+                except OSError:
+                    self.logger.warning(
+                        "Failed to remove quantization temporary file %s",
+                        temp_path,
+                        exc_info=True,
+                    )
+
     def quantize_fp16(self, imgsz: Optional[int] = None) -> str:
         """
         FP16半精度量化
-        
+
         Args:
             imgsz: 输入图像尺寸
-            
+
         Returns:
             量化后的模型路径
         """
         # 从配置获取默认值
         if imgsz is None:
-            imgsz = get_config_value(self.config, 'optimization.imgsz', 640)
-        
+            imgsz = get_config_value(self.config, "optimization.imgsz", 640)
+
         self.logger.info("开始FP16量化...")
-        
+
         # 导出为TorchScript FP16
         from .exporter import ModelExporter
-        exporter = ModelExporter(self.model_path, self.logger, self.config)
+
+        exporter = ModelExporter(
+            self.model_path, self.logger, self.config, model_instance=self.model
+        )
         fp16_path = exporter.export_torchscript(imgsz=imgsz, half=True)
-        
-        if fp16_path.endswith('.torchscript'):
+
+        if fp16_path.endswith(".torchscript"):
             self.logger.info(f"FP16量化完成: {fp16_path}")
             self._total_quantizations += 1
             return fp16_path
         else:
-            self.logger.warning("FP16量化失败,返回原模型")
-            return self.model_path
-    
-    def dynamic_quantization(self) -> str:
+            raise RuntimeError("FP16量化失败：导出器未生成 TorchScript 文件")
+
+    def dynamic_quantization(self, imgsz: Optional[int] = None) -> str:
         """
-        动态量化
-        在推理时动态地将权重和激活量化为INT8
-        
+        通过 ONNX Runtime 执行动态权重量化。
+
         Returns:
-            量化后的模型路径
+            经过算子验证的 ONNX 模型路径
         """
         self.logger.info("开始动态量化...")
-        
-        try:
-            # 加载模型
-            model = self.model.model
-            model.eval()
-            
-            # 执行动态量化
-            quantized_model = torch.quantization.quantize_dynamic(
-                model,
-                {torch.nn.Linear, torch.nn.Conv2d},
-                dtype=torch.qint8
-            )
-            
-            # 保存量化后的模型
-            save_path = self.model_path.replace('.pt', '_dynamic_quant.pt')
-            torch.save(quantized_model.state_dict(), save_path)
-            
-            self.logger.info(f"动态量化完成,保存到: {save_path}")
-            self._total_quantizations += 1
-            return save_path
-        
-        except Exception as e:
-            self.logger.error(f"动态量化失败: {e}", exc_info=True)
-            return self.model_path
-    
+        return self.quantize_int8(imgsz=imgsz, calibration_data=None)
+
     def static_quantization(
         self,
-        calibration_data: Optional[DataLoader] = None
+        calibration_data: Optional[Union[str, os.PathLike]] = None,
+        imgsz: Optional[int] = None,
     ) -> str:
         """
-        静态量化
-        在推理前预先将权重和激活量化为INT8
-        
+        通过 ONNX Runtime QDQ 执行静态 INT8 量化。
+
         Args:
-            calibration_data: 用于校准的数据集加载器
-            
+            calibration_data: 校准数据集 YAML、图像目录或图像列表
+            imgsz: 输入图像尺寸
+
         Returns:
-            量化后的模型路径
+            经过 QDQ 节点验证的 ONNX 模型路径
         """
         self.logger.info("开始静态量化...")
-        
-        try:
-            # 加载模型
-            model = self.model.model
-            model.eval()
-            
-            # 设置量化配置
-            model.qconfig = torch.quantization.get_default_qconfig('fbgemm')
-            
-            # 准备量化
-            prepared_model = torch.quantization.prepare(model)
-            
-            # 校准
-            if calibration_data:
-                self.logger.info("使用校准数据进行量化")
-                with torch.no_grad():
-                    for inputs, _ in calibration_data:
-                        prepared_model(inputs)
-            else:
-                self.logger.warning("未提供校准数据,使用随机数据进行校准")
-                dummy_input = torch.randn(1, 3, 640, 640)
-                prepared_model(dummy_input)
-            
-            # 转换为量化模型
-            quantized_model = torch.quantization.convert(prepared_model)
-            
-            # 保存量化后的模型
-            save_path = self.model_path.replace('.pt', '_static_quant.pt')
-            torch.save(quantized_model.state_dict(), save_path)
-            
-            self.logger.info(f"静态量化完成,保存到: {save_path}")
-            self._total_quantizations += 1
-            return save_path
-        
-        except Exception as e:
-            self.logger.error(f"静态量化失败: {e}", exc_info=True)
-            return self.model_path
-    
+        if calibration_data is None:
+            raise ValueError("静态 INT8 量化必须提供校准数据")
+        if not isinstance(calibration_data, (str, os.PathLike)):
+            raise TypeError("静态 INT8 校准数据必须是 YAML、目录或列表路径")
+        return self.quantize_int8(
+            imgsz=imgsz,
+            calibration_data=calibration_data,
+        )
+
     def get_statistics(self) -> dict:
         """获取量化器统计信息"""
         stats = super().get_statistics()
-        stats['total_quantizations'] = self._total_quantizations
+        stats["total_quantizations"] = self._total_quantizations
         return stats
 
 

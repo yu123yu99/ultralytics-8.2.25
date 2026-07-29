@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 
 def _build_ui(self) -> None:
@@ -35,7 +37,7 @@ def _build_ui(self) -> None:
     self._grid_layout = QGridLayout(self._grid_widget)
     self._grid_layout.setSpacing(6)
     self._grid_layout.setContentsMargins(8, 8, 8, 8)
-    self._rebuild_grid(2)
+    self._rebuild_grid(self._cam_spin.value())
     splitter.addWidget(self._grid_widget)
 
     splitter.addWidget(_build_reid_panel(self))
@@ -48,18 +50,27 @@ def _build_ui(self) -> None:
     self._cam_spin.valueChanged.connect(self._on_cam_count_changed)
 
 
-def _build_header(self) -> QHBoxLayout:
-    header = QHBoxLayout()
+def _build_header(self) -> ResponsiveFlowLayout:
+    header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
     title = QLabel("多摄像头检测")
     title.setObjectName("CardTitleAccent")
     header.addWidget(title)
-    header.addStretch()
+
+    header.addWidget(QLabel("视频源"))
+    self._source_edit = QLineEdit()
+    configured_sources = self._configured_sources()
+    self._source_edit.setText("; ".join(configured_sources))
+    self._source_edit.setPlaceholderText("0; 1; rtsp://host/stream")
+    self._source_edit.setClearButtonEnabled(True)
+    self._source_edit.setMinimumWidth(220)
+    self._source_edit.editingFinished.connect(self._on_sources_edited)
+    header.addWidget(self._source_edit, 1)
 
     header.addWidget(QLabel("摄像头数量"))
     self._cam_spin = QSpinBox()
-    self._cam_spin.setRange(1, 4)
-    self._cam_spin.setValue(2)
+    self._cam_spin.setRange(1, int(self._config.get("multi_camera.max_sources")))
+    self._cam_spin.setValue(len(configured_sources))
     self._cam_spin.setFixedWidth(60)
     header.addWidget(self._cam_spin)
 

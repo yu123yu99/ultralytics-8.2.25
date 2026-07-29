@@ -13,7 +13,6 @@ import sys
 import psutil
 import logging
 import signal
-from typing import List
 
 logger = logging.getLogger(__name__)
 

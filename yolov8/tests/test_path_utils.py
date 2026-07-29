@@ -5,8 +5,6 @@
 Tests for yolov8.utils.common.path module
 """
 import pytest
-import os
-import sys
 from pathlib import Path
 from yolov8.utils.common.path import PathHelper
 from yolov8.utils.common.env_config import get_config_manager

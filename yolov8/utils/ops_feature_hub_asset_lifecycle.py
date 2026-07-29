@@ -8,6 +8,7 @@ from pathlib import Path
 from yolov8.utils.ops_feature_hub_compat_core import _get_project_root, _ops_governance_path, _write_list_payload
 from yolov8.utils.ops_feature_hub_payloads import _coerce_record_payload
 from yolov8.utils.ops_feature_hub_records import OpsAssetLifecycleRecord
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 __all__ = ["_build_ops_asset_lifecycle_records_core"]
 
@@ -19,6 +20,7 @@ def _build_ops_asset_lifecycle_records_core(
 
     root = _get_project_root(project_root)
     legacy_records = _build_ops_asset_lifecycle_records_from_sources(project_root=root)
+    default_owner = resolve_ops_operator()
     normalized: list[OpsAssetLifecycleRecord] = []
     for item in list(legacy_records or []):
         payload = _coerce_record_payload(item)
@@ -33,7 +35,7 @@ def _build_ops_asset_lifecycle_records_core(
                 updated_at=str(payload.get("updated_at", "") or ""),
                 version=str(payload.get("version", "") or ""),
                 source=str(payload.get("source", "") or ""),
-                owner=str(payload.get("owner", "") or "系统"),
+                owner=str(payload.get("owner", "") or default_owner),
                 relation_keys=[str(value) for value in list(payload.get("relation_keys", []) or [])],
                 timeline=list(payload.get("timeline", []) or []),
                 summary=str(payload.get("summary", "") or ""),

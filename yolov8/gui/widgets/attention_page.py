@@ -86,6 +86,13 @@ class AttentionPage(QWidget):
 
         return selected
 
+    def _set_validation_status(self, text: str, object_name: str) -> None:
+        self._validate_lbl.setText(text)
+        self._validate_lbl.setStyleSheet("")
+        self._validate_lbl.setObjectName(object_name)
+        self._validate_lbl.style().unpolish(self._validate_lbl)
+        self._validate_lbl.style().polish(self._validate_lbl)
+
     def _on_validate(self) -> None:
         try:
             from yolov8.attention_modules.manager import validate_attention_config
@@ -93,14 +100,14 @@ class AttentionPage(QWidget):
             cfg = self._build_attention_config()
             is_valid, error_msg = validate_attention_config(cfg)
             if is_valid:
-                self._validate_lbl.setText("配置校验通过。")
-                self._validate_lbl.setStyleSheet("color:#10B981; font-size:10px;")
+                self._set_validation_status("配置校验通过。", "StatusSuccessLabel")
             else:
-                self._validate_lbl.setText(f"配置校验失败: {error_msg}")
-                self._validate_lbl.setStyleSheet("color:#EF4444; font-size:10px;")
+                self._set_validation_status(
+                    f"配置校验失败: {error_msg}",
+                    "StatusErrorLabel",
+                )
         except Exception as exc:
-            self._validate_lbl.setText(f"校验异常: {exc}")
-            self._validate_lbl.setStyleSheet("color:#EF4444; font-size:10px;")
+            self._set_validation_status(f"校验异常: {exc}", "StatusErrorLabel")
 
     def _on_write(self) -> None:
         cfg = self._build_attention_config()
@@ -151,7 +158,7 @@ class AttentionPage(QWidget):
         for checkbox in self._checkboxes.values():
             checkbox.setChecked(False)
         self._combo_mode_chk.setChecked(False)
-        self._validate_lbl.setText("")
+        self._set_validation_status("", "MutedText")
         self._config.set("model.attention", [])
         self._config.save()
         ToastNotification.show_message(

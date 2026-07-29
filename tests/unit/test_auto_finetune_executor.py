@@ -1,11 +1,7 @@
 # -*- coding: utf-8 -*-
-import os
 import json
-import time
-import shutil
 import pytest
 from unittest.mock import MagicMock, patch
-from pathlib import Path
 from yolov8.data.auto_finetune_executor import AutoFinetuneExecutor, _get_gpu_utilization
 
 class MockConfig:
@@ -60,6 +56,7 @@ def test_gpu_utilization_detection():
 
     # 2. 模拟 pynvml 导入失败，降级 nvidia-smi 成功
     with patch.dict("sys.modules", {"pynvml": None}), \
+         patch("yolov8.data.auto_finetune_executor.resolve_executable", return_value="/trusted/nvidia-smi"), \
          patch("subprocess.run") as mock_run:
         
         mock_run.return_value = MagicMock(returncode=0, stdout=" 35 \n")
@@ -68,9 +65,22 @@ def test_gpu_utilization_detection():
 
     # 3. 模拟全部失败，兜底为 0.0
     with patch.dict("sys.modules", {"pynvml": None}), \
+         patch("yolov8.data.auto_finetune_executor.resolve_executable", return_value="/trusted/nvidia-smi"), \
          patch("subprocess.run", side_effect=RuntimeError):
         
         assert _get_gpu_utilization() == 0.0
+
+
+def test_gpu_utilization_releases_nvml_after_probe_failure():
+    mock_pynvml = MagicMock()
+    mock_pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError("probe failed")
+
+    with patch.dict("sys.modules", {"pynvml": mock_pynvml}), \
+         patch("yolov8.data.auto_finetune_executor.resolve_executable", return_value="/trusted/nvidia-smi"), \
+         patch("subprocess.run", side_effect=RuntimeError("fallback failed")):
+        assert _get_gpu_utilization() == 0.0
+
+    mock_pynvml.nvmlShutdown.assert_called_once()
 
 
 def test_executor_disabled_by_default():

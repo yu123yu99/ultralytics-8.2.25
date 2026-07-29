@@ -488,7 +488,7 @@ class OpsAssetLifecycleRecord:
     updated_at: str = ""
     version: str = ""
     source: str = ""
-    owner: str = "系统"
+    owner: str = ""
     relation_keys: list[str] = field(default_factory=list)
     timeline: list[dict[str, Any]] = field(default_factory=list)
     summary: str = ""

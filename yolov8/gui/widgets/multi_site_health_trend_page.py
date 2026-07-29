@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import calendar
+from itertools import pairwise
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QUrl
@@ -25,7 +27,9 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.apps.notification_delivery import notification_delivery_status
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.gui.widgets.yolo_support_panel import (
     create_yolo_support_panel,
     populate_yolo_support_panel,
@@ -39,6 +43,9 @@ from yolov8.utils.ops_feature_hub import (
     run_multi_site_health_prediction_followups,
 )
 from yolov8.utils.yolo_family_adapter import build_model_profile
+
+
+logger = logging.getLogger(__name__)
 
 
 class _TrendLineChart(QWidget):
@@ -94,7 +101,7 @@ class _TrendLineChart(QWidget):
                 painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, label[5:])
 
         painter.setPen(QPen(self._color, 2.5))
-        for start, end in zip(points, points[1:]):
+        for start, end in pairwise(points):
             painter.drawLine(start, end)
         painter.setBrush(self._color)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -129,7 +136,6 @@ class MultiSiteHealthTrendPage(QWidget):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("多站点健康趋势页")
         title.setObjectName("PageTitle")
@@ -138,7 +144,8 @@ class MultiSiteHealthTrendPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+        header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._group_combo = QComboBox()
         self._group_combo.currentIndexChanged.connect(self._refresh_page)
@@ -287,6 +294,37 @@ class MultiSiteHealthTrendPage(QWidget):
     def _current_site(self) -> str:
         return str(self._site_combo.currentData() or "")
 
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_trend_view(self, message: str) -> None:
+        self._sites = []
+        self._bundle = None
+        self._last_followup_events = []
+        self._last_open_path = ""
+        self._trend_table.setRowCount(0)
+        self._prediction_table.setRowCount(0)
+        self._ranking_table.setRowCount(0)
+        self._calendar_table.setRowCount(0)
+        self._risk_chart.set_series([])
+        self._alert_chart.set_series([])
+        self._risk_lbl.setText("风险走势：暂无数据")
+        self._alert_lbl.setText("告警走势：暂无数据")
+        self._site_lbl.setText("站点：-")
+        self._detail_text.setPlainText(f"多站点健康趋势刷新失败：{message}")
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[MultiSiteHealthTrend] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_trend_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
     def _selected_point(self):
         if self._bundle is None:
             return None
@@ -305,30 +343,38 @@ class MultiSiteHealthTrendPage(QWidget):
         groups = list_multi_site_registry_groups(project_root=self._project_root, enabled_only=True)
 
         self._group_combo.blockSignals(True)
-        self._group_combo.clear()
-        self._group_combo.addItem("全部站点", "全部站点")
-        for item in groups:
-            self._group_combo.addItem(item, item)
-        group_index = self._group_combo.findData(selected_group)
-        if group_index >= 0:
-            self._group_combo.setCurrentIndex(group_index)
-        self._group_combo.blockSignals(False)
+        try:
+            self._group_combo.clear()
+            self._group_combo.addItem("全部站点", "全部站点")
+            for item in groups:
+                self._group_combo.addItem(item, item)
+            group_index = self._group_combo.findData(selected_group)
+            if group_index >= 0:
+                self._group_combo.setCurrentIndex(group_index)
+        finally:
+            self._group_combo.blockSignals(False)
 
         self._site_combo.blockSignals(True)
-        self._site_combo.clear()
-        self._site_combo.addItem("全部站点", "")
-        for item in self._sites:
-            group_name = str(getattr(item, "group_name", "") or "").strip() or "未分组"
-            if self._current_group() not in {"全部站点", "全部分组"} and group_name != self._current_group():
-                continue
-            self._site_combo.addItem(item.site_name, item.site_id)
-        site_index = self._site_combo.findData(selected_site)
-        if site_index >= 0:
-            self._site_combo.setCurrentIndex(site_index)
-        self._site_combo.blockSignals(False)
+        try:
+            self._site_combo.clear()
+            self._site_combo.addItem("全部站点", "")
+            for item in self._sites:
+                group_name = str(getattr(item, "group_name", "") or "").strip() or "未分组"
+                if self._current_group() not in {"全部站点", "全部分组"} and group_name != self._current_group():
+                    continue
+                self._site_combo.addItem(item.site_name, item.site_id)
+            site_index = self._site_combo.findData(selected_site)
+            if site_index >= 0:
+                self._site_combo.setCurrentIndex(site_index)
+        finally:
+            self._site_combo.blockSignals(False)
 
     def _capture_snapshot(self) -> None:
-        records = record_multi_site_health_snapshot(project_root=self._project_root)
+        try:
+            records = record_multi_site_health_snapshot(project_root=self._project_root)
+        except Exception as exc:
+            self._report_action_error("记录多站点健康快照", exc)
+            return
         self._refresh_page()
         ToastNotification.show_message(f"已记录多站点健康快照：{len(records)} 个站点", level="OK")
 
@@ -342,7 +388,7 @@ class MultiSiteHealthTrendPage(QWidget):
             recent = list_multi_site_health_prediction_followups(project_root=self._project_root, limit=6)
         except Exception as exc:
             if show_toast:
-                ToastNotification.show_message(f"执行健康预测自动联动失败：{exc}", level="WARN")
+                self._report_action_error("执行健康预测自动联动", exc)
             self._last_followup_events = []
             return 0
         self._last_followup_events = recent or events or []
@@ -357,7 +403,7 @@ class MultiSiteHealthTrendPage(QWidget):
         created = self._execute_prediction_followups(show_toast=True)
         self._refresh_detail_text()
         self._refresh_support_panel()
-        self._status_lbl.setText(
+        self._set_status(
             f"健康预测自动联动已执行：新增 {created} 条，当前趋势采样点 {getattr(self._bundle, 'point_count', 0)} 个。"
         )
 
@@ -443,13 +489,17 @@ class MultiSiteHealthTrendPage(QWidget):
                 self._calendar_table.setItem(row, col, item)
 
     def _refresh_page(self, *_args) -> None:
-        self._populate_filters()
-        self._bundle = generate_multi_site_health_trend_report(
-            project_root=self._project_root,
-            site_id=self._current_site(),
-            site_group=self._current_group(),
-            period_days=int(self._period_combo.currentData() or 7),
-        )
+        try:
+            self._populate_filters()
+            self._bundle = generate_multi_site_health_trend_report(
+                project_root=self._project_root,
+                site_id=self._current_site(),
+                site_group=self._current_group(),
+                period_days=int(self._period_combo.currentData() or 7),
+            )
+        except Exception as exc:
+            self._report_action_error("多站点健康趋势刷新", exc, reset_view=True)
+            return
         self._last_open_path = self._bundle.markdown_path
         self._trend_table.setRowCount(0)
         for row, point in enumerate(self._bundle.points):
@@ -479,7 +529,7 @@ class MultiSiteHealthTrendPage(QWidget):
         self._site_lbl.setText(f"站点：{self._current_site() or '全部站点'}")
         self._refresh_detail_text()
         self._refresh_support_panel()
-        self._status_lbl.setText(
+        self._set_status(
             f"多站点健康趋势已刷新：{self._bundle.point_count} 个采样点，新增自动联动 {created} 条。"
         )
 
@@ -559,9 +609,8 @@ class MultiSiteHealthTrendPage(QWidget):
                 site_name = item.get("site_name", "-") if isinstance(item, dict) else getattr(item, "site_name", "-")
                 status = item.get("status", "-") if isinstance(item, dict) else getattr(item, "status", "-")
                 task_id = item.get("inspection_task_id", "") if isinstance(item, dict) else getattr(item, "inspection_task_id", "")
-                notification_sent = item.get("notification_sent", False) if isinstance(item, dict) else getattr(item, "notification_sent", False)
                 lines.append(
-                    f"- {site_name}：{status} | 通知{'已发送' if notification_sent else '未发送'}"
+                    f"- {site_name}：{status} | 通知{notification_delivery_status(item)}"
                     f"{f' | 巡检任务 {task_id}' if task_id else ''}"
                 )
         else:
@@ -580,16 +629,22 @@ class MultiSiteHealthTrendPage(QWidget):
 
     def _open_last_report(self) -> None:
         if not self._last_open_path:
-            ToastNotification.show_message("暂无可打开的趋势报告。", level="WARN")
+            message = "暂无可打开的趋势报告。"
+            self._set_status(message, "StatusWarningLabel")
+            ToastNotification.show_message(message, level="WARN")
             return
         path = Path(self._last_open_path)
         if not path.exists():
-            ToastNotification.show_message("最近趋势报告不存在，请重新刷新。", level="WARN")
+            message = "最近趋势报告不存在，请重新刷新。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
             return
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             ToastNotification.show_message("已打开最近趋势报告。", level="OK")
         else:
-            ToastNotification.show_message("打开趋势报告失败，请检查系统权限。", level="WARN")
+            message = "打开趋势报告失败，请检查系统权限。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
 
 __all__ = ["MultiSiteHealthTrendPage"]

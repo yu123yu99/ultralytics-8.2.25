@@ -1,0 +1,155 @@
+{
+  "models": {
+    "runs/detect/train/weights/best.pt": {
+      "task_type": "detect",
+      "validation_history": [
+        {
+          "checked_at": "2026-05-03 23:52:15",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "generic",
+          "map50": 0.5841,
+          "map5095": 0.3499,
+          "model_path": "runs/detect/train/weights/best.pt",
+          "precision": 0.6322,
+          "primary_metric_label": "mAP50",
+          "recall": 0.5587,
+          "task_type": "detect",
+          "version": "通用 YOLO"
+        },
+        {
+          "checked_at": "2026-05-03 15:36:04",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "generic",
+          "map50": 0.5784,
+          "map5095": 0.3477,
+          "model_path": "runs/detect/train/weights/best.pt",
+          "precision": 0.6411,
+          "primary_metric_label": "mAP50",
+          "recall": 0.5455,
+          "task_type": "detect",
+          "version": "通用 YOLO"
+        }
+      ]
+    },
+    "runs/detect/train2/weights/best.pt": {
+      "task_type": "detect",
+      "validation_history": [
+        {
+          "checked_at": "2026-05-05 05:06:57",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "yolov8",
+          "map50": 0.4807,
+          "map5095": 0.2811,
+          "model_path": "runs/detect/train2/weights/best.pt",
+          "precision": 0.5701,
+          "primary_metric_label": "mAP50",
+          "recall": 0.443,
+          "task_type": "detect",
+          "version": "YOLOv8"
+        },
+        {
+          "checked_at": "2026-05-05 05:04:48",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "yolov8",
+          "map50": 0.4807,
+          "map5095": 0.2811,
+          "model_path": "runs/detect/train2/weights/best.pt",
+          "precision": 0.5701,
+          "primary_metric_label": "mAP50",
+          "recall": 0.443,
+          "task_type": "detect",
+          "version": "YOLOv8"
+        }
+      ]
+    },
+    "runs/detect/train3/weights/best.pt": {
+      "task_type": "detect",
+      "validation_history": [
+        {
+          "checked_at": "2026-05-06 11:00:30",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "generic",
+          "map50": 0.5926,
+          "map5095": 0.3583,
+          "model_path": "runs/detect/train3/weights/best.pt",
+          "precision": 0.6865,
+          "primary_metric_label": "mAP50",
+          "recall": 0.5421,
+          "task_type": "detect",
+          "version": "通用 YOLO"
+        },
+        {
+          "checked_at": "2026-05-05 15:03:13",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "generic",
+          "map50": 0.5887,
+          "map5095": 0.3511,
+          "model_path": "runs/detect/train3/weights/best.pt",
+          "precision": 0.6623,
+          "primary_metric_label": "mAP50",
+          "recall": 0.5395,
+          "task_type": "detect",
+          "version": "通用 YOLO"
+        }
+      ]
+    },
+    "yolov8/weights/detect_train3_best.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/detect_train3_last.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/detect_train_best.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/detect_train_last.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train11_best.pt": {
+      "task_type": "detect",
+      "validation_history": [
+        {
+          "checked_at": "2026-05-02 14:03:20",
+          "dataset_path": "datasets/traffic_intersection_v1/data.yaml",
+          "extra_metrics": {},
+          "family": "yolov8",
+          "map50": 0.5488,
+          "map5095": 0.3253,
+          "model_path": "yolov8/weights/train11_best.pt",
+          "precision": 0.6432,
+          "primary_metric_label": "mAP50",
+          "recall": 0.5003,
+          "task_type": "detect",
+          "version": "YOLOv8"
+        }
+      ]
+    },
+    "yolov8/weights/train11_last.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train2_best.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train2_last.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train3_best.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train3_last.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train_best.pt": {
+      "task_type": "detect"
+    },
+    "yolov8/weights/train_last.pt": {
+      "task_type": "detect"
+    }
+  }
+}

@@ -12,6 +12,9 @@ import logging
 import torch
 import torch.nn as nn
 
+_ATTENTION_HOOK_ATTRIBUTE = "_yolov8_attention_attribute"
+_ATTENTION_HOOK_LAYER_INDEX = "_yolov8_attention_layer_index"
+
 
 def _ensure_logger(logger: Optional[logging.Logger] = None) -> logging.Logger:
     if logger is not None:
@@ -43,6 +46,21 @@ def _get_backbone_layers(yolo_model: Any) -> Optional[List[nn.Module]]:
     return None
 
 
+def track_attention_hook(
+    model: Any,
+    handle: Any,
+    *,
+    layer_index: int,
+    attribute_name: str,
+) -> None:
+    """Store a removable hook handle with enough metadata for selective cleanup."""
+    setattr(handle, _ATTENTION_HOOK_LAYER_INDEX, int(layer_index))
+    setattr(handle, _ATTENTION_HOOK_ATTRIBUTE, str(attribute_name))
+    if not hasattr(model, "_attention_hooks"):
+        model._attention_hooks = []  # type: ignore[attr-defined]
+    model._attention_hooks.append(handle)  # type: ignore[attr-defined]
+
+
 def register_attention_to_layers(
     model: Any,
     attention_block_class: type,
@@ -53,7 +71,7 @@ def register_attention_to_layers(
 ) -> None:
     """
     通用的注意力机制注册函数
-    
+
     Args:
         model: YOLO 模型实例
         attention_block_class: 注意力块类（如 SEBlock, CBAMBlock 等）
@@ -63,7 +81,7 @@ def register_attention_to_layers(
         logger: 日志记录器
     """
     logger = _ensure_logger(logger)
-    
+
     layers = _get_backbone_layers(model)
     if layers is None:
         logger.debug(f"{attention_name} 注意力：未能从模型中解析 backbone 层，已跳过")
@@ -74,13 +92,17 @@ def register_attention_to_layers(
 
     for idx in candidate_indices:
         if idx < 0 or idx >= len(layers):
-            logger.debug(f"{attention_name} 注意力：层索引 {idx} 超出范围（总层数: {len(layers)}），已跳过")
+            logger.debug(
+                f"{attention_name} 注意力：层索引 {idx} 超出范围（总层数: {len(layers)}），已跳过"
+            )
             continue
 
         block = layers[idx]
         channels = _infer_out_channels(block)
         if not channels:
-            logger.debug(f"{attention_name} 注意力：无法推断层索引 {idx} 的通道数，已跳过")
+            logger.debug(
+                f"{attention_name} 注意力：无法推断层索引 {idx} 的通道数，已跳过"
+            )
             continue
 
         # 避免重复注册
@@ -104,12 +126,17 @@ def register_attention_to_layers(
                 return att(output)
             return output
 
-        if not hasattr(model, "_attention_hooks"):
-            model._attention_hooks = []  # type: ignore[attr-defined]
         handle = block.register_forward_hook(_hook_fn)
-        model._attention_hooks.append(handle)  # type: ignore[attr-defined]
+        track_attention_hook(
+            model,
+            handle,
+            layer_index=idx,
+            attribute_name=attr_name,
+        )
 
-        logger.debug(f"{attention_name} 注意力：已在 backbone 层索引 {idx} 挂载（channels={channels}）")
+        logger.debug(
+            f"{attention_name} 注意力：已在 backbone 层索引 {idx} 挂载（channels={channels}）"
+        )
 
     used_indices = [idx for idx in candidate_indices if 0 <= idx < len(layers)]
     if used_indices:
@@ -122,5 +149,8 @@ __all__ = [
     "_ensure_logger",
     "_infer_out_channels",
     "_get_backbone_layers",
+    "_ATTENTION_HOOK_ATTRIBUTE",
+    "_ATTENTION_HOOK_LAYER_INDEX",
     "register_attention_to_layers",
+    "track_attention_hook",
 ]

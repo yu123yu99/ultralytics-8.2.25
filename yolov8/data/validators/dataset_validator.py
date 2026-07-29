@@ -15,12 +15,13 @@ DatasetValidator 对 YOLO 格式数据集执行系统性完整性校验，
 
 import logging
 import math
-import os
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
+import numpy as np
 
 from yolov8.utils.config import ConfigManager
 from yolov8.utils.data.image_extensions import get_configured_image_extensions
@@ -31,15 +32,34 @@ logger = logging.getLogger(__name__)
 _IssueItem = Dict[str, str]  # {"file": str, "issue": str}
 
 
+def _cfg_get(config: Any, key: str, default: Any = None) -> Any:
+    if isinstance(config, Mapping):
+        if key in config:
+            return config[key]
+        current: Any = config
+        for part in key.split("."):
+            if not isinstance(current, Mapping) or part not in current:
+                return default
+            current = current[part]
+        return current
+    getter = getattr(config, "get", None)
+    if not callable(getter):
+        return default
+    try:
+        return getter(key, default=default)
+    except TypeError:
+        return getter(key, default)
+
+
 def _positive_int(value: Any, default: int) -> int:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
-    if not math.isfinite(number):
+    if not math.isfinite(number) or not number.is_integer():
         return default
-    number = int(number)
-    return number if number > 0 else default
+    integer = int(number)
+    return integer if integer > 0 else default
 
 
 def _cfg_bool(value: Any, default: bool = True) -> bool:
@@ -48,7 +68,11 @@ def _cfg_bool(value: Any, default: bool = True) -> bool:
     if value is None:
         return default
     if isinstance(value, (int, float)):
-        return bool(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            return default
+        return bool(number) if math.isfinite(number) else default
     text = str(value).strip().lower()
     if text in {"1", "true", "yes", "y", "on"}:
         return True
@@ -75,6 +99,27 @@ def _iter_issue_items(report: Dict[str, Any], section: str) -> List[_IssueItem]:
     return normalized
 
 
+def _sample_key(path: Path, root: Path) -> str:
+    """Return a case-insensitive relative stem for image/label pairing."""
+
+    return path.relative_to(root).with_suffix("").as_posix().casefold()
+
+
+def _decode_image(path: Path) -> np.ndarray | None:
+    """Decode an image without relying on OpenCV's Windows Unicode path support."""
+
+    try:
+        payload = np.fromfile(path, dtype=np.uint8)
+    except OSError:
+        return None
+    if payload.size == 0:
+        return None
+    try:
+        return cv2.imdecode(payload, cv2.IMREAD_COLOR)
+    except cv2.error:
+        return None
+
+
 class DatasetValidator:
     """
     YOLO 格式数据集校验器。
@@ -90,35 +135,40 @@ class DatasetValidator:
         suggestions = validator.fix_suggestions(report)
     """
 
-    def __init__(self, cfg: ConfigManager) -> None:
+    def __init__(self, cfg: ConfigManager | Mapping[str, Any] | None = None) -> None:
         """
         初始化校验器，从配置读取参数。
 
         Args:
             cfg: ConfigManager 实例。
         """
+        if cfg is None:
+            from yolov8.utils.config import get_config_manager
+
+            cfg = get_config_manager()
         self.cfg = cfg
         self._check_label_bounds: bool = _cfg_bool(
-            cfg.get("data_pipeline.dataset_validation.check_label_bounds", default=True),
+            _cfg_get(cfg, "data_pipeline.dataset_validation.check_label_bounds", True),
             True,
         )
         self._check_empty_images: bool = _cfg_bool(
-            cfg.get("data_pipeline.dataset_validation.check_empty_images", default=True),
+            _cfg_get(cfg, "data_pipeline.dataset_validation.check_empty_images", True),
             True,
         )
         self._check_orphans: bool = _cfg_bool(
-            cfg.get("data_pipeline.dataset_validation.check_orphan_files", default=True),
+            _cfg_get(cfg, "data_pipeline.dataset_validation.check_orphan_files", True),
             True,
         )
         self._max_workers: int = _positive_int(
-            cfg.get("data_pipeline.dataset_validation.max_workers", default=4),
+            _cfg_get(cfg, "data_pipeline.dataset_validation.max_workers", 4),
             4,
         )
         self._img_exts: set = set(get_configured_image_extensions(cfg))
         self._min_image_size_bytes: int = _positive_int(
-            cfg.get(
+            _cfg_get(
+                cfg,
                 "data_pipeline.dataset_validation.min_image_size_bytes",
-                default=1024,
+                1024,
             ),
             1024,
         )
@@ -161,11 +211,11 @@ class DatasetValidator:
         """
         # 解析参数
         root = Path(
-            dataset_path or self.cfg.get("data.dataset_path", default="data/datasets")
+            dataset_path or _cfg_get(self.cfg, "data.dataset_path", "data/datasets")
         )
         n_classes = _positive_int(
             num_classes if num_classes is not None
-            else self.cfg.get("data.num_classes", default=80),
+            else _cfg_get(self.cfg, "data.num_classes", 80),
             80,
         )
 
@@ -173,9 +223,10 @@ class DatasetValidator:
         warnings: List[_IssueItem] = []
         infos:    List[_IssueItem] = []
 
-        if not root.exists():
+        if not root.is_dir():
             return self._build_report(
-                total=0, errors=[{"file": str(root), "issue": "数据集根目录不存在"}],
+                total=0,
+                errors=[{"file": str(root), "issue": "数据集根目录不存在或不是目录"}],
                 warnings=[], infos=[], size_stats={"widths": [], "heights": []},
             )
 
@@ -183,9 +234,25 @@ class DatasetValidator:
         images_dir  = root / "images"
         labels_dir  = root / "labels"
 
+        if images_dir.exists() and not images_dir.is_dir():
+            return self._build_report(
+                total=0,
+                errors=[{"file": str(images_dir), "issue": "images 路径不是目录"}],
+                warnings=[],
+                infos=[],
+                size_stats={"widths": [], "heights": []},
+            )
         if not images_dir.exists():
             # 尝试直接用 root 作为图片目录（扁平结构）
             images_dir = root
+        if labels_dir.exists() and not labels_dir.is_dir():
+            return self._build_report(
+                total=0,
+                errors=[{"file": str(labels_dir), "issue": "labels 路径不是目录"}],
+                warnings=[],
+                infos=[],
+                size_stats={"widths": [], "heights": []},
+            )
 
         image_files = sorted(
             p for p in images_dir.rglob("*")
@@ -194,6 +261,8 @@ class DatasetValidator:
 
         total = len(image_files)
         logger.info(f"[DatasetValidator] 开始校验: root={root}, 图片数={total}")
+        if total == 0:
+            errors.append({"file": str(images_dir), "issue": "未找到受支持的图片文件"})
 
         # 尺寸统计
         size_stats: Dict[str, list] = {"widths": [], "heights": []}
@@ -207,7 +276,7 @@ class DatasetValidator:
                 ): img_path
                 for img_path in image_files
             }
-            for future in as_completed(futures):
+            for future in as_completed(futures):  # pragma: no branch
                 img_path = futures[future]
                 try:
                     item_errors, item_warnings, item_infos, w, h = future.result()
@@ -225,10 +294,10 @@ class DatasetValidator:
 
         # 孤立标签检查（有标签但没有对应图片）
         if self._check_orphans and labels_dir.exists():
-            image_stems = {p.stem for p in image_files}
+            image_keys = {_sample_key(path, images_dir) for path in image_files}
             label_files = sorted(p for p in labels_dir.rglob("*.txt"))
             for lf in label_files:
-                if lf.stem not in image_stems:
+                if _sample_key(lf, labels_dir) not in image_keys:
                     warnings.append({
                         "file":  str(lf),
                         "issue": "孤立标签文件（无对应图片）",
@@ -335,7 +404,7 @@ class DatasetValidator:
 
         # --- 2. 图片可读性检查 ---
         if self._check_empty_images:
-            frame = cv2.imread(fname)
+            frame = _decode_image(img_path)
             if frame is None:
                 errors.append({"file": fname, "issue": "图片无法读取（cv2.imread 返回 None）"})
                 return errors, warnings, infos, None, None
@@ -389,6 +458,13 @@ class DatasetValidator:
                 })
                 continue
 
+            if not all(math.isfinite(value) for value in (cx, cy, bw, bh)):
+                errors.append({
+                    "file": str(label_path),
+                    "issue": f"第 {lineno} 行坐标必须是有限数值: {line!r}",
+                })
+                continue
+
             # 类别 ID 合法性
             if cls_id < 0 or cls_id >= num_classes:
                 errors.append({
@@ -401,6 +477,15 @@ class DatasetValidator:
 
             # 坐标归一化检查
             if self._check_label_bounds:
+                if bw <= 0.0 or bh <= 0.0:
+                    errors.append({
+                        "file": str(label_path),
+                        "issue": (
+                            f"第 {lineno} 行边界框宽高必须为正数: "
+                            f"w={bw}, h={bh}"
+                        ),
+                    })
+                    continue
                 if not (0.0 <= cx <= 1.0 and 0.0 <= cy <= 1.0
                         and 0.0 <= bw <= 1.0 and 0.0 <= bh <= 1.0):
                     errors.append({

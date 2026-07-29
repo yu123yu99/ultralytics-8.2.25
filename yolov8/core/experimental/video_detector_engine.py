@@ -1,7 +1,7 @@
 import cv2
 import time
 import threading
-from typing import Dict, Any, Optional, Tuple, List
+from typing import Any, Tuple
 from yolov8.utils.logger import get_logger
 
 logger = get_logger(__name__)

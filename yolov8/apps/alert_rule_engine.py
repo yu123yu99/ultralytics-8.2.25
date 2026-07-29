@@ -167,7 +167,12 @@ class AlertRuleEngine:
     # 规则文件默认路径（从 config.yaml 读取可覆盖）
     _DEFAULT_RULES_FILE = "yolov8/config/alert_rules.json"
 
-    def __init__(self, rules_file: Optional[str] = None, cfg: Any = None) -> None:
+    def __init__(
+        self,
+        rules_file: Optional[str] = None,
+        cfg: Any = None,
+        evidence_coordinator: Optional[Any] = None,
+    ) -> None:
         self._cfg = cfg
         self._rules: List[AlertRule] = []
         self._lock = threading.Lock()
@@ -178,10 +183,12 @@ class AlertRuleEngine:
         self._last_loaded_mtime = 0.0
         # 事件监听回调（GUI 页面注册）
         self._listeners: List[Callable[[AlertEvent], None]] = []
+        self._listener_lock = threading.Lock()
         # 串口句柄（延迟加载）
         self._serial = None
         # NVR 取证切片：是否启用（可通过 enable_nvr() 控制）
         self._nvr_enabled = False
+        self._evidence_coordinator = evidence_coordinator
         # 绊线状态追踪：{rule_id: {track_key: prev_center}}
         self._tripwire_states: Dict[str, dict] = {}
 
@@ -248,11 +255,49 @@ class AlertRuleEngine:
     def enable_nvr(self, enabled: bool = True) -> None:
         """开关 NVR 取证切片功能（默认关闭，由 GUI 手动激活）。"""
         self._nvr_enabled = enabled
+        if self._evidence_coordinator is not None:
+            self._evidence_coordinator.configure(nvr_enabled=enabled)
         logger.info(f"[AlertEngine] NVR 取证切片: {'ON' if enabled else 'OFF'}")
+
+    def configure_evidence(
+        self,
+        *,
+        nvr_enabled: Optional[bool] = None,
+        clipper_resolver: Optional[Callable[[int], Any]] = None,
+        audit_logger: Optional[Any] = None,
+        notification_hub: Optional[Any] = None,
+    ) -> Any:
+        """Configure the durable alert-to-evidence pipeline."""
+        if nvr_enabled is not None:
+            self._nvr_enabled = bool(nvr_enabled)
+        if self._evidence_coordinator is None:
+            from yolov8.core.alert_evidence import AlertEvidenceCoordinator
+
+            self._evidence_coordinator = AlertEvidenceCoordinator(
+                cfg=self._cfg,
+                audit_logger=audit_logger,
+                clipper_resolver=clipper_resolver,
+                notification_hub=notification_hub,
+                nvr_enabled=self._nvr_enabled,
+            )
+        else:
+            self._evidence_coordinator.configure(
+                nvr_enabled=self._nvr_enabled,
+                clipper_resolver=clipper_resolver,
+                notification_hub=notification_hub,
+            )
+        return self._evidence_coordinator
 
     def register_listener(self, callback: Callable[[AlertEvent], None]) -> None:
         """注册事件监听器（GUI 用于更新 UI）。"""
-        self._listeners.append(callback)
+        with self._listener_lock:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
+
+    def unregister_listener(self, callback: Callable[[AlertEvent], None]) -> None:
+        """Remove a listener when its UI owner is being destroyed."""
+        with self._listener_lock:
+            self._listeners = [item for item in self._listeners if item != callback]
 
     def evaluate(self, detections: List[dict], cam_id: int = 0) -> List[AlertEvent]:
         """
@@ -308,7 +353,9 @@ class AlertRuleEngine:
 
             events.append(event)
             # 通知监听器
-            for cb in self._listeners:
+            with self._listener_lock:
+                listeners = list(self._listeners)
+            for cb in listeners:
                 try:
                     cb(event)
                 except Exception as exc:
@@ -319,64 +366,23 @@ class AlertRuleEngine:
         return events
 
     def _audit_log_with_nvr(self, event: AlertEvent) -> None:
-        """
-        异步将报警事件写入 SQLite 审计数据库，
-        并在 NVR 序列记录开关打开时自动触发取证切片。
-        """
-        def _task():
-            try:
-                import json
-                from yolov8.core.audit_logger import AuditLogger, AlertLogRecord
-                al = AuditLogger.instance()
-                record = AlertLogRecord(
-                    rule_id=event.rule_id,
-                    rule_name=event.rule_name,
-                    triggered_at=event.triggered_at,
-                    matched_count=event.matched_count,
-                    matched_classes=json.dumps(event.matched_classes, ensure_ascii=False),
-                    actions_executed=json.dumps(event.actions_executed, ensure_ascii=False),
+        """Submit one alert to the durable audit and evidence pipeline."""
+        try:
+            coordinator = self.configure_evidence(nvr_enabled=self._nvr_enabled)
+            if not coordinator.submit(event):
+                logger.error(
+                    "[AlertEngine] 报警证据任务未进入审计队列: rule_id=%s cam_id=%s",
+                    event.rule_id,
+                    event.cam_id,
                 )
-                al.log_alert(record)
-
-                # NVR 取证切片
-                if self._nvr_enabled:
-                    import time as _t
-                    _t.sleep(0.1)  # 等待异步队列落库
-                    alert_db_id = al.get_last_alert_id()
-                    if alert_db_id is not None:
-                        try:
-                            from yolov8.core.nvr_clipper import NVRClipper
-                            clipper = NVRClipper.instance()
-                            clipper.trigger_clip(
-                                alert_db_id=alert_db_id,
-                                rule_id=event.rule_id,
-                                rule_name=event.rule_name,
-                                triggered_at=event.triggered_at,
-                                on_done=al.patch_clip_path,
-                            )
-                        except Exception as nvr_exc:
-                            logger.warning(f"[AlertEngine] NVR 切片触发失败: {nvr_exc}")
-
-                # ── 人机推送通告（NotificationHub）────────────────────
-                try:
-                    import datetime as _dt
-                    from yolov8.core.notification_hub import NotificationHub
-                    NotificationHub.instance().send(
-                        rule_id=event.rule_id,
-                        rule_name=event.rule_name,
-                        triggered_at=_dt.datetime.fromtimestamp(
-                            event.triggered_at
-                        ).strftime("%Y-%m-%d %H:%M:%S"),
-                        matched_classes=", ".join(event.matched_classes),
-                        clip_path=getattr(event, "clip_path", "（待生成）"),
-                    )
-                except Exception as notif_exc:
-                    logger.debug(f"[AlertEngine] 推送通告失败（非致命）: {notif_exc}")
-
-            except Exception as exc:
-                logger.warning(f"[AlertEngine] audit/NVR notification task failed: rule_id={event.rule_id} error={exc}", exc_info=True)
-
-        threading.Thread(target=_task, daemon=True).start()
+        except Exception as exc:
+            logger.warning(
+                "[AlertEngine] 报警证据任务提交失败: rule_id=%s cam_id=%s error=%s",
+                event.rule_id,
+                event.cam_id,
+                exc,
+                exc_info=True,
+            )
 
     # ------------------------------------------------------------------
     # 条件匹配
@@ -535,7 +541,7 @@ class AlertRuleEngine:
 
     def _do_webhook(self, rule: AlertRule) -> None:
         """向 Webhook URL 发送 POST 请求。"""
-        import urllib.request
+        from yolov8.utils.common.http_utils import build_http_request, open_http_url
         url = rule.webhook_url
         if not url:
             return
@@ -544,12 +550,15 @@ class AlertRuleEngine:
             "rule_name": rule.name,
             "ts": time.time(),
         }).encode()
-        req = urllib.request.Request(url, data=payload,
-                                     headers={"Content-Type": "application/json"})
+        req = build_http_request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
         timeout = float(self._get_cfg("alert.webhook_timeout_sec", 3.0))
         def _post():
             try:
-                urllib.request.urlopen(req, timeout=timeout)
+                open_http_url(req, timeout=timeout)
             except Exception as exc:
                 logger.debug(f"[AlertEngine] Webhook 请求失败: {exc}")
         threading.Thread(target=_post, daemon=True).start()
@@ -621,8 +630,8 @@ class AlertRuleEngine:
             try:
                 from yolov8.utils.config import get_config
                 cfg = get_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to load alert-rule configuration: %s", exc)
         if cfg is None:
             return default
         try:

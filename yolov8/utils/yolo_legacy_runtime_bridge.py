@@ -13,7 +13,6 @@ from yolov8.utils.yolo_legacy_runtime_commands import (
     _legacy_runtime_has_yolov7_classify_support,
     _legacy_runtime_has_yolov7_mask_support,
     _legacy_runtime_has_yolov7_u7_segment_support,
-    _legacy_run_name,
     _normalize_device,
     _resolve_first_relative_path,
     _resolve_relative_path,
@@ -214,7 +213,6 @@ def _write_legacy_classify_predict_runner(
     project_dir: str,
     run_name: str,
 ) -> tuple[list[str], str]:
-    import json
 
     save_dir = Path(project_dir) / run_name
     save_dir.mkdir(parents=True, exist_ok=True)

@@ -7,7 +7,7 @@
 
 import time
 import logging
-from typing import Callable, Type, Tuple, Optional, Any, TypeVar, List, Dict
+from typing import Callable, ClassVar, Type, Tuple, Optional, Any, TypeVar, Dict
 from functools import wraps
 from enum import Enum
 
@@ -26,7 +26,12 @@ class RetryConfig:
     """重试配置"""
 
     # ✅ 新增：全局重试统计
-    _global_retry_stats = {"total_retries": 0, "total_successes": 0, "total_failures": 0, "retry_by_exception": {}}
+    _global_retry_stats: ClassVar[dict[str, Any]] = {
+        "total_retries": 0,
+        "total_successes": 0,
+        "total_failures": 0,
+        "retry_by_exception": {},
+    }
 
     @classmethod
     def get_global_statistics(cls) -> Dict[str, Any]:

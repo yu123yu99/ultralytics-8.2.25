@@ -1,54 +1,63 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-带覆盖率的测试运行器
-运行测试并生成覆盖率报告
-"""
-import sys
-import subprocess
-from pathlib import Path
+"""Run the project test suite and generate text and HTML coverage reports."""
 
-def run_tests_with_coverage():
-    """运行测试并生成覆盖率报告"""
-    project_root = Path(__file__).parent.parent
-    
+from pathlib import Path
+import subprocess
+import sys
+
+
+def _run_coverage(command: list[str], *, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(command, cwd=cwd, check=False)  # noqa: S603 - command is constructed internally
+
+
+def run_tests_with_coverage() -> int:
+    project_root = Path(__file__).resolve().parents[2]
+    tests_dir = Path(__file__).resolve().parent
+    rcfile = tests_dir / ".coveragerc"
+
     print("=" * 80)
-    print("运行测试并生成覆盖率报告")
+    print("Running tests with coverage")
     print("=" * 80)
-    print()
-    
-    # 运行测试并收集覆盖率
-    print("步骤1: 运行测试并收集覆盖率数据...")
-    result = subprocess.run([
-        sys.executable, '-m', 'coverage', 'run',
-        '--source', str(project_root),
-        '--rcfile', str(Path(__file__).parent / '.coveragerc'),
-        str(Path(__file__).parent / 'run_all_tests.py')
-    ], cwd=project_root)
-    
-    if result.returncode != 0:
-        print("❌ 测试运行失败")
-        return result.returncode
-    
-    print("\n步骤2: 生成覆盖率报告...")
-    
-    # 生成文本报告
-    subprocess.run([
-        sys.executable, '-m', 'coverage', 'report',
-        '--rcfile', str(Path(__file__).parent / '.coveragerc')
-    ], cwd=project_root)
-    
-    # 生成HTML报告
-    subprocess.run([
-        sys.executable, '-m', 'coverage', 'html',
-        '--rcfile', str(Path(__file__).parent / '.coveragerc')
-    ], cwd=project_root)
-    
-    print("\n✅ 覆盖率报告已生成")
-    print(f"HTML报告位置: {Path(__file__).parent / 'coverage_html' / 'index.html'}")
-    
+
+    test_result = _run_coverage(
+        [
+            sys.executable,
+            "-m",
+            "coverage",
+            "run",
+            "--source",
+            str(project_root),
+            "--rcfile",
+            str(rcfile),
+            str(tests_dir / "run_all_tests.py"),
+        ],
+        cwd=project_root,
+    )
+    if test_result.returncode != 0:
+        print(f"Test execution failed with exit code {test_result.returncode}")
+        return test_result.returncode
+
+    stages = (
+        (
+            "text coverage report",
+            [sys.executable, "-m", "coverage", "report", "--rcfile", str(rcfile)],
+        ),
+        (
+            "HTML coverage report",
+            [sys.executable, "-m", "coverage", "html", "--rcfile", str(rcfile)],
+        ),
+    )
+    for label, command in stages:
+        result = _run_coverage(command, cwd=project_root)
+        if result.returncode != 0:
+            print(f"Failed to generate {label}: exit code {result.returncode}")
+            return result.returncode
+
+    print("Coverage reports generated successfully")
+    print(f"HTML report: {tests_dir / 'coverage_html' / 'index.html'}")
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(run_tests_with_coverage())

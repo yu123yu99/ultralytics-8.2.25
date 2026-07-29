@@ -9,19 +9,47 @@ TARGET_MODULES = {
     "ops_policy": PROJECT_ROOT / "yolov8" / "utils" / "ops_policy.py",
     "ops_policy_visual": PROJECT_ROOT / "yolov8" / "utils" / "ops_policy_visual.py",
     "ops_policy_metrics": PROJECT_ROOT / "yolov8" / "utils" / "ops_policy_metrics.py",
-    "ops_policy_reporting": PROJECT_ROOT / "yolov8" / "utils" / "ops_policy_reporting.py",
+    "ops_policy_reporting": PROJECT_ROOT
+    / "yolov8"
+    / "utils"
+    / "ops_policy_reporting.py",
     "ops_policy_storage": PROJECT_ROOT / "yolov8" / "utils" / "ops_policy_storage.py",
     "ops_policy_runtime": PROJECT_ROOT / "yolov8" / "utils" / "ops_policy_runtime.py",
     "ops_governance": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance.py",
-    "ops_governance_acceptance": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_acceptance.py",
-    "ops_governance_delivery": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_delivery.py",
-    "ops_governance_field_delivery": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_field_delivery.py",
-    "ops_governance_runtime": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_runtime.py",
-    "ops_governance_site_merge": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_site_merge.py",
-    "ops_governance_closed_loop": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_closed_loop.py",
-    "ops_governance_storage": PROJECT_ROOT / "yolov8" / "governance" / "ops_governance_storage.py",
+    "ops_governance_acceptance": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_acceptance.py",
+    "ops_governance_delivery": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_delivery.py",
+    "ops_governance_field_delivery": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_field_delivery.py",
+    "ops_governance_runtime": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_runtime.py",
+    "ops_governance_site_merge": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_site_merge.py",
+    "ops_governance_closed_loop": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_closed_loop.py",
+    "ops_governance_storage": PROJECT_ROOT
+    / "yolov8"
+    / "governance"
+    / "ops_governance_storage.py",
     "ops_asset": PROJECT_ROOT / "yolov8" / "utils" / "ops_asset.py",
     "ops_asset_ab": PROJECT_ROOT / "yolov8" / "utils" / "ops_asset_ab.py",
+    "ops_asset_ab_records": PROJECT_ROOT
+    / "yolov8"
+    / "utils"
+    / "ops_asset_ab_records.py",
     "ops_inbox": PROJECT_ROOT / "yolov8" / "utils" / "ops_inbox.py",
 }
 
@@ -79,7 +107,10 @@ def test_ops_modules_have_no_duplicate_top_level_definitions():
 
 
 def test_ops_policy_runtime_helpers_moved_out_of_main_module():
-    policy_tree = ast.parse(TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"), filename=str(TARGET_MODULES["ops_policy"]))
+    policy_tree = ast.parse(
+        TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_policy"]),
+    )
     runtime_tree = ast.parse(
         TARGET_MODULES["ops_policy_runtime"].read_text(encoding="utf-8"),
         filename=str(TARGET_MODULES["ops_policy_runtime"]),
@@ -109,7 +140,10 @@ def test_ops_policy_runtime_helpers_moved_out_of_main_module():
 
 
 def test_ops_policy_metrics_helpers_moved_out_of_main_module():
-    policy_tree = ast.parse(TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"), filename=str(TARGET_MODULES["ops_policy"]))
+    policy_tree = ast.parse(
+        TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_policy"]),
+    )
     metrics_tree = ast.parse(
         TARGET_MODULES["ops_policy_metrics"].read_text(encoding="utf-8"),
         filename=str(TARGET_MODULES["ops_policy_metrics"]),
@@ -136,7 +170,10 @@ def test_ops_policy_metrics_helpers_moved_out_of_main_module():
 
 
 def test_ops_policy_reporting_helpers_moved_out_of_main_module():
-    policy_tree = ast.parse(TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"), filename=str(TARGET_MODULES["ops_policy"]))
+    policy_tree = ast.parse(
+        TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_policy"]),
+    )
     reporting_tree = ast.parse(
         TARGET_MODULES["ops_policy_reporting"].read_text(encoding="utf-8"),
         filename=str(TARGET_MODULES["ops_policy_reporting"]),
@@ -162,7 +199,10 @@ def test_ops_policy_reporting_helpers_moved_out_of_main_module():
 
 
 def test_ops_policy_storage_helpers_moved_out_of_main_module():
-    policy_tree = ast.parse(TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"), filename=str(TARGET_MODULES["ops_policy"]))
+    policy_tree = ast.parse(
+        TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_policy"]),
+    )
     storage_tree = ast.parse(
         TARGET_MODULES["ops_policy_storage"].read_text(encoding="utf-8"),
         filename=str(TARGET_MODULES["ops_policy_storage"]),
@@ -322,7 +362,10 @@ def test_ops_governance_field_delivery_helpers_moved_out_of_hub():
 
 
 def test_ops_policy_visual_flow_helper_stays_out_of_main_policy_module():
-    policy_tree = ast.parse(TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"), filename=str(TARGET_MODULES["ops_policy"]))
+    policy_tree = ast.parse(
+        TARGET_MODULES["ops_policy"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_policy"]),
+    )
     visual_tree = ast.parse(
         TARGET_MODULES["ops_policy_visual"].read_text(encoding="utf-8"),
         filename=str(TARGET_MODULES["ops_policy_visual"]),
@@ -349,10 +392,17 @@ def test_ops_policy_visual_flow_helper_stays_out_of_main_policy_module():
 
 
 def test_ops_asset_ab_helpers_stay_out_of_main_asset_module():
-    asset_tree = ast.parse(TARGET_MODULES["ops_asset"].read_text(encoding="utf-8"), filename=str(TARGET_MODULES["ops_asset"]))
+    asset_tree = ast.parse(
+        TARGET_MODULES["ops_asset"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_asset"]),
+    )
     ab_tree = ast.parse(
         TARGET_MODULES["ops_asset_ab"].read_text(encoding="utf-8"),
         filename=str(TARGET_MODULES["ops_asset_ab"]),
+    )
+    records_tree = ast.parse(
+        TARGET_MODULES["ops_asset_ab_records"].read_text(encoding="utf-8"),
+        filename=str(TARGET_MODULES["ops_asset_ab_records"]),
     )
     asset_names = {
         node.name
@@ -364,8 +414,12 @@ def test_ops_asset_ab_helpers_stay_out_of_main_asset_module():
         for node in ab_tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
+    record_names = {
+        node.name
+        for node in records_tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
     moved_helpers = {
-        "ModelABExperimentRecord",
         "create_model_ab_experiment",
         "list_model_ab_experiments",
         "mark_model_ab_experiment_applied",
@@ -373,6 +427,15 @@ def test_ops_asset_ab_helpers_stay_out_of_main_asset_module():
 
     assert moved_helpers.issubset(ab_names)
     assert moved_helpers.isdisjoint(asset_names)
+    assert "ModelABExperimentRecord" in record_names
+    assert "ModelABExperimentRecord" not in ab_names | asset_names
+
+    from yolov8.utils.ops_asset_ab import ModelABExperimentRecord as facade_record
+    from yolov8.utils.ops_asset_ab_records import (
+        ModelABExperimentRecord as records_record,
+    )
+
+    assert facade_record is records_record
 
 
 def test_ops_governance_site_merge_helpers_stay_out_of_main_governance_module():

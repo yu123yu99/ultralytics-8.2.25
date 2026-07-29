@@ -12,9 +12,9 @@ yolov8/core/cluster_ha_manager.py — 集群高可用与自动故障漂移管理
 """
 import time
 import logging
+import math
 import threading
 from typing import Any, Dict, List, Optional
-from dataclasses import asdict
 
 from yolov8.core.cluster_task_engine import ClusterMasterClient, TaskSpec
 from yolov8.core.cluster_discovery_engine import ClusterDiscoveryEngine
@@ -46,6 +46,8 @@ class ClusterHAController:
         
         self._running = False
         self._daemon_thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+        self._lifecycle_lock = threading.Lock()
         
         # 从全局配置文件加载 HA 参数（绝不硬编码）
         self._check_interval = float(self._cfg_get("cluster.ha.check_interval_sec", 5.0))
@@ -55,6 +57,16 @@ class ClusterHAController:
         self._gpu_weight = float(self._cfg_get("cluster.ha.gpu_weight", 0.6))
         self._assigned_task_weight = float(self._cfg_get("cluster.ha.assigned_task_weight", 30.0))
         self._max_gpu_temp_limit = float(self._cfg_get("cluster.ha.max_gpu_temp_limit", 85.0))
+        self._shutdown_timeout = float(
+            self._cfg_get("cluster.ha.shutdown_timeout_sec", 3.0)
+        )
+        if (
+            not math.isfinite(self._shutdown_timeout)
+            or self._shutdown_timeout <= 0
+        ):
+            raise ValueError(
+                "cluster.ha.shutdown_timeout_sec must be a positive number"
+            )
         
         # 冷却时间追踪：{task_id: last_assign_time}
         self._task_cooldowns: Dict[str, float] = {}
@@ -88,26 +100,49 @@ class ClusterHAController:
                     logger.info(f"[ClusterHA] 卸载任务并通知节点停止: task_id={task_id} IP={ip}")
                     try:
                         ClusterMasterClient.stop_task(ip)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.error(
+                            "[ClusterHA] Failed to stop deregistered task %s on %s: %s",
+                            task_id,
+                            ip,
+                            exc,
+                        )
                 self._task_cooldowns.pop(task_id, None)
 
     def start(self) -> None:
         """启动高可用检测后台守护线程。"""
-        if self._running:
-            return
-        self._running = True
-        self._daemon_thread = threading.Thread(
-            target=self._ha_loop,
-            name="ClusterHAController",
-            daemon=True
-        )
-        self._daemon_thread.start()
+        with self._lifecycle_lock:
+            if self._running:
+                return
+            self._running = True
+            self._stop_event.clear()
+            self._daemon_thread = threading.Thread(
+                target=self._ha_loop,
+                name="ClusterHAController",
+                daemon=True,
+            )
+            thread = self._daemon_thread
+        thread.start()
         logger.info(f"[ClusterHA] 集群 HA 管理器已启动，检测周期={self._check_interval}s")
 
-    def stop(self) -> None:
-        self._running = False
+    def stop(self) -> bool:
+        with self._lifecycle_lock:
+            self._running = False
+            self._stop_event.set()
+            thread = self._daemon_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=self._shutdown_timeout)
+        if thread is not None and thread.is_alive():
+            logger.warning(
+                "[ClusterHA] 管理线程未在 %.2f 秒内停止",
+                self._shutdown_timeout,
+            )
+            return False
+        with self._lifecycle_lock:
+            if self._daemon_thread is thread:
+                self._daemon_thread = None
         logger.info("[ClusterHA] 集群 HA 管理器已停止")
+        return True
 
     def _ha_loop(self) -> None:
         while self._running:
@@ -115,11 +150,24 @@ class ClusterHAController:
                 self._run_ha_checks()
             except Exception as e:
                 logger.error(f"[ClusterHA] HA 检测循环异常: {e}", exc_info=True)
-            time.sleep(self._check_interval)
+            if self._stop_event.wait(self._check_interval):
+                break
+
+    @staticmethod
+    def _reassignment_reason(task: Dict[str, Any], online_ips: set[str]) -> str:
+        assigned_ip = task["assigned_ip"]
+        if assigned_ip is None:
+            return "initial assignment"
+        if assigned_ip not in online_ips:
+            return f"assigned node {assigned_ip} went OFFLINE"
+        if not task["is_active"]:
+            return f"connection to {assigned_ip} is inactive"
+        return ""
 
     def _run_ha_checks(self) -> None:
         nodes = self.discovery.get_nodes()
         online_ips = [n["ip"] for n in nodes.values() if n["status"] == "ONLINE"]
+        online_ip_set = set(online_ips)
 
         with self._registry_lock:
             tasks_to_check = list(self._active_tasks.items())
@@ -128,34 +176,21 @@ class ClusterHAController:
         for task_id, task in tasks_to_check:
             spec = task["spec"]
             assigned_ip = task["assigned_ip"]
-            is_active = task["is_active"]
-            
-            # 判断是否需要重分配（当未分配，或者分配的 IP 掉线了，或者连接被标记为异常）
-            need_assign = False
-            reason = ""
-            
-            if assigned_ip is None:
-                need_assign = True
-                reason = "initial assignment"
-            elif assigned_ip not in online_ips:
-                need_assign = True
-                reason = f"assigned node {assigned_ip} went OFFLINE"
-            elif not is_active:
-                need_assign = True
-                reason = f"connection to {assigned_ip} is inactive"
-            
-            # 冷却时间控制，防止频繁切换导致的抖动
-            last_change = self._task_cooldowns.get(task_id, 0.0)
-            if need_assign:
+            reason = self._reassignment_reason(task, online_ip_set)
+            if reason:
                 # 双重检查锁，确保执行调度前该任务未被并发注销
                 with self._registry_lock:
                     if task_id not in self._active_tasks:
                         logger.info(f"[ClusterHA] 任务 {task_id} 在重分配前已被并发注销，停止漂移调度。")
                         continue
-                    # 重新刷新状态
-                    task = self._active_tasks[task_id]
-                    assigned_ip = task["assigned_ip"]
-                    is_active = task["is_active"]
+                    current_task = self._active_tasks[task_id]
+                    reason = self._reassignment_reason(current_task, online_ip_set)
+                    if not reason:
+                        logger.info(f"[ClusterHA] 任务 {task_id} 已在重分配前恢复，取消漂移调度。")
+                        continue
+                    spec = current_task["spec"]
+                    assigned_ip = current_task["assigned_ip"]
+                    last_change = self._task_cooldowns.get(task_id, 0.0)
 
                 if now - last_change < self._reassign_cooldown:
                     logger.debug(f"[ClusterHA] 任务 {task_id} 触发重分配但处于冷却中，跳过")
@@ -170,8 +205,13 @@ class ClusterHAController:
                     if assigned_ip:
                         try:
                             ClusterMasterClient.stop_task(assigned_ip)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning(
+                                "[ClusterHA] Failed to stop task %s on previous node %s before failover: %s",
+                                task_id,
+                                assigned_ip,
+                                exc,
+                            )
                     
                     # 绑定并分发到新节点
                     try:
@@ -194,8 +234,13 @@ class ClusterHAController:
                                 logger.info(f"[ClusterHA] 任务 {task_id} 分发完成后已被并发注销，主动停止远程节点任务。")
                                 try:
                                     ClusterMasterClient.stop_task(best_ip)
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    logger.error(
+                                        "[ClusterHA] Failed to stop concurrently deregistered task %s on %s: %s",
+                                        task_id,
+                                        best_ip,
+                                        exc,
+                                    )
                     except Exception as dispatch_err:
                         logger.error(f"[ClusterHA] 漂移任务 {task_id} 到节点 {best_ip} 失败: {dispatch_err}")
                         with self._registry_lock:

@@ -35,7 +35,7 @@ class ClaudeBackend:
 
     def analyze_image(self, image_path: str, prompt: str) -> str:
         request = VLMRequest(prompt=prompt)
-        setattr(request, "image_path", image_path)
+        request.image_path = image_path
         response = self.query(request)
         if response.success:
             return response.raw_text
@@ -53,8 +53,8 @@ class ClaudeBackend:
                 if not self.api_key:
                     raise ValueError("未配置 Claude API Key。")
                 self.client = anthropic.Anthropic(api_key=self.api_key)
-        except BaseException as e:
-            raise RuntimeError(f"Claude SDK 初始化失败: {e}")
+        except Exception as e:
+            raise RuntimeError(f"Claude SDK 初始化失败: {e}") from e
 
     def query(self, request: VLMRequest) -> VLMResponse:
         t0 = time.perf_counter()
@@ -63,7 +63,7 @@ class ClaudeBackend:
             
             content = []
             img_data = None
-            if getattr(request, "image_path", None) and os.path.exists(request.image_path):
+            if request.image_path and os.path.exists(request.image_path):
                 with open(request.image_path, "rb") as f:
                     img_data = base64.b64encode(f.read()).decode('utf-8')
             elif getattr(request, "frame", None) is not None:

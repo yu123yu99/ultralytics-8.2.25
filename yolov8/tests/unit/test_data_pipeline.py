@@ -8,10 +8,8 @@
 import pytest
 import numpy as np
 import cv2
-import os
 from pathlib import Path
-from typing import Tuple
-from yolov8.core.data import ImageDataLoader, VideoFileDataLoader, create_data_loader
+from yolov8.core.data import ImageDataLoader, create_data_loader
 from yolov8.utils.data.yolo_preprocessor import YOLOPreprocessor
 from yolov8.utils.data.dataset_validator import DatasetValidator
 from yolov8.utils.config import get_config_manager

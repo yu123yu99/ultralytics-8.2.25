@@ -6,7 +6,7 @@
 """
 import torch
 from pathlib import Path
-from typing import Optional, Any
+from typing import Any
 import logging
 
 logger = logging.getLogger(__name__)
@@ -260,21 +260,28 @@ class MemoryOrchestrator:
 
     @staticmethod
     def force_collect():
-        """执行最强力的资源回收"""
+        """执行资源回收，避免在后台线程析构主线程拥有的对象。"""
         import gc
+        import threading
         import torch
-        
-        # 1. 触发 Python 垃圾回收
-        gc.collect()
-        
+
+        # PySide 等扩展对象可能带有主线程亲和性。后台显式 GC 会在调用线程
+        # 执行包装器析构，因此仅允许主线程触发全局 Python 对象回收。
+        python_gc_collected = threading.current_thread() is threading.main_thread()
+        if python_gc_collected:
+            gc.collect()
+        else:
+            logger.debug("[MemoryOrchestrator] 后台线程跳过 Python 全局 GC")
+
         # 2. 清理 PyTorch 显存缓存
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             torch.cuda.ipc_collect()
             # 🔴 增强：清理 cuBLAS 工作区
             torch.cuda.synchronize()
-            
-        logger.info("[MemoryOrchestrator] 已执行全局资源强制回收(GC + CUDA empty_cache)")
+
+        cleanup_scope = "Python GC + CUDA" if python_gc_collected else "CUDA"
+        logger.info("[MemoryOrchestrator] 已执行资源强制回收(%s)", cleanup_scope)
 
     def prepare_for_heavy_model(self, required_gb: float = 4.0):
         """
@@ -296,7 +303,8 @@ class MemoryOrchestrator:
         
         if free_gb < required_gb or fragmentation > 0.3:
             logger.warning(
-                f"[MemoryOrchestrator] 显存资源受限 (Free: {free_gb:.1f}GB, Frag: {fragmentation:.1%})，"
+                f"[MemoryOrchestrator] 显存资源受限 (Free: {free_gb:.1f}/{total_gb:.1f}GB, "
+                f"Frag: {fragmentation:.1%})，"
                 f"启动系统自愈清理..."
             )
             self.force_collect()

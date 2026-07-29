@@ -5,7 +5,6 @@
 订阅事件总线，记录关键业务决策与操作历史到 JSONL 文件。
 """
 
-import os
 import json
 import logging
 import threading

@@ -5,9 +5,8 @@
 针对特定硬件后端执行基础架构微调与蒸馏对齐。
 """
 
-import os
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from yolov8.utils.common.event_bus import event_bus
 
 logger = logging.getLogger(__name__)

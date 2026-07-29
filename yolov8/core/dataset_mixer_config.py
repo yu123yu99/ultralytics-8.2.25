@@ -1,0 +1,96 @@
+"""Validated runtime settings for atomic dataset publication."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+
+CONFIG_PREFIX = "dataset_mixer"
+_MISSING = object()
+
+
+def _source(config: Any) -> Any:
+    if config is not None:
+        return config
+    from yolov8.utils.config import get_config_manager
+
+    return get_config_manager()
+
+
+def _read(config: Any, name: str) -> Any:
+    key = f"{CONFIG_PREFIX}.{name}"
+    source = _source(config)
+    if isinstance(source, Mapping):
+        if key in source:
+            value = source[key]
+        else:
+            value: Any = source
+            for part in key.split("."):
+                if not isinstance(value, Mapping) or part not in value:
+                    value = _MISSING
+                    break
+                value = value[part]
+    else:
+        getter = getattr(source, "get", None)
+        if not callable(getter):
+            raise TypeError("Dataset mixer config must provide get()")
+        try:
+            value = getter(key, _MISSING)
+        except TypeError:
+            value = getter(key, default=_MISSING)
+    if value is _MISSING or value is None:
+        raise ValueError(f"Missing dataset mixer config: {key}")
+    return value
+
+
+def _positive_integer(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a positive integer")
+    try:
+        normalized = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if (
+        not math.isfinite(normalized)
+        or normalized <= 0
+        or not normalized.is_integer()
+    ):
+        raise ValueError(f"{name} must be a positive integer")
+    return int(normalized)
+
+
+def _non_negative_number(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a non-negative finite number")
+    try:
+        normalized = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a non-negative finite number") from exc
+    if not math.isfinite(normalized) or normalized < 0:
+        raise ValueError(f"{name} must be a non-negative finite number")
+    return normalized
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetMixerSettings:
+    publish_retry_attempts: int
+    publish_retry_delay_seconds: float
+
+    @classmethod
+    def from_config(cls, config: Any = None) -> "DatasetMixerSettings":
+        return cls(
+            publish_retry_attempts=_positive_integer(
+                _read(config, "publish_retry_attempts"),
+                "dataset_mixer.publish_retry_attempts",
+            ),
+            publish_retry_delay_seconds=_non_negative_number(
+                _read(config, "publish_retry_delay_seconds"),
+                "dataset_mixer.publish_retry_delay_seconds",
+            ),
+        )
+
+
+__all__ = ["CONFIG_PREFIX", "DatasetMixerSettings"]

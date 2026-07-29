@@ -1,235 +1,357 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-数据集语义嵌入可视化模块 (EmbeddingVisualizer)
-利用 CNN 特征提取、UMAP/t-SNE 降维，将数据集图片分布可视化为 2D 散点，
-并自动识别离群点（异常样本）。
-所有参数从 config.yaml 读取，禁止在本文件硬编码。
-"""
+"""Dataset embedding reduction and outlier analysis."""
+
+from __future__ import annotations
 
 import logging
-import os
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Any
 
-import cv2
 import numpy as np
 
+from yolov8.data.embedding_features import (
+    CancelCallback,
+    EmbeddingAnalysisCancelled,
+    EmbeddingFeatureExtractor,
+    ensure_not_cancelled,
+)
+from yolov8.data.embedding_visualizer_config import EmbeddingVisualizerSettings
 from yolov8.utils.data.image_extensions import iter_image_files
+
 
 logger = logging.getLogger(__name__)
 
 
-def _extract_features_batch(image_paths: List[str], img_size: int = 64) -> np.ndarray:
-    """
-    使用简易 CNN-like 特征（HOG 描述子）批量提取图像嵌入向量。
-    若项目中已安装 torch，则升级为 ResNet18 主干提取更高质量嵌入。
-    """
-    if not image_paths:
-        return np.zeros((0, 0), dtype=np.float32)
-
-    features = []
-    for p in image_paths:
-        try:
-            img = cv2.imread(p)
-            if img is None:
-                features.append(np.zeros(512, dtype=np.float32))
-                continue
-            img = cv2.resize(img, (img_size, img_size))
-            img_gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            # HOG 特征 —— 快速通用特征，无需 GPU
-            win_size = (img_size, img_size)
-            cell_size = (8, 8)
-            block_size = (16, 16)
-            block_stride = (8, 8)
-            num_bins = 9
-            hog = cv2.HOGDescriptor(win_size, block_size, block_stride, cell_size, num_bins)
-            feat = hog.compute(img_gray).flatten()
-            features.append(feat.astype(np.float32))
-        except Exception as e:
-            logger.warning(f"特征提取失败 {p}: {e}")
-            features.append(np.zeros(512, dtype=np.float32))
-
-    # 对齐维度
-    max_len = max((len(f) for f in features), default=0)
-    if max_len <= 0:
-        return np.zeros((len(image_paths), 0), dtype=np.float32)
-    padded = [np.concatenate([f, np.zeros(max_len - len(f), dtype=np.float32)]) for f in features]
-    return np.array(padded, dtype=np.float32)
+@dataclass(frozen=True)
+class ReductionResult:
+    embeddings: np.ndarray
+    method: str
+    warnings: list[str]
 
 
-def _try_torch_features(image_paths: List[str], cfg: Any) -> Optional[np.ndarray]:
-    """
-    若已安装 torch/torchvision，使用 ResNet18 提取更高质量的嵌入。
-    """
-    try:
-        import torch
-        import torchvision.transforms as T
-        from torchvision.models import resnet18, ResNet18_Weights
-        from PIL import Image
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        weights = ResNet18_Weights.DEFAULT
-        model = resnet18(weights=weights)
-        model.fc = torch.nn.Identity()
-        model.eval().to(device)
-
-        transform = T.Compose([
-            T.Resize((224, 224)),
-            T.ToTensor(),
-            T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        ])
-
-        feats = []
-        try:
-            bs = max(1, int(cfg.get("data.augmentation.multiplier", 8)))
-        except Exception:
-            bs = 8
-        with torch.no_grad():
-            for i in range(0, len(image_paths), bs):
-                batch_paths = image_paths[i:i+bs]
-                tensors = []
-                for p in batch_paths:
-                    try:
-                        img = Image.open(p).convert("RGB")
-                        tensors.append(transform(img))
-                    except Exception:
-                        tensors.append(torch.zeros(3, 224, 224))
-                batch = torch.stack(tensors).to(device)
-                out = model(batch).cpu().numpy()
-                feats.append(out)
-        return np.concatenate(feats, axis=0).astype(np.float32)
-    except Exception:
-        return None
+@dataclass(frozen=True)
+class OutlierResult:
+    mask: np.ndarray
+    method: str
+    warnings: list[str]
 
 
-def reduce_to_2d(features: np.ndarray, method: str = "umap") -> np.ndarray:
-    """
-    将高维特征向量降至 2D。优先使用 UMAP（效果好），回退到 t-SNE，最后回退到 PCA。
-    """
-    # 标准化
-    features = np.asarray(features, dtype=np.float32)
-    if features.ndim == 1:
-        features = features.reshape(1, -1)
-    if features.size == 0:
-        return np.zeros((features.shape[0] if features.ndim else 0, 2), dtype=np.float32)
-    features = np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0)
-    if features.shape[0] <= 1 or features.shape[1] == 0:
-        return np.zeros((features.shape[0], 2), dtype=np.float32)
+def _validate_feature_matrix(features: np.ndarray) -> np.ndarray:
+    matrix = np.asarray(features, dtype=np.float32)
+    if matrix.ndim == 1:
+        matrix = matrix.reshape(1, -1)
+    if matrix.ndim != 2:
+        raise ValueError("features 必须是二维矩阵")
+    if not np.isfinite(matrix).all():
+        raise ValueError("features 不能包含 NaN 或 Inf")
+    return matrix
 
-    mean = features.mean(axis=0, keepdims=True)
-    std = features.std(axis=0, keepdims=True) + 1e-8
-    features = (features - mean) / std
 
-    if method == "umap":
+def _pca(features: np.ndarray) -> np.ndarray:
+    centered = features - features.mean(axis=0, keepdims=True)
+    _, _, right_vectors = np.linalg.svd(centered, full_matrices=False)
+    projection = centered @ right_vectors[:2].T
+    if projection.shape[1] < 2:
+        projection = np.pad(
+            projection,
+            ((0, 0), (0, 2 - projection.shape[1])),
+            mode="constant",
+        )
+    return projection[:, :2].astype(np.float32)
+
+
+def _validated_embeddings(
+    value: Any,
+    row_count: int,
+    method: str,
+) -> np.ndarray:
+    embeddings = np.asarray(value, dtype=np.float32)
+    if embeddings.shape != (row_count, 2):
+        raise ValueError(f"{method} 返回了无效的降维形状: {embeddings.shape}")
+    if not np.isfinite(embeddings).all():
+        raise ValueError(f"{method} 返回了 NaN 或 Inf")
+    return embeddings
+
+
+def reduce_embeddings(
+    features: np.ndarray,
+    *,
+    method: str,
+    settings: EmbeddingVisualizerSettings,
+    should_cancel: CancelCallback = None,
+) -> ReductionResult:
+    """Reduce a feature matrix without changing its row count."""
+    matrix = _validate_feature_matrix(features)
+    requested = str(method).strip().lower()
+    if requested not in settings.SUPPORTED_REDUCTION_METHODS:
+        raise ValueError("method 必须是 umap、tsne 或 pca")
+    row_count = matrix.shape[0]
+    if row_count == 0 or matrix.shape[1] == 0:
+        return ReductionResult(
+            np.zeros((row_count, 2), dtype=np.float32),
+            "none",
+            [],
+        )
+    if row_count == 1:
+        return ReductionResult(np.zeros((1, 2), dtype=np.float32), "none", [])
+
+    standard_deviation = matrix.std(axis=0, keepdims=True)
+    normalized = (matrix - matrix.mean(axis=0, keepdims=True)) / (
+        standard_deviation + settings.standardization_epsilon
+    )
+    warnings: list[str] = []
+    ensure_not_cancelled(should_cancel)
+
+    if requested == "umap":
         try:
             import umap
-            reducer = umap.UMAP(n_components=2, random_state=42, verbose=False)
-            return reducer.fit_transform(features)
-        except Exception as exc:
-            logger.info("umap-learn unavailable; falling back to t-SNE: %s", exc)
-            method = "tsne"
 
-    if method == "tsne":
+            reducer = umap.UMAP(
+                n_components=2,
+                n_neighbors=min(settings.umap_n_neighbors, row_count - 1),
+                min_dist=settings.umap_min_dist,
+                random_state=settings.random_seed,
+                n_jobs=settings.umap_n_jobs,
+                verbose=False,
+            )
+            embeddings = _validated_embeddings(
+                reducer.fit_transform(normalized),
+                row_count,
+                "UMAP",
+            )
+            ensure_not_cancelled(should_cancel)
+            return ReductionResult(embeddings, "umap", warnings)
+        except EmbeddingAnalysisCancelled:
+            raise
+        except Exception as exc:
+            warnings.append(f"UMAP 失败，已回退到 t-SNE: {exc}")
+            requested = "tsne"
+
+    if requested == "tsne":
         try:
             from sklearn.manifold import TSNE
-            n = min(len(features), 1000)
-            perplexity = min(30, n - 1)
-            if perplexity <= 0:
-                return np.zeros((n, 2), dtype=np.float32)
-            reducer = TSNE(n_components=2, perplexity=perplexity, random_state=42)
-            return reducer.fit_transform(features[:n])
+
+            perplexity = min(settings.tsne_perplexity, row_count - 1)
+            reducer = TSNE(
+                n_components=2,
+                perplexity=perplexity,
+                random_state=settings.random_seed,
+            )
+            embeddings = _validated_embeddings(
+                reducer.fit_transform(normalized),
+                row_count,
+                "t-SNE",
+            )
+            ensure_not_cancelled(should_cancel)
+            return ReductionResult(embeddings, "tsne", warnings)
+        except EmbeddingAnalysisCancelled:
+            raise
         except Exception as exc:
-            logger.info("t-SNE unavailable; falling back to PCA: %s", exc)
-            method = "pca"
+            warnings.append(f"t-SNE 失败，已回退到 PCA: {exc}")
 
-    # PCA fallback (always available via numpy)
-    centered = features - features.mean(axis=0, keepdims=True)
-    _, _, vh = np.linalg.svd(centered, full_matrices=False)
-    proj = centered @ vh[:2].T
-    if proj.ndim == 1:
-        proj = proj.reshape(-1, 1)
-    if proj.shape[1] < 2:
-        proj = np.pad(proj, ((0, 0), (0, 2 - proj.shape[1])), mode="constant")
-    return proj[:, :2].astype(np.float32)
+    ensure_not_cancelled(should_cancel)
+    return ReductionResult(_pca(normalized), "pca", warnings)
 
 
-def detect_outliers(embeddings_2d: np.ndarray, contamination: float = 0.05) -> np.ndarray:
-    """
-    基于 LocalOutlierFactor 或简单距离法检测离群点，返回布尔数组（True=离群）。
-    """
-    embeddings_2d = np.asarray(embeddings_2d, dtype=np.float32)
-    if embeddings_2d.ndim == 1:
-        embeddings_2d = embeddings_2d.reshape(-1, 1)
-    if embeddings_2d.shape[0] < 3:
-        return np.zeros((embeddings_2d.shape[0],), dtype=bool)
-    try:
-        contamination = float(contamination)
-    except (TypeError, ValueError):
-        contamination = 0.05
-    if not np.isfinite(contamination):
-        contamination = 0.05
-    contamination = max(1e-6, min(0.5, contamination))
+def reduce_to_2d(
+    features: np.ndarray,
+    method: str | None = None,
+    cfg: Any = None,
+) -> np.ndarray:
+    """Backward-compatible reduction helper."""
+    settings = EmbeddingVisualizerSettings.from_config(cfg)
+    return reduce_embeddings(
+        features,
+        method=settings.reduction_method if method is None else method,
+        settings=settings,
+    ).embeddings
 
+
+def analyze_outliers(
+    embeddings_2d: np.ndarray,
+    *,
+    settings: EmbeddingVisualizerSettings,
+) -> OutlierResult:
+    """Detect outliers with LOF and a deterministic distance fallback."""
+    embeddings = np.asarray(embeddings_2d, dtype=np.float32)
+    if embeddings.ndim != 2 or embeddings.shape[1] != 2:
+        raise ValueError("embeddings_2d 必须是形状为 (N, 2) 的矩阵")
+    if not np.isfinite(embeddings).all():
+        raise ValueError("embeddings_2d 不能包含 NaN 或 Inf")
+    row_count = embeddings.shape[0]
+    if row_count < 3:
+        return OutlierResult(np.zeros(row_count, dtype=bool), "none", [])
     try:
         from sklearn.neighbors import LocalOutlierFactor
-        lof = LocalOutlierFactor(n_neighbors=min(20, len(embeddings_2d) - 1),
-                                  contamination=contamination)
-        preds = lof.fit_predict(embeddings_2d)
-        return preds == -1
-    except Exception:
-        # 简版：欧氏距离超过均值+2σ
-        center = embeddings_2d.mean(axis=0)
-        dists = np.linalg.norm(embeddings_2d - center, axis=1)
-        threshold = dists.mean() + 2 * dists.std()
-        return dists > threshold
+
+        detector = LocalOutlierFactor(
+            n_neighbors=min(settings.outlier_neighbors, row_count - 1),
+            contamination=settings.outlier_contamination,
+        )
+        predictions = np.asarray(detector.fit_predict(embeddings))
+        if predictions.shape != (row_count,):
+            raise ValueError("LOF 返回了无效的结果数量")
+        return OutlierResult(predictions == -1, "lof", [])
+    except Exception as exc:
+        center = embeddings.mean(axis=0)
+        distances = np.linalg.norm(embeddings - center, axis=1)
+        threshold = (
+            distances.mean()
+            + settings.distance_std_multiplier * distances.std()
+        )
+        return OutlierResult(
+            distances > threshold,
+            "distance",
+            [f"LOF 失败，已回退到距离法: {exc}"],
+        )
+
+
+def detect_outliers(
+    embeddings_2d: np.ndarray,
+    contamination: float | None = None,
+    cfg: Any = None,
+) -> np.ndarray:
+    """Backward-compatible outlier helper with strict contamination checks."""
+    settings = EmbeddingVisualizerSettings.from_config(cfg)
+    if contamination is not None:
+        if isinstance(contamination, bool):
+            raise ValueError("contamination 必须位于 (0, 0.5]")
+        try:
+            value = float(contamination)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("contamination 必须位于 (0, 0.5]") from exc
+        if not np.isfinite(value) or not 0.0 < value <= 0.5:
+            raise ValueError("contamination 必须位于 (0, 0.5]")
+        settings = replace(settings, outlier_contamination=value)
+    return analyze_outliers(embeddings_2d, settings=settings).mask
 
 
 class EmbeddingVisualizer:
-    """
-    数据集语义嵌入可视化器。
-    提供特征提取、降维、离群点检测和结果导出三步流程。
-    """
+    """Orchestrate image discovery, feature extraction, reduction, and QA."""
 
-    def __init__(self, images_dir: str, cfg: Any = None):
-        from yolov8.utils.config_manager import ConfigManager
-        self.images_dir = Path(images_dir)
-        self.cfg = cfg or ConfigManager()
+    def __init__(self, images_dir: str | Path, cfg: Any = None):
+        directory_value = str(images_dir).strip()
+        if not directory_value:
+            raise ValueError("images_dir must not be empty")
+        self.images_dir = Path(directory_value).expanduser()
+        self.cfg = cfg
+        self.settings = EmbeddingVisualizerSettings.from_config(cfg)
         self.logger = logging.getLogger(self.__class__.__name__)
 
-    def run(self, method: str = "umap") -> Dict[str, Any]:
-        """
-        执行完整的嵌入可视化流程。
+    def _empty_result(
+        self,
+        *,
+        scanned_images: int,
+        failed_images: int = 0,
+        failures: list[dict[str, str]] | None = None,
+        warnings: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "image_paths": [],
+            "embeddings_2d": [],
+            "outlier_mask": [],
+            "scanned_images": scanned_images,
+            "processed_images": 0,
+            "failed_images": failed_images,
+            "failures": failures or [],
+            "warnings": warnings or [],
+            "feature_backend": "none",
+            "reduction_method": "none",
+            "outlier_method": "none",
+            "ui_max_display_paths": self.settings.ui_max_display_paths,
+        }
 
-        Returns:
-            dict 包含:
-              - image_paths: List[str]
-              - embeddings_2d: np.ndarray shape (N, 2)
-              - outlier_mask: np.ndarray of bool
-        """
-        if not self.images_dir.exists() or not self.images_dir.is_dir():
-            return {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
-        image_paths = [str(path) for path in iter_image_files(self.images_dir, config=self.cfg)]
+    def run(
+        self,
+        method: str | None = None,
+        *,
+        should_cancel: CancelCallback = None,
+    ) -> dict[str, Any]:
+        """Execute the complete embedding visualization workflow."""
+        if not self.images_dir.exists():
+            raise FileNotFoundError(f"图像目录不存在: {self.images_dir}")
+        if not self.images_dir.is_dir():
+            raise NotADirectoryError(f"图像路径不是目录: {self.images_dir}")
+        ensure_not_cancelled(should_cancel)
+        try:
+            image_files = iter_image_files(
+                self.images_dir,
+                recursive=self.settings.recursive,
+                config=self.cfg,
+                should_cancel=should_cancel,
+            )
+        except RuntimeError as exc:
+            if should_cancel is not None and should_cancel():
+                raise EmbeddingAnalysisCancelled("语义嵌入分析已取消") from exc
+            raise
+        if len(image_files) > self.settings.max_images:
+            raise ValueError(
+                f"图像数量 {len(image_files)} 超过配置上限 "
+                f"{self.settings.max_images}"
+            )
+        if not image_files:
+            return self._empty_result(
+                scanned_images=0,
+                warnings=[f"图像目录中没有支持的图片: {self.images_dir}"],
+            )
 
-        if not image_paths:
-            return {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
-
-        self.logger.info(f"开始提取 {len(image_paths)} 张图片的嵌入向量…")
-
-        features = _try_torch_features(image_paths, self.cfg)
-        if features is None:
-            self.logger.info("使用 HOG 描述子提取特征")
-            features = _extract_features_batch(image_paths)
-
-        self.logger.info(f"特征形状: {features.shape}，开始 {method.upper()} 降维…")
-        embeddings_2d = reduce_to_2d(features, method=method)[:len(image_paths)]
-
-        outlier_mask = detect_outliers(embeddings_2d)
-        n_outliers = outlier_mask.sum()
-        self.logger.info(f"降维完成，检测到 {n_outliers} 个离群点")
+        extractor = EmbeddingFeatureExtractor(self.settings, self.logger)
+        extraction = extractor.extract(
+            [str(path) for path in image_files],
+            should_cancel,
+        )
+        if not extraction.image_paths:
+            return self._empty_result(
+                scanned_images=len(image_files),
+                failed_images=extraction.failed_count,
+                failures=extraction.failures,
+                warnings=extraction.warnings,
+            )
+        ensure_not_cancelled(should_cancel)
+        requested_method = (
+            self.settings.reduction_method if method is None else method
+        )
+        reduction = reduce_embeddings(
+            extraction.features,
+            method=requested_method,
+            settings=self.settings,
+            should_cancel=should_cancel,
+        )
+        if reduction.embeddings.shape[0] != len(extraction.image_paths):
+            raise RuntimeError("降维结果数量与有效图片数量不一致")
+        outliers = analyze_outliers(
+            reduction.embeddings,
+            settings=self.settings,
+        )
+        if outliers.mask.shape[0] != len(extraction.image_paths):
+            raise RuntimeError("离群点结果数量与有效图片数量不一致")
 
         return {
-            "image_paths": image_paths,
-            "embeddings_2d": embeddings_2d.tolist(),
-            "outlier_mask": outlier_mask.tolist(),
+            "image_paths": extraction.image_paths,
+            "embeddings_2d": reduction.embeddings.tolist(),
+            "outlier_mask": outliers.mask.tolist(),
+            "scanned_images": len(image_files),
+            "processed_images": len(extraction.image_paths),
+            "failed_images": extraction.failed_count,
+            "failures": extraction.failures,
+            "warnings": [
+                *extraction.warnings,
+                *reduction.warnings,
+                *outliers.warnings,
+            ],
+            "feature_backend": extraction.backend,
+            "reduction_method": reduction.method,
+            "outlier_method": outliers.method,
+            "ui_max_display_paths": self.settings.ui_max_display_paths,
         }
+
+
+__all__ = [
+    "EmbeddingVisualizer",
+    "OutlierResult",
+    "ReductionResult",
+    "analyze_outliers",
+    "detect_outliers",
+    "reduce_embeddings",
+    "reduce_to_2d",
+]

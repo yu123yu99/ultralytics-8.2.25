@@ -1,306 +1,452 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-批量处理优化器
-提供智能批量大小调整、GPU内存管理和批量处理优化
-"""
+"""Adaptive, lossless batch execution for inference workloads."""
+
+from __future__ import annotations
+
+import gc
+import math
+import time
+from typing import Any, Callable, Optional, Sequence
 
 import torch
-import gc
-from typing import List, Optional, Callable, Any, Dict
-from dataclasses import dataclass
-import time
+
 from yolov8.utils.common.standardized_logger import get_logger
+from yolov8.utils.model.batch_optimizer_config import BatchConfig
+
 
 logger = get_logger(__name__)
 
 
-@dataclass
-class BatchConfig:
-    """批量处理配置"""
-
-    initial_batch_size: int = 16
-    min_batch_size: int = 1
-    max_batch_size: int = 128
-    memory_threshold: float = 0.9  # GPU内存使用阈值
-    auto_adjust: bool = True
-    warmup_iterations: int = 3  # 预热迭代次数
-
-
 class BatchOptimizer:
-    """
-    批量处理优化器
-    自动调整批量大小以优化性能和内存使用
-    """
+    """Tune and execute inference batches without dropping input items."""
 
-    def __init__(self, device: Optional[torch.device] = None, config: Optional[BatchConfig] = None):
-        """
-        初始化批量优化器
-
-        Args:
-            device: PyTorch设备
-            config: 批量配置
-        """
-        self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.config = config or BatchConfig()
+    def __init__(
+        self,
+        device: Optional[torch.device] = None,
+        config: Optional[BatchConfig] = None,
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.device = (
+            device
+            if device is not None
+            else torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu"
+            )
+        )
+        self.config = config if config is not None else BatchConfig()
+        self._clock = clock if clock is not None else time.perf_counter
         self.current_batch_size = self.config.initial_batch_size
-        self.performance_history: List[float] = []
-        self.memory_history: List[float] = []
+        self.performance_history: list[float] = []
+        self.memory_history: list[float] = []
         self.iteration_count = 0
 
-    def get_optimal_batch_size(self, model: Any, sample_input: Any, max_iterations: int = 10) -> int:
-        """
-        自动寻找最优批量大小
+    @property
+    def _uses_cuda(self) -> bool:
+        return (
+            getattr(self.device, "type", str(self.device).split(":", 1)[0])
+            == "cuda"
+            and torch.cuda.is_available()
+        )
 
-        Args:
-            model: 模型对象
-            sample_input: 样本输入
-            max_iterations: 最大迭代次数
+    @staticmethod
+    def _is_oom_error(exc: BaseException) -> bool:
+        return "out of memory" in str(exc).lower()
 
-        Returns:
-            最优批量大小
-        """
+    def _clear_cuda_cache(self) -> None:
+        if self._uses_cuda:
+            torch.cuda.empty_cache()
+        gc.collect()
+
+    def _synchronize_cuda(self) -> None:
+        if self._uses_cuda:
+            torch.cuda.synchronize(self.device)
+
+    def _memory_usage_ratio(self) -> float:
+        if not self._uses_cuda:
+            return 0.0
+        try:
+            allocated = float(torch.cuda.memory_allocated(self.device))
+            total = float(
+                torch.cuda.get_device_properties(self.device).total_memory
+            )
+        except Exception as exc:
+            logger.debug(
+                "读取 CUDA 显存使用率失败: %s",
+                exc,
+                exc_info=True,
+            )
+            return 0.0
+        return allocated / total if total > 0 else 0.0
+
+    @staticmethod
+    def _prepare_batch_input(sample_input: Any, batch_size: int) -> Any:
+        if isinstance(sample_input, torch.Tensor):
+            if sample_input.dim() == 0:
+                return sample_input.repeat(batch_size)
+            if sample_input.size(0) == 1:
+                repeats = (batch_size,) + (1,) * (
+                    sample_input.dim() - 1
+                )
+                return sample_input.repeat(repeats)
+            expanded = sample_input.unsqueeze(0)
+            repeats = (batch_size,) + (1,) * sample_input.dim()
+            return expanded.repeat(repeats)
+        return [sample_input] * batch_size
+
+    @staticmethod
+    def _invoke_model(model: Any, batch_input: Any) -> Any:
+        predict = getattr(model, "predict", None)
+        if callable(predict):
+            return predict(batch_input)
+        if callable(model):
+            return model(batch_input)
+        raise TypeError("model 必须可调用或提供 predict()")
+
+    def get_optimal_batch_size(
+        self,
+        model: Any,
+        sample_input: Any,
+        max_iterations: int | None = None,
+    ) -> int:
+        """Benchmark geometric batch candidates and return the best size."""
+        limit = (
+            self.config.search_max_iterations
+            if max_iterations is None
+            else max_iterations
+        )
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("max_iterations 必须是正整数")
+
         logger.info("开始自动调整批量大小...")
-
         best_batch_size = self.config.min_batch_size
         best_throughput = 0.0
-
-        # 从最小批量开始测试
         test_batch_size = self.config.min_batch_size
+        self.iteration_count = 0
 
-        while test_batch_size <= self.config.max_batch_size and self.iteration_count < max_iterations:
+        while (
+            test_batch_size <= self.config.max_batch_size
+            and self.iteration_count < limit
+        ):
+            self.iteration_count += 1
             try:
-                # 清理GPU内存
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                    gc.collect()
-
-                # 测试当前批量大小
-                throughput = self._test_batch_size(model, sample_input, test_batch_size)
-
-                if throughput > best_throughput:
-                    best_throughput = throughput
-                    best_batch_size = test_batch_size
-
-                # 检查内存使用
-                if torch.cuda.is_available():
-                    memory_used = torch.cuda.memory_allocated(self.device) / torch.cuda.max_memory_allocated(
-                        self.device
-                    )
-                    if memory_used > self.config.memory_threshold:
-                        logger.warning(f"批量大小 {test_batch_size} 内存使用过高 ({memory_used:.2%})，停止测试")
-                        break
-
-                # 逐步增加批量大小
-                test_batch_size = min(test_batch_size * 2, self.config.max_batch_size)
-                self.iteration_count += 1
-
-            except RuntimeError as e:
-                if "out of memory" in str(e):
-                    logger.warning(f"批量大小 {test_batch_size} 超出内存限制")
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                    break
-                else:
+                self._clear_cuda_cache()
+                throughput = self._test_batch_size(
+                    model,
+                    sample_input,
+                    test_batch_size,
+                )
+            except RuntimeError as exc:
+                if not self._is_oom_error(exc):
                     raise
-
-        self.current_batch_size = best_batch_size
-        logger.info(f"最优批量大小: {best_batch_size}, 吞吐量: {best_throughput:.2f} samples/s")
-        return best_batch_size
-
-    def _test_batch_size(self, model: Any, sample_input: Any, batch_size: int) -> float:
-        """
-        测试特定批量大小的性能
-
-        Args:
-            model: 模型对象
-            sample_input: 样本输入
-            batch_size: 批量大小
-
-        Returns:
-            吞吐量 (samples/s)
-        """
-        # 准备批量输入
-        if isinstance(sample_input, torch.Tensor):
-            batch_input = sample_input.repeat(batch_size, *([1] * (sample_input.dim() - 1)))
-        else:
-            batch_input = [sample_input] * batch_size
-
-        # 预热
-        for _ in range(self.config.warmup_iterations):
-            try:
-                if hasattr(model, "predict"):
-                    _ = model.predict(batch_input)
-                elif hasattr(model, "__call__"):
-                    _ = model(batch_input)
-                else:
-                    break
-            except Exception as e:
-                # 预热过程中的错误不影响主流程，记录调试日志后退出预热
-                logger.debug(f"预热过程中发生错误: {e}")
+                logger.warning(
+                    "批量大小 %s 超出内存限制",
+                    test_batch_size,
+                )
+                self._clear_cuda_cache()
                 break
 
-        # 测试性能
-        if torch.cuda.is_available():
-            torch.cuda.synchronize(self.device)
+            if throughput > best_throughput:
+                best_throughput = throughput
+                best_batch_size = test_batch_size
+            memory_used = self._memory_usage_ratio()
+            if memory_used > self.config.memory_threshold:
+                logger.warning(
+                    "批量大小 %s 内存使用过高 (%.2f%%)，停止测试",
+                    test_batch_size,
+                    memory_used * 100,
+                )
+                break
+            if test_batch_size == self.config.max_batch_size:
+                break
+            test_batch_size = min(
+                max(test_batch_size + 1, test_batch_size * 2),
+                self.config.max_batch_size,
+            )
 
-        start_time = time.time()
-        num_iterations = 5
+        self.current_batch_size = best_batch_size
+        logger.info(
+            "最优批量大小: %s, 吞吐量: %.2f samples/s",
+            best_batch_size,
+            best_throughput,
+        )
+        return best_batch_size
 
-        for _ in range(num_iterations):
-            try:
-                if hasattr(model, "predict"):
-                    _ = model.predict(batch_input)
-                elif hasattr(model, "__call__"):
-                    _ = model(batch_input)
-            except Exception as e:
-                logger.error(f"测试批量大小 {batch_size} 时出错: {e}")
-                return 0.0
+    def _test_batch_size(
+        self,
+        model: Any,
+        sample_input: Any,
+        batch_size: int,
+    ) -> float:
+        batch_input = self._prepare_batch_input(
+            sample_input,
+            batch_size,
+        )
+        with torch.inference_mode():
+            for _ in range(self.config.warmup_iterations):
+                try:
+                    self._invoke_model(model, batch_input)
+                except Exception as exc:
+                    logger.debug(
+                        "预热过程中发生错误: %s",
+                        exc,
+                    )
+                    break
 
-        if torch.cuda.is_available():
-            torch.cuda.synchronize(self.device)
+            self._synchronize_cuda()
+            start_time = self._clock()
+            for _ in range(self.config.benchmark_iterations):
+                try:
+                    self._invoke_model(model, batch_input)
+                except Exception as exc:
+                    logger.error(
+                        "测试批量大小 %s 时出错: %s",
+                        batch_size,
+                        exc,
+                    )
+                    return 0.0
+            self._synchronize_cuda()
 
-        elapsed_time = time.time() - start_time
-        throughput = (batch_size * num_iterations) / elapsed_time if elapsed_time > 0 else 0.0
+        elapsed_time = self._clock() - start_time
+        if elapsed_time <= 0 or not math.isfinite(elapsed_time):
+            return 0.0
+        return (
+            batch_size
+            * self.config.benchmark_iterations
+            / elapsed_time
+        )
 
-        return throughput
+    @staticmethod
+    def _validated_metric(
+        value: Any,
+        name: str,
+        *,
+        maximum: float | None = None,
+    ) -> float:
+        if isinstance(value, bool):
+            raise ValueError(f"{name} 必须是有限非负数")
+        try:
+            normalized = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{name} 必须是有限非负数") from exc
+        if (
+            not math.isfinite(normalized)
+            or normalized < 0
+            or (maximum is not None and normalized > maximum)
+        ):
+            raise ValueError(f"{name} 超出有效范围")
+        return normalized
 
-    def adjust_batch_size_dynamically(self, current_memory_usage: float, current_throughput: float) -> int:
-        """
-        根据当前性能动态调整批量大小
+    def _append_history(
+        self,
+        memory_usage: float,
+        throughput: float,
+    ) -> None:
+        self.memory_history.append(memory_usage)
+        self.performance_history.append(throughput)
+        overflow = len(self.memory_history) - self.config.history_size
+        if overflow > 0:
+            del self.memory_history[:overflow]
+            del self.performance_history[:overflow]
 
-        Args:
-            current_memory_usage: 当前内存使用率 (0-1)
-            current_throughput: 当前吞吐量
-
-        Returns:
-            调整后的批量大小
-        """
+    def adjust_batch_size_dynamically(
+        self,
+        current_memory_usage: float,
+        current_throughput: float,
+    ) -> int:
+        """Adjust the current size from validated memory and throughput."""
         if not self.config.auto_adjust:
             return self.current_batch_size
+        memory_usage = self._validated_metric(
+            current_memory_usage,
+            "current_memory_usage",
+            maximum=1,
+        )
+        throughput = self._validated_metric(
+            current_throughput,
+            "current_throughput",
+        )
+        self._append_history(memory_usage, throughput)
 
-        # 记录历史
-        self.memory_history.append(current_memory_usage)
-        self.performance_history.append(current_throughput)
-
-        # 如果内存使用过高，减小批量大小
-        if current_memory_usage > self.config.memory_threshold:
-            new_batch_size = max(int(self.current_batch_size * 0.8), self.config.min_batch_size)
+        if memory_usage > self.config.memory_threshold:
+            candidate = math.floor(
+                self.current_batch_size * self.config.shrink_factor
+            )
+            new_batch_size = max(
+                min(self.current_batch_size - 1, candidate),
+                self.config.min_batch_size,
+            )
             if new_batch_size < self.current_batch_size:
                 logger.info(
-                    f"内存使用过高 ({current_memory_usage:.2%})，减小批量大小: {self.current_batch_size} -> {new_batch_size}"
+                    "内存使用过高 (%.2f%%)，减小批量大小: %s -> %s",
+                    memory_usage * 100,
+                    self.current_batch_size,
+                    new_batch_size,
                 )
                 self.current_batch_size = new_batch_size
+            return self.current_batch_size
 
-        # 如果内存使用较低且性能稳定，尝试增加批量大小
-        elif current_memory_usage < self.config.memory_threshold * 0.7:
-            if len(self.performance_history) >= 3:
-                # 检查性能是否稳定
-                recent_performance = self.performance_history[-3:]
-                if all(abs(p - recent_performance[0]) / recent_performance[0] < 0.1 for p in recent_performance):
-                    new_batch_size = min(int(self.current_batch_size * 1.2), self.config.max_batch_size)
-                    if new_batch_size > self.current_batch_size:
-                        logger.info(
-                            f"内存充足且性能稳定，尝试增加批量大小: {self.current_batch_size} -> {new_batch_size}"
-                        )
-                        self.current_batch_size = new_batch_size
-
+        low_memory_threshold = self.config.memory_threshold * 0.7
+        window = self.config.stability_window
+        if (
+            memory_usage < low_memory_threshold
+            and len(self.performance_history) >= window
+            and self.current_batch_size < self.config.max_batch_size
+        ):
+            recent = self.performance_history[-window:]
+            reference = recent[0]
+            stable = reference > 0 and all(
+                abs(value - reference) / reference
+                <= self.config.throughput_tolerance
+                for value in recent
+            )
+            if stable:
+                candidate = math.ceil(
+                    self.current_batch_size
+                    * self.config.growth_factor
+                )
+                new_batch_size = min(
+                    max(self.current_batch_size + 1, candidate),
+                    self.config.max_batch_size,
+                )
+                logger.info(
+                    "内存充足且性能稳定，增加批量大小: %s -> %s",
+                    self.current_batch_size,
+                    new_batch_size,
+                )
+                self.current_batch_size = new_batch_size
         return self.current_batch_size
 
+    @staticmethod
+    def _normalized_results(batch_results: Any) -> list[Any]:
+        if isinstance(batch_results, list):
+            return batch_results
+        if isinstance(batch_results, tuple):
+            return list(batch_results)
+        return [batch_results]
+
     def optimize_batch_processing(
-        self, items: List[Any], process_func: Callable[[List[Any]], Any], batch_size: Optional[int] = None
-    ) -> List[Any]:
-        """
-        优化批量处理
+        self,
+        items: Sequence[Any],
+        process_func: Callable[[list[Any]], Any],
+        batch_size: Optional[int] = None,
+    ) -> list[Any]:
+        """Process every input exactly once, retrying OOM batches smaller."""
+        if not callable(process_func):
+            raise TypeError("process_func 必须可调用")
+        active_batch_size = (
+            self.current_batch_size
+            if batch_size is None
+            else batch_size
+        )
+        if (
+            isinstance(active_batch_size, bool)
+            or not isinstance(active_batch_size, int)
+            or active_batch_size <= 0
+        ):
+            raise ValueError("batch_size 必须是正整数")
+        active_batch_size = min(
+            max(active_batch_size, self.config.min_batch_size),
+            self.config.max_batch_size,
+        )
 
-        Args:
-            items: 要处理的项列表
-            process_func: 处理函数
-            batch_size: 批量大小（None则使用当前最优值）
-
-        Returns:
-            处理结果列表
-        """
-        if batch_size is None:
-            batch_size = self.current_batch_size
-
-        results = []
+        results: list[Any] = []
+        index = 0
         total_items = len(items)
-
-        logger.info(f"开始批量处理 {total_items} 个项目，批量大小: {batch_size}")
-
-        for i in range(0, total_items, batch_size):
-            batch = items[i : i + batch_size]
-
+        logger.info(
+            "开始批量处理 %s 个项目，批量大小: %s",
+            total_items,
+            active_batch_size,
+        )
+        while index < total_items:
+            current_size = min(
+                active_batch_size,
+                total_items - index,
+            )
+            batch = list(items[index : index + current_size])
+            started_at = self._clock()
             try:
-                # 处理批量
                 batch_results = process_func(batch)
-
-                # 如果是单个结果，转换为列表
-                if not isinstance(batch_results, list):
-                    batch_results = [batch_results]
-
-                results.extend(batch_results)
-
-                # 动态调整批量大小
-                if self.config.auto_adjust and torch.cuda.is_available():
-                    memory_usage = torch.cuda.memory_allocated(self.device) / torch.cuda.max_memory_allocated(
-                        self.device
-                    )
-                    throughput = len(batch) / (time.time() - time.time())  # 简化计算
-                    self.adjust_batch_size_dynamically(memory_usage, throughput)
-                    batch_size = self.current_batch_size
-
-            except RuntimeError as e:
-                if "out of memory" in str(e):
-                    logger.warning(f"批量处理时内存不足，减小批量大小并重试")
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-
-                    # 减小批量大小并重试
-                    batch_size = max(int(batch_size * 0.5), self.config.min_batch_size)
-                    self.current_batch_size = batch_size
-
-                    # 重试当前批量
-                    try:
-                        batch_results = process_func(batch[:batch_size])
-                        if not isinstance(batch_results, list):
-                            batch_results = [batch_results]
-                        results.extend(batch_results)
-                    except Exception as retry_e:
-                        logger.error(f"重试失败: {retry_e}")
-                        # 如果还是失败，跳过这个批量
-                        continue
-                else:
+            except RuntimeError as exc:
+                if not self._is_oom_error(exc):
                     raise
+                if active_batch_size <= self.config.min_batch_size:
+                    self._clear_cuda_cache()
+                    raise RuntimeError(
+                        "最小批量仍发生显存不足，无法继续处理"
+                    ) from exc
+                candidate = math.floor(
+                    active_batch_size
+                    * self.config.oom_shrink_factor
+                )
+                active_batch_size = max(
+                    min(active_batch_size - 1, candidate),
+                    self.config.min_batch_size,
+                )
+                self.current_batch_size = active_batch_size
+                self._clear_cuda_cache()
+                logger.warning(
+                    "批量处理显存不足，将批量大小降至 %s 并重试",
+                    active_batch_size,
+                )
+                continue
 
-        logger.info(f"批量处理完成，共处理 {len(results)} 个项目")
+            results.extend(self._normalized_results(batch_results))
+            elapsed = self._clock() - started_at
+            index += current_size
+            if self.config.auto_adjust and self._uses_cuda:
+                throughput = (
+                    current_size / elapsed
+                    if elapsed > 0 and math.isfinite(elapsed)
+                    else 0.0
+                )
+                active_batch_size = self.adjust_batch_size_dynamically(
+                    self._memory_usage_ratio(),
+                    throughput,
+                )
+
+        logger.info(
+            "批量处理完成，共产生 %s 个结果",
+            len(results),
+        )
         return results
 
-    def get_memory_stats(self) -> Dict[str, float]:
-        """
-        获取内存统计信息
+    def get_memory_stats(self) -> dict[str, float]:
+        """Return CUDA memory counters in GiB and total-memory ratio."""
+        if not self._uses_cuda:
+            return {}
+        try:
+            allocated = float(torch.cuda.memory_allocated(self.device))
+            reserved = float(torch.cuda.memory_reserved(self.device))
+            max_allocated = float(
+                torch.cuda.max_memory_allocated(self.device)
+            )
+            total = float(
+                torch.cuda.get_device_properties(self.device).total_memory
+            )
+        except Exception as exc:
+            logger.warning(
+                "读取 CUDA 显存统计失败: %s",
+                exc,
+            )
+            return {}
+        gib = float(1024**3)
+        return {
+            "allocated": allocated / gib,
+            "reserved": reserved / gib,
+            "max_allocated": max_allocated / gib,
+            "total": total / gib,
+            "usage_ratio": allocated / total if total > 0 else 0.0,
+        }
 
-        Returns:
-            内存统计字典
-        """
-        stats = {}
-
-        if torch.cuda.is_available():
-            stats["allocated"] = torch.cuda.memory_allocated(self.device) / 1024**3  # GB
-            stats["reserved"] = torch.cuda.memory_reserved(self.device) / 1024**3  # GB
-            stats["max_allocated"] = torch.cuda.max_memory_allocated(self.device) / 1024**3  # GB
-            stats["usage_ratio"] = stats["allocated"] / stats["max_allocated"] if stats["max_allocated"] > 0 else 0.0
-
-        return stats
-
-    def reset(self):
-        """重置优化器状态"""
+    def reset(self) -> None:
+        """Reset tuning state and release cached accelerator memory."""
         self.current_batch_size = self.config.initial_batch_size
         self.performance_history.clear()
         self.memory_history.clear()
         self.iteration_count = 0
+        self._clear_cuda_cache()
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        gc.collect()
+
+__all__ = ["BatchConfig", "BatchOptimizer"]

@@ -14,7 +14,7 @@ from dataclasses import dataclass, asdict
 from collections import deque
 
 try:
-    from utils.common_init import init_common_modules
+    from yolov8.utils.common_init import init_common_modules
 
     config, logger, path_helper = init_common_modules()
 except Exception:

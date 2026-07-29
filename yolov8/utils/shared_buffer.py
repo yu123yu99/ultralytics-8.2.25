@@ -6,11 +6,10 @@
 """
 
 import numpy as np
-import time
 import logging
 import threading
 from multiprocessing import shared_memory
-from typing import Dict, Any, Optional, Tuple
+from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 

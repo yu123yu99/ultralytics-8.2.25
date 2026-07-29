@@ -25,6 +25,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     resolve_project_path,
     to_unified_relative_path,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 __all__ = [
     "list_model_release_records",
@@ -104,7 +105,7 @@ def publish_model_gray_release(
     *,
     config=None,
     dataset_path: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     stage: str = "灰度发布",
     approved_by: str = "",
@@ -121,7 +122,8 @@ def publish_model_gray_release(
         _safe_config_set_prediction_model(config, relative_model_path)
 
     now_text = _now_text()
-    approver = str(approved_by or operator or "系统").strip()
+    resolved_operator = resolve_ops_operator(operator)
+    approver = str(approved_by or resolved_operator).strip()
     signature = str(release_signature or "").strip()
     if not signature:
         signature = _sha1_text("|".join([relative_model_path, previous_model_path, now_text, approver]))[:16]
@@ -131,7 +133,7 @@ def publish_model_gray_release(
         model_path=relative_model_path,
         previous_model_path=previous_model_path,
         dataset_path=_normalize_path_text(dataset_path),
-        operator=operator,
+        operator=resolved_operator,
         note=note,
         stage=stage,
         approval_status="已审批",
@@ -297,5 +299,4 @@ def _select_dataset_snapshot_for_release(
         if any(dataset_text == item or dataset_text in item or item in dataset_text for item in normalized_fields if item):
             return snapshot
     return snapshots[0]
-
 

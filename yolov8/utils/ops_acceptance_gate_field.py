@@ -2,85 +2,69 @@
 
 from __future__ import annotations
 
-from yolov8.utils.ops_acceptance_gate_common import *  # noqa: F403
+from collections.abc import Callable
+
+from yolov8.utils.ops_acceptance_gate_common import (
+    AcceptanceReportExportBundle,
+    Any,
+    GateCheckResult,
+    Path,
+    _get_project_root,
+    _normalize_path_text,
+    _now_text,
+    _same_dataset,
+    list_field_acceptance_reports,
+    list_site_backup_records,
+    list_validation_report_records,
+    preview_site_backup_restore,
+    resolve_project_path,
+)
+from yolov8.utils.ops_field_acceptance_bundle import publish_field_acceptance_bundle
+from yolov8.utils.ops_operation_gate_persistence import persist_operation_gate_check
 
 __all__ = [
     'export_field_acceptance_report_bundle',
     'run_operation_gate_check',
 ]
 
+_OPERATION_GATE_ACTION_LABELS = {
+    "model_publish": "模型发布",
+    "camera_enable": "摄像头启用",
+    "site_restore": "站点恢复",
+    "model_default_switch": "默认模型切换",
+    "model_delete": "模型删除",
+    "camera_batch_enable": "批量启用摄像头策略",
+    "camera_batch_disable": "批量停用摄像头策略",
+}
+
 def export_field_acceptance_report_bundle(
     report_ids: list[str] | tuple[str, ...],
     *,
     project_root: str | Path | None = None,
     output_dir: str | Path | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    progress: Callable[[int, str], None] | None = None,
 ) -> AcceptanceReportExportBundle:
     root = _get_project_root(project_root)
-    selected = [
-        item
-        for item in list_field_acceptance_reports(project_root=root)
-        if item.report_id in {str(report_id) for report_id in report_ids}
-    ]
-    if not selected:
+    requested_ids = list(dict.fromkeys(str(report_id or "").strip() for report_id in report_ids))
+    requested_ids = [report_id for report_id in requested_ids if report_id]
+    if not requested_ids:
         raise ValueError("未选择可导出的验收报告。")
-    out_dir = Path(output_dir) if output_dir else _ops_center_dir(root) / "field_acceptance_bundles"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    bundle_dir = out_dir / f"acceptance_bundle_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = bundle_dir / "验收报告批量导出清单.md"
-    manifest_json = bundle_dir / "acceptance_bundle_manifest.json"
-    lines = [
-        "# 验收报告批量导出清单",
-        "",
-        f"- 导出时间：{_now_text()}",
-        f"- 报告数量：{len(selected)}",
-        "",
-        "## 报告明细",
-        "",
-    ]
-    payload_rows: list[dict[str, Any]] = []
-    for record in selected:
-        record_dir = bundle_dir / record.report_id
-        record_dir.mkdir(parents=True, exist_ok=True)
-        copied_files: list[str] = []
-        for path_text in (record.markdown_path, record.html_path, record.pdf_path, record.json_path):
-            path = Path(path_text) if path_text else None
-            if path and path.is_file():
-                shutil.copy2(path, record_dir / path.name)
-                copied_files.append(str(record_dir / path.name))
-        payload_rows.append(
-            asdict(record)
-            | {
-                "copied_files": copied_files,
-            }
-        )
-        lines.extend(
-            [
-                f"### {record.report_id}",
-                "",
-                f"- 生成时间：{record.generated_at}",
-                f"- 摘要：{record.summary}",
-                f"- 签字状态：{record.signature_status}",
-                f"- 签字人：{record.signed_by or '-'}",
-                f"- 归档状态：{'已归档' if record.archived else '未归档'}",
-                "",
-            ]
-        )
-    manifest_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
-    _write_json(
-        manifest_json,
-        {
-            "exported_at": _now_text(),
-            "report_count": len(selected),
-            "reports": payload_rows,
-        },
-    )
-    zip_path = shutil.make_archive(str(bundle_dir), "zip", bundle_dir)
-    return AcceptanceReportExportBundle(
-        bundle_dir=str(bundle_dir),
-        manifest_path=str(manifest_path),
-        zip_path=zip_path,
-        report_count=len(selected),
+    available: dict[str, Any] = {}
+    for record in list_field_acceptance_reports(project_root=root):
+        if record.report_id in available:
+            raise ValueError(f"验收报告索引存在重复编号：{record.report_id}")
+        available[record.report_id] = record
+    missing_ids = [report_id for report_id in requested_ids if report_id not in available]
+    if missing_ids:
+        raise ValueError(f"未找到请求的验收报告：{', '.join(missing_ids)}")
+    selected = [available[report_id] for report_id in requested_ids]
+    return publish_field_acceptance_bundle(
+        selected,
+        project_root=root,
+        output_dir=output_dir,
+        should_cancel=should_cancel,
+        progress=progress,
     )
 
 def run_operation_gate_check(
@@ -100,25 +84,15 @@ def run_operation_gate_check(
     default_scope: str | None = None,
 ) -> GateCheckResult:
     """对模型发布、摄像头启用、站点恢复等高风险动作执行门禁检查。"""
+    action_key = str(action_type or "").strip().lower()
+    if action_key not in _OPERATION_GATE_ACTION_LABELS:
+        raise ValueError(f"不支持的门禁动作类型: {action_type!r}")
+
     root = _get_project_root(project_root)
     checked_at = _now_text()
     issues: list[str] = []
     suggestions: list[str] = []
-    action_key = str(action_type or "").strip().lower()
-    action_label = {
-        "model_publish": "模型发布",
-        "camera_enable": "摄像头启用",
-        "site_restore": "站点恢复",
-    }.get(action_key, action_type or "高风险动作")
-
-    if action_key == "model_default_switch":
-        action_label = "默认模型切换"
-    elif action_key == "model_delete":
-        action_label = "模型删除"
-    elif action_key == "camera_batch_enable":
-        action_label = "批量启用摄像头策略"
-    elif action_key == "camera_batch_disable":
-        action_label = "批量停用摄像头策略"
+    action_label = _OPERATION_GATE_ACTION_LABELS[action_key]
 
     health_results = []
     health_summary = {"total": 0, "ok": 0, "warn": 0, "fail": 0}
@@ -238,10 +212,6 @@ def run_operation_gate_check(
         if allowed
         else f"{action_label}门禁未通过，已阻止执行。"
     )
-    report_dir = _ops_center_dir(root) / "gate_check_reports"
-    report_dir.mkdir(parents=True, exist_ok=True)
-    check_id = f"gate_{action_key}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    report_path = report_dir / f"{check_id}.md"
     issue_lines = [f"- {item}" for item in issues] or ["- 无"]
     suggestion_lines = [f"- {item}" for item in suggestions] or ["- 无"]
     lines = [
@@ -258,18 +228,13 @@ def run_operation_gate_check(
         "## 修复建议",
         *suggestion_lines,
     ]
-    report_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-    result = GateCheckResult(
-        check_id=check_id,
+    return persist_operation_gate_check(
+        project_root=root,
         action_type=action_key,
         checked_at=checked_at,
         allowed=allowed,
         summary=summary,
-        report_path=str(report_path),
+        report_content="\n".join(lines).rstrip() + "\n",
         issues=issues,
         suggestions=suggestions,
     )
-    rows = _read_list_payload(_gate_check_index_path(root), "checks")
-    rows.insert(0, asdict(result))
-    _write_list_payload(_gate_check_index_path(root), "checks", rows[:200])
-    return result

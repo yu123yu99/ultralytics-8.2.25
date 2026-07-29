@@ -12,7 +12,7 @@ Monocular Depth Estimation Unified Interface
 
 import cv2
 import numpy as np
-from typing import Optional, Dict
+from typing import Dict
 
 try:
     from .midas_depth import MiDaSDepthEstimator

@@ -37,7 +37,7 @@ def _build_ops_governance_dashboard_snapshot_impl(
     record_count = 0
     module_count = 0
     if db_path.exists():
-        with _hub.sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(db_path) as conn:
             _hub._ensure_ops_ledger_schema(conn)
             record_count = int(conn.execute("SELECT COUNT(*) FROM ops_records").fetchone()[0])
             module_count = int(conn.execute("SELECT COUNT(DISTINCT module) FROM ops_records").fetchone()[0])

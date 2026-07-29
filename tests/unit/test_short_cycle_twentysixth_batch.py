@@ -49,17 +49,21 @@ def test_packager_validate_and_compress_bad_inputs(monkeypatch, tmp_path):
     assert missing["critical_issues"] == ["Package path does not exist"]
     assert not_dir["critical_issues"] == ["Package path is not a directory"]
 
+    def fail_after_partial_archive(base_name, *_args, **_kwargs):
+        Path(f"{base_name}.zip").write_bytes(b"partial")
+        raise RuntimeError("zip failed")
+
     monkeypatch.setattr(
         packaging_utils.shutil,
         "make_archive",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            RuntimeError("zip failed")
-        ),
+        fail_after_partial_archive,
     )
-    fallback = packager._compress_package(tmp_path / "pkg", tmp_path, "pkg")
-
-    assert fallback == str(tmp_path / "pkg")
-    assert any("zip failed" in item for item in packager.logger.warnings)
+    old_archive = tmp_path / "pkg.zip"
+    old_archive.write_bytes(b"stable archive")
+    with pytest.raises(RuntimeError, match="compression failed"):
+        packager._compress_package(tmp_path / "pkg", tmp_path, "pkg")
+    assert old_archive.read_bytes() == b"stable archive"
+    assert not list(tmp_path.glob(".pkg.archive-staging-*.zip"))
 
     packager._report_validation_issues({"critical_issues": ["bad"]})
     assert " - bad" in packager.logger.errors

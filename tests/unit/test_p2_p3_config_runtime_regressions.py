@@ -130,6 +130,17 @@ def test_audit_logger_uses_configured_runtime_parameters(tmp_path, monkeypatch):
             "audit.batch_size": 7,
             "audit.flush_interval_sec": 0.34,
             "audit.writer_join_timeout_sec": 1.2,
+            "audit.queue_maxsize": 123,
+            "audit.alert_enqueue_timeout_sec": 0.2,
+            "audit.clip_error_max_chars": 321,
+            "audit.write_retry_attempts": 6,
+            "audit.write_retry_initial_delay_sec": 0.02,
+            "audit.write_retry_backoff": 1.25,
+            "audit.write_retry_max_delay_sec": 0.4,
+            "audit.alert_query_limit": 111,
+            "audit.detection_query_limit": 222,
+            "audit.protocol_query_limit": 333,
+            "audit.ops_query_limit": 444,
         }
     )
 
@@ -162,7 +173,8 @@ def test_audit_logger_uses_configured_runtime_parameters(tmp_path, monkeypatch):
 
     class FakeThread:
         def __init__(self, *args, **kwargs):
-            pass
+            self.args = args
+            self.kwargs = kwargs
 
         def start(self):
             return None
@@ -181,6 +193,17 @@ def test_audit_logger_uses_configured_runtime_parameters(tmp_path, monkeypatch):
     assert logger._queue_get_timeout_sec == 0.12
     assert logger._batch_size == 7
     assert logger._flush_interval_sec == 0.34
+    assert logger._queue.maxsize == 123
+    assert logger._alert_enqueue_timeout_sec == 0.2
+    assert logger._clip_error_max_chars == 321
+    assert logger._runtime_config.write_retry_attempts == 6
+    assert logger._runtime_config.write_retry_initial_delay_sec == 0.02
+    assert logger._runtime_config.write_retry_backoff == 1.25
+    assert logger._runtime_config.write_retry_max_delay_sec == 0.4
+    assert logger._runtime_config.alert_query_limit == 111
+    assert logger._runtime_config.detection_query_limit == 222
+    assert logger._runtime_config.protocol_query_limit == 333
+    assert logger._runtime_config.ops_query_limit == 444
     assert connect_calls[0]["timeout"] == 8.0
     assert connect_calls[1]["timeout"] == 8.0
     assert connect_calls[-1]["join_timeout"] == 1.2
@@ -204,7 +227,96 @@ def test_runtime_defaults_are_declared_in_unified_config_files():
         assert data["audit"]["batch_size"] == 50
         assert data["audit"]["flush_interval_sec"] == 0.5
         assert data["audit"]["writer_join_timeout_sec"] == 5.0
+        assert data["audit"]["queue_maxsize"] == 10000
+        assert data["audit"]["alert_enqueue_timeout_sec"] == 0.25
+        assert data["audit"]["clip_error_max_chars"] == 1000
+        assert data["audit"]["write_retry_attempts"] == 3
+        assert data["audit"]["write_retry_initial_delay_sec"] == 0.05
+        assert data["audit"]["write_retry_backoff"] == 2.0
+        assert data["audit"]["write_retry_max_delay_sec"] == 1.0
+        assert data["audit"]["alert_query_limit"] == 1000
+        assert data["audit"]["detection_query_limit"] == 5000
+        assert data["audit"]["protocol_query_limit"] == 2000
+        assert data["audit"]["ops_query_limit"] == 2000
 
         assert data["blackbox"]["vlm_report"]["enabled"] is True
         assert data["blackbox"]["vlm_report"]["backend"] == "mock"
         assert data["blackbox"]["vlm_report"]["timeout_sec"] == 5.0
+
+
+def test_audit_defaults_are_exactly_synchronized_across_all_runtime_configs():
+    expected = {
+        "db_path": "data/audit.db",
+        "sqlite_timeout_sec": 5.0,
+        "queue_get_timeout_sec": 0.5,
+        "batch_size": 50,
+        "flush_interval_sec": 0.5,
+        "writer_join_timeout_sec": 5.0,
+        "queue_maxsize": 10000,
+        "alert_enqueue_timeout_sec": 0.25,
+        "clip_error_max_chars": 1000,
+        "write_retry_attempts": 3,
+        "write_retry_initial_delay_sec": 0.05,
+        "write_retry_backoff": 2.0,
+        "write_retry_max_delay_sec": 1.0,
+        "alert_query_limit": 1000,
+        "detection_query_limit": 5000,
+        "protocol_query_limit": 2000,
+        "ops_query_limit": 2000,
+    }
+    config_paths = (
+        PROJECT_ROOT / "config.yaml",
+        PROJECT_ROOT / "config.example.yaml",
+        PROJECT_ROOT / "yolov8" / "config.yaml",
+        PROJECT_ROOT / "yolov8" / "config" / "default_config.yaml",
+        PROJECT_ROOT / "yolov8" / "deployment" / "package" / "configs" / "config.yaml",
+        PROJECT_ROOT / "assets" / "config" / "config.yaml",
+    )
+
+    for config_path in config_paths:
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert data["audit"] == expected, config_path
+
+
+def test_notification_defaults_are_exactly_synchronized_across_runtime_configs():
+    expected = {
+        "cooldown_min": 5.0,
+        "timeout_sec": 10.0,
+        "worker_count": 4,
+        "queue_maxsize": 256,
+        "enqueue_timeout_sec": 0.1,
+        "shutdown_timeout_sec": 20.0,
+        "pending_timeout_sec": 120.0,
+        "template": "",
+        "wxwork": {"enabled": False, "webhook_url": ""},
+        "dingtalk": {
+            "enabled": False,
+            "webhook_url": "",
+            "at_mobiles": "",
+        },
+        "smtp": {
+            "enabled": False,
+            "host": "",
+            "port": 465,
+            "username": "",
+            "password": "",
+            "to": "",
+            "subject": "【工业AI】安全报警通知",
+            "security": "ssl",
+            "auth_enabled": True,
+            "verify_tls": True,
+            "timeout_sec": 15.0,
+        },
+    }
+    config_paths = (
+        PROJECT_ROOT / "config.yaml",
+        PROJECT_ROOT / "config.example.yaml",
+        PROJECT_ROOT / "yolov8" / "config.yaml",
+        PROJECT_ROOT / "yolov8" / "config" / "default_config.yaml",
+        PROJECT_ROOT / "yolov8" / "deployment" / "package" / "configs" / "config.yaml",
+        PROJECT_ROOT / "assets" / "config" / "config.yaml",
+    )
+
+    for config_path in config_paths:
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert data["notification"] == expected, config_path

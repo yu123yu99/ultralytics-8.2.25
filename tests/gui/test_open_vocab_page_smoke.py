@@ -1,7 +1,6 @@
 from PySide6.QtGui import QPixmap
 
 from yolov8.gui.widgets import open_vocab_page as open_vocab_page_module
-from yolov8.gui.widgets import open_vocab_page_helpers as open_vocab_helpers_module
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default
 
 
@@ -75,4 +74,5 @@ def test_open_vocab_page_detect_error_updates_status(qtbot, monkeypatch):
     page._on_detect_error("boom")
 
     assert "boom" in page._status.text()
-    assert open_vocab_helpers_module._ERROR in page._status.styleSheet()
+    assert page._status.objectName() == "StatusErrorLabel"
+    assert page._status.styleSheet() == ""

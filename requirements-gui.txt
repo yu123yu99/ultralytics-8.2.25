@@ -9,15 +9,26 @@ PySide6>=6.5.0
 # GUI增强组件
 PySide6-Fluent-Widgets>=1.1.0
 
+# 依赖声明解析（插件市场）
+packaging>=23.0
+aiohttp>=3.10,<4.0
+
 # 日志美化
 colorlog>=6.7.0
 
 # 命令行工具 (CLI需要)
 click>=8.1.0
 
+# 工业协议中心 MQTT 客户端
+paho-mqtt>=2.1,<3.0
+
 # 图表绘制 (训练曲线等)
 matplotlib>=3.5.0
 pyqtgraph>=0.13.0
+
+# 语义嵌入降维与离群分析
+scikit-learn>=1.6,<2.0
+umap-learn>=0.5.7,<0.6
 
 # 图像处理增强
 Pillow>=9.0.0

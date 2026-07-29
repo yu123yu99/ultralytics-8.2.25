@@ -106,8 +106,9 @@ def test_packager_generated_script_accepts_model_directories(
     model_dir = tmp_path / "openvino_model"
     model_dir.mkdir()
     (model_dir / "model.xml").write_text("<net />", encoding="utf-8")
+    package_root = tmp_path / "deploy_package"
     packager = DeploymentPackager(
-        DictConfig({"deployment.package_dir": ""}),
+        DictConfig({"deployment.package_dir": str(package_root)}),
         TestLogger(),
     )
 
@@ -136,11 +137,16 @@ def test_packager_generated_script_accepts_model_directories(
     )
     module.load_yolo = lambda: FakeYOLO
 
-    assert package_dir.resolve() == tmp_path / "deploy_package" / "ov_pkg"
-    assert module.model_path_exists(package_dir / "models" / "model") is True
-    assert module.main() == 0
-    assert Path(loaded_paths[0]).name == "model"
-    assert "Ready for inference" in capsys.readouterr().out
+    assert package_dir.resolve() == package_root / "ov_pkg"
+    assert (
+        module.model_path_exists(
+            package_dir / "models" / "model_openvino_model",
+        )
+        is True
+    )
+    assert module.main(["--verify-only"]) == 0
+    assert Path(loaded_paths[0]).name == "model_openvino_model"
+    assert "Model load verification succeeded" in capsys.readouterr().out
 
 
 def test_deployer_positive_int_rejects_nonfinite_config_values() -> None:

@@ -101,6 +101,77 @@ def test_camera_health_history_page_refresh_generate_and_export(qtbot, monkeypat
     assert notifications[-1] == ("摄像头健康历史已导出", "OK")
 
 
+def test_camera_health_history_page_refresh_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        page_module,
+        "list_camera_health_camera_options",
+        lambda project_root=None: (_ for _ in ()).throw(OSError("camera options locked")),
+    )
+    monkeypatch.setattr(page_module, "build_camera_health_history_view", lambda **kwargs: _make_view())
+
+    page = page_module.CameraHealthHistoryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    assert "camera options locked" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "camera options locked" in page._detail_text.toPlainText()
+    assert page._camera_combo.signalsBlocked() is False
+    assert page._trend_table.rowCount() == 0
+    assert page._latest_table.rowCount() == 0
+
+
+def test_camera_health_history_page_generate_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(page_module, "list_camera_health_camera_options", lambda project_root=None: [])
+    monkeypatch.setattr(page_module, "build_camera_health_history_view", lambda **kwargs: _make_view())
+    monkeypatch.setattr(
+        page_module,
+        "generate_camera_health_period_report",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("period report failed")),
+    )
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.CameraHealthHistoryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._on_generate_report()
+
+    assert "period report failed" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert notifications[-1][1] == "ERROR"
+    assert "period report failed" in notifications[-1][0]
+
+
+def test_camera_health_history_page_export_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(page_module, "list_camera_health_camera_options", lambda project_root=None: [])
+    monkeypatch.setattr(page_module, "build_camera_health_history_view", lambda **kwargs: _make_view())
+    monkeypatch.setattr(
+        page_module,
+        "export_camera_health_history_view",
+        lambda **kwargs: (_ for _ in ()).throw(OSError("export target locked")),
+    )
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+
+    page = page_module.CameraHealthHistoryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._on_export_view()
+
+    assert "export target locked" in page._status_lbl.text()
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert notifications[-1][1] == "ERROR"
+    assert "export target locked" in notifications[-1][0]
+
+
 def test_camera_health_history_page_registered_in_navigation_and_layout(qtbot, monkeypatch):
     monkeypatch.setattr(page_module, "list_camera_health_camera_options", lambda project_root=None: [])
     monkeypatch.setattr(

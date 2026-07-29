@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QScrollArea, QWidget
 
 from yolov8.gui.widgets import model_evaluation_center_page as model_eval_center_module
 from yolov8.gui.widgets import multi_site_ops_center_page as multi_site_center_module
@@ -12,6 +12,7 @@ from yolov8.gui.main_window.layout_manager import LayoutManager
 from yolov8.gui.widgets.command_palette_dialog import CommandPaletteDialog
 from yolov8.gui.widgets.dataset_page import DatasetPage
 from yolov8.gui.widgets.industrial_access_center_page import IndustrialAccessCenterPage
+from yolov8.gui.widgets.lazy_tab_center_page import LazyTabCenterPage
 from yolov8.gui.widgets.model_delivery_page import ModelDeliveryCenterPage
 from yolov8.gui.widgets.model_evaluation_center_page import ModelEvaluationCenterPage
 from yolov8.gui.widgets.multi_site_ops_center_page import MultiSiteOpsCenterPage
@@ -79,8 +80,26 @@ HIDDEN_PLUGIN_ECOSYSTEM_ENTRIES = {
 }
 
 
+class _ContextFailurePage(QWidget):
+    def apply_navigation_context(self, context):
+        raise RuntimeError("context handler failed")
+
+
+class _ContextFailureCenterPage(LazyTabCenterPage):
+    TITLE = "上下文失败中心"
+    SHOW_OVERVIEW = False
+    TAB_DEFS = (("failing_context", "失败上下文", "unused", "UnusedPage"),)
+
+    def _make_factory(self, module_path: str, class_name: str):
+        return lambda: _ContextFailurePage(parent=self)
+
+
 def _nav_ids() -> list[str]:
-    return [page_id for _title, _expanded, items in NavBar._SECTIONS for page_id, _label, _icon in items]
+    return [
+        page_id
+        for _title, _expanded, items in NavBar._SECTIONS
+        for page_id, _label, _icon in items
+    ]
 
 
 def test_nav_groups_dataset_mix_and_multi_site_entries(qtbot):
@@ -138,7 +157,12 @@ def test_nav_visual_state_can_expand_collapsed_sidebar(qtbot):
     qtbot.addWidget(nav)
 
     assert nav.maximumWidth() == nav._COLLAPSED_W
-    assert "\u60ac\u505c\u5de6\u4fa7\u5bfc\u822a\u53ef\u5c55\u5f00\u6587\u5b57" in nav._buttons["home"].statusTip()
+    assert (
+        "\u60ac\u505c\u5de6\u4fa7\u5bfc\u822a\u53ef\u5c55\u5f00\u6587\u5b57"
+        in nav._buttons["home"].statusTip()
+    )
+    assert all(button.accessibleName() for button in nav._buttons.values())
+    assert nav._buttons["home"].accessibleName() == "主控台"
 
     nav._apply_visual_collapsed_state(False, animated=False)
 
@@ -173,13 +197,32 @@ def test_layout_manager_registers_centers_and_aliases_hidden_entries(qtbot):
     assert HIDDEN_SAFETY_AUDIT_ENTRIES.isdisjoint(manager._lazy_registry)
     assert HIDDEN_SYSTEM_OPS_ENTRIES.isdisjoint(manager._lazy_registry)
     assert HIDDEN_PLUGIN_ECOSYSTEM_ENTRIES.isdisjoint(manager._lazy_registry)
-    assert manager._lazy_registry["ops_governance_hub"]().__class__ is OpsGovernanceHubPage
-    assert manager._lazy_registry["multi_site_ops_center"]().__class__ is MultiSiteOpsCenterPage
-    assert manager._lazy_registry["model_evaluation_center"]().__class__ is ModelEvaluationCenterPage
-    assert manager._lazy_registry["industrial_access_center"]().__class__ is IndustrialAccessCenterPage
-    assert manager._lazy_registry["safety_audit_center"]().__class__ is SafetyAuditCenterPage
-    assert manager._lazy_registry["system_ops_center"]().__class__ is SystemOpsCenterPage
-    assert manager._lazy_registry["plugin_ecosystem_center"]().__class__ is PluginEcosystemCenterPage
+    assert (
+        manager._lazy_registry["ops_governance_hub"]().__class__ is OpsGovernanceHubPage
+    )
+    assert (
+        manager._lazy_registry["multi_site_ops_center"]().__class__
+        is MultiSiteOpsCenterPage
+    )
+    assert (
+        manager._lazy_registry["model_evaluation_center"]().__class__
+        is ModelEvaluationCenterPage
+    )
+    assert (
+        manager._lazy_registry["industrial_access_center"]().__class__
+        is IndustrialAccessCenterPage
+    )
+    assert (
+        manager._lazy_registry["safety_audit_center"]().__class__
+        is SafetyAuditCenterPage
+    )
+    assert (
+        manager._lazy_registry["system_ops_center"]().__class__ is SystemOpsCenterPage
+    )
+    assert (
+        manager._lazy_registry["plugin_ecosystem_center"]().__class__
+        is PluginEcosystemCenterPage
+    )
 
     assert manager._resolve_page_alias("ops_closed_loop") == (
         "ops_governance_hub",
@@ -218,6 +261,36 @@ def test_layout_manager_registers_centers_and_aliases_hidden_entries(qtbot):
     )
 
 
+def test_layout_manager_wraps_dense_top_level_pages_for_compact_heights(qtbot):
+    container = QWidget()
+    qtbot.addWidget(container)
+    manager = LayoutManager(container)
+
+    manager.switch_page("train")
+    host = manager._stacked.currentWidget()
+
+    assert isinstance(host, QScrollArea)
+    assert host.objectName() == "TopLevelPageScrollArea"
+    assert host.widget() is manager._pages["train"]
+    assert host.widget().property("topLevelPage") is True
+
+
+def test_lazy_center_wraps_loaded_dense_tabs_in_scroll_area(qtbot):
+    page = ModelEvaluationCenterPage()
+    qtbot.addWidget(page)
+
+    loaded = page.set_current_tab("validate")
+    tab_index = page._tabs.currentIndex()
+    wrapper = page._tabs.widget(tab_index)
+
+    assert loaded is not None
+    assert isinstance(wrapper, QScrollArea)
+    assert wrapper.objectName() == "CenterTabScrollArea"
+    assert wrapper.widget() is loaded
+    assert loaded.property("centerTabPage") is True
+    assert loaded.minimumWidth() >= loaded.minimumSizeHint().width()
+
+
 def test_dataset_context_opens_dataset_mix_tab(qtbot):
     page = DatasetPage()
     qtbot.addWidget(page)
@@ -248,8 +321,12 @@ def test_layout_manager_get_page_resolves_hidden_alias_to_center_tab(qtbot):
     plugin_page = manager.get_page("plugins")
     acceptance_page = manager.get_page("acceptance_report_center")
 
-    assert validate_page is manager.get_loaded_center_tab("model_evaluation_center", "validate")
-    assert plugin_page is manager.get_loaded_center_tab("plugin_ecosystem_center", "plugins")
+    assert validate_page is manager.get_loaded_center_tab(
+        "model_evaluation_center", "validate"
+    )
+    assert plugin_page is manager.get_loaded_center_tab(
+        "plugin_ecosystem_center", "plugins"
+    )
     assert acceptance_page is manager.get_loaded_center_tab(
         "system_ops_center",
         "acceptance_report_center",
@@ -257,6 +334,49 @@ def test_layout_manager_get_page_resolves_hidden_alias_to_center_tab(qtbot):
     assert "validate" not in manager._pages
     assert "plugins" not in manager._pages
     assert "acceptance_report_center" not in manager._pages
+    assert set(manager._pages["model_evaluation_center"]._loaded_pages) == {"validate"}
+    assert set(manager._pages["plugin_ecosystem_center"]._loaded_pages) == {"plugins"}
+    assert set(manager._pages["system_ops_center"]._loaded_pages) == {
+        "acceptance_report_center"
+    }
+
+
+def test_main_window_command_target_opens_alert_and_rtsp_center_tabs(qtbot):
+    container = QWidget()
+    qtbot.addWidget(container)
+    manager = LayoutManager(container)
+
+    class _NavBar:
+        def blockSignals(self, _blocked):
+            return False
+
+        def set_page(self, _page_id):
+            return None
+
+    class _Window:
+        nav_bar = _NavBar()
+        _layout_manager = manager
+
+        @staticmethod
+        def open_quick_action(_page_id):
+            return False
+
+    window = _Window()
+
+    MainWindow._open_command_target(window, "alert_rule")
+    safety_center = manager._pages["safety_audit_center"]
+    assert _current_center_tab_id(safety_center) == "alert_rule"
+    alert_rule_page = manager.get_loaded_center_tab("safety_audit_center", "alert_rule")
+    assert alert_rule_page is not None
+
+    MainWindow._open_command_target(window, "rtsp_manager")
+    industrial_center = manager._pages["industrial_access_center"]
+    assert _current_center_tab_id(industrial_center) == "rtsp_manager"
+    assert (
+        manager.get_loaded_center_tab("industrial_access_center", "rtsp_manager")
+        is not None
+    )
+    alert_rule_page.close()
 
 
 def _current_center_tab_id(page) -> str:
@@ -268,9 +388,17 @@ def _current_center_tab_id(page) -> str:
 def test_new_center_pages_open_hidden_tabs_from_context(qtbot):
     pages_and_contexts = [
         (ModelEvaluationCenterPage(), {"model_evaluation_tab": "compare"}, "compare"),
-        (IndustrialAccessCenterPage(), {"industrial_access_tab": "rtsp_manager"}, "rtsp_manager"),
+        (
+            IndustrialAccessCenterPage(),
+            {"industrial_access_tab": "rtsp_manager"},
+            "rtsp_manager",
+        ),
         (SafetyAuditCenterPage(), {"safety_audit_tab": "security_hub"}, "security_hub"),
-        (SystemOpsCenterPage(), {"system_ops_tab": "acceptance_report_center"}, "acceptance_report_center"),
+        (
+            SystemOpsCenterPage(),
+            {"system_ops_tab": "acceptance_report_center"},
+            "acceptance_report_center",
+        ),
         (PluginEcosystemCenterPage(), {"plugin_ecosystem_tab": "market"}, "market"),
     ]
 
@@ -296,6 +424,20 @@ def test_center_pages_start_with_overview_and_track_recent_tabs(qtbot):
     assert "多模型对比" in page._recent_lbl.text()
     assert page._status_value_labels["已加载模块"].text() == "1"
     assert page._status_value_labels["最近使用"].text() == "1"
+
+
+def test_lazy_center_keeps_tab_open_when_child_context_handler_fails(qtbot):
+    page = _ContextFailureCenterPage()
+    qtbot.addWidget(page)
+
+    loaded = page.set_current_tab(
+        "failing_context",
+        context={"target_tab": "failing_context", "site_id": "site_a"},
+    )
+
+    assert loaded is not None
+    assert page._tabs.currentIndex() == 0
+    assert page._loaded_pages["failing_context"] is loaded
 
 
 def test_center_overview_uses_real_business_status_sources(qtbot, monkeypatch):
@@ -368,7 +510,10 @@ def test_system_ops_overview_reads_config_and_registry(qtbot, monkeypatch):
     monkeypatch.setattr(
         system_ops_center_module,
         "list_multi_site_registry_sites",
-        lambda project_root=None: [SimpleNamespace(enabled=True), SimpleNamespace(enabled=True)],
+        lambda project_root=None: [
+            SimpleNamespace(enabled=True),
+            SimpleNamespace(enabled=True),
+        ],
     )
 
     page = SystemOpsCenterPage()
@@ -383,7 +528,9 @@ def test_command_palette_lists_and_filters_hidden_targets(qtbot):
     entries = MainWindow._build_command_palette_entries()
     page_ids = {entry["page_id"] for entry in entries}
 
-    assert {"validate", "rtsp_manager", "market", "ops_policy_orchestration"}.issubset(page_ids)
+    assert {"validate", "rtsp_manager", "market", "ops_policy_orchestration"}.issubset(
+        page_ids
+    )
 
     dialog = CommandPaletteDialog(entries)
     qtbot.addWidget(dialog)
@@ -403,11 +550,19 @@ def test_command_palette_supports_pinyin_recent_and_favorites(qtbot):
     dialog._search_edit.setText("mxpg")
 
     assert dialog._result_list.count() >= 1
-    assert dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole) in {"validate", "compare", "profiler"}
+    assert dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole) in {
+        "validate",
+        "compare",
+        "profiler",
+    }
 
     dialog._search_edit.setText("chajian")
     assert dialog._result_list.count() >= 1
-    assert dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole) in {"plugins", "market", "plugin_ecosystem_center"}
+    assert dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole) in {
+        "plugins",
+        "market",
+        "plugin_ecosystem_center",
+    }
 
     dialog._search_edit.setText("RTSP")
     dialog._activate_current()
@@ -415,14 +570,20 @@ def test_command_palette_supports_pinyin_recent_and_favorites(qtbot):
 
     recent_dialog = CommandPaletteDialog(entries)
     qtbot.addWidget(recent_dialog)
-    assert recent_dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole) == "rtsp_manager"
+    assert (
+        recent_dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole)
+        == "rtsp_manager"
+    )
 
     recent_dialog._toggle_current_favorite()
     assert "rtsp_manager" in CommandPaletteDialog._favorite_page_ids
 
     favorite_dialog = CommandPaletteDialog(entries)
     qtbot.addWidget(favorite_dialog)
-    assert favorite_dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole) == "rtsp_manager"
+    assert (
+        favorite_dialog._result_list.item(0).data(Qt.ItemDataRole.UserRole)
+        == "rtsp_manager"
+    )
     assert favorite_dialog._result_list.item(0).text().startswith("[*]")
 
 
@@ -446,7 +607,9 @@ def test_all_center_pages_start_with_container_smoke_state(qtbot):
         assert status_values[0].text() == str(len(page.TAB_DEFS))
         assert status_values[1].text() == "0"
         assert page._loaded_pages == {}
-        for tab_index, (_tab_id, label, _module_path, _class_name) in enumerate(page.TAB_DEFS, start=1):
+        for tab_index, (_tab_id, label, _module_path, _class_name) in enumerate(
+            page.TAB_DEFS, start=1
+        ):
             assert page._tabs.tabText(tab_index) == label
             assert page._tabs.widget(tab_index).objectName() == "LoadingStatePanel"
 
@@ -480,7 +643,9 @@ def test_command_palette_persists_state_and_suggests_on_no_results(qtbot):
 
     restored = CommandPaletteDialog(entries, config_manager=config)
     qtbot.addWidget(restored)
-    assert restored._result_list.item(0).data(Qt.ItemDataRole.UserRole) == "rtsp_manager"
+    assert (
+        restored._result_list.item(0).data(Qt.ItemDataRole.UserRole) == "rtsp_manager"
+    )
 
     restored._toggle_current_favorite()
     assert "rtsp_manager" in config.data["gui.command_palette.favorites"]
@@ -488,7 +653,9 @@ def test_command_palette_persists_state_and_suggests_on_no_results(qtbot):
     restored._search_edit.setText("not-a-real-command")
     assert not restored._empty_state.isHidden()
     assert restored._result_list.count() >= 3
-    assert restored._result_list.item(0).data(Qt.ItemDataRole.UserRole) == "rtsp_manager"
+    assert (
+        restored._result_list.item(0).data(Qt.ItemDataRole.UserRole) == "rtsp_manager"
+    )
 
 
 def test_command_palette_dataset_target_does_not_open_legacy_dialog(qtbot, monkeypatch):

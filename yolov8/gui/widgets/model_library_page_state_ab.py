@@ -3,7 +3,12 @@
 """A/B experiment table state helpers for the model library page."""
 from __future__ import annotations
 
-from yolov8.gui.widgets.model_library_page_state_common import *  # noqa: F401,F403
+from yolov8.gui.widgets.ui_components import batch_table_update
+from yolov8.gui.widgets.model_library_page_state_common import (
+    QTableWidgetItem,
+    Qt,
+    UnifiedModelRecord,
+)
 
 
 class ModelLibraryStateABMixin:
@@ -44,8 +49,7 @@ class ModelLibraryStateABMixin:
         record = self._selected_model()
         related = self._experiments_for_record(record)
         self._ab_experiments = related if record is not None else list(self._all_ab_experiments)
-        self._ab_table.blockSignals(True)
-        try:
+        with batch_table_update(self._ab_table, block_signals=True):
             self._ab_table.setRowCount(len(self._ab_experiments))
             for row, experiment in enumerate(self._ab_experiments):
                 scope_text = " / ".join([item for item in [experiment.site_name, experiment.camera_name] if item]) or "全局"
@@ -74,8 +78,6 @@ class ModelLibraryStateABMixin:
                     0,
                 )
                 self._ab_table.selectRow(selected_row)
-        finally:
-            self._ab_table.blockSignals(False)
 
     def _on_table_selection_changed(self) -> None:
         self._refresh_ab_table()

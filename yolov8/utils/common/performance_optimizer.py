@@ -7,7 +7,7 @@
 
 import functools
 import time
-from typing import Callable, Any, Optional, Dict, List
+from typing import Callable, Any, Optional, List
 from collections import OrderedDict
 import logging
 
@@ -166,7 +166,7 @@ def batch_process(
         # 定期清理缓存
         if clear_cache_every and batch_num % clear_cache_every == 0:
             try:
-                from yolov8.utils.performance_utils import MemoryManager
+                from yolov8.utils.common.performance_utils import MemoryManager
 
                 MemoryManager.clear_cache()
             except ImportError:

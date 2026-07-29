@@ -1,6 +1,8 @@
 ultralytics==8.4.19
 opencv-python
 numpy
+paho-mqtt>=2.1,<3.0
+aiohttp>=3.10,<4.0
 # 如需使用 ONNX Runtime，请取消下一行注释
 # onnxruntime
 # 如需使用 OpenVINO，请取消下一行注释

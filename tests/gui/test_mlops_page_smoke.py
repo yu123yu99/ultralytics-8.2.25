@@ -275,3 +275,22 @@ def test_mlops_page_resource_queue_table_can_refresh(qtbot, monkeypatch):
     assert page._resource_queue_table.item(0, 1).text() == "验证"
     assert page._resource_queue_table.item(0, 2).text() == "等待资源"
     assert page._resource_queue_table.item(0, 3).text() == "factory.yaml"
+
+
+def test_mlops_page_feeds_live_confidences_to_drift_sentinel(qtbot, monkeypatch):
+    monkeypatch.setattr(mlops_page_module.MLOpsPage, "_setup_timer", lambda self: None)
+    page = mlops_page_module.MLOpsPage()
+    qtbot.addWidget(page)
+
+    class FakeMLOps:
+        def __init__(self):
+            self.batches = []
+
+        def record_batch_conf(self, confidences):
+            self.batches.append(confidences)
+
+    page._mlops = FakeMLOps()
+    page.feed_stats({"confidences": [0.91, 0.72]}, cam_id=3)
+    page.feed_stats({"class_counts": {"person": 1}}, cam_id=3)
+
+    assert page._mlops.batches == [[0.91, 0.72]]

@@ -30,7 +30,12 @@ def _copy_fixture_dataset(target_root: Path) -> Path:
     label_names = ["test_image_1.txt", "test_image_2.txt"]
     split_names = ["train", "val"]
 
-    for image_name, label_name, split in zip(image_names, label_names, split_names):
+    for image_name, label_name, split in zip(
+        image_names,
+        label_names,
+        split_names,
+        strict=True,
+    ):
         shutil.copy2(images_root / image_name, target_root / "images" / split / image_name)
         shutil.copy2(labels_root / label_name, target_root / "labels" / split / label_name)
 

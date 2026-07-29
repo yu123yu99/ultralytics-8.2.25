@@ -9,9 +9,10 @@ yolov8/tests/test_persistent_buffer.py — 单元测试
   - 文件清除（clear）与 __len__
 """
 
-import pytest
-from typing import Any
+import logging
 from pathlib import Path
+from typing import Any
+
 from yolov8.utils.persistent_buffer import PersistentBuffer
 
 def test_persistent_buffer_lifecycle(tmp_path: Path) -> None:
@@ -31,7 +32,6 @@ def test_persistent_buffer_lifecycle(tmp_path: Path) -> None:
     # 2. 检查初始状态
     assert len(buf) == 0
     assert not buf.file_path.exists()
-
     # 3. 测试追加任务
     buf.append({"id": 1, "val": "A"})
     assert len(buf) == 1
@@ -59,3 +59,24 @@ def test_persistent_buffer_lifecycle(tmp_path: Path) -> None:
     buf.clear()
     assert len(buf) == 0
     assert not buf.file_path.exists()
+
+
+def test_persistent_buffer_reports_and_skips_malformed_records(tmp_path: Path, caplog) -> None:
+    class MockConfig:
+        def get(self, key: str, default: Any = None) -> Any:
+            if key == "paths.temp":
+                return str(tmp_path)
+            return default
+
+    file_path = tmp_path / "malformed_buffer.jsonl"
+    file_path.write_text('{"id": 1}\nnot-json\n{"id": 2}\n', encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="yolov8.utils.persistent_buffer"):
+        buffer = PersistentBuffer(
+            key_prefix="test_prefix",
+            cfg=MockConfig(),
+            filename=file_path.name,
+        )
+
+    assert buffer.read_all() == [{"id": 1}, {"id": 2}]
+    assert "Ignored 1 malformed records" in caplog.text

@@ -5,8 +5,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from yolov8.utils.common.runtime_paths import (
+    get_package_root,
+    is_source_checkout,
+    resolve_runtime_path,
+)
 from yolov8.utils.health_check.check_models import (
     CONFIG_PATH_ENTRIES,
+    OPTIONAL_CONFIG_PATH_KEYS,
     STATUS_FAIL,
     STATUS_OK,
     STATUS_WARN,
@@ -14,6 +20,7 @@ from yolov8.utils.health_check.check_models import (
     HealthCheckResult,
     get_project_root,
 )
+from yolov8.utils.inference_config import get_inference_model_path
 
 def find_missing_config_paths(
     project_root: Path | None = None,
@@ -21,13 +28,9 @@ def find_missing_config_paths(
 ) -> list[ConfigPathIssue]:
     """返回 config.yaml 中当前不存在的模型/数据路径。"""
     root = (project_root or get_project_root()).resolve()
-    cfg_path = root / "config.yaml"
-    if not cfg_path.exists():
-        return []
-
     try:
-        cfg = _load_yaml_file(cfg_path)
-    except Exception:
+        cfg, _sources = _load_effective_health_config(root)
+    except (OSError, ValueError):
         return []
 
     ignored = set(_get_nested(cfg, "project_health.ignored_config_paths") or [])
@@ -94,8 +97,8 @@ def ignore_config_path_issue(
     return ignored
 
 def _check_config_file(root: Path) -> HealthCheckResult:
-    cfg_path = root / "config.yaml"
-    if not cfg_path.exists():
+    sources = _health_config_sources(root)
+    if not sources:
         return HealthCheckResult(
             "配置文件",
             STATUS_FAIL,
@@ -103,7 +106,7 @@ def _check_config_file(root: Path) -> HealthCheckResult:
             "请从 config.example.yaml 复制并按需填写配置。",
         )
     try:
-        data = _load_yaml_file(cfg_path)
+        data, sources = _load_effective_health_config(root)
     except Exception as exc:
         return HealthCheckResult(
             "配置文件",
@@ -112,11 +115,15 @@ def _check_config_file(root: Path) -> HealthCheckResult:
             "请检查 YAML 缩进、冒号和中文编码。",
         )
     top_keys = ", ".join(sorted(str(key) for key in data.keys())[:8]) or "空配置"
-    return HealthCheckResult("配置文件", STATUS_OK, f"config.yaml 可读取，顶层键: {top_keys}")
+    source_text = " + ".join(str(path) for path in sources)
+    return HealthCheckResult(
+        "配置文件",
+        STATUS_OK,
+        f"配置可读取，顶层键: {top_keys}；来源: {source_text}",
+    )
 
 def _check_config_paths(root: Path) -> HealthCheckResult:
-    cfg_path = root / "config.yaml"
-    if not cfg_path.exists():
+    if not _health_config_sources(root):
         return HealthCheckResult(
             "配置路径",
             STATUS_WARN,
@@ -125,7 +132,7 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
         )
 
     try:
-        cfg = _load_yaml_file(cfg_path)
+        cfg, _sources = _load_effective_health_config(root)
     except Exception as exc:
         return HealthCheckResult(
             "配置路径",
@@ -134,10 +141,20 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
             "请先修复 config.yaml。",
         )
 
-    valid: list[str] = []
+    valid_required: list[str] = []
+    valid_optional: list[str] = []
     skipped: list[str] = []
     missing_issues = find_missing_config_paths(root)
-    missing = [f"{issue.label}={issue.raw_path}" for issue in missing_issues]
+    missing_required = [
+        issue
+        for issue in missing_issues
+        if issue.dotted_key not in OPTIONAL_CONFIG_PATH_KEYS
+    ]
+    missing_optional = [
+        issue
+        for issue in missing_issues
+        if issue.dotted_key in OPTIONAL_CONFIG_PATH_KEYS
+    ]
     ignored = set(_get_nested(cfg, "project_health.ignored_config_paths") or [])
 
     for label, dotted_key in CONFIG_PATH_ENTRIES:
@@ -150,12 +167,41 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
             continue
         resolved = _resolve_config_path(root, str(raw_path))
         if resolved.exists():
-            valid.append(f"{label}={raw_path}")
+            if dotted_key in OPTIONAL_CONFIG_PATH_KEYS:
+                valid_optional.append(label)
+            else:
+                valid_required.append(f"{label}={raw_path}")
 
-    if missing:
+    if not valid_required:
+        runtime_model_path = _resolve_config_path(
+            root,
+            get_inference_model_path(cfg),
+        )
+        if runtime_model_path.is_file():
+            valid_required.append(f"运行时默认模型={runtime_model_path}")
+
+    optional_note = ""
+    if missing_optional:
+        optional_labels = "、".join(issue.label for issue in missing_optional)
+        optional_note = (
+            f"；可选能力未启用：{optional_labels}"
+            "（不影响目标检测、训练与评估）"
+        )
+    optional_ready_note = ""
+    if valid_optional:
+        optional_ready_note = (
+            f"；已启用可选能力："
+            f"{'、'.join(valid_optional)}"
+        )
+
+    if missing_required:
+        missing = [
+            f"{issue.label}={issue.raw_path}" for issue in missing_required
+        ]
         detail = "；".join(missing[:5])
         if len(missing) > 5:
             detail += f"；另有 {len(missing) - 5} 项"
+        detail += optional_note
         return HealthCheckResult(
             "配置路径",
             STATUS_WARN,
@@ -163,23 +209,28 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
             "请确认 config.yaml 中的模型、数据集或深度模型路径是否仍然有效。",
         )
 
-    if valid:
+    if valid_required:
         return HealthCheckResult(
             "配置路径",
             STATUS_OK,
-            f"已验证 {len(valid)} 项配置路径有效",
+            (
+                f"已验证 {len(valid_required)} 项核心配置路径有效"
+                f"{optional_ready_note}{optional_note}"
+            ),
         )
 
     return HealthCheckResult(
         "配置路径",
         STATUS_WARN,
-        f"未发现可验证的配置路径，已跳过: {', '.join(skipped) or '无'}",
+        (
+            f"未发现可验证的配置路径，已跳过: "
+            f"{', '.join(skipped) or '无'}{optional_ready_note}{optional_note}"
+        ),
         "建议至少配置默认模型路径和数据集 YAML 路径。",
     )
 
 def _check_config_consistency(root: Path) -> HealthCheckResult:
-    cfg_path = root / "config.yaml"
-    if not cfg_path.exists():
+    if not _health_config_sources(root):
         return HealthCheckResult(
             "配置一致性",
             STATUS_WARN,
@@ -188,7 +239,7 @@ def _check_config_consistency(root: Path) -> HealthCheckResult:
         )
 
     try:
-        cfg = _load_yaml_file(cfg_path)
+        cfg, _sources = _load_effective_health_config(root)
     except Exception as exc:
         return HealthCheckResult(
             "配置一致性",
@@ -238,6 +289,49 @@ def _load_yaml_file(path: Path) -> dict:
     import yaml
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
+
+def _uses_packaged_defaults() -> bool:
+    import sys
+
+    return getattr(sys, "frozen", False) or not is_source_checkout()
+
+
+def _health_config_sources(root: Path) -> list[Path]:
+    sources: list[Path] = []
+    if _uses_packaged_defaults():
+        package_config = get_package_root() / "config.yaml"
+        if package_config.is_file():
+            sources.append(package_config)
+
+    user_config = root / "config.yaml"
+    if user_config.is_file() and user_config not in sources:
+        sources.append(user_config)
+    return sources
+
+
+def _merge_config_dicts(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_config_dicts(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _load_effective_health_config(root: Path) -> tuple[dict, list[Path]]:
+    sources = _health_config_sources(root)
+    if not sources:
+        raise FileNotFoundError(root / "config.yaml")
+
+    config: dict = {}
+    for source in sources:
+        payload = _load_yaml_file(source)
+        if not isinstance(payload, dict):
+            raise ValueError(f"配置顶层必须是映射: {source}")
+        config = _merge_config_dicts(config, payload)
+    return config, sources
+
 def _save_yaml_file(path: Path, data: dict) -> None:
     import yaml
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,10 +360,11 @@ def _set_nested(data: dict, dotted_key: str, value) -> None:
     current[parts[-1]] = value
 
 def _resolve_config_path(root: Path, raw_path: str) -> Path:
-    path = Path(raw_path)
-    if path.is_absolute():
-        return path
-    return root / path
+    return resolve_runtime_path(
+        raw_path,
+        runtime_root=root,
+        package_fallback=_uses_packaged_defaults(),
+    )
 
 def _to_config_path(root: Path, selected_path: Path) -> str:
     path = selected_path.expanduser().resolve()

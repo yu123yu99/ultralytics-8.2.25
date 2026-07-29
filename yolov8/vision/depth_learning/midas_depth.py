@@ -13,7 +13,7 @@ MiDaS Depth Estimation Module
 
 import cv2
 import numpy as np
-from typing import Optional, Tuple
+from typing import ClassVar, Optional
 import warnings
 
 # 延迟导入PyTorch,避免启动时加载
@@ -25,7 +25,7 @@ class MiDaSDepthEstimator:
     """MiDaS深度估计器"""
     
     # 支持的模型类型
-    MODEL_TYPES = {
+    MODEL_TYPES: ClassVar[dict[str, str]] = {
         'DPT_Large': 'DPT_Large',           # 最精确,最慢
         'DPT_Hybrid': 'DPT_Hybrid',         # 平衡
         'MiDaS_small': 'MiDaS_small',       # 最快,精度较低
@@ -54,10 +54,10 @@ class MiDaSDepthEstimator:
             try:
                 import torch as _torch
                 torch = _torch
-            except ImportError:
+            except ImportError as exc:
                 raise ImportError(
                     "PyTorch未安装。请运行: pip install torch torchvision"
-                )
+                ) from exc
                 
     def load_model(self) -> bool:
         """
@@ -98,12 +98,12 @@ class MiDaSDepthEstimator:
                 self.transform = midas_transforms.small_transform
                 
             self.is_loaded = True
-            print(f"✅ MiDaS模型加载成功!")
+            print("✅ MiDaS模型加载成功!")
             return True
             
         except Exception as e:
             print(f"❌ MiDaS模型加载失败: {e}")
-            warnings.warn(f"MiDaS模型加载失败,将使用降级方案: {e}")
+            warnings.warn(f"MiDaS模型加载失败,将使用降级方案: {e}", stacklevel=2)
             return False
             
     def estimate_depth(self, image: np.ndarray, normalize: bool = True) -> np.ndarray:

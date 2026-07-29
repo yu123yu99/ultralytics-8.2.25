@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from yolov8.utils.common.process_utils import resolve_executable
+
 
 CONFIG_ENV = "YOLOV8_REPO_HYGIENE_CONFIG"
 
@@ -133,7 +135,6 @@ def _git_check_ignored(repo_root: Path, paths: Sequence[str]) -> set[str]:
         repo_root,
         ["check-ignore", "--no-index", "-z", "--stdin"],
         input_bytes=b"".join(path.encode("utf-8") + b"\0" for path in paths),
-        check=False,
         allowed_return_codes={0, 1},
     )
     return set(_split_nul(output))
@@ -144,18 +145,18 @@ def _run_git(
     args: Sequence[str],
     *,
     input_bytes: bytes | None = None,
-    check: bool = True,
     allowed_return_codes: set[int] | None = None,
 ) -> bytes:
-    completed = subprocess.run(
-        ["git", *args],
+    git = resolve_executable("git")
+    completed = subprocess.run(  # noqa: S603 - resolved executable, structured args
+        [git, *args],
         cwd=repo_root,
         input=input_bytes,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
     )
-    allowed = allowed_return_codes or ({0} if check else {0})
+    allowed = allowed_return_codes or {0}
     if completed.returncode not in allowed:
         stderr = completed.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"git {' '.join(args)} failed with {completed.returncode}: {stderr}")

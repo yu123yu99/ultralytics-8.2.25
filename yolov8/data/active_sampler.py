@@ -1,45 +1,39 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-主动学习采样器 (ActiveSampler)
-自动从未标注/新采集图片中挑出"最有价值"的难样本，
-通过不确定性采样（uncertainty）和多样性采样（diversity）两种策略实现。
-所有配置从 config.yaml 读取，禁止硬编码。
-"""
+"""Evidence-backed active-learning sampler for object-detection datasets."""
+
+from __future__ import annotations
 
 import logging
-import os
 import math
+import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any, Optional
 
 import cv2
 import numpy as np
 
+from yolov8.utils.ai.active_learning_config import ActiveLearningSettings
+from yolov8.utils.ai.active_learning_evidence import (
+    confidences_from_detection_results,
+    detection_evidence,
+    extract_visual_feature,
+    farthest_first_selection,
+)
 from yolov8.utils.data.image_extensions import iter_image_files
 from yolov8.utils.inference_config import get_inference_model_path
 
-logger = logging.getLogger(__name__)
-
 
 class ActiveSampler:
-    """
-    主动学习采样器。
+    """Select uncertain, diverse, or jointly valuable images with audit evidence."""
 
-    提供两种核心采样策略：
-    1. **不确定性采样 (Uncertainty Sampling)**：
-       用当前模型对候选图片推理，优先选取置信度在 [conf_low, conf_high] 之间的"难样本"，
-       避免挑选置信度极高（已学好）或极低（噪声）的样本。
-
-    2. **多样性采样 (Diversity Sampling)**：
-       计算候选图片在特征空间的分布密度，
-       优先选取与现有标注集分布差距最大的样本，补充数据集稀疏区域。
-    """
-
-    def __init__(self, images_dir: str, cfg: Any = None):
+    def __init__(self, images_dir: str, cfg: Any = None, model: Any = None):
         from yolov8.utils.config_manager import ConfigManager
+
         self.images_dir = Path(images_dir)
         self.cfg = cfg or ConfigManager()
+        self.settings = ActiveLearningSettings.from_config(self.cfg)
+        self.model = model
+        self.model_path = str(get_inference_model_path(self.cfg))
         self.logger = logging.getLogger(self.__class__.__name__)
 
     @staticmethod
@@ -50,8 +44,7 @@ class ActiveSampler:
             return 0
         if not math.isfinite(value):
             return 0
-        value = int(value)
-        return max(0, value)
+        return max(0, int(value))
 
     @staticmethod
     def _finite_conf(value: Any, default: float) -> float:
@@ -61,171 +54,455 @@ class ActiveSampler:
             return default
         return number if math.isfinite(number) else default
 
-    def _candidate_image_paths(self) -> List[Path]:
-        return iter_image_files(self.images_dir, config=self.cfg)
+    def _candidate_image_paths(self) -> list[Path]:
+        return iter_image_files(
+            self.images_dir,
+            recursive=self.settings.recursive_scan,
+            config=self.cfg,
+        )
 
     @staticmethod
-    def _empty_result(strategy: str, score_key: str = "scores") -> Dict[str, Any]:
+    def _empty_result(strategy: str, score_key: str = "scores") -> dict[str, Any]:
         return {"sampled_paths": [], score_key: [], "strategy": strategy}
+
+    def _failure_result(
+        self,
+        strategy: str,
+        *,
+        candidates: list[Path],
+        stage: str,
+        error: Exception | str,
+        score_key: str = "scores",
+    ) -> dict[str, Any]:
+        message = str(error)
+        self.logger.error("主动学习采样失败 [%s]: %s", stage, message)
+        result = self._empty_result(strategy, score_key=score_key)
+        result.update(
+            {
+                "status": "failed",
+                "total_candidates": len(candidates),
+                "evaluated_count": 0,
+                "failed_count": len(candidates),
+                "coverage": 0.0,
+                "failures": [{"stage": stage, "error": message}],
+            }
+        )
+        if strategy in {"uncertainty", "hybrid"}:
+            result["model_path"] = self.model_path
+        return result
+
+    def _load_model(self) -> Any:
+        if self.model is not None:
+            return self.model
+
+        if not os.path.isfile(self.model_path):
+            raise FileNotFoundError(f"模型文件不存在: {self.model_path}")
+
+        from ultralytics import YOLO
+
+        self.model = YOLO(self.model_path)
+        return self.model
+
+    def _score_uncertainty(
+        self,
+        candidate_paths: list[Path],
+        model: Any,
+        *,
+        conf_low: float,
+        conf_high: float,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        records: list[dict[str, Any]] = []
+        failures: list[dict[str, str]] = []
+        for path in candidate_paths:
+            if should_cancel is not None and should_cancel():
+                break
+            try:
+                results = model.predict(
+                    str(path),
+                    verbose=False,
+                    conf=self.settings.inference_conf,
+                    device=self.settings.inference_device,
+                )
+                evidence = detection_evidence(
+                    confidences_from_detection_results(results),
+                    no_detection_uncertainty=self.settings.no_detection_uncertainty,
+                    epsilon=self.settings.entropy_epsilon,
+                )
+                no_detection = evidence.detection_count == 0
+                records.append(
+                    {
+                        "path": str(path),
+                        "confidence": evidence.confidence,
+                        "uncertainty": evidence.uncertainty,
+                        "entropy": evidence.entropy,
+                        "detection_count": evidence.detection_count,
+                        "in_conf_range": (
+                            not no_detection
+                            and conf_low <= evidence.confidence <= conf_high
+                        ),
+                        "eligible": (
+                            self.settings.include_no_detections or not no_detection
+                        ),
+                    }
+                )
+            except Exception as exc:
+                failures.append(
+                    {
+                        "path": str(path),
+                        "stage": "prediction",
+                        "error": str(exc),
+                    }
+                )
+                self.logger.warning("候选图像推理失败 %s: %s", path, exc)
+        return records, failures
+
+    def _result_status(self, evaluated_count: int, failed_count: int) -> str:
+        if evaluated_count <= 0:
+            return "failed"
+        return "partial" if failed_count else "ok"
+
+    def _reported_failures(
+        self,
+        failures: list[dict[str, str]],
+    ) -> list[dict[str, str]]:
+        return failures[: self.settings.max_reported_failures]
+
+    def _confidence_range(
+        self,
+        conf_low: Optional[float],
+        conf_high: Optional[float],
+    ) -> tuple[float, float]:
+        low = self._finite_conf(conf_low, self.settings.conf_low)
+        high = self._finite_conf(conf_high, self.settings.conf_high)
+        low = max(0.0, min(low, 1.0))
+        high = max(0.0, min(high, 1.0))
+        return (low, high) if low <= high else (high, low)
 
     def uncertainty_sampling(
         self,
         budget: int = 50,
         conf_low: Optional[float] = None,
         conf_high: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        """
-        不确定性采样：使用当前训练好的 YOLO 模型对候选图片做推理，
-        挑选平均置信度落在 [conf_low, conf_high] 区间内的图片。
-
-        Args:
-            budget:     最多返回多少张
-            conf_low:   置信度下界（None 则从 config 读取，默认 0.2）
-            conf_high:  置信度上界（None 则从 config 读取，默认 0.6）
-
-        Returns:
-            dict 包含 sampled_paths: List[str], scores: List[float]
-        """
-        budget = self._normalize_budget(budget)
-        if budget <= 0:
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Select detector predictions with the greatest measured uncertainty."""
+        normalized_budget = self._normalize_budget(budget)
+        if normalized_budget <= 0:
             return self._empty_result("uncertainty")
 
-        base_conf = self._finite_conf(self.cfg.get("prediction.conf", 0.35), 0.35)
-        conf_low = self._finite_conf(conf_low, base_conf * 0.6) if conf_low is not None else base_conf * 0.6
-        conf_high = self._finite_conf(conf_high, base_conf * 1.8) if conf_high is not None else base_conf * 1.8
-        conf_high = min(conf_high, 0.85)
-        conf_low = max(0.0, min(conf_low, 1.0))
-        conf_high = max(0.0, min(conf_high, 1.0))
-        if conf_low > conf_high:
-            conf_low, conf_high = conf_high, conf_low
-
-        model_path = str(get_inference_model_path(self.cfg))
-
-        candidate_paths = self._candidate_image_paths()
-
-        if not candidate_paths:
+        candidates = self._candidate_image_paths()
+        if not candidates:
             return self._empty_result("uncertainty")
 
+        low, high = self._confidence_range(conf_low, conf_high)
         try:
-            from ultralytics import YOLO
-            if not os.path.exists(model_path):
-                raise FileNotFoundError(f"模型文件不存在: {model_path}")
-            model = YOLO(model_path)
-        except Exception as e:
-            self.logger.warning(f"无法加载 YOLO 模型 ({e})，改用随机采样")
-            sampled = np.random.choice(len(candidate_paths), min(budget, len(candidate_paths)), replace=False)
-            return {
-                "sampled_paths": [str(candidate_paths[i]) for i in sampled],
-                "scores": [0.5] * len(sampled),
-                "strategy": "random_fallback",
-            }
+            model = self._load_model()
+        except Exception as exc:
+            return self._failure_result(
+                "uncertainty",
+                candidates=candidates,
+                stage="model_load",
+                error=exc,
+            )
 
-        scores = []
-        for p in candidate_paths:
-            try:
-                results = model.predict(str(p), verbose=False)
-                if results and results[0].boxes is not None and len(results[0].boxes) > 0:
-                    confs = results[0].boxes.conf.cpu().numpy()
-                    avg_conf = float(confs.mean())
-                else:
-                    avg_conf = 0.0
-            except Exception:
-                avg_conf = 0.0
-            scores.append(avg_conf)
-
-        # 选取落在不确定区间内的样本
-        uncertain_indices = [
-            i for i, s in enumerate(scores)
-            if conf_low <= s <= conf_high
-        ]
-
-        # 按距离中心置信度排序（最模糊的优先）
-        mid = (conf_low + conf_high) / 2.0
-        uncertain_indices.sort(key=lambda i: abs(scores[i] - mid))
-
-        selected = uncertain_indices[:budget]
-        if len(selected) < budget:
-            # 补充其他样本，按置信度升序补齐（低置信度样本价值更高）
-            remaining = [i for i in range(len(candidate_paths)) if i not in selected]
-            remaining.sort(key=lambda i: scores[i])
-            selected += remaining[:budget - len(selected)]
-
+        records, failures = self._score_uncertainty(
+            candidates,
+            model,
+            conf_low=low,
+            conf_high=high,
+            should_cancel=should_cancel,
+        )
+        eligible = [record for record in records if record["eligible"]]
+        eligible.sort(
+            key=lambda record: (
+                0 if record["in_conf_range"] else 1,
+                -record["uncertainty"],
+                record["path"],
+            )
+        )
+        selected = eligible[:normalized_budget]
+        evaluated_count = len(records)
+        failed_count = len(failures)
         return {
-            "sampled_paths": [str(candidate_paths[i]) for i in selected],
-            "scores": [scores[i] for i in selected],
+            "sampled_paths": [record["path"] for record in selected],
+            "scores": [record["uncertainty"] for record in selected],
+            "confidences": [record["confidence"] for record in selected],
             "strategy": "uncertainty",
-            "conf_range": (conf_low, conf_high),
+            "status": self._result_status(evaluated_count, failed_count),
+            "conf_range": (low, high),
+            "model_path": self.model_path,
+            "policy": {
+                "inference_conf": self.settings.inference_conf,
+                "device": self.settings.inference_device,
+                "no_detection_uncertainty": (
+                    self.settings.no_detection_uncertainty
+                ),
+                "include_no_detections": self.settings.include_no_detections,
+            },
+            "total_candidates": len(candidates),
+            "evaluated_count": evaluated_count,
+            "failed_count": failed_count,
+            "coverage": evaluated_count / len(candidates),
+            "evidence": selected,
+            "failures": self._reported_failures(failures),
         }
+
+    def _extract_feature_records(
+        self,
+        paths: list[Path],
+        *,
+        stage: str,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> tuple[list[tuple[Path, np.ndarray]], list[dict[str, str]]]:
+        records: list[tuple[Path, np.ndarray]] = []
+        failures: list[dict[str, str]] = []
+        for path in paths:
+            if should_cancel is not None and should_cancel():
+                break
+            try:
+                feature = extract_visual_feature(
+                    path,
+                    grid_size=self.settings.feature_grid_size,
+                    histogram_bins=self.settings.feature_histogram_bins,
+                    image_reader=cv2.imread,
+                )
+                records.append((path, feature))
+            except Exception as exc:
+                failures.append(
+                    {"path": str(path), "stage": stage, "error": str(exc)}
+                )
+                self.logger.warning("候选图像特征提取失败 %s: %s", path, exc)
+        return records, failures
+
+    def _reference_features(
+        self,
+        labeled_images_dir: Optional[str],
+        *,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> tuple[np.ndarray | None, list[dict[str, str]]]:
+        labeled_root = Path(labeled_images_dir) if labeled_images_dir else None
+        if labeled_root is None or not labeled_root.is_dir():
+            return None, []
+        paths = iter_image_files(
+            labeled_root,
+            recursive=self.settings.recursive_scan,
+            config=self.cfg,
+        )
+        records, failures = self._extract_feature_records(
+            paths,
+            stage="reference_feature",
+            should_cancel=should_cancel,
+        )
+        if not records:
+            return None, failures
+        return np.vstack([feature for _, feature in records]), failures
 
     def diversity_sampling(
         self,
         labeled_images_dir: Optional[str] = None,
         budget: int = 50,
-    ) -> Dict[str, Any]:
-        """
-        多样性采样：计算候选集与已标注集的特征距离，
-        选出在特征空间中距离已有样本最远的候选。
-
-        Args:
-            labeled_images_dir: 已标注图像目录（参考分布基准）
-            budget:             最多返回多少张
-
-        Returns:
-            dict 包含 sampled_paths: List[str], diversity_scores: List[float]
-        """
-        budget = self._normalize_budget(budget)
-        if budget <= 0:
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Select deterministic MaxMin coverage samples in visual feature space."""
+        normalized_budget = self._normalize_budget(budget)
+        if normalized_budget <= 0:
             return self._empty_result("diversity", score_key="diversity_scores")
 
-        def _get_features(paths: List[Path]) -> np.ndarray:
-            feats = []
-            for p in paths:
-                img = cv2.imread(str(p))
-                if img is None:
-                    feats.append(np.zeros(32 * 32 * 3, dtype=np.float32))
-                    continue
-                resized = cv2.resize(img, (32, 32)).flatten().astype(np.float32)
-                resized /= (resized.std() + 1e-8)
-                feats.append(resized)
-            return np.array(feats, dtype=np.float32) if feats else np.zeros((0, 32 * 32 * 3))
-
         candidates = self._candidate_image_paths()
-
         if not candidates:
             return self._empty_result("diversity", score_key="diversity_scores")
 
-        cand_feats = _get_features(candidates)
+        records, candidate_failures = self._extract_feature_records(
+            candidates,
+            stage="candidate_feature",
+            should_cancel=should_cancel,
+        )
+        reference, reference_failures = self._reference_features(
+            labeled_images_dir,
+            should_cancel=should_cancel,
+        )
+        failures = candidate_failures + reference_failures
+        if not records:
+            result = self._failure_result(
+                "diversity",
+                candidates=candidates,
+                stage="candidate_feature",
+                error="没有候选图像成功提取特征",
+                score_key="diversity_scores",
+            )
+            result["failures"] = self._reported_failures(failures)
+            return result
 
-        labeled_root = Path(labeled_images_dir) if labeled_images_dir else None
-        if labeled_root and labeled_root.is_dir():
-            labeled_paths = iter_image_files(labeled_root, config=self.cfg)
-            labeled_feats = _get_features(labeled_paths)
-        else:
-            labeled_feats = np.zeros((0, cand_feats.shape[1]))
-
-        if len(labeled_feats) == 0:
-            # 没有参考集，使用 MaxMin 贪婪覆盖
-            selected_indices: List[int] = [0]
-            for _ in range(min(budget - 1, len(candidates) - 1)):
-                selected_feats = cand_feats[selected_indices]
-                min_dists = np.min(
-                    np.linalg.norm(cand_feats[:, None, :] - selected_feats[None, :, :], axis=2),
-                    axis=1
-                )
-                min_dists[selected_indices] = -1
-                selected_indices.append(int(np.argmax(min_dists)))
-        else:
-            # 有参考集：对每个候选计算到已标注集的最小距离
-            dists = []
-            for feat in cand_feats:
-                d = np.linalg.norm(labeled_feats - feat[None, :], axis=1)
-                dists.append(float(d.min()) if len(d) > 0 else 0.0)
-            selected_indices = sorted(range(len(dists)), key=lambda i: dists[i], reverse=True)[:budget]
-
-        div_scores = [float(np.linalg.norm(cand_feats[i])) for i in selected_indices]
-
+        features = np.vstack([feature for _, feature in records])
+        selected = farthest_first_selection(
+            features,
+            budget=normalized_budget,
+            reference_features=reference,
+        )
+        evidence = [
+            {
+                "path": str(records[index][0]),
+                "diversity": diversity_score,
+                "selection_score": joint_score,
+            }
+            for index, joint_score, diversity_score in selected
+        ]
+        evaluated_count = len(records)
         return {
-            "sampled_paths": [str(candidates[i]) for i in selected_indices],
-            "diversity_scores": div_scores,
+            "sampled_paths": [record["path"] for record in evidence],
+            "diversity_scores": [record["diversity"] for record in evidence],
             "strategy": "diversity",
+            "status": self._result_status(
+                evaluated_count,
+                len(candidate_failures),
+            ),
+            "total_candidates": len(candidates),
+            "evaluated_count": evaluated_count,
+            "failed_count": len(candidate_failures),
+            "reference_count": 0 if reference is None else len(reference),
+            "reference_failed_count": len(reference_failures),
+            "policy": {
+                "feature_grid_size": self.settings.feature_grid_size,
+                "histogram_bins": self.settings.feature_histogram_bins,
+            },
+            "coverage": evaluated_count / len(candidates),
+            "evidence": evidence,
+            "failures": self._reported_failures(failures),
         }
+
+    def hybrid_sampling(
+        self,
+        labeled_images_dir: Optional[str] = None,
+        budget: int = 50,
+        conf_low: Optional[float] = None,
+        conf_high: Optional[float] = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Jointly optimize detector uncertainty and incremental visual diversity."""
+        normalized_budget = self._normalize_budget(budget)
+        if normalized_budget <= 0:
+            return self._empty_result("hybrid")
+
+        candidates = self._candidate_image_paths()
+        if not candidates:
+            return self._empty_result("hybrid")
+
+        low, high = self._confidence_range(conf_low, conf_high)
+        try:
+            model = self._load_model()
+        except Exception as exc:
+            return self._failure_result(
+                "hybrid",
+                candidates=candidates,
+                stage="model_load",
+                error=exc,
+            )
+
+        uncertainty_records, prediction_failures = self._score_uncertainty(
+            candidates,
+            model,
+            conf_low=low,
+            conf_high=high,
+            should_cancel=should_cancel,
+        )
+        feature_records, feature_failures = self._extract_feature_records(
+            candidates,
+            stage="candidate_feature",
+            should_cancel=should_cancel,
+        )
+        feature_by_path = {
+            str(path): feature for path, feature in feature_records
+        }
+        common_records = [
+            record
+            for record in uncertainty_records
+            if record["eligible"] and record["path"] in feature_by_path
+        ]
+        failures = prediction_failures + feature_failures
+        if not common_records:
+            result = self._failure_result(
+                "hybrid",
+                candidates=candidates,
+                stage="joint_evidence",
+                error="没有候选图像同时具备预测证据和有效视觉特征",
+            )
+            result["failures"] = self._reported_failures(failures)
+            return result
+
+        features = np.vstack(
+            [feature_by_path[record["path"]] for record in common_records]
+        )
+        uncertainty_scores = np.asarray(
+            [record["uncertainty"] for record in common_records],
+            dtype=np.float32,
+        )
+        reference, reference_failures = self._reference_features(
+            labeled_images_dir,
+            should_cancel=should_cancel,
+        )
+        failures.extend(reference_failures)
+        uncertainty_weight, diversity_weight = (
+            self.settings.normalized_hybrid_weights
+        )
+        selected = farthest_first_selection(
+            features,
+            budget=normalized_budget,
+            reference_features=reference,
+            base_scores=uncertainty_scores,
+            base_weight=uncertainty_weight,
+            diversity_weight=diversity_weight,
+        )
+        evidence = []
+        for index, joint_score, diversity_score in selected:
+            prediction = common_records[index]
+            evidence.append(
+                {
+                    **prediction,
+                    "diversity": diversity_score,
+                    "selection_score": joint_score,
+                }
+            )
+
+        evaluated_count = len(common_records)
+        failed_candidate_paths = {
+            failure["path"]
+            for failure in prediction_failures + feature_failures
+            if "path" in failure
+        }
+        return {
+            "sampled_paths": [record["path"] for record in evidence],
+            "scores": [record["selection_score"] for record in evidence],
+            "strategy": "hybrid",
+            "status": self._result_status(
+                evaluated_count,
+                len(failed_candidate_paths),
+            ),
+            "conf_range": (low, high),
+            "model_path": self.model_path,
+            "weights": {
+                "uncertainty": uncertainty_weight,
+                "diversity": diversity_weight,
+            },
+            "policy": {
+                "inference_conf": self.settings.inference_conf,
+                "device": self.settings.inference_device,
+                "no_detection_uncertainty": (
+                    self.settings.no_detection_uncertainty
+                ),
+                "include_no_detections": self.settings.include_no_detections,
+                "feature_grid_size": self.settings.feature_grid_size,
+                "histogram_bins": self.settings.feature_histogram_bins,
+            },
+            "total_candidates": len(candidates),
+            "evaluated_count": evaluated_count,
+            "failed_count": len(failed_candidate_paths),
+            "reference_count": 0 if reference is None else len(reference),
+            "reference_failed_count": len(reference_failures),
+            "coverage": evaluated_count / len(candidates),
+            "evidence": evidence,
+            "failures": self._reported_failures(failures),
+        }
+
+
+__all__ = ["ActiveSampler"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib import import_module
 from pathlib import Path
 
+from yolov8.apps.notification_delivery import notification_delivery_status
 from yolov8.utils.ops_feature_hub_compat_core import _get_project_root, _now_text, _sha1_text, _sort_time_key
 from yolov8.utils.ops_feature_hub_records import OpsInboxMessage
 from yolov8.utils.ops_inbox_helpers import _ops_inbox_priority, _ops_inbox_priority_label
@@ -111,7 +112,7 @@ def _sync_ops_message_inbox_base(
             site_name=str(getattr(item, "site_name", "") or ""),
             tags=["健康预测", str(getattr(item, "risk_level", "") or "提醒")],
             suggestions=suggestions,
-            push_status="已推送" if bool(getattr(item, "notification_sent", False)) else "待推送",
+            push_status=notification_delivery_status(item, not_sent="待发送"),
         )
 
     for item in list(list_runtime_guard_alert_events(project_root=root, limit=limit_per_source) or []):
@@ -126,7 +127,7 @@ def _sync_ops_message_inbox_base(
             ticket_id=str(getattr(item, "ticket_id", "") or ""),
             tags=["运行守护", str(getattr(item, "category", "") or "")],
             suggestions=[str(value) for value in list(getattr(item, "suggestions", []) or []) if str(value).strip()],
-            push_status="已推送" if bool(getattr(item, "notification_sent", False)) else "待推送",
+            push_status=notification_delivery_status(item, not_sent="待发送"),
         )
 
     for item in list(list_model_release_observations(project_root=root, limit=limit_per_source) or []):
@@ -142,7 +143,7 @@ def _sync_ops_message_inbox_base(
             ticket_id=str(getattr(item, "ticket_id", "") or ""),
             tags=["上线观察", str(getattr(item, "status", "") or "")],
             suggestions=[str(value) for value in list(getattr(item, "suggestions", []) or []) if str(value).strip()],
-            push_status="已推送" if bool(getattr(item, "notification_sent", False)) else "待推送",
+            push_status=notification_delivery_status(item, not_sent="待发送"),
         )
 
     for item in list(list_remote_advice_sla_events(project_root=root, limit=limit_per_source) or []):
@@ -157,7 +158,7 @@ def _sync_ops_message_inbox_base(
             reference_path=str(getattr(item, "report_path", "") or ""),
             ticket_id=str(getattr(item, "ticket_id", "") or ""),
             tags=["远程建议", str(getattr(item, "status", "") or "")],
-            push_status="已推送" if bool(getattr(item, "notification_sent", False)) else "待推送",
+            push_status=notification_delivery_status(item, not_sent="待发送"),
         )
 
     for item in list(list_multi_site_batch_tasks(project_root=root, limit=limit_per_source) or []):

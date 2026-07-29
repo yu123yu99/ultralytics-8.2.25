@@ -46,6 +46,8 @@ CJK_FONT_FILE_NAMES: tuple[str, ...] = (
     "PingFang.ttc",
 )
 
+APPLICATION_FONTS_CONFIGURED_PROPERTY = "yolov8_fonts_configured"
+
 
 def _available_font_map(available_families: Iterable[str] | None = None) -> dict[str, str]:
     families = list(available_families) if available_families is not None else QFontDatabase.families()
@@ -193,11 +195,26 @@ def configure_application_fonts(
     return font
 
 
+def ensure_application_fonts(app: QApplication | None = None, point_size: int = 10) -> QFont | None:
+    target_app = app or QApplication.instance()
+    configure_font_substitutions()
+    if target_app is None:
+        return None
+    if target_app.property(APPLICATION_FONTS_CONFIGURED_PROPERTY):
+        return target_app.font()
+
+    font = configure_application_fonts(target_app, point_size=point_size)
+    target_app.setProperty(APPLICATION_FONTS_CONFIGURED_PROPERTY, True)
+    return font
+
+
 __all__ = [
+    "APPLICATION_FONTS_CONFIGURED_PROPERTY",
     "UI_FONT_FALLBACKS",
     "MONO_FONT_FALLBACKS",
     "configure_application_fonts",
     "configure_font_substitutions",
+    "ensure_application_fonts",
     "font_family_stack",
     "iter_font_file_candidates",
     "load_application_font_files",

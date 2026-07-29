@@ -1,5 +1,7 @@
 import sys
 
+import pytest
+
 import yolov8.gui.utils.open_path as open_path_module
 
 
@@ -36,9 +38,37 @@ def test_open_path_passes_argument_list_to_popen(tmp_path, monkeypatch):
         captured["command"] = command
         return dummy_process
 
+    monkeypatch.setattr(
+        open_path_module,
+        "resolve_executable",
+        lambda command, **_kwargs: str(tmp_path / f"trusted-{command}"),
+    )
     monkeypatch.setattr(open_path_module.subprocess, "Popen", fake_popen)
 
     process = open_path_module.open_path(target_dir)
 
     assert process is dummy_process
     assert isinstance(captured["command"], list)
+    assert captured["command"][0].startswith(str(tmp_path))
+
+
+def test_open_path_does_not_launch_when_executable_cannot_be_resolved(
+    tmp_path, monkeypatch
+):
+    target_dir = tmp_path / "clips"
+    target_dir.mkdir()
+
+    def _missing(*_args, **_kwargs):
+        raise FileNotFoundError("missing file manager")
+
+    monkeypatch.setattr(open_path_module, "resolve_executable", _missing)
+    popen = monkeypatch.setattr(
+        open_path_module.subprocess,
+        "Popen",
+        lambda _command: pytest.fail("Popen must not be called"),
+    )
+
+    with pytest.raises(FileNotFoundError, match="missing file manager"):
+        open_path_module.open_path(target_dir)
+
+    assert popen is None

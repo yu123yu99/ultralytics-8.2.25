@@ -322,7 +322,7 @@ class DatasetPurityValidator:
         lines.append(report.get("summary", ""))
         lines.append("")
 
-        for i, issue in enumerate(issues[:max_items]):
+        for issue in issues[:max_items]:
             tag = "❌" if issue.get("severity") == "error" else "⚠️"
             lines.append(f"{tag} [{issue['severity'].upper()}] {issue['file']}")
             lines.append(f"   └─ {issue['issue']}")

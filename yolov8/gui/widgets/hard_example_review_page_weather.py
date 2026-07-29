@@ -31,7 +31,7 @@ def _on_run_weather_aug(self) -> None:
         out_dir = self._weather_output_dir
     else:
         out_dir = str(Path(self._scan_dir).parent / "weather_aug")
-        self._weather_out_lbl.setText(f"weather_aug/ (自动)")
+        self._weather_out_lbl.setText("weather_aug/ (自动)")
         self._weather_out_lbl.setToolTip(out_dir)
 
     # 策略（取 ComboBox 第一个词）
@@ -59,7 +59,7 @@ def _on_run_weather_aug(self) -> None:
     )
     worker.error.connect(
         lambda e: (
-            self._weather_log_lbl.setText(f"❌ {e[:60]}"),
+            self._weather_log_lbl.setText(f"失败: {e[:60]}"),
             self._btn_weather_run.setEnabled(True),
             self._weather_progress.setRange(0, 100),
         )
@@ -84,7 +84,7 @@ def _on_weather_progress(self, cur: int, total: int) -> None:
 def _on_weather_done(self, output_dir: str, count: int) -> None:
     self._weather_progress.setRange(0, 100)
     self._weather_progress.setValue(100)
-    self._weather_log_lbl.setText(f"✅ 完成！共生成 {count} 张增强图片")
+    self._weather_log_lbl.setText(f"完成：共生成 {count} 张增强图片")
     self._status.setText(f"气象增强完成 → {output_dir}")
 
     reply = QMessageBox.question(

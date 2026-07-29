@@ -1,361 +1,350 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-模型解释性模块
-提供Grad-CAM、注意力图、模型决策解释等功能
-"""
+"""Validated model explanations and visual saliency generation."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
-import torch
-import torch.nn.functional as F
-from typing import Dict, List, Optional, Any, Tuple
-from pathlib import Path
-import logging
-from dataclasses import dataclass
 
-try:
-    from ultralytics import YOLO
-    from ultralytics.utils.plotting import Annotator, colors
-except ImportError:
-    YOLO = None
+from yolov8.utils.ai.model_explainer_config import ModelExplainerSettings
+from yolov8.utils.ai.model_explainer_runtime import (
+    atomic_write_image,
+    detection_attention_map,
+    detection_heatmap,
+    feature_importance,
+    generate_gradcam,
+    load_image,
+    normalize_detections,
+    overlay_map,
+    prediction_summary,
+    resolve_output_path,
+    uncertainty_analysis,
+    validate_blur_kernel,
+    validate_image_array,
+    validate_target_class,
+)
+
+ModelFactory = Callable[[str], Any]
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class ExplanationResult:
-    """解释结果"""
+    """Structured in-memory explanation result."""
 
     heatmap: Optional[np.ndarray] = None
     attention_map: Optional[np.ndarray] = None
-    prediction_summary: Optional[Dict[str, Any]] = None
-    uncertainty_analysis: Optional[Dict[str, Any]] = None
-    feature_importance: Optional[Dict[str, float]] = None
+    prediction_summary: Optional[dict[str, Any]] = None
+    uncertainty_analysis: Optional[dict[str, Any]] = None
+    feature_importance: Optional[dict[str, float]] = None
 
 
 class ModelExplainer:
-    """
-    模型解释器
-    提供模型决策的可视化和解释
-    """
+    """Explain YOLO predictions with validated statistics and visual maps."""
 
-    def __init__(self, model_path: str, logger: Optional[logging.Logger] = None, target_layer: Optional[str] = None):
-        """
-        初始化模型解释器
-
-        Args:
-            model_path: 模型路径
-            logger: 日志记录器
-            target_layer: 目标层名称（用于Grad-CAM）
-        """
-        self.logger = logger or logging.getLogger(__name__)
-        self.model_path = model_path
-
-        # 加载模型
-        if YOLO is None:
-            raise ImportError("ultralytics未安装，无法使用模型解释功能")
-
-        try:
-            self.model = YOLO(model_path)
-            self.logger.info(f"模型已加载: {model_path}")
-        except Exception as e:
-            self.logger.error(f"模型加载失败: {e}")
-            raise
-
-        # 目标层（用于Grad-CAM）
-        self.target_layer = target_layer
-
-        # 统计信息
+    def __init__(
+        self,
+        model_path: str,
+        logger: Optional[logging.Logger] = None,
+        target_layer: Optional[str] = None,
+        *,
+        cfg: Any = None,
+        model_factory: Optional[ModelFactory] = None,
+    ) -> None:
+        if not isinstance(model_path, (str, Path)) or not str(model_path).strip():
+            raise ValueError("model_path must be a non-empty path or model identifier")
+        if target_layer is not None and (not isinstance(target_layer, str) or not target_layer.strip()):
+            raise ValueError("target_layer must be a non-empty string or None")
+        self.logger = logger if logger is not None else logging.getLogger(__name__)
+        self.model_path = str(model_path)
+        self.target_layer = target_layer.strip() if target_layer is not None else None
+        self.settings = ModelExplainerSettings.from_config(cfg)
+        self._state_lock = threading.RLock()
+        self._inference_lock = threading.RLock()
+        self._closed = False
         self._total_explanations = 0
+        self._successful_explanations = 0
+        self._failed_operations = 0
+        self._gradcam_attempts = 0
         self._gradcam_generated = 0
+        self._gradcam_fallbacks = 0
+        self._attention_map_attempts = 0
         self._attention_maps_generated = 0
+        factory = model_factory if model_factory is not None else self._default_model_factory
+        try:
+            self.model = factory(self.model_path)
+        except Exception:
+            self.logger.exception("Failed to load model: %s", self.model_path)
+            raise
+        self.logger.info("Model loaded for explanation: %s", self.model_path)
 
     def explain_model_decision(
-        self, image: np.ndarray, detections: List[Dict[str, Any]], model: Optional[Any] = None
-    ) -> Dict[str, Any]:
-        """
-        解释模型决策
-
-        Args:
-            image: 输入图像
-            detections: 检测结果列表
-            model: 模型实例（可选）
-
-        Returns:
-            解释结果字典
-        """
-        if model is None:
-            model = self.model
-
-        self._total_explanations += 1
-
-        # 计算预测摘要
-        prediction_summary = self._compute_prediction_summary(detections)
-
-        # 不确定性分析
-        uncertainty_analysis = self._analyze_uncertainty(detections)
-
-        # 特征重要性（简化版）
-        feature_importance = self._compute_feature_importance(detections)
-
-        return {
-            "total_predictions": len(detections),
-            "prediction_summary": prediction_summary,
-            "uncertainty_analysis": uncertainty_analysis,
-            "feature_importance": feature_importance,
-        }
+        self,
+        image: np.ndarray,
+        detections: list[dict[str, Any]],
+        model: Optional[Any] = None,
+    ) -> dict[str, Any]:
+        """Return deterministic confidence, uncertainty, and spatial evidence."""
+        self._ensure_open()
+        validated_image = validate_image_array(image)
+        with self._state_lock:
+            self._total_explanations += 1
+        try:
+            normalized = normalize_detections(detections, validated_image.shape)
+            summary = prediction_summary(normalized)
+            uncertainty = uncertainty_analysis(
+                normalized,
+                medium_threshold=self.settings.medium_confidence_threshold,
+                low_threshold=self.settings.low_uncertainty_threshold,
+            )
+            importance = feature_importance(normalized, validated_image.shape)
+            active_model = model if model is not None else self.model
+            result = {
+                "total_predictions": len(normalized),
+                "prediction_summary": summary,
+                "uncertainty_analysis": uncertainty,
+                "feature_importance": importance,
+                "model_backend": type(active_model).__name__,
+                "image_size": {
+                    "width": int(validated_image.shape[1]),
+                    "height": int(validated_image.shape[0]),
+                },
+            }
+        except Exception:
+            self._record_failure()
+            raise
+        with self._state_lock:
+            self._successful_explanations += 1
+        return result
 
     def generate_gradcam(
-        self, image_path: str, output_path: Optional[str] = None, target_class: Optional[int] = None
+        self,
+        image_path: str,
+        output_path: Optional[str] = None,
+        target_class: Optional[int] = None,
     ) -> Optional[str]:
-        """
-        生成Grad-CAM热力图
-
-        Args:
-            image_path: 图像路径
-            output_path: 输出路径（可选）
-            target_class: 目标类别ID（可选）
-
-        Returns:
-            输出路径（如果成功）
-        """
+        """Generate and atomically save a true Grad-CAM visualization."""
+        self._ensure_open()
+        source_path, image = load_image(image_path)
+        class_id = validate_target_class(target_class)
+        destination = resolve_output_path(
+            source_path,
+            output_path,
+            self.settings.output_dir,
+            "gradcam",
+        )
+        with self._state_lock:
+            self._gradcam_attempts += 1
         try:
-            # 读取图像
-            image = cv2.imread(image_path)
-            if image is None:
-                self.logger.error(f"无法读取图像: {image_path}")
-                return None
-
-            # 执行预测
-            results = self.model(image)
-
-            if not results or len(results) == 0:
-                self.logger.warning("未检测到目标，无法生成Grad-CAM")
-                return None
-
-            result = results[0]
-
-            # 简化版Grad-CAM：基于检测框生成热力图
-            heatmap = self._generate_simple_heatmap(image, result, target_class)
-
-            # 叠加热力图
-            heatmap_overlay = self._overlay_heatmap(image, heatmap)
-
-            # 保存结果
-            if output_path is None:
-                output_path = str(Path(image_path).parent / f"gradcam_{Path(image_path).name}")
-
-            cv2.imwrite(output_path, heatmap_overlay)
-            self._gradcam_generated += 1
-            self.logger.info(f"Grad-CAM已生成: {output_path}")
-
-            return output_path
-
-        except Exception as e:
-            self.logger.error(f"生成Grad-CAM失败: {e}")
+            with self._inference_lock:
+                try:
+                    heatmap = generate_gradcam(
+                        self.model,
+                        image,
+                        image_size=self.settings.image_size,
+                        device=self.settings.device,
+                        target_layer=self.target_layer,
+                        target_class=class_id,
+                    )
+                except Exception as gradcam_error:
+                    if not self.settings.fallback_to_detection_heatmap:
+                        raise
+                    self.logger.warning(
+                        "True Grad-CAM failed; using detection heatmap fallback: %s",
+                        gradcam_error,
+                    )
+                    result = self._predict_first(image)
+                    heatmap = detection_heatmap(
+                        image.shape,
+                        result,
+                        target_class=class_id,
+                    )
+                    with self._state_lock:
+                        self._gradcam_fallbacks += 1
+            overlay = overlay_map(
+                image,
+                heatmap,
+                alpha=self.settings.gradcam_alpha,
+                colormap=cv2.COLORMAP_JET,
+            )
+            atomic_write_image(destination, overlay)
+        except Exception:
+            self._record_failure()
+            self.logger.exception("Failed to generate Grad-CAM for %s", source_path)
             return None
+        with self._state_lock:
+            self._gradcam_generated += 1
+        self.logger.info("Grad-CAM generated: %s", destination)
+        return str(destination)
 
     def generate_attention_map(
-        self, image_path: str, output_path: Optional[str] = None, blur_kernel: int = 21
+        self,
+        image_path: str,
+        output_path: Optional[str] = None,
+        blur_kernel: Optional[int] = None,
     ) -> Optional[str]:
-        """
-        生成注意力图
-
-        Args:
-            image_path: 图像路径
-            output_path: 输出路径（可选）
-            blur_kernel: 高斯模糊核大小
-
-        Returns:
-            输出路径（如果成功）
-        """
+        """Generate a confidence-weighted detection attention visualization."""
+        self._ensure_open()
+        source_path, image = load_image(image_path)
+        kernel = validate_blur_kernel(
+            self.settings.attention_blur_kernel if blur_kernel is None else blur_kernel
+        )
+        destination = resolve_output_path(
+            source_path,
+            output_path,
+            self.settings.output_dir,
+            "attention",
+        )
+        with self._state_lock:
+            self._attention_map_attempts += 1
         try:
-            # 读取图像
-            image = cv2.imread(image_path)
-            if image is None:
-                self.logger.error(f"无法读取图像: {image_path}")
-                return None
-
-            # 执行预测
-            results = self.model(image)
-
-            if not results or len(results) == 0:
-                self.logger.warning("未检测到目标，无法生成注意力图")
-                return None
-
-            result = results[0]
-
-            # 生成注意力图（基于检测置信度）
-            attention_map = self._generate_attention_map_from_detections(image, result)
-
-            # 应用高斯模糊
-            if blur_kernel > 0:
-                attention_map = cv2.GaussianBlur(attention_map, (blur_kernel, blur_kernel), 0)
-
-            # 叠加注意力图
-            attention_overlay = self._overlay_attention(image, attention_map)
-
-            # 保存结果
-            if output_path is None:
-                output_path = str(Path(image_path).parent / f"attention_{Path(image_path).name}")
-
-            cv2.imwrite(output_path, attention_overlay)
-            self._attention_maps_generated += 1
-            self.logger.info(f"注意力图已生成: {output_path}")
-
-            return output_path
-
-        except Exception as e:
-            self.logger.error(f"生成注意力图失败: {e}")
+            with self._inference_lock:
+                result = self._predict_first(image)
+            attention = detection_attention_map(
+                image.shape,
+                result,
+                sigma_scale=self.settings.attention_sigma_scale,
+            )
+            if kernel > 0:
+                attention = cv2.GaussianBlur(attention, (kernel, kernel), 0)
+            overlay = overlay_map(
+                image,
+                attention,
+                alpha=self.settings.attention_alpha,
+                colormap=cv2.COLORMAP_HOT,
+            )
+            atomic_write_image(destination, overlay)
+        except Exception:
+            self._record_failure()
+            self.logger.exception("Failed to generate attention map for %s", source_path)
             return None
+        with self._state_lock:
+            self._attention_maps_generated += 1
+        self.logger.info("Attention map generated: %s", destination)
+        return str(destination)
 
-    def _compute_prediction_summary(self, detections: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """计算预测摘要"""
-        if not detections:
-            return {"average_confidence": 0.0, "min_confidence": 0.0, "max_confidence": 0.0, "total_detections": 0}
+    def get_statistics(self) -> dict[str, Any]:
+        """Return an isolated, thread-safe statistics snapshot."""
+        with self._state_lock:
+            total_operations = (
+                self._total_explanations
+                + self._gradcam_attempts
+                + self._attention_map_attempts
+            )
+            successful_operations = (
+                self._successful_explanations
+                + self._gradcam_generated
+                + self._attention_maps_generated
+            )
+            return {
+                "total_explanations": self._total_explanations,
+                "successful_explanations": self._successful_explanations,
+                "gradcam_attempts": self._gradcam_attempts,
+                "gradcam_generated": self._gradcam_generated,
+                "gradcam_fallbacks": self._gradcam_fallbacks,
+                "attention_map_attempts": self._attention_map_attempts,
+                "attention_maps_generated": self._attention_maps_generated,
+                "failed_operations": self._failed_operations,
+                "success_rate": (
+                    successful_operations / total_operations
+                    if total_operations
+                    else 0.0
+                ),
+                "closed": self._closed,
+            }
 
-        confidences = [d.get("confidence", 0.0) for d in detections]
+    def reset_statistics(self) -> None:
+        with self._state_lock:
+            self._ensure_open_locked()
+            self._total_explanations = 0
+            self._successful_explanations = 0
+            self._failed_operations = 0
+            self._gradcam_attempts = 0
+            self._gradcam_generated = 0
+            self._gradcam_fallbacks = 0
+            self._attention_map_attempts = 0
+            self._attention_maps_generated = 0
 
-        return {
-            "average_confidence": np.mean(confidences),
-            "min_confidence": np.min(confidences),
-            "max_confidence": np.max(confidences),
-            "total_detections": len(detections),
-        }
+    def close(self) -> None:
+        with self._inference_lock:
+            with self._state_lock:
+                if self._closed:
+                    return
+                self._closed = True
+                model = self.model
+            closer = getattr(model, "close", None)
+            if not callable(closer):
+                return
+            try:
+                closer()
+            except Exception:
+                self.logger.exception("Failed to close model explainer backend")
 
-    def _analyze_uncertainty(self, detections: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """分析不确定性"""
-        if not detections:
-            return {"uncertainty_level": "high", "average_confidence": 0.0}
+    def __enter__(self) -> "ModelExplainer":
+        self._ensure_open()
+        return self
 
-        confidences = [d.get("confidence", 0.0) for d in detections]
-        avg_conf = np.mean(confidences)
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
 
-        if avg_conf >= 0.8:
-            uncertainty_level = "low"
-        elif avg_conf >= 0.5:
-            uncertainty_level = "medium"
-        else:
-            uncertainty_level = "high"
+    def _predict_first(self, image: np.ndarray) -> Any:
+        results = self.model.predict(
+            image,
+            conf=self.settings.confidence,
+            iou=self.settings.iou,
+            imgsz=self.settings.image_size,
+            device=self.settings.device,
+            verbose=False,
+        )
+        if isinstance(results, (str, bytes)) or not hasattr(results, "__len__") or len(results) == 0:
+            raise RuntimeError("Model prediction returned no result objects")
+        return results[0]
 
-        return {
-            "uncertainty_level": uncertainty_level,
-            "average_confidence": avg_conf,
-            "confidence_std": np.std(confidences),
-        }
+    def _record_failure(self) -> None:
+        with self._state_lock:
+            self._failed_operations += 1
 
-    def _compute_feature_importance(self, detections: List[Dict[str, Any]]) -> Dict[str, float]:
-        """计算特征重要性（简化版）"""
-        if not detections:
-            return {}
+    def _ensure_open(self) -> None:
+        with self._state_lock:
+            self._ensure_open_locked()
 
-        # 基于检测框大小和置信度计算重要性
-        importance = {}
-        for i, det in enumerate(detections):
-            bbox = det.get("bbox", [])
-            if len(bbox) == 4:
-                width = bbox[2] - bbox[0]
-                height = bbox[3] - bbox[1]
-                area = width * height
-                conf = det.get("confidence", 0.0)
-                importance[f"detection_{i}"] = area * conf
+    def _ensure_open_locked(self) -> None:
+        if self._closed:
+            raise RuntimeError("ModelExplainer is closed")
 
-        return importance
-
-    def _generate_simple_heatmap(
-        self, image: np.ndarray, result: Any, target_class: Optional[int] = None
-    ) -> np.ndarray:
-        """生成简化的热力图"""
-        h, w = image.shape[:2]
-        heatmap = np.zeros((h, w), dtype=np.float32)
-
-        if hasattr(result, "boxes") and result.boxes is not None:
-            boxes = result.boxes
-            confidences = boxes.conf.cpu().numpy() if hasattr(boxes.conf, "cpu") else boxes.conf
-            classes = boxes.cls.cpu().numpy() if hasattr(boxes.cls, "cpu") else boxes.cls
-            xyxy = boxes.xyxy.cpu().numpy() if hasattr(boxes.xyxy, "cpu") else boxes.xyxy
-
-            for i, (box, conf, cls) in enumerate(zip(xyxy, confidences, classes)):
-                if target_class is not None and int(cls) != target_class:
-                    continue
-
-                x1, y1, x2, y2 = map(int, box)
-                x1, y1 = max(0, x1), max(0, y1)
-                x2, y2 = min(w, x2), min(h, y2)
-
-                # 在检测框区域添加热力值
-                heatmap[y1:y2, x1:x2] += conf
-
-        # 归一化
-        if heatmap.max() > 0:
-            heatmap = heatmap / heatmap.max()
-
-        return heatmap
-
-    def _generate_attention_map_from_detections(self, image: np.ndarray, result: Any) -> np.ndarray:
-        """从检测结果生成注意力图"""
-        h, w = image.shape[:2]
-        attention_map = np.zeros((h, w), dtype=np.float32)
-
-        if hasattr(result, "boxes") and result.boxes is not None:
-            boxes = result.boxes
-            confidences = boxes.conf.cpu().numpy() if hasattr(boxes.conf, "cpu") else boxes.conf
-            xyxy = boxes.xyxy.cpu().numpy() if hasattr(boxes.xyxy, "cpu") else boxes.xyxy
-
-            for box, conf in zip(xyxy, confidences):
-                x1, y1, x2, y2 = map(int, box)
-                x1, y1 = max(0, x1), max(0, y1)
-                x2, y2 = min(w, x2), min(h, y2)
-
-                # 在检测框区域添加注意力值
-                attention_map[y1:y2, x1:x2] += conf
-
-        # 归一化
-        if attention_map.max() > 0:
-            attention_map = attention_map / attention_map.max()
-
-        return attention_map
-
-    def _overlay_heatmap(self, image: np.ndarray, heatmap: np.ndarray, alpha: float = 0.4) -> np.ndarray:
-        """叠加热力图到图像"""
-        # 转换为彩色热力图
-        heatmap_colored = cv2.applyColorMap((heatmap * 255).astype(np.uint8), cv2.COLORMAP_JET)
-
-        # 叠加
-        overlay = cv2.addWeighted(image, 1 - alpha, heatmap_colored, alpha, 0)
-
-        return overlay
-
-    def _overlay_attention(self, image: np.ndarray, attention_map: np.ndarray, alpha: float = 0.4) -> np.ndarray:
-        """叠加注意力图到图像"""
-        # 转换为彩色注意力图
-        attention_colored = cv2.applyColorMap((attention_map * 255).astype(np.uint8), cv2.COLORMAP_HOT)
-
-        # 叠加
-        overlay = cv2.addWeighted(image, 1 - alpha, attention_colored, alpha, 0)
-
-        return overlay
-
-    def get_statistics(self) -> Dict[str, Any]:
-        """获取统计信息"""
-        return {
-            "total_explanations": self._total_explanations,
-            "gradcam_generated": self._gradcam_generated,
-            "attention_maps_generated": self._attention_maps_generated,
-        }
+    @staticmethod
+    def _default_model_factory(model_path: str) -> Any:
+        try:
+            from ultralytics import YOLO
+        except ImportError as exc:
+            raise ImportError("ultralytics is required for model explanations") from exc
+        return YOLO(model_path)
 
 
 def create_model_explainer(
-    model_path: str, logger: Optional[logging.Logger] = None, target_layer: Optional[str] = None
+    model_path: str,
+    logger: Optional[logging.Logger] = None,
+    target_layer: Optional[str] = None,
+    *,
+    cfg: Any = None,
+    model_factory: Optional[ModelFactory] = None,
 ) -> ModelExplainer:
-    """
-    创建模型解释器实例
+    """Create a configured model explainer."""
+    return ModelExplainer(
+        model_path,
+        logger,
+        target_layer,
+        cfg=cfg,
+        model_factory=model_factory,
+    )
 
-    Args:
-        model_path: 模型路径
-        logger: 日志记录器
-        target_layer: 目标层名称
 
-    Returns:
-        ModelExplainer实例
-    """
-    return ModelExplainer(model_path, logger, target_layer)
+__all__ = [
+    "ExplanationResult",
+    "ModelExplainer",
+    "create_model_explainer",
+]

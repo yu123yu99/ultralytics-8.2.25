@@ -3,6 +3,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import yolov8.utils.ops_feature_hub as ops_hub
 from yolov8.utils.model_artifacts import record_model_validation_result
 from yolov8.utils.ops_feature_hub import (
     ACTIVE_LEARNING_STATUS_ACCEPTED,
@@ -10,7 +11,6 @@ from yolov8.utils.ops_feature_hub import (
     apply_model_recommendation,
     apply_gui_localization_fix_candidates,
     archive_field_acceptance_report,
-    build_camera_health_history_view,
     build_camera_health_history_preview,
     build_camera_policy_summary,
     build_dataset_version_diff,
@@ -27,9 +27,7 @@ from yolov8.utils.ops_feature_hub import (
     enqueue_resource_guard_task,
     evaluate_camera_health_and_degrade,
     export_active_learning_manifest,
-    export_camera_health_history_view,
     export_field_acceptance_report,
-    export_field_acceptance_report_bundle,
     export_production_audit_report,
     export_production_review_report,
     execute_scheduled_validation_job,
@@ -38,9 +36,7 @@ from yolov8.utils.ops_feature_hub import (
     generate_validation_report_bundle,
     get_camera_inference_policy,
     list_active_learning_samples,
-    list_alert_replay_simulation_reports,
     list_alert_tickets,
-    list_camera_health_camera_options,
     list_camera_health_period_reports,
     list_camera_health_snapshots,
     list_dataset_governance_tasks,
@@ -48,7 +44,6 @@ from yolov8.utils.ops_feature_hub import (
     list_dataset_version_snapshots,
     list_field_acceptance_reports,
     list_gui_localization_fix_candidates,
-    list_new_gui_localization_files,
     list_model_release_records,
     list_resource_queue_items,
     list_site_restore_events,
@@ -58,8 +53,6 @@ from yolov8.utils.ops_feature_hub import (
     list_stability_samples,
     list_training_schedule_records,
     preview_site_backup_restore,
-    push_alert_replay_false_positive_samples,
-    query_field_acceptance_reports,
     recommend_model_for_dataset,
     record_active_learning_sample,
     record_dataset_quality_result,
@@ -75,9 +68,7 @@ from yolov8.utils.ops_feature_hub import (
     run_due_training_schedules,
     run_field_upgrade_assistant,
     run_stability_inspection,
-    save_alert_replay_report_ticket,
     save_camera_inference_policy,
-    save_camera_inference_policy_batch,
     save_training_schedule,
     summarize_active_learning_status,
     summarize_dataset_governance_tasks,
@@ -230,7 +221,11 @@ def test_validation_report_bundle_exports_all_formats(tmp_path):
         checked_at=datetime(2026, 4, 20, 10, 0, 0),
     )
 
-    assert Path(bundle.markdown_path).read_text(encoding="utf-8").startswith("# 模型验证报告")
+    assert (
+        Path(bundle.markdown_path)
+        .read_text(encoding="utf-8")
+        .startswith("# 模型验证报告")
+    )
     assert Path(bundle.html_path).is_file()
     assert Path(bundle.pdf_path).read_bytes().startswith(b"%PDF")
     assert Path(bundle.json_path).is_file()
@@ -247,13 +242,23 @@ def test_dataset_quality_leaderboard_records_and_sorts(tmp_path):
     record_dataset_quality_result(
         img_a,
         lbl_a,
-        {"overall_score": 76, "total_images": 10, "errors": ["坏图"], "warnings": [], "recommendations": ["修复坏图"]},
+        {
+            "overall_score": 76,
+            "total_images": 10,
+            "errors": ["坏图"],
+            "warnings": [],
+            "recommendations": ["修复坏图"],
+        },
         project_root=tmp_path,
     )
     record_dataset_quality_result(
         img_b,
         lbl_b,
-        {"overall_score": 93, "total_images": 8, "class_distribution": {"0": 8, "1": 1}},
+        {
+            "overall_score": 93,
+            "total_images": 8,
+            "class_distribution": {"0": 8, "1": 1},
+        },
         project_root=tmp_path,
     )
 
@@ -273,11 +278,17 @@ def test_production_review_and_delivery_package_and_active_pool(tmp_path):
         project_root=tmp_path,
     )
     assert report.event_count == 3
-    assert "生产运行记录与告警复盘" in Path(report.markdown_path).read_text(encoding="utf-8")
+    assert "生产运行记录与告警复盘" in Path(report.markdown_path).read_text(
+        encoding="utf-8"
+    )
 
     model_path = _prepare_model(tmp_path, "site_best.pt")
-    (tmp_path / "config.yaml").write_text("prediction:\n  model_path: yolov8/weights/site_best.pt\n", encoding="utf-8")
-    package = create_field_delivery_package(model_path, project_root=tmp_path, include_health=False)
+    (tmp_path / "config.yaml").write_text(
+        "prediction:\n  model_path: yolov8/weights/site_best.pt\n", encoding="utf-8"
+    )
+    package = create_field_delivery_package(
+        model_path, project_root=tmp_path, include_health=False
+    )
     assert Path(package.manifest_path).is_file()
     assert Path(package.zip_path).is_file()
     assert (Path(package.package_dir) / "脚本" / "启动GUI.bat").is_file()
@@ -293,7 +304,10 @@ def test_production_review_and_delivery_package_and_active_pool(tmp_path):
         project_root=tmp_path,
     )
     assert Path(sample.stored_image).is_file()
-    assert list_active_learning_samples(project_root=tmp_path)[0].sample_id == sample.sample_id
+    assert (
+        list_active_learning_samples(project_root=tmp_path)[0].sample_id
+        == sample.sample_id
+    )
     assert export_active_learning_manifest(project_root=tmp_path).is_file()
 
 
@@ -333,7 +347,9 @@ def test_active_learning_pool_status_can_transition_and_filter(tmp_path):
     )
     assert [item.sample_id for item in filtered] == [sample.sample_id]
 
-    summary = summarize_active_learning_status(list_active_learning_samples(project_root=tmp_path))
+    summary = summarize_active_learning_status(
+        list_active_learning_samples(project_root=tmp_path)
+    )
     assert summary[ACTIVE_LEARNING_STATUS_TRAINING] == 1
 
     manifest = export_active_learning_manifest(
@@ -365,10 +381,17 @@ def test_model_gray_release_and_rollback_can_switch_default(tmp_path):
     assert release.approved_by == "运维主管"
     assert release.release_signature
     assert config.get("prediction.model_path") == "yolov8/weights/site_best.pt"
-    assert summarize_model_release_status(project_root=tmp_path)["rollback_ready"] is True
-    assert list_model_release_records(project_root=tmp_path)[0].model_path == "yolov8/weights/site_best.pt"
+    assert (
+        summarize_model_release_status(project_root=tmp_path)["rollback_ready"] is True
+    )
+    assert (
+        list_model_release_records(project_root=tmp_path)[0].model_path
+        == "yolov8/weights/site_best.pt"
+    )
 
-    rolled_back = rollback_latest_gray_release(config=config, reason="验证回退", project_root=tmp_path)
+    rolled_back = rollback_latest_gray_release(
+        config=config, reason="验证回退", project_root=tmp_path
+    )
     assert rolled_back.rolled_back is True
     assert rolled_back.rollback_reason == "验证回退"
     assert config.get("prediction.model_path") == "yolov8/weights/base.pt"
@@ -383,20 +406,34 @@ def test_dataset_version_snapshot_and_diff_can_be_recorded(tmp_path):
     previous_record = record_dataset_quality_result(
         img_dir,
         lbl_dir,
-        {"overall_score": 80, "total_images": 80, "bad_images": ["a.jpg"], "empty_labels": [1], "class_distribution": {"person": 80, "helmet": 2}},
+        {
+            "overall_score": 80,
+            "total_images": 80,
+            "bad_images": ["a.jpg"],
+            "empty_labels": [1],
+            "class_distribution": {"person": 80, "helmet": 2},
+        },
         project_root=tmp_path,
     )
     current_record = record_dataset_quality_result(
         img_dir,
         lbl_dir,
-        {"overall_score": 91, "total_images": 120, "bad_images": [], "empty_labels": [], "class_distribution": {"person": 100, "helmet": 20}},
+        {
+            "overall_score": 91,
+            "total_images": 120,
+            "bad_images": [],
+            "empty_labels": [],
+            "class_distribution": {"person": 100, "helmet": 20},
+        },
         project_root=tmp_path,
     )
 
     previous = record_dataset_version_snapshot(previous_record, project_root=tmp_path)
     current = record_dataset_version_snapshot(current_record, project_root=tmp_path)
 
-    snapshots = list_dataset_version_snapshots(dataset_key=current.dataset_key, project_root=tmp_path)
+    snapshots = list_dataset_version_snapshots(
+        dataset_key=current.dataset_key, project_root=tmp_path
+    )
     assert len(snapshots) >= 2
 
     diff = build_dataset_version_diff(current, previous)
@@ -422,7 +459,9 @@ def test_training_schedule_center_can_save_and_trigger_due_tasks(tmp_path):
     triggered = run_due_training_schedules(
         project_root=tmp_path,
         now=datetime(2026, 4, 22, 2, 0, 0),
-        execute_train=lambda item: train_runs.append(item.schedule_id) or "已提交训练任务 #9",
+        execute_train=lambda item: (
+            train_runs.append(item.schedule_id) or "已提交训练任务 #9"
+        ),
     )
     assert train_runs == [record.schedule_id]
     assert triggered[0].last_status == "已提交训练任务 #9"
@@ -449,7 +488,9 @@ def test_scheduled_validation_job_can_write_history_and_report(tmp_path):
 
 def test_alert_ticket_camera_policy_and_upgrade_assistant_smoke(tmp_path):
     model_path = _prepare_model(tmp_path, "site_best.pt")
-    package = create_field_delivery_package(model_path, project_root=tmp_path, include_health=False)
+    package = create_field_delivery_package(
+        model_path, project_root=tmp_path, include_health=False
+    )
 
     ticket = create_alert_ticket(
         {
@@ -507,15 +548,29 @@ def test_stability_backup_governance_guard_and_dashboard_smoke(tmp_path):
         fps=12.5,
     )
     assert Path(stability.report_path).is_file()
-    assert list_stability_inspections(project_root=tmp_path)[0].report_path == stability.report_path
-    sample = record_stability_sample(project_root=tmp_path, app_started_at=time.time() - 1800, fps=13.5)
+    assert (
+        list_stability_inspections(project_root=tmp_path)[0].report_path
+        == stability.report_path
+    )
+    sample = record_stability_sample(
+        project_root=tmp_path, app_started_at=time.time() - 1800, fps=13.5
+    )
     assert sample.fps == 13.5
-    assert list_stability_samples(project_root=tmp_path)[0].sampled_at == sample.sampled_at
-    daily_report = generate_stability_period_report(project_root=tmp_path, period="daily")
-    weekly_report = generate_stability_period_report(project_root=tmp_path, period="weekly")
+    assert (
+        list_stability_samples(project_root=tmp_path)[0].sampled_at == sample.sampled_at
+    )
+    daily_report = generate_stability_period_report(
+        project_root=tmp_path, period="daily"
+    )
+    weekly_report = generate_stability_period_report(
+        project_root=tmp_path, period="weekly"
+    )
     assert Path(daily_report.report_path).is_file()
     assert Path(weekly_report.report_path).is_file()
-    assert list_stability_period_reports(project_root=tmp_path)[0].period in {"daily", "weekly"}
+    assert list_stability_period_reports(project_root=tmp_path)[0].period in {
+        "daily",
+        "weekly",
+    }
 
     img_dir = tmp_path / "dataset_c" / "images"
     lbl_dir = tmp_path / "dataset_c" / "labels"
@@ -536,19 +591,27 @@ def test_stability_backup_governance_guard_and_dashboard_smoke(tmp_path):
     )
     governance_tasks = create_dataset_governance_tasks(quality, project_root=tmp_path)
     assert governance_tasks
-    assert list_dataset_governance_tasks(project_root=tmp_path, dataset_key=quality.dataset_key)
+    assert list_dataset_governance_tasks(
+        project_root=tmp_path, dataset_key=quality.dataset_key
+    )
     updated_governance = update_dataset_governance_task(
         governance_tasks[0].task_id,
         project_root=tmp_path,
         status="已完成",
     )
     assert updated_governance.status == "已完成"
-    governance_summary = summarize_dataset_governance_tasks(project_root=tmp_path, dataset_key=quality.dataset_key)
+    governance_summary = summarize_dataset_governance_tasks(
+        project_root=tmp_path, dataset_key=quality.dataset_key
+    )
     assert governance_summary["已完成"] == 1
 
-    backup = create_site_backup_package(project_root=tmp_path, include_weights=False, note="单元测试备份")
+    backup = create_site_backup_package(
+        project_root=tmp_path, include_weights=False, note="单元测试备份"
+    )
     assert Path(backup.zip_path).is_file()
-    assert list_site_backup_records(project_root=tmp_path)[0].backup_id == backup.backup_id
+    assert (
+        list_site_backup_records(project_root=tmp_path)[0].backup_id == backup.backup_id
+    )
     verification = verify_site_backup_package(backup.backup_dir, project_root=tmp_path)
     assert verification["ok"]
     preview = preview_site_backup_restore(backup.backup_dir, project_root=tmp_path)
@@ -563,12 +626,17 @@ def test_stability_backup_governance_guard_and_dashboard_smoke(tmp_path):
     assert restored["modules"] == ["config"]
     assert list_site_restore_events(project_root=tmp_path)
 
-    guard = check_training_resource_guard(project_root=tmp_path, min_disk_gb=0, min_gpu_free_mb=0)
+    guard = check_training_resource_guard(
+        project_root=tmp_path, min_disk_gb=0, min_gpu_free_mb=0
+    )
     assert guard.disk_free_gb >= 0
     assert isinstance(guard.suggestions, list)
     queued = enqueue_resource_guard_task(
         "scheduled_validate",
-        {"model_path": "yolov8/weights/site_best.pt", "dataset_path": "data/factory.yaml"},
+        {
+            "model_path": "yolov8/weights/site_best.pt",
+            "dataset_path": "data/factory.yaml",
+        },
         project_root=tmp_path,
         issue="CUDA 显存不足",
     )
@@ -638,7 +706,11 @@ def test_gui_i18n_alert_replay_camera_health_and_acceptance_reports(tmp_path):
                     "id": "rule_helmet",
                     "name": "未戴安全帽报警",
                     "enabled": True,
-                    "condition": {"class_name": "no_helmet", "min_count": 1, "min_conf": 0.4},
+                    "condition": {
+                        "class_name": "no_helmet",
+                        "min_count": 1,
+                        "min_conf": 0.4,
+                    },
                     "actions": ["log"],
                 }
             ],
@@ -646,7 +718,9 @@ def test_gui_i18n_alert_replay_camera_health_and_acceptance_reports(tmp_path):
         ),
         encoding="utf-8",
     )
-    (tmp_path / "config.yaml").write_text("prediction:\n  model_path: yolov8/weights/site_best.pt\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(
+        "prediction:\n  model_path: yolov8/weights/site_best.pt\n", encoding="utf-8"
+    )
     _prepare_model(tmp_path, "site_best.pt")
 
     i18n_report = run_gui_localization_audit(project_root=tmp_path)
@@ -685,7 +759,9 @@ def test_gui_i18n_alert_replay_camera_health_and_acceptance_reports(tmp_path):
     assert "摄像头 cam_a" in replay.filter_summary
     assert replay.selected_filters["camera_id"] == "cam_a"
 
-    save_camera_inference_policy("cam_a", "A门", source="rtsp://camera-a", confidence=0.25, project_root=tmp_path)
+    save_camera_inference_policy(
+        "cam_a", "A门", source="rtsp://camera-a", confidence=0.25, project_root=tmp_path
+    )
     health_records = evaluate_camera_health_and_degrade(
         project_root=tmp_path,
         stats_by_camera={"cam_a": {"fps": 2.0, "drop_count": 3}},
@@ -693,7 +769,9 @@ def test_gui_i18n_alert_replay_camera_health_and_acceptance_reports(tmp_path):
     )
     assert health_records[0].score < 70
     assert "已" in health_records[0].degrade_action
-    save_camera_inference_policy("cam_b", "B门", source="rtsp://camera-b", confidence=0.25, project_root=tmp_path)
+    save_camera_inference_policy(
+        "cam_b", "B门", source="rtsp://camera-b", confidence=0.25, project_root=tmp_path
+    )
     stale_records = evaluate_camera_health_and_degrade(
         project_root=tmp_path,
         stats_by_camera={"cam_b": {"fps": 15.0, "last_seen": time.time() - 120}},
@@ -714,14 +792,54 @@ def test_gui_i18n_alert_replay_camera_health_and_acceptance_reports(tmp_path):
     assert acceptance.alert_rule_count == 1
 
 
-def test_camera_history_acceptance_center_gui_fix_and_gate_checks(tmp_path, monkeypatch):
+def test_gui_fix_candidate_loading_normalizes_and_filters_confidence(tmp_path):
+    index_path = ops_hub._gui_localization_fix_index_path(tmp_path)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    base = {
+        "file_path": "yolov8/gui/widgets/sample_page.py",
+        "line_no": 12,
+        "source_text": "Start Export",
+        "suggested_text": "开始导出",
+        "english_terms": ["Start", "Export"],
+        "applied": False,
+        "selected": False,
+    }
+    rows = [
+        base | {"candidate_id": "valid", "confidence": "0.75"},
+        base | {"candidate_id": "invalid_text", "confidence": "invalid"},
+        base | {"candidate_id": "invalid_bool", "confidence": True},
+        base | {"candidate_id": "invalid_range", "confidence": 1.5},
+        base | {"candidate_id": "invalid_non_finite", "confidence": float("inf")},
+    ]
+    index_path.write_text(
+        json.dumps({"candidates": rows}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    candidates = list_gui_localization_fix_candidates(project_root=tmp_path)
+
+    assert [item.candidate_id for item in candidates] == ["valid"]
+    assert candidates[0].confidence == 0.75
+    assert isinstance(candidates[0].confidence, float)
+
+
+def test_camera_history_acceptance_center_gui_fix_and_gate_checks(
+    tmp_path, monkeypatch
+):
     gui_dir = tmp_path / "yolov8" / "gui" / "widgets"
     gui_dir.mkdir(parents=True)
     sample_path = gui_dir / "sample_page.py"
-    sample_path.write_text('from PySide6.QtWidgets import QLabel\nQLabel("Start Export")\n', encoding="utf-8")
+    sample_path.write_text(
+        'from PySide6.QtWidgets import QLabel\nQLabel("Start Export")\n',
+        encoding="utf-8",
+    )
     (tmp_path / "yolov8" / "config").mkdir(parents=True)
-    (tmp_path / "yolov8" / "config" / "alert_rules.json").write_text("[]", encoding="utf-8")
-    (tmp_path / "config.yaml").write_text("prediction:\n  model_path: yolov8/weights/site_best.pt\n", encoding="utf-8")
+    (tmp_path / "yolov8" / "config" / "alert_rules.json").write_text(
+        "[]", encoding="utf-8"
+    )
+    (tmp_path / "config.yaml").write_text(
+        "prediction:\n  model_path: yolov8/weights/site_best.pt\n", encoding="utf-8"
+    )
     _prepare_model(tmp_path, "site_best.pt")
 
     fix_candidates = build_gui_localization_fix_candidates(project_root=tmp_path)
@@ -736,15 +854,21 @@ def test_camera_history_acceptance_center_gui_fix_and_gate_checks(tmp_path, monk
     assert applied_candidates and applied_candidates[0].applied is True
     assert "开始导出" in sample_path.read_text(encoding="utf-8")
 
-    save_camera_inference_policy("cam_a", "A门", source="rtsp://camera-a", confidence=0.25, project_root=tmp_path)
+    save_camera_inference_policy(
+        "cam_a", "A门", source="rtsp://camera-a", confidence=0.25, project_root=tmp_path
+    )
     evaluate_camera_health_and_degrade(
         project_root=tmp_path,
-        stats_by_camera={"cam_a": {"fps": 6.0, "drop_count": 2, "last_seen": time.time()}},
+        stats_by_camera={
+            "cam_a": {"fps": 6.0, "drop_count": 2, "last_seen": time.time()}
+        },
         apply_degrade=False,
         persist=True,
     )
     history_preview = build_camera_health_history_preview(project_root=tmp_path)
-    daily_report = generate_camera_health_period_report(project_root=tmp_path, period="daily")
+    daily_report = generate_camera_health_period_report(
+        project_root=tmp_path, period="daily"
+    )
     assert "摄像头健康历史中心" in history_preview
     assert Path(daily_report.markdown_path).is_file()
     assert list_camera_health_snapshots(project_root=tmp_path)
@@ -765,7 +889,9 @@ def test_camera_history_acceptance_center_gui_fix_and_gate_checks(tmp_path, monk
     preview_text = build_field_acceptance_report_preview(updated)
     assert "已签字" in preview_text
     assert "现场负责人" in preview_text
-    archived = archive_field_acceptance_report(acceptance.report_id, project_root=tmp_path)
+    archived = archive_field_acceptance_report(
+        acceptance.report_id, project_root=tmp_path
+    )
     assert archived.archived is True
     assert Path(archived.archive_dir).is_dir()
 

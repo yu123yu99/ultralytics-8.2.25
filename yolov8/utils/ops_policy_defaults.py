@@ -1,5 +1,8 @@
 """Default ops policy rules and digest delivery template helpers."""
 
+# Names listed in _COMPAT_NAMES remain patchable on this split implementation.
+# ruff: noqa: F401
+
 from __future__ import annotations
 
 from yolov8.utils.ops_feature_hub_compat import (
@@ -265,5 +268,4 @@ def _build_builtin_ops_policy_digest_delivery_templates(root: Path) -> list[OpsP
             ]
         )
     return templates
-
 

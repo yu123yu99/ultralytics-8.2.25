@@ -1,6 +1,5 @@
 import ast
 import traceback
-import sys
 
 files = [
     r"yolov8\core\trainer.py",
@@ -17,7 +16,7 @@ for f in files:
         with open(f, "r", encoding="utf-8") as file:
             content = file.read()
         ast.parse(content, filename=f)
-    except Exception as e:
+    except Exception:
         print(f"Error in {f}:\n{traceback.format_exc()}")
         has_error = True
 

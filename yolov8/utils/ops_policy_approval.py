@@ -27,17 +27,17 @@ from yolov8.utils.ops_policy_reporting import _write_ops_policy_approval_report
 from yolov8.utils.ops_policy_runtime import _sync_ops_policy_inbox
 from yolov8.utils.ops_policy_storage import (
     _list_policy_records,
-    _policy_path,
     _read_policy_rows,
     _write_policy_rows,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 
 def _create_ops_policy_approval_from_preview_impl(
     preview_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
@@ -46,7 +46,6 @@ def _create_ops_policy_approval_from_preview_impl(
     preview = next((item for item in previews if item.preview_id == preview_id), None)
     if preview is None:
         raise KeyError(f"未找到策略审批预演：{preview_id}")
-    path = _policy_path(root)
     rows = _read_policy_rows(root, "approvals")
     payload: dict[str, Any] | None = None
     target_index = -1
@@ -59,10 +58,11 @@ def _create_ops_policy_approval_from_preview_impl(
         target_index = index
         break
     now_text = _hub._now_text()
+    resolved_operator = resolve_ops_operator(operator)
     resolved_note = str(note or "").strip()
     resolved_conclusion = str(conclusion or "").strip() or ("建议执行" if bool(preview.approval_required) else "建议观察")
     summary = f"{preview.rule_name} / {preview.site_name or '全局'} / {'建议审批' if preview.approval_required else '建议观察'}"
-    log_line = f"{now_text} 创建审批单：{operator or '系统'}；备注：{resolved_note or '无'}；结论：{resolved_conclusion}"
+    log_line = f"{now_text} 创建审批单：{resolved_operator}；备注：{resolved_note or '无'}；结论：{resolved_conclusion}"
     if payload is None:
         payload = {
             "approval_id": f"ops_policy_approval_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{_hub._sha1_text(preview_id)[:6]}",
@@ -136,12 +136,11 @@ def _approve_ops_policy_approval_impl(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
     root = _hub._get_project_root(project_root)
-    path = _policy_path(root)
     rows = _read_policy_rows(root, "approvals")
     payload: dict[str, Any] | None = None
     target_index = -1
@@ -158,7 +157,7 @@ def _approve_ops_policy_approval_impl(
         raise ValueError("该策略审批单已执行，无需重复处理。")
     if approval.status == "已驳回":
         raise ValueError("该策略审批单已驳回，请重新发起预演审批。")
-    approver = str(operator or "").strip() or "系统"
+    approver = resolve_ops_operator(operator)
     now_text = _hub._now_text()
     resolved_note = str(note or "").strip() or approval.note
     resolved_conclusion = str(conclusion or "").strip() or approval.conclusion or "审批通过并执行"
@@ -209,11 +208,10 @@ def _reject_ops_policy_approval_impl(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     reason: str = "",
 ) -> OpsPolicyApprovalRecord:
     root = _hub._get_project_root(project_root)
-    path = _policy_path(root)
     rows = _read_policy_rows(root, "approvals")
     payload: dict[str, Any] | None = None
     target_index = -1
@@ -228,7 +226,7 @@ def _reject_ops_policy_approval_impl(
     approval = OpsPolicyApprovalRecord(**payload)
     if approval.status == "已执行":
         raise ValueError("该策略审批单已执行，不能再驳回。")
-    approver = str(operator or "").strip() or "系统"
+    approver = resolve_ops_operator(operator)
     resolved_reason = str(reason or "").strip() or "人工驳回，暂不执行策略动作。"
     now_text = _hub._now_text()
     approval.updated_at = now_text
@@ -452,4 +450,3 @@ def _list_ops_policy_impact_analyses_impl(
     records = _list_policy_records(project_root, "impact_analyses", OpsPolicyImpactAnalysis)
     records = sorted(records, key=lambda item: item.generated_at, reverse=True)
     return records[:limit] if limit else records
-

@@ -6,11 +6,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
-import urllib.request
 
 import yaml
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.utils.common.http_utils import open_http_url
 from yolov8.utils.yolo_legacy_runtime import (
     LEGACY_YOLO_FAMILIES,
     discover_legacy_runtime,
@@ -122,9 +122,8 @@ def prepare_legacy_smoke_dataset(project_root: str | Path | None = None) -> str:
 
     data_yaml = dataset_root / "data.yaml"
     payload = {
-        "path": str(dataset_root),
-        "train": str(train_images),
-        "val": str(val_images),
+        "train": "images/train",
+        "val": "images/val",
         "nc": 80,
         "names": _load_smoke_names(root),
     }
@@ -152,7 +151,7 @@ def _download_file(url: str, target: Path, on_step=None) -> str:
         return str(target)
     if on_step is not None:
         on_step(f"下载权重：{target.name}")
-    with urllib.request.urlopen(url) as response, target.open("wb") as handle:
+    with open_http_url(url) as response, target.open("wb") as handle:
         shutil.copyfileobj(response, handle)
     return str(target)
 

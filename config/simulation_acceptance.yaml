@@ -1,0 +1,186 @@
+schema_version: 1
+profile: no_hardware
+project_root: ..
+working_directory: .
+
+pytest:
+  args:
+    - -q
+    - --tb=short
+  junit_xml: runs/simulation_acceptance/junit.xml
+  timeout_seconds: 1800
+  minimum_tests: 34
+  maximum_skipped: 0
+
+environment:
+  QT_QPA_PLATFORM: offscreen
+  YOLO_RUN_REAL_EXPORT_SMOKE: "1"
+  YOLO_RUN_PACKAGE_SCRIPT_SMOKE: "1"
+  YOLO_RUN_OPENVINO_EXPORT_SMOKE: "1"
+  YOLO_RUN_TENSORRT_EXPORT_SMOKE: "1"
+  YOLO_RUN_GUI_DEPLOY_THREAD_SMOKE: "1"
+  YOLOV8_RUN_REAL_MODEL_TESTS: "1"
+  YOLOV8_RUN_MULTICAM_GUI_SMOKE: "1"
+  YOLOV8_RUN_MULTISTREAM_RTSP_SOAK: "1"
+  YOLOV8_RUN_REAL_PLUGIN_TESTS: "1"
+  YOLOV8_RUN_REAL_TRAINING_TESTS: "1"
+  YOLOV8_RUN_REAL_PPYOLOE_TESTS: "1"
+  YOLOV8_RUN_RESOURCE_SOAK_TESTS: "1"
+  YOLOV8_RESOURCE_SOAK_SECONDS: "10"
+  YOLOV8_RESOURCE_SOAK_SAMPLE_INTERVAL_SEC: "1"
+  YOLOV8_MULTISTREAM_SOAK_SECONDS: "20"
+  YOLOV8_MULTISTREAM_COUNT: "2"
+  YOLOV8_MULTISTREAM_STABLE_WARMUP_SEC: "2"
+  YOLOV8_MULTISTREAM_OUTAGE_AT_SEC: "4"
+  YOLOV8_MULTISTREAM_OUTAGE_SECONDS: "3"
+  YOLOV8_MULTISTREAM_SAMPLE_INTERVAL_SEC: "0.5"
+
+suites:
+  - id: export_deploy
+    description: 真实 ONNX/OpenVINO 导出、部署包启动校验与界面部署线程。
+    minimum_tests: 16
+    targets:
+      - tests/integration/test_real_export_deploy_smoke.py
+    requires:
+      modules: [onnx, onnxruntime, openvino, tensorrt]
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/samples/bus.jpg
+
+  - id: model_hot_switch
+    description: 真实 CUDA 视频推理、模型热切换、失败恢复与审计事件。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_model_hot_switch.py
+    requires:
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - yolov8/weights/yolo26n.pt
+        - data/samples/bus.mp4
+
+  - id: multicam_rtsp_gui
+    description: 两路本地 RTSP 推流驱动真实多摄像头 PySide6 页面并验证断流恢复。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_multicam_gui_smoke.py
+    requires:
+      capabilities: [cuda, mediamtx, ffmpeg]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/samples/bus.jpg
+
+  - id: multistream_rtsp_soak
+    description: 本地多路 RTSP 推理、断流恢复与进程资源核算。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_multistream_rtsp_soak.py
+    requires:
+      capabilities: [cuda, mediamtx, ffmpeg]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/samples/bus.jpg
+
+  - id: plugin_paddleocr
+    description: PaddleOCR GPU 对合成图像执行真实文字识别。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_paddleocr_gpu_recognizes_synthetic_text
+    requires:
+      modules: [paddle, paddleocr]
+      capabilities: [cuda]
+
+  - id: plugin_mediapipe
+    description: MediaPipe 手势后端处理合成帧并释放资源。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_mediapipe_hand_backend_processes_and_closes
+    requires:
+      modules: [mediapipe]
+
+  - id: plugin_anomaly
+    description: 统计异常检测后端区分合成纯色帧与噪声帧。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_statistical_anomaly_backend_separates_uniform_and_noise
+    requires: {}
+
+  - id: plugin_tts
+    description: 无音频输出设备时启动并停止静默 pyttsx3 队列。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_pyttsx3_backend_runs_silent_queue_and_stops
+    requires:
+      modules: [pyttsx3]
+
+  - id: training_validation
+    description: 真实 CUDA 界面训练、验证、推理、优雅停止与困难样本导出。
+    minimum_tests: 3
+    targets:
+      - tests/integration/test_real_training_validation_cycle.py
+    requires:
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - data/yolo_nas_smoke/detect/data.yaml
+        - data/samples/bus.jpg
+
+  - id: video_resource_soak
+    description: 真实 CUDA 视频推理、短周期资源采样与泄漏边界验证。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_video_resource_soak.py
+    requires:
+      capabilities: [cuda]
+      paths:
+        - yolov8/weights/yolov8n.pt
+        - yolov8/weights/yolo26n.pt
+        - data/samples/bus.mp4
+
+  - id: model_optimizer
+    description: 模型优化器初始化、尺寸检查、ONNX 导出与 CPU 优化。
+    minimum_tests: 4
+    targets:
+      - yolov8/tests/integration_tests/test_model_optimizer.py
+    requires:
+      modules: [onnx]
+      paths:
+        - yolov8/weights/yolov8n.pt
+
+  - id: ppyoloe_bootstrap
+    description: PaddleDetection 源码兼容层验证 ppdet、ext_op、Paddle 与 Torch 导入顺序。
+    minimum_tests: 2
+    targets:
+      - tests/unit/test_runtime_bootstrap.py::test_ppdet_bootstrap_unblocks_paddle_then_torch_import_order
+      - tests/unit/test_runtime_bootstrap.py::test_ext_op_bootstrap_unblocks_paddle_then_torch_import_order
+    requires:
+      modules: [paddle]
+      paths:
+        - ecosystem_runtimes/ppyoloe/ppdet/__init__.py
+        - ecosystem_runtimes/ppyoloe/ext_op.py
+
+  - id: ppyoloe_end_to_end
+    description: PP-YOLOE 官方权重验证、单轮训练、训练后验证、ONNX 导出与 ONNX Runtime 推理。
+    minimum_tests: 1
+    targets:
+      - tests/integration/test_real_ppyoloe_end_to_end.py
+    requires:
+      modules: [paddle, paddle2onnx, onnx, onnxruntime]
+      paths:
+        - ecosystem_runtimes/ppyoloe/ppdet/__init__.py
+        - ecosystem_runtimes/ppyoloe/ext_op.py
+        - yolov8/weights/ppyoloe_smoke/ppyoloe_plus_crn_t_auxhead_320_300e_coco.pdparams
+
+retained_gaps:
+  - id: physical_camera
+    category: physical_hardware
+    reason: 文件或 RTSP 样例无法证明传感器采集、摄像头驱动、曝光与线缆稳定性。
+    targets:
+      - tests/integration/test_real_physical_camera_gui.py::test_real_physical_camera_cuda_main_window_pipeline
+
+  - id: physical_microphone
+    category: physical_hardware
+    reason: 麦克风枚举与声学采集需要真实输入设备，语音逻辑仍由单元测试覆盖。
+    targets:
+      - tests/integration/test_real_plugin_backends.py::test_real_microphone_whisper_thread_opens_and_stops

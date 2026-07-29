@@ -8,9 +8,9 @@
 import cv2
 import numpy as np
 import logging
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 from pathlib import Path
-from collections import Counter, defaultdict
+from collections import Counter
 
 
 class AnnotationHelper:
@@ -139,11 +139,11 @@ class AnnotationHelper:
             fixed_lines = []
             
             for line_num, line in enumerate(lines, 1):
-                line = line.strip()
-                if not line:
+                stripped_line = line.strip()
+                if not stripped_line:
                     continue
                 
-                parts = line.split()
+                parts = stripped_line.split()
                 if len(parts) != 5:
                     errors.append(f"{label_file.name}:{line_num} 格式错误")
                     continue

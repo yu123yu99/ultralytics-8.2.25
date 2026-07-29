@@ -13,9 +13,9 @@
 
 - 交通路口目标检测模型
 - 首轮推荐模型：
-  - [../yolov8/weights/yolov8m.pt](../yolov8/weights/yolov8m.pt)
+  - `../yolov8/weights/yolov8m.pt`
 - 统一数据集：
-  - [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+  - `../datasets/traffic_intersection_v1/data.yaml`
 
 ---
 
@@ -58,7 +58,7 @@
 
 继续使用：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 ### 3.3 一段演示视频或摄像头画面
 
@@ -138,7 +138,7 @@
 
 验证页中，选择数据集路径时请继续使用：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 建议你答辩时也这样说：
 

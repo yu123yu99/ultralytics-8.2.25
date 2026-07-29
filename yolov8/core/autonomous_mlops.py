@@ -12,40 +12,44 @@ yolov8/core/autonomous_mlops.py — 无人值守自治 MLOps 调度器
 
 严禁引入任何 Qt/GUI 依赖。
 """
+
 from __future__ import annotations
 
 import logging
+import json
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional
 
 from yolov8.core.drift_sentinel import DriftEvent, DriftSentinel
+from yolov8.utils.common.event_bus import event_bus
+from yolov8.utils.common.file import atomic_write
 
 logger = logging.getLogger(__name__)
-
-from yolov8.utils.common.event_bus import event_bus
 
 
 # ── 任务状态 ──────────────────────────────────────────────────────────────────
 
+
 class TaskStatus(Enum):
-    PENDING   = "pending"
-    RUNNING   = "running"
-    DONE      = "done"
-    FAILED    = "failed"
-    SKIPPED   = "skipped"
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    SKIPPED = "skipped"
 
 
 @dataclass
 class MLOpsTask:
     """一次自治 MLOps 训练任务记录。"""
+
     task_id: int
     triggered_at: float
-    trigger_reason: str            # "drift" / "manual" / "schedule"
-    data_config: str               # YOLO yaml 数据集路径
+    trigger_reason: str  # "drift" / "manual" / "schedule"
+    data_config: str  # YOLO yaml 数据集路径
     status: TaskStatus = TaskStatus.PENDING
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
@@ -60,6 +64,7 @@ class MLOpsTask:
 
 
 # ── 自治调度器 ────────────────────────────────────────────────────────────────
+
 
 class AutonomousMLOps:
     """
@@ -82,17 +87,25 @@ class AutonomousMLOps:
                 cls._instance = cls(**kwargs)
             return cls._instance
 
+    @classmethod
+    def existing_instance(cls) -> Optional["AutonomousMLOps"]:
+        """Return the initialized runtime without creating background services."""
+        with cls._inst_lock:
+            return cls._instance
+
     def __init__(
         self,
         model_path: str = "",
         data_config: str = "",
         idle_hour_start: Optional[int] = None,
-        idle_hour_end:   Optional[int] = None,
+        idle_hour_end: Optional[int] = None,
         max_auto_trains: Optional[int] = None,
         drift_threshold_pct: Optional[float] = None,
+        data_drift_ticket_file: Optional[str] = None,
     ) -> None:
         try:
             from yolov8.utils.config import get_config
+
             cfg = get_config()
         except Exception:
             cfg = None
@@ -117,12 +130,36 @@ class AutonomousMLOps:
 
         self._model_path = model_path
         self._data_config = data_config
-        self._idle_start  = idle_hour_start if idle_hour_start is not None else int(g("gui.defaults.mlops.idle_start_hour", 2))
-        self._idle_end    = idle_hour_end if idle_hour_end is not None else int(g("gui.defaults.mlops.idle_end_hour", 6))
-        self._max_auto   = max_auto_trains if max_auto_trains is not None else int(g("gui.defaults.mlops.max_auto_train_count", 5))
-        self._scheduler_interval = float(g("gui.defaults.mlops.scheduler_interval_sec", 60.0))
+        self._idle_start = (
+            idle_hour_start
+            if idle_hour_start is not None
+            else int(g("gui.defaults.mlops.idle_start_hour", 2))
+        )
+        self._idle_end = (
+            idle_hour_end
+            if idle_hour_end is not None
+            else int(g("gui.defaults.mlops.idle_end_hour", 6))
+        )
+        self._max_auto = (
+            max_auto_trains
+            if max_auto_trains is not None
+            else int(g("gui.defaults.mlops.max_auto_train_count", 5))
+        )
+        self._scheduler_interval = float(
+            g("gui.defaults.mlops.scheduler_interval_sec", 60.0)
+        )
+        ticket_file = str(
+            data_drift_ticket_file
+            if data_drift_ticket_file is not None
+            else (g("data.drift.retrain.ticket_file", "") or "")
+        ).strip()
+        self._data_drift_ticket_file = Path(ticket_file) if ticket_file else None
 
-        drift_threshold = drift_threshold_pct if drift_threshold_pct is not None else float(g("gui.defaults.mlops.drift_threshold_pct", 10.0))
+        drift_threshold = (
+            drift_threshold_pct
+            if drift_threshold_pct is not None
+            else float(g("gui.defaults.mlops.drift_threshold_pct", 10.0))
+        )
 
         self._tasks: List[MLOpsTask] = []
         self._task_lock = threading.Lock()
@@ -154,14 +191,15 @@ class AutonomousMLOps:
             return
         self._running = True
         self._sentinel.start()
+        self._ingest_data_drift_ticket()
         self._scheduler_thread = threading.Thread(
-            target=self._scheduler_loop,
-            name="MLOpsScheduler",
-            daemon=True
+            target=self._scheduler_loop, name="MLOpsScheduler", daemon=True
         )
         self._scheduler_thread.start()
-        logger.info("[MLOps] 调度器已启动，空闲窗口: "
-                    f"{self._idle_start:02d}:00 - {self._idle_end:02d}:00")
+        logger.info(
+            "[MLOps] 调度器已启动，空闲窗口: "
+            f"{self._idle_start:02d}:00 - {self._idle_end:02d}:00"
+        )
 
     def stop(self) -> None:
         self._running = False
@@ -184,6 +222,20 @@ class AutonomousMLOps:
         )
         logger.info(f"[MLOps] 手动任务已提交: task_id={task.task_id}")
         return task
+
+    def submit_data_drift_task(
+        self,
+        *,
+        reason: str,
+        data_config: str = "",
+    ) -> Optional[MLOpsTask]:
+        """Queue a verified data-distribution drift task for the idle window."""
+        resolved_data_config = str(data_config or self._data_config).strip()
+        return self._submit_automatic_drift_task(
+            reason=reason,
+            data_config=resolved_data_config,
+            event_action="MLOPS_DATA_DRIFT_REQUESTED",
+        )
 
     def record_conf(self, conf: float) -> None:
         """喂入推理置信度（每帧）。"""
@@ -214,37 +266,102 @@ class AutonomousMLOps:
     # ------------------------------------------------------------------
 
     def _on_drift_detected(self, event: DriftEvent) -> None:
+        self._submit_automatic_drift_task(
+            reason=f"drift(↓{event.drop_pct:.1f}%)",
+            data_config=self._data_config,
+            event_action="MLOPS_DRIFT_DETECTED",
+        )
+
+    def _submit_automatic_drift_task(
+        self,
+        *,
+        reason: str,
+        data_config: str,
+        event_action: str,
+    ) -> Optional[MLOpsTask]:
         if self._auto_train_count >= self._max_auto:
             logger.warning(
                 f"[MLOps] 检测到漂移但已达最大自动训练次数 ({self._max_auto})，"
                 f"请手动重置计数器"
             )
-            event_bus.publish("SYSTEM_OP", {
-                "action": "MLOPS_DRIFT_BLOCKED",
-                "status": "warning",
-                "message": f"MLOps: Drift detected but retraining blocked. Max auto trains ({self._max_auto}) reached.",
-                "params": {"max_auto": self._max_auto}
-            }, sender="AutonomousMLOps")
-            return
-        if not self._data_config:
+            event_bus.publish(
+                "SYSTEM_OP",
+                {
+                    "action": "MLOPS_DRIFT_BLOCKED",
+                    "status": "warning",
+                    "message": f"MLOps: Drift detected but retraining blocked. Max auto trains ({self._max_auto}) reached.",
+                    "params": {"max_auto": self._max_auto},
+                },
+                sender="AutonomousMLOps",
+            )
+            return None
+        if not data_config:
             logger.warning("[MLOps] 检测到漂移但 data_config 未配置，跳过自动训练")
-            return
+            return None
 
         task = self._create_task(
-            reason=f"drift(↓{event.drop_pct:.1f}%)",
-            data_config=self._data_config,
+            reason=reason,
+            data_config=data_config,
         )
         self._auto_train_count += 1
         logger.info(
             f"[MLOps] 漂移已触发自动训练任务 task_id={task.task_id} "
             f"[{self._auto_train_count}/{self._max_auto}]"
         )
-        event_bus.publish("SYSTEM_OP", {
-            "action": "MLOPS_DRIFT_DETECTED",
-            "status": "triggered",
-            "message": f"MLOps: Drift detected. Retraining task submitted: task_id={task.task_id}",
-            "params": {"task_id": task.task_id, "reason": task.trigger_reason, "data_config": task.data_config}
-        }, sender="AutonomousMLOps")
+        event_bus.publish(
+            "SYSTEM_OP",
+            {
+                "action": event_action,
+                "status": "triggered",
+                "message": f"MLOps: Drift detected. Retraining task submitted: task_id={task.task_id}",
+                "params": {
+                    "task_id": task.task_id,
+                    "reason": task.trigger_reason,
+                    "data_config": task.data_config,
+                },
+            },
+            sender="AutonomousMLOps",
+        )
+        return task
+
+    def _ingest_data_drift_ticket(self) -> None:
+        ticket_file = self._data_drift_ticket_file
+        if ticket_file is None or not ticket_file.is_file():
+            return
+        try:
+            payload = json.loads(ticket_file.read_text(encoding="utf-8-sig"))
+            if not isinstance(payload, dict) or payload.get("status") != "pending":
+                return
+            data_config = str(payload.get("data_config") or "").strip()
+            if not data_config or not Path(data_config).expanduser().is_file():
+                payload["status"] = "rejected"
+                payload["error"] = "data_config 不存在或不是文件"
+                serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+                if not atomic_write(
+                    ticket_file,
+                    serialized + "\n",
+                    encoding="utf-8",
+                ):
+                    logger.error("[MLOps] 无法拒绝无效漂移重训请求: %s", ticket_file)
+                return
+            task = self.submit_data_drift_task(
+                reason=str(payload.get("reason") or "data_drift"),
+                data_config=str(Path(data_config).expanduser().resolve()),
+            )
+            if task is None:
+                return
+            payload["status"] = "queued"
+            payload["task_id"] = task.task_id
+            payload["queued_at"] = time.time()
+            serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+            if not atomic_write(
+                ticket_file,
+                serialized + "\n",
+                encoding="utf-8",
+            ):
+                logger.error("[MLOps] 无法更新漂移重训请求状态: %s", ticket_file)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            logger.warning("[MLOps] 读取漂移重训请求失败: %s", exc)
 
     def _create_task(self, reason: str, data_config: str) -> MLOpsTask:
         with self._task_lock:
@@ -267,6 +384,7 @@ class AutonomousMLOps:
         logger.info("[MLOps] 调度线程启动")
         while self._running:
             try:
+                self._ingest_data_drift_ticket()
                 pending = self._get_pending_tasks()
                 if pending:
                     runnable_task = None
@@ -297,14 +415,23 @@ class AutonomousMLOps:
         task.status = TaskStatus.RUNNING
         task.started_at = time.time()
         self._notify(task)
-        logger.info(f"[MLOps] 开始执行任务 task_id={task.task_id} "
-                    f"reason={task.trigger_reason}")
-        event_bus.publish("SYSTEM_OP", {
-            "action": "MLOPS_TASK_START",
-            "status": "running",
-            "message": f"MLOps: Executing retraining task {task.task_id} (reason: {task.trigger_reason})",
-            "params": {"task_id": task.task_id, "reason": task.trigger_reason, "data_config": task.data_config}
-        }, sender="AutonomousMLOps")
+        logger.info(
+            f"[MLOps] 开始执行任务 task_id={task.task_id} reason={task.trigger_reason}"
+        )
+        event_bus.publish(
+            "SYSTEM_OP",
+            {
+                "action": "MLOPS_TASK_START",
+                "status": "running",
+                "message": f"MLOps: Executing retraining task {task.task_id} (reason: {task.trigger_reason})",
+                "params": {
+                    "task_id": task.task_id,
+                    "reason": task.trigger_reason,
+                    "data_config": task.data_config,
+                },
+            },
+            sender="AutonomousMLOps",
+        )
 
         try:
             if not self._model_path:
@@ -313,8 +440,10 @@ class AutonomousMLOps:
                 raise FileNotFoundError(f"data_config 不存在: {task.data_config}")
 
             from yolov8.core.incremental_train import IncrementalTrainer
+
             try:
                 from yolov8.utils.config import get_config
+
                 cfg = get_config()
                 epochs = int(cfg.get("gui.defaults.automl.epochs_per_trial", 30))
             except Exception:
@@ -324,34 +453,55 @@ class AutonomousMLOps:
                 model_path=self._model_path,
                 use_knowledge_distillation=True,
             )
-            result = trainer.train_incremental(
-                new_data_config=task.data_config,
-                epochs=epochs,
-            )
+            try:
+                result = trainer.train_incremental(
+                    new_data_config=task.data_config,
+                    epochs=epochs,
+                )
+            finally:
+                trainer.cleanup()
             task.result = result
-            task.status = TaskStatus.DONE if result.get("success") else TaskStatus.FAILED
-            task.error  = result.get("error")
+            task.status = (
+                TaskStatus.DONE if result.get("success") else TaskStatus.FAILED
+            )
+            task.error = result.get("error")
 
             if task.status == TaskStatus.DONE:
                 new_weights = result.get("new_weights_path")
                 if new_weights and Path(new_weights).exists():
-                    logger.info(f"[MLOps] 增量微调任务成功，开始热重载最新自演进权重: {new_weights}")
+                    logger.info(
+                        f"[MLOps] 增量微调任务成功，开始热重载最新自演进权重: {new_weights}"
+                    )
                     try:
-                        from yolov8.core.inference.inference_engine import InferenceEngine
-                        count = InferenceEngine.reload_all_active_engines(str(new_weights))
-                        logger.info(f"[MLOps] 成功将最新微调权重热重载到 {count} 个活跃推理实例中！")
-                        event_bus.publish("SYSTEM_OP", {
-                            "action": "MLOPS_MODEL_RELOADED",
-                            "status": "success",
-                            "message": f"MLOps: New weights {new_weights} successfully reloaded into active engines.",
-                            "params": {"weights_path": str(new_weights), "engine_count": count}
-                        }, sender="AutonomousMLOps")
+                        from yolov8.core.inference.inference_engine import (
+                            InferenceEngine,
+                        )
+
+                        count = InferenceEngine.reload_all_active_engines(
+                            str(new_weights)
+                        )
+                        logger.info(
+                            f"[MLOps] 成功将最新微调权重热重载到 {count} 个活跃推理实例中！"
+                        )
+                        event_bus.publish(
+                            "SYSTEM_OP",
+                            {
+                                "action": "MLOPS_MODEL_RELOADED",
+                                "status": "success",
+                                "message": f"MLOps: New weights {new_weights} successfully reloaded into active engines.",
+                                "params": {
+                                    "weights_path": str(new_weights),
+                                    "engine_count": count,
+                                },
+                            },
+                            sender="AutonomousMLOps",
+                        )
                     except Exception as e:
                         logger.error(f"[MLOps] 模型热更新广播失败: {e}", exc_info=True)
 
         except Exception as exc:
             task.status = TaskStatus.FAILED
-            task.error  = str(exc)
+            task.error = str(exc)
             logger.error(f"[MLOps] 任务 {task.task_id} 执行失败: {exc}", exc_info=True)
         finally:
             task.finished_at = time.time()
@@ -361,12 +511,21 @@ class AutonomousMLOps:
                 f"status={task.status.value} "
                 f"耗时={task.duration_s:.0f}s"
             )
-            event_bus.publish("SYSTEM_OP", {
-                "action": "MLOPS_TASK_FINISHED",
-                "status": task.status.value,
-                "message": f"MLOps: Task {task.task_id} finished with status {task.status.value}. Duration: {task.duration_s:.1f}s.",
-                "params": {"task_id": task.task_id, "status": task.status.value, "duration_s": task.duration_s, "error": task.error}
-            }, sender="AutonomousMLOps")
+            event_bus.publish(
+                "SYSTEM_OP",
+                {
+                    "action": "MLOPS_TASK_FINISHED",
+                    "status": task.status.value,
+                    "message": f"MLOps: Task {task.task_id} finished with status {task.status.value}. Duration: {task.duration_s:.1f}s.",
+                    "params": {
+                        "task_id": task.task_id,
+                        "status": task.status.value,
+                        "duration_s": task.duration_s,
+                        "error": task.error,
+                    },
+                },
+                sender="AutonomousMLOps",
+            )
 
     def _notify(self, task: MLOpsTask) -> None:
         for cb in self._on_task_update_cbs:

@@ -5,15 +5,23 @@ from __future__ import annotations
 import ast
 import io
 import json
+import math
 import re
-import shutil
 import tokenize
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import yolov8.utils.ops_feature_hub as _hub
+from yolov8.governance.field_acceptance_report_repository import (
+    FieldAcceptanceReportDraft,
+    archive_field_acceptance_report_record,
+    load_field_acceptance_reports,
+    persist_field_acceptance_report,
+    update_field_acceptance_report_record,
+)
 from yolov8.utils.ops_feature_hub import (
     FieldAcceptanceReport,
     GuiLocalizationFixCandidate,
@@ -58,7 +66,9 @@ def _is_probably_style_or_internal_text(text: str) -> bool:
     stripped = text.strip()
     if not stripped:
         return True
-    if any(marker in stripped for marker in _hub._GUI_STYLE_MARKERS) and ("{" in stripped or ";" in stripped):
+    if any(marker in stripped for marker in _hub._GUI_STYLE_MARKERS) and (
+        "{" in stripped or ";" in stripped
+    ):
         return True
     if stripped.startswith(("http://", "https://")):
         return True
@@ -83,8 +93,8 @@ def _iter_gui_string_literals(path: Path) -> list[tuple[int, str]]:
                 continue
             try:
                 value = ast.literal_eval(token.string)
-            except Exception:
-                continue
+            except (ValueError, SyntaxError):
+                continue  # noqa: S112 - malformed string tokens are reported by the localization audit
             if isinstance(value, str):
                 strings.append((token.start[0], value))
     except tokenize.TokenError:
@@ -95,14 +105,18 @@ def _iter_gui_string_literals(path: Path) -> list[tuple[int, str]]:
 def _iter_gui_source_files(project_root: str | Path | None = None) -> list[Path]:
     root = _hub._get_project_root(project_root)
     gui_root = root / "yolov8" / "gui"
-    return sorted(path for path in gui_root.rglob("*.py") if "__pycache__" not in path.parts)
+    return sorted(
+        path for path in gui_root.rglob("*.py") if "__pycache__" not in path.parts
+    )
 
 
 def _relative_gui_file_path(path: Path, root: Path) -> str:
     return str(path.relative_to(root)).replace("\\", "/")
 
 
-def _load_gui_localization_inventory(project_root: str | Path | None = None) -> dict[str, Any]:
+def _load_gui_localization_inventory(
+    project_root: str | Path | None = None,
+) -> dict[str, Any]:
     payload = _hub._read_json(
         _hub._gui_localization_inventory_path(project_root),
         {"known_files": [], "updated_at": ""},
@@ -122,7 +136,9 @@ def list_new_gui_localization_files(
     project_root: str | Path | None = None,
 ) -> list[str]:
     root = _hub._get_project_root(project_root)
-    current_files = [_relative_gui_file_path(path, root) for path in _iter_gui_source_files(root)]
+    current_files = [
+        _relative_gui_file_path(path, root) for path in _iter_gui_source_files(root)
+    ]
     known_files = set(_load_gui_localization_inventory(root).get("known_files", []))
     return [item for item in current_files if item not in known_files]
 
@@ -140,7 +156,11 @@ def run_gui_localization_audit(
     gui_root = root / "yolov8" / "gui"
     generated_at = _hub._now_text()
     report_id = f"gui_localization_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    out_dir = Path(output_dir) if output_dir else _hub._ops_center_dir(root) / "gui_localization_reports"
+    out_dir = (
+        Path(output_dir)
+        if output_dir
+        else _hub._ops_center_dir(root) / "gui_localization_reports"
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     markdown_path = out_dir / f"{report_id}.md"
     json_path = out_dir / f"{report_id}.json"
@@ -159,7 +179,11 @@ def run_gui_localization_audit(
         scan_scope = "指定文件"
     elif new_files_only:
         new_files = set(list_new_gui_localization_files(project_root=root))
-        selected_files = [path for path in all_files if _relative_gui_file_path(path, root) in new_files]
+        selected_files = [
+            path
+            for path in all_files
+            if _relative_gui_file_path(path, root) in new_files
+        ]
         scan_scope = "本次新增文件"
 
     issues: list[GuiLocalizationIssue] = []
@@ -252,10 +276,14 @@ def run_gui_localization_audit(
         asdict(report)
         | {
             "scan_scope": scan_scope,
-            "selected_files": [_relative_gui_file_path(path, root) for path in selected_files],
+            "selected_files": [
+                _relative_gui_file_path(path, root) for path in selected_files
+            ],
         },
     )
-    rows = _hub._read_list_payload(_hub._gui_localization_report_index_path(root), "reports")
+    rows = _hub._read_list_payload(
+        _hub._gui_localization_report_index_path(root), "reports"
+    )
     rows.insert(
         0,
         asdict(report)
@@ -264,7 +292,9 @@ def run_gui_localization_audit(
             "scan_scope": scan_scope,
         },
     )
-    _hub._write_list_payload(_hub._gui_localization_report_index_path(root), "reports", rows[:100])
+    _hub._write_list_payload(
+        _hub._gui_localization_report_index_path(root), "reports", rows[:100]
+    )
     return report
 
 
@@ -272,14 +302,17 @@ def _suggest_gui_localization_text(text: str) -> tuple[str, float]:
     source = str(text or "")
     candidate = source
     original_terms = [
-        term for term in _hub._GUI_ENGLISH_RE.findall(source)
+        term
+        for term in _hub._GUI_ENGLISH_RE.findall(source)
         if not _is_allowed_gui_english_term(term)
     ]
     if not original_terms:
         return source, 1.0
 
     for phrase, translated in _hub._GUI_FIX_PHRASES:
-        candidate = re.sub(re.escape(phrase), translated, candidate, flags=re.IGNORECASE)
+        candidate = re.sub(
+            re.escape(phrase), translated, candidate, flags=re.IGNORECASE
+        )
 
     replaced_words = 0
 
@@ -297,7 +330,8 @@ def _suggest_gui_localization_text(text: str) -> tuple[str, float]:
     candidate = _hub._GUI_ENGLISH_RE.sub(_replace_word, candidate)
     candidate = re.sub(r"\s{2,}", " ", candidate).strip()
     translated_terms = [
-        term for term in _hub._GUI_ENGLISH_RE.findall(candidate)
+        term
+        for term in _hub._GUI_ENGLISH_RE.findall(candidate)
         if not _is_allowed_gui_english_term(term)
     ]
     resolved = max(len(original_terms) - len(translated_terms), 0)
@@ -346,17 +380,33 @@ def build_gui_localization_fix_candidates(
     return candidates[:max_candidates]
 
 
+def _normalize_gui_fix_confidence(value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError("GUI localization confidence must be numeric")
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("GUI localization confidence must be numeric") from exc
+    if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+        raise ValueError("GUI localization confidence must be between 0 and 1")
+    return confidence
+
+
 def list_gui_localization_fix_candidates(
     *,
     project_root: str | Path | None = None,
 ) -> list[GuiLocalizationFixCandidate]:
     records: list[GuiLocalizationFixCandidate] = []
-    for row in _hub._read_list_payload(_hub._gui_localization_fix_index_path(project_root), "candidates"):
+    for row in _hub._read_list_payload(
+        _hub._gui_localization_fix_index_path(project_root), "candidates"
+    ):
         if not isinstance(row, dict):
             continue
         try:
-            records.append(GuiLocalizationFixCandidate(**row))
-        except TypeError:
+            record = GuiLocalizationFixCandidate(**row)
+            record.confidence = _normalize_gui_fix_confidence(record.confidence)
+            records.append(record)
+        except (TypeError, ValueError):
             continue
     return records
 
@@ -419,7 +469,9 @@ def apply_gui_localization_fix_candidates(
 
     by_file: dict[str, dict[tuple[int, str], str]] = {}
     for item in selected:
-        by_file.setdefault(item.file_path, {})[(item.line_no, item.source_text)] = item.suggested_text
+        by_file.setdefault(item.file_path, {})[(item.line_no, item.source_text)] = (
+            item.suggested_text
+        )
 
     applied_files: set[str] = set()
     for relative_path, replacements in by_file.items():
@@ -428,7 +480,10 @@ def apply_gui_localization_fix_candidates(
 
     updated: list[GuiLocalizationFixCandidate] = []
     for item in candidates:
-        if item.file_path in applied_files and (item.line_no, item.source_text) in by_file.get(item.file_path, {}):
+        if item.file_path in applied_files and (
+            item.line_no,
+            item.source_text,
+        ) in by_file.get(item.file_path, {}):
             item.applied = True
             updated.append(item)
     _hub._write_list_payload(
@@ -443,32 +498,43 @@ def export_field_acceptance_report(
     *,
     project_root: str | Path | None = None,
     output_dir: str | Path | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    progress: Callable[[int, str], None] | None = None,
 ) -> FieldAcceptanceReport:
     """导出现场运行一页交付验收报告。"""
     root = _hub._get_project_root(project_root)
     generated_at = _hub._now_text()
-    report_id = f"field_acceptance_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    out_dir = Path(output_dir) if output_dir else _hub._ops_center_dir(root) / "field_acceptance_reports"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    markdown_path = out_dir / f"{report_id}.md"
-    html_path = out_dir / f"{report_id}.html"
-    pdf_path = out_dir / f"{report_id}.pdf"
-    json_path = out_dir / f"{report_id}.json"
+    if progress is not None:
+        progress(5, "正在收集项目健康状态")
+    if should_cancel is not None and should_cancel():
+        raise InterruptedError("field-acceptance report operation was cancelled")
 
+    health_collection_error = ""
     try:
-        from yolov8.gui.widgets.project_health_page_checks import collect_project_health, summarize_results, status_to_text
+        from yolov8.utils.health_check import (
+            collect_project_health,
+            status_to_text,
+            summarize_results,
+        )
 
         health_results = collect_project_health(root)
         health_summary = summarize_results(health_results)
-    except Exception:
+    except Exception as exc:
         health_results = []
-        health_summary = {"total": 0, "ok": 0, "warn": 0, "fail": 0}
+        health_summary = {"total": 1, "ok": 0, "warn": 0, "fail": 1}
+        health_collection_error = str(exc)
 
         def status_to_text(status: str) -> str:
             return status
 
+    if progress is not None:
+        progress(20, "正在汇总运行与治理数据")
+    if should_cancel is not None and should_cancel():
+        raise InterruptedError("field-acceptance report operation was cancelled")
     snapshot = _hub.build_production_dashboard_snapshot(project_root=root)
-    camera_health = _hub.evaluate_camera_health_and_degrade(project_root=root, apply_degrade=False, persist=False)
+    camera_health = _hub.evaluate_camera_health_and_degrade(
+        project_root=root, apply_degrade=False, persist=False
+    )
     rules = _hub._load_alert_rules_for_simulation(root)
     backups = _hub.list_site_backup_records(project_root=root)
     models = _hub.list_unified_models(project_root=root)
@@ -494,6 +560,8 @@ def export_field_acceptance_report(
     ]
     for item in health_results[:8]:
         lines.append(f"- {status_to_text(item.status)} | {item.name}：{item.detail}")
+    if health_collection_error:
+        lines.append(f"- 异常 | 健康检查未完成：{health_collection_error}")
     lines.extend(
         [
             "",
@@ -509,7 +577,9 @@ def export_field_acceptance_report(
     )
     if camera_health:
         for item in camera_health[:12]:
-            lines.append(f"- {item.camera_label}：评分 {item.score:.1f}，状态 {item.status}，降级动作 {item.degrade_action}")
+            lines.append(
+                f"- {item.camera_label}：评分 {item.score:.1f}，状态 {item.status}，降级动作 {item.degrade_action}"
+            )
     else:
         lines.append("- 暂无摄像头策略记录。")
     lines.extend(
@@ -545,50 +615,41 @@ def export_field_acceptance_report(
     if not any(line.startswith("- 建议") for line in lines[-3:]):
         lines.append("- 当前基础交付资料较完整，可结合现场负责人签字留档。")
     markdown_text = "\n".join(lines).strip() + "\n"
-    markdown_path.write_text(markdown_text, encoding="utf-8")
-    html_path.write_text(_hub._html_from_markdown(markdown_text, "现场运行一页交付验收报告"), encoding="utf-8")
-    _hub._write_pdf_report(pdf_path, "现场运行一页交付验收报告", [line for line in markdown_text.splitlines() if line.strip()])
-
-    report = FieldAcceptanceReport(
-        report_id=report_id,
-        generated_at=generated_at,
-        markdown_path=str(markdown_path),
-        json_path=str(json_path),
-        summary=summary,
-        health_failures=int(health_summary.get("fail", 0)),
-        camera_count=len(camera_health),
-        alert_rule_count=len(rules),
-        backup_count=len(backups),
-        html_path=str(html_path),
-        pdf_path=str(pdf_path),
+    if progress is not None:
+        progress(55, "运行数据汇总完成")
+    return persist_field_acceptance_report(
+        FieldAcceptanceReportDraft(
+            generated_at=generated_at,
+            summary=summary,
+            health_failures=int(health_summary.get("fail", 0)),
+            camera_count=len(camera_health),
+            alert_rule_count=len(rules),
+            backup_count=len(backups),
+            markdown_text=markdown_text,
+            html_text=_hub._html_from_markdown(
+                markdown_text, "现场运行一页交付验收报告"
+            ),
+            pdf_title="现场运行一页交付验收报告",
+            pdf_lines=[line for line in markdown_text.splitlines() if line.strip()],
+            json_extra={
+                "camera_health": [asdict(item) for item in camera_health],
+                "dashboard": asdict(snapshot),
+                "health_collection_error": health_collection_error,
+            },
+        ),
+        project_root=root,
+        output_dir=output_dir,
+        should_cancel=should_cancel,
+        progress=progress,
     )
-    _hub._write_json(
-        json_path,
-        asdict(report)
-        | {
-            "camera_health": [asdict(item) for item in camera_health],
-            "dashboard": asdict(snapshot),
-        },
-    )
-    rows = _hub._read_list_payload(_hub._field_acceptance_index_path(root), "reports")
-    rows.insert(0, asdict(report))
-    _hub._write_list_payload(_hub._field_acceptance_index_path(root), "reports", rows[:100])
-    return report
 
 
 def list_field_acceptance_reports(
     *,
     project_root: str | Path | None = None,
 ) -> list[FieldAcceptanceReport]:
-    records: list[FieldAcceptanceReport] = []
-    for row in _hub._read_list_payload(_hub._field_acceptance_index_path(project_root), "reports"):
-        if not isinstance(row, dict):
-            continue
-        try:
-            records.append(FieldAcceptanceReport(**row))
-        except TypeError:
-            continue
-    return sorted(records, key=lambda item: item.generated_at, reverse=True)
+    root = _hub._get_project_root(project_root)
+    return load_field_acceptance_reports(project_root=root)
 
 
 def build_field_acceptance_report_preview(record: FieldAcceptanceReport) -> str:
@@ -622,72 +683,37 @@ def update_field_acceptance_report(
     archived: bool | None = None,
     archived_at: str | None = None,
     archive_dir: str | Path | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    progress: Callable[[int, str], None] | None = None,
 ) -> FieldAcceptanceReport:
     root = _hub._get_project_root(project_root)
-    path = _hub._field_acceptance_index_path(root)
-    rows = _hub._read_list_payload(path, "reports")
-    for index, row in enumerate(rows):
-        if not isinstance(row, dict) or str(row.get("report_id", "")) != str(report_id):
-            continue
-        if signature_status is not None:
-            row["signature_status"] = str(signature_status)
-        if signed_by is not None:
-            row["signed_by"] = str(signed_by).strip()
-            row["signed_at"] = _hub._now_text() if row["signed_by"] else ""
-        if note is not None:
-            row["note"] = str(note).strip()
-        if archived is not None:
-            row["archived"] = bool(archived)
-        if archived_at is not None:
-            row["archived_at"] = str(archived_at)
-        if archive_dir is not None:
-            row["archive_dir"] = str(archive_dir)
-        rows[index] = row
-        _hub._write_list_payload(path, "reports", rows)
-        json_path = Path(str(row.get("json_path") or ""))
-        if json_path.is_file():
-            payload = _hub._read_json(json_path, {})
-            if isinstance(payload, dict):
-                payload.update(
-                    {
-                        "signature_status": row.get("signature_status", "待签字"),
-                        "signed_by": row.get("signed_by", ""),
-                        "signed_at": row.get("signed_at", ""),
-                        "note": row.get("note", ""),
-                        "archived": row.get("archived", False),
-                        "archived_at": row.get("archived_at", ""),
-                        "archive_dir": row.get("archive_dir", ""),
-                    }
-                )
-                _hub._write_json(json_path, payload)
-        return FieldAcceptanceReport(**row)
-    raise ValueError(f"未找到验收报告: {report_id}")
+    return update_field_acceptance_report_record(
+        report_id,
+        project_root=root,
+        signature_status=signature_status,
+        signed_by=signed_by,
+        note=note,
+        archived=archived,
+        archived_at=archived_at,
+        archive_dir=archive_dir,
+        should_cancel=should_cancel,
+        progress=progress,
+    )
 
 
 def archive_field_acceptance_report(
     report_id: str,
     *,
     project_root: str | Path | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    progress: Callable[[int, str], None] | None = None,
 ) -> FieldAcceptanceReport:
     root = _hub._get_project_root(project_root)
-    record = next(
-        (item for item in list_field_acceptance_reports(project_root=root) if item.report_id == report_id),
-        None,
-    )
-    if record is None:
-        raise ValueError(f"未找到验收报告: {report_id}")
-    archive_dir = _hub._ops_center_dir(root) / "field_acceptance_reports" / "archive" / report_id
-    archive_dir.mkdir(parents=True, exist_ok=True)
-    for path_text in (record.markdown_path, record.html_path, record.pdf_path, record.json_path):
-        path = Path(path_text) if path_text else None
-        if path and path.is_file():
-            shutil.copy2(path, archive_dir / path.name)
-    return update_field_acceptance_report(
+    return archive_field_acceptance_report_record(
         report_id,
         project_root=root,
-        archived=True,
-        archived_at=_hub._now_text(),
-        archive_dir=archive_dir,
+        should_cancel=should_cancel,
+        progress=progress,
     )
 
 

@@ -43,22 +43,22 @@
 *.cache binary
 
 # Keep non-runtime cargo out of exported source archives.
-.github export-ignore
-.idea export-ignore
-.vscode export-ignore
-htmlcov export-ignore
-cache export-ignore
-datasets export-ignore
-datasets/**/*.yaml text eol=lf -export-ignore
-logs export-ignore
-models export-ignore
-output export-ignore
-runs export-ignore
-temp export-ignore
-tests/pytest_tmp export-ignore
-weights export-ignore
-wandb export-ignore
-mlruns export-ignore
+/.github export-ignore
+/.idea export-ignore
+/.vscode export-ignore
+/htmlcov export-ignore
+/cache export-ignore
+/datasets export-ignore
+/datasets/**/*.yaml text eol=lf -export-ignore
+/logs export-ignore
+/models export-ignore
+/output export-ignore
+/runs export-ignore
+/temp export-ignore
+/tests/pytest_tmp export-ignore
+/weights export-ignore
+/wandb export-ignore
+/mlruns export-ignore
 yolov8/.github export-ignore
 yolov8/.idea export-ignore
 yolov8/.kiro export-ignore

@@ -4,11 +4,20 @@
 
 from __future__ import annotations
 
-from yolov8.gui.widgets.dataset_page_workers_common import *  # noqa: F403
+from typing import Any
+
+from yolov8.data.dataset_merger import DatasetMerger
+from yolov8.data.dataset_split_config import DatasetSplitSettings
+from yolov8.data.deduplicator import Deduplicator
+from yolov8.data.splitter import DatasetSplitter, resolve_dataset_source_dirs
+from yolov8.gui.widgets.dataset_page_workers_common import Path, QThread, Signal, logger
+
 
 class _SplitMergeThread(QThread):
     log_msg = Signal(str)
+    progress = Signal(int)
     finished_ok = Signal()
+    cancelled = Signal(str)
     error_occurred = Signal(str)
 
     def __init__(
@@ -21,8 +30,12 @@ class _SplitMergeThread(QThread):
         val_r: float,
         test_r: float,
         parent=None,
+        *,
+        cfg: Any = None,
     ):
         super().__init__(parent)
+        if mode not in {"split", "merge"}:
+            raise ValueError(f"Unsupported dataset operation: {mode}")
         self._mode = mode
         self._dir_a = Path(dir_a)
         self._dir_b = Path(dir_b) if dir_b else None
@@ -30,6 +43,7 @@ class _SplitMergeThread(QThread):
         self._train_r = train_r
         self._val_r = val_r
         self._test_r = test_r
+        self._cfg = cfg
 
     def run(self) -> None:
         try:
@@ -39,176 +53,250 @@ class _SplitMergeThread(QThread):
             self._do_merge()
         except Exception as exc:
             logger.exception("SplitMerge worker failed: %s", exc)
-            self.error_occurred.emit(str(exc))
+            self._report_failure(str(exc))
+
+    def _report_failure(self, message: str) -> None:
+        if self.isInterruptionRequested() and "cancel" in message.casefold():
+            self.cancelled.emit("数据集操作已取消")
+            return
+        self.error_occurred.emit(message)
+
+    def _default_split_output(
+        self,
+        dataset_dir: Path,
+        image_dir: Path,
+        label_dir: Path,
+        settings: DatasetSplitSettings,
+    ) -> Path:
+        root = dataset_dir.resolve()
+        if image_dir.resolve() == root and label_dir.resolve() == root:
+            return root.parent / f"{root.name}{settings.gui_output_dirname}"
+        if root.name.casefold() == "images":
+            return root.parent / settings.gui_output_dirname
+        return root / settings.gui_output_dirname
+
+    def _on_split_progress(self, current: int, total: int, stage: str) -> None:
+        if total <= 0:
+            return
+        base, span = (0, 45) if stage == "index" else (45, 54)
+        self.progress.emit(base + int(current / total * span))
 
     def _do_split(self) -> None:
-        import random
-        import shutil as sh
-
-        dataset_dir = self._dir_a
-        exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-        images: list[Path] = []
-        for subdir in ("images", "train/images", "val/images", "test/images"):
-            image_dir = dataset_dir / subdir
-            if image_dir.exists():
-                images.extend(path for path in image_dir.iterdir() if path.suffix.lower() in exts)
-
-        if not images:
-            images = [path for path in dataset_dir.iterdir() if path.suffix.lower() in exts]
-        if not images:
-            self.error_occurred.emit("未找到可切分的图片文件")
-            return
-
-        random.shuffle(images)
-        total = len(images)
-        train_count = int(total * self._train_r)
-        val_count = int(total * self._val_r)
-        splits = (
-            ("train", images[:train_count]),
-            ("val", images[train_count : train_count + val_count]),
-            ("test", images[train_count + val_count :]),
+        settings = DatasetSplitSettings.from_config(self._cfg)
+        image_dir, label_dir = resolve_dataset_source_dirs(
+            self._dir_a,
+            cfg=self._cfg,
         )
-        out_base = dataset_dir / "_split_output"
-        for split_name, split_images in splits:
-            if not split_images:
-                continue
-            (out_base / split_name / "images").mkdir(parents=True, exist_ok=True)
-            (out_base / split_name / "labels").mkdir(parents=True, exist_ok=True)
-            for image_path in split_images:
-                sh.copy2(image_path, out_base / split_name / "images" / image_path.name)
-                for label_path in (
-                    image_path.parent.parent / "labels" / f"{image_path.stem}.txt",
-                    image_path.parent / f"{image_path.stem}.txt",
-                    image_path.with_suffix(".txt"),
-                ):
-                    if label_path.exists():
-                        sh.copy2(label_path, out_base / split_name / "labels" / label_path.name)
-                        break
-            self.log_msg.emit(f"{split_name}: {len(split_images)} -> {out_base / split_name}")
-
-        self.log_msg.emit(f"split output: {out_base}")
+        output_dir = self._out_dir or self._default_split_output(
+            self._dir_a,
+            image_dir,
+            label_dir,
+            settings,
+        )
+        splitter = DatasetSplitter(
+            str(image_dir),
+            str(label_dir),
+            str(output_dir),
+            use_hardlinks=settings.use_hardlinks,
+            cfg=self._cfg,
+            overwrite=settings.overwrite,
+        )
+        result = splitter.split_dataset(
+            self._train_r,
+            self._val_r,
+            self._test_r,
+            random_seed=settings.random_seed,
+            overwrite=settings.overwrite,
+            should_cancel=self.isInterruptionRequested,
+            progress=self._on_split_progress,
+        )
+        if not result.get("success"):
+            self._report_failure(str(result.get("error") or "数据集切分失败"))
+            return
+        counts = result.get("split_counts", {})
+        for split_name in ("train", "val", "test"):
+            self.log_msg.emit(
+                f"{split_name}: {int(counts.get(split_name, 0))} 对样本"
+            )
+        if result.get("status") == "unchanged":
+            self.log_msg.emit("输入与现有切分结果一致，已复用验证通过的输出。")
+        self.log_msg.emit(f"切分输出: {result.get('output_dir', output_dir)}")
+        self.log_msg.emit(f"清单文件: {result.get('manifest_file', '')}")
+        self.progress.emit(100)
         self.finished_ok.emit()
 
     def _do_merge(self) -> None:
-        import shutil as sh
-
         output_dir = self._out_dir
         if output_dir is None or self._dir_b is None:
-            self.error_occurred.emit("merge 模式需要同时提供数据集 B 和输出目录")
+            self.error_occurred.emit("合并模式需要同时提供数据集 B 和输出目录")
             return
-
-        output_dir.mkdir(parents=True, exist_ok=True)
-        for split_name in ("train", "val"):
-            (output_dir / split_name / "images").mkdir(parents=True, exist_ok=True)
-            (output_dir / split_name / "labels").mkdir(parents=True, exist_ok=True)
-
-        exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-        copied = 0
-        for dataset_dir, prefix in ((self._dir_a, "a"), (self._dir_b, "b")):
-            for split_name in ("train", "val"):
-                image_dir = dataset_dir / split_name / "images"
-                label_dir = dataset_dir / split_name / "labels"
-                if not image_dir.exists():
-                    continue
-                for image_path in image_dir.iterdir():
-                    if image_path.suffix.lower() not in exts:
-                        continue
-                    sh.copy2(image_path, output_dir / split_name / "images" / f"{prefix}_{image_path.name}")
-                    label_path = label_dir / f"{image_path.stem}.txt"
-                    if label_path.exists():
-                        sh.copy2(label_path, output_dir / split_name / "labels" / f"{prefix}_{image_path.stem}.txt")
-                    copied += 1
-
-        self.log_msg.emit(f"merge finished, copied {copied} images to {output_dir}")
+        result = DatasetMerger(
+            self._dir_a,
+            self._dir_b,
+            output_dir,
+            cfg=self._cfg,
+        ).merge(should_cancel=self.isInterruptionRequested)
+        if not result.get("success"):
+            self._report_failure(str(result.get("error") or "数据集合并失败"))
+            return
+        for split_name, count in result.get("split_counts", {}).items():
+            self.log_msg.emit(f"{split_name}: {int(count)} 对样本")
+        if result.get("status") == "unchanged":
+            self.log_msg.emit("输入与现有合并结果一致，已复用验证通过的输出。")
+        if not result.get("data_yaml_created"):
+            self.log_msg.emit("源数据集未提供类别元数据，因此未生成 data.yaml。")
+        self.log_msg.emit(f"合并输出: {result.get('output_dir', output_dir)}")
+        self.log_msg.emit(f"清单文件: {result.get('manifest_file', '')}")
         self.finished_ok.emit()
+
 
 class _DeduplicationThread(QThread):
     progress = Signal(int)
     finished_ok = Signal(list)
+    cancelled = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, img_dir: str, threshold: int = 6, parent=None):
+    def __init__(
+        self,
+        img_dir: str,
+        threshold: int | None = None,
+        parent=None,
+        *,
+        cfg: Any = None,
+    ) -> None:
         super().__init__(parent)
         self._img_dir = Path(img_dir)
         self._threshold = threshold
+        self._cfg = cfg
 
-    @staticmethod
-    def _phash(img_path: Path) -> int | None:
-        try:
-            import cv2
-            import numpy as np
-
-            image = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
-            if image is None:
-                return None
-            resized = cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
-            dct = cv2.dct(dct=resized)
-            dct_low = dct[:8, :8].flatten()
-            median = float(np.median(dct_low))
-            bits = (dct_low > median).astype(np.uint8)
-            value = 0
-            for bit in bits:
-                value = (value << 1) | int(bit)
-            return value
-        except Exception:
-            return None
-
-    @staticmethod
-    def _hamming(a: int, b: int) -> int:
-        return bin(a ^ b).count("1")
+    def _on_progress(self, current: int, total: int, stage: str) -> None:
+        if total <= 0:
+            return
+        base, span = (0, 60) if stage == "decode" else (60, 39)
+        self.progress.emit(base + int(current / total * span))
 
     def run(self) -> None:
         try:
-            from collections import defaultdict
-
-            exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-            images = [path for path in self._img_dir.rglob("*") if path.suffix.lower() in exts]
-            if not images:
-                self.error_occurred.emit("目录中未找到图片文件")
+            result = Deduplicator(str(self._img_dir), cfg=self._cfg).find_duplicates(
+                phash_threshold=self._threshold,
+                progress=self._on_progress,
+                should_cancel=self.isInterruptionRequested,
+            )
+            if not result.get("success"):
+                message = str(result.get("error") or "重复图片扫描失败")
+                if self.isInterruptionRequested() and "cancel" in message.casefold():
+                    self.cancelled.emit("重复图片扫描已取消")
+                else:
+                    self.error_occurred.emit(message)
                 return
-
-            hashes: list[tuple[Path, int]] = []
-            for index, image_path in enumerate(images):
-                value = self._phash(image_path)
-                if value is not None:
-                    hashes.append((image_path, value))
-                self.progress.emit(int(index / len(images) * 60))
-
-            count = len(hashes)
-            parents = list(range(count))
-
-            def find(x: int) -> int:
-                while parents[x] != x:
-                    parents[x] = parents[parents[x]]
-                    x = parents[x]
-                return x
-
-            def union(x: int, y: int) -> None:
-                parents[find(x)] = find(y)
-
-            total_pairs = count * (count - 1) // 2
-            checked = 0
-            for left in range(count):
-                for right in range(left + 1, count):
-                    if self._hamming(hashes[left][1], hashes[right][1]) <= self._threshold:
-                        union(left, right)
-                    checked += 1
-                    if total_pairs and checked % max(1, total_pairs // 40) == 0:
-                        self.progress.emit(60 + int(checked / total_pairs * 38))
-
-            groups: dict[int, list[str]] = defaultdict(list)
-            for index, (image_path, _) in enumerate(hashes):
-                groups[find(index)].append(str(image_path))
-
-            duplicates = [sorted(paths) for paths in groups.values() if len(paths) > 1]
             self.progress.emit(100)
-            self.finished_ok.emit(duplicates)
+            self.finished_ok.emit(list(result.get("duplicate_groups", [])))
         except Exception as exc:
             logger.exception("Deduplication worker failed: %s", exc)
-            self.error_occurred.emit(str(exc))
+            message = str(exc)
+            if self.isInterruptionRequested() and "cancel" in message.casefold():
+                self.cancelled.emit("重复图片扫描已取消")
+            else:
+                self.error_occurred.emit(message)
+
+
+class _DedupRemovalThread(QThread):
+    finished_ok = Signal(dict)
+    cancelled = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        img_dir: str,
+        selected: list[str],
+        parent=None,
+        *,
+        labels_dir: str | None = None,
+        cfg: Any = None,
+    ) -> None:
+        super().__init__(parent)
+        self._img_dir = img_dir
+        self._selected = list(selected)
+        self._labels_dir = labels_dir
+        self._cfg = cfg
+
+    def run(self) -> None:
+        try:
+            result = Deduplicator(
+                self._img_dir,
+                cfg=self._cfg,
+            ).quarantine_duplicates(
+                self._selected,
+                self._labels_dir,
+                should_cancel=self.isInterruptionRequested,
+            )
+            if not result.get("success"):
+                message = str(result.get("error") or "重复图片隔离失败")
+                if self.isInterruptionRequested() and "cancel" in message.casefold():
+                    self.cancelled.emit("重复图片隔离已取消")
+                else:
+                    self.error_occurred.emit(message)
+                return
+            self.finished_ok.emit(result)
+        except Exception as exc:
+            logger.exception("Dedup removal worker failed: %s", exc)
+            message = str(exc)
+            if self.isInterruptionRequested() and "cancel" in message.casefold():
+                self.cancelled.emit("重复图片隔离已取消")
+            else:
+                self.error_occurred.emit(message)
+
+
+class _DedupRestoreThread(QThread):
+    finished_ok = Signal(dict)
+    cancelled = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        img_dir: str,
+        quarantine_dir: str,
+        parent=None,
+        *,
+        labels_dir: str | None = None,
+        cfg: Any = None,
+    ) -> None:
+        super().__init__(parent)
+        self._img_dir = img_dir
+        self._quarantine_dir = quarantine_dir
+        self._labels_dir = labels_dir
+        self._cfg = cfg
+
+    def run(self) -> None:
+        try:
+            result = Deduplicator(
+                self._img_dir,
+                cfg=self._cfg,
+            ).restore_quarantine(
+                self._quarantine_dir,
+                self._labels_dir,
+                should_cancel=self.isInterruptionRequested,
+            )
+            if not result.get("success"):
+                message = str(result.get("error") or "重复图片恢复失败")
+                if self.isInterruptionRequested() and "cancel" in message.casefold():
+                    self.cancelled.emit("重复图片恢复已取消")
+                else:
+                    self.error_occurred.emit(message)
+                return
+            self.finished_ok.emit(result)
+        except Exception as exc:
+            logger.exception("Dedup restore worker failed: %s", exc)
+            message = str(exc)
+            if self.isInterruptionRequested() and "cancel" in message.casefold():
+                self.cancelled.emit("重复图片恢复已取消")
+            else:
+                self.error_occurred.emit(message)
 
 
 __all__ = [
-    '_SplitMergeThread',
-    '_DeduplicationThread',
+    "_SplitMergeThread",
+    "_DeduplicationThread",
+    "_DedupRemovalThread",
+    "_DedupRestoreThread",
 ]

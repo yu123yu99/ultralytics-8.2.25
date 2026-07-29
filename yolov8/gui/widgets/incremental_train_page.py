@@ -221,12 +221,15 @@ class IncrementalTrainPage(QWidget):
     def _on_eval_done(self, result: dict) -> None:
         forgetting_rate = result.get("forgetting_rate", 0.0)
         maintained = result.get("performance_maintained", True)
+        metric_label = str(result.get("metric_label") or "mAP50")
+        base_metric = float(result.get("base_metric", result.get("base_map50", 0.0)))
+        current_metric = float(result.get("current_metric", result.get("current_map50", 0.0)))
         color = "#10B981" if maintained else "#EF4444"
         status_text = "性能稳定" if maintained else "检测到漂移"
         self._eval_result_lbl.setStyleSheet(f"color:{color}; font-size:11px;")
         self._eval_result_lbl.setText(
-            f"基础模型 mAP50: {result.get('base_map50', 0):.4f} | "
-            f"当前模型 mAP50: {result.get('current_map50', 0):.4f} | "
+            f"基础模型 {metric_label}: {base_metric:.4f} | "
+            f"当前模型 {metric_label}: {current_metric:.4f} | "
             f"遗忘率: {forgetting_rate:.1f}% | {status_text}"
         )
         ToastNotification.show_message(

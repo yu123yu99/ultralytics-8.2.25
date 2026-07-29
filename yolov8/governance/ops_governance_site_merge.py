@@ -5,7 +5,6 @@ from typing import Any
 
 from yolov8.governance.ops_governance_site_merge_apply import apply_multi_site_three_way_merge as _apply_multi_site_three_way_merge
 from yolov8.governance.ops_governance_site_merge_baseline import (
-    _resolve_baseline_template,
     list_multi_site_baseline_templates as _list_multi_site_baseline_templates,
     save_multi_site_baseline_template as _save_multi_site_baseline_template,
 )
@@ -16,19 +15,6 @@ from yolov8.governance.ops_governance_site_merge_diff import (
 from yolov8.governance.ops_governance_site_merge_records import (
     OpsSiteBaselineTemplateRecord as _OpsSiteBaselineTemplateRecord,
     OpsSiteThreeWayDiffRecord as _OpsSiteThreeWayDiffRecord,
-)
-from yolov8.governance.ops_governance_site_merge_store import (
-    _baseline_index_path,
-    _build_item_diff_rows,
-    _coerce_baseline,
-    _coerce_three_way,
-    _compare_component,
-    _load_baseline_rows,
-    _load_three_way_rows,
-    _policy_summary,
-    _policy_to_row,
-    _rule_summary,
-    _rule_to_row,
 )
 
 

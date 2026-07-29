@@ -13,7 +13,6 @@ Camera Calibration Module
 import cv2
 import numpy as np
 from typing import List, Tuple, Optional, Dict
-from pathlib import Path
 
 
 
@@ -234,18 +233,18 @@ class CameraCalibrator:
         Returns:
             标定参数字典
         """
-        data = np.load(filepath)
-        return {
-            'camera_matrix_left': data['camera_matrix_left'],
-            'camera_matrix_right': data['camera_matrix_right'],
-            'dist_coeffs_left': data['dist_coeffs_left'],
-            'dist_coeffs_right': data['dist_coeffs_right'],
-            'R': data['R'],
-            'T': data['T'],
-            'E': data['E'],
-            'F': data['F'],
-            'Q': data['Q'] if 'Q' in data else None
-        }
+        with np.load(filepath) as data:
+            return {
+                'camera_matrix_left': data['camera_matrix_left'],
+                'camera_matrix_right': data['camera_matrix_right'],
+                'dist_coeffs_left': data['dist_coeffs_left'],
+                'dist_coeffs_right': data['dist_coeffs_right'],
+                'R': data['R'],
+                'T': data['T'],
+                'E': data['E'],
+                'F': data['F'],
+                'Q': data.get('Q'),
+            }
         
     def draw_chessboard(self, image: np.ndarray, corners: np.ndarray) -> np.ndarray:
         """

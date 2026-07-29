@@ -13,6 +13,7 @@ yolov8/core/action_trigger.py — 感知→执行全自动硬件联动闭环
 
 严禁在此模块引入任何 Qt / GUI 依赖。
 """
+
 from __future__ import annotations
 
 import json
@@ -20,7 +21,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from yolov8.core.protocol_runtime_config import (
     int_or_default as _int_or_default,
@@ -34,24 +35,26 @@ logger = logging.getLogger(__name__)
 
 # ── 联动动作数据结构 ──────────────────────────────────────────────────────────
 
+
 @dataclass
 class ModbusAction:
     """
     Modbus-TCP 写线圈/寄存器动作。
     host / port 可覆盖全局默认值（来自 config.yaml）。
     """
-    host: str           = ""
-    port: int           = 0
-    unit_id: int        = 1
-    function_code: int  = 5
-    address: int        = 0
-    value: Any          = True  # 线圈: True/False；寄存器: int；多值: list
+
+    host: str = ""
+    port: int = 0
+    unit_id: int = 1
+    function_code: int = 5
+    address: int = 0
+    value: Any = True  # 线圈: True/False；寄存器: int；多值: list
 
     @classmethod
     def from_dict(cls, d: dict, defaults: dict | None = None) -> "ModbusAction":
         merged = dict(defaults or {})
         merged.update({k: v for k, v in (d or {}).items() if v not in ("", None)})
-        
+
         # 自动推断功能码
         fc = merged.get("function_code")
         if fc is None or (d and "function_code" not in d and "value" in d):
@@ -91,11 +94,12 @@ class ModbusAction:
 @dataclass
 class MQTTAction:
     """MQTT 发布动作。"""
-    broker: str  = ""
-    port: int    = 0
-    topic: str   = ""
+
+    broker: str = ""
+    port: int = 0
+    topic: str = ""
     payload: str = ""
-    qos: int     = 0
+    qos: int = 0
 
     @classmethod
     def from_dict(cls, d: dict, defaults: dict | None = None) -> "MQTTAction":
@@ -120,6 +124,7 @@ class MQTTAction:
 
 
 # ── 联动代理（主类）──────────────────────────────────────────────────────────
+
 
 class ActionTrigger:
     """
@@ -155,6 +160,7 @@ class ActionTrigger:
         self._pool_lock = threading.Lock()
 
         import queue
+
         self._task_queue = queue.Queue()
         self._worker_thread = threading.Thread(
             target=self._process_queue,
@@ -197,7 +203,7 @@ class ActionTrigger:
         """
         # 从规则注册表拿到扩展字段
         modbus_cfg = getattr(event, "_modbus_action", None)
-        mqtt_cfg   = getattr(event, "_mqtt_action",   None)
+        mqtt_cfg = getattr(event, "_mqtt_action", None)
 
         if modbus_cfg or mqtt_cfg:
             self._task_queue.put((event, modbus_cfg, mqtt_cfg))
@@ -213,7 +219,9 @@ class ActionTrigger:
                 self._dispatch(event, modbus_cfg, mqtt_cfg)
                 self._task_queue.task_done()
             except Exception as e:
-                logger.error(f"[ActionTriggerWorker] 处理队列报警事件异常: {e}", exc_info=True)
+                logger.error(
+                    f"[ActionTriggerWorker] 处理队列报警事件异常: {e}", exc_info=True
+                )
 
     def dispatch_modbus(self, action: ModbusAction) -> bool:
         """手动触发一次 Modbus 写指令（供 GUI 联动测试按钮调用）。"""
@@ -259,10 +267,10 @@ class ActionTrigger:
             try:
                 action = MQTTAction.from_dict(mqtt_cfg, self._mqtt_defaults)
                 extra = {
-                    "rule_id":   getattr(event, "rule_id", ""),
+                    "rule_id": getattr(event, "rule_id", ""),
                     "rule_name": rule_name,
-                    "ts":        getattr(event, "triggered_at", time.time()),
-                    "matched":   getattr(event, "matched_classes", []),
+                    "ts": getattr(event, "triggered_at", time.time()),
+                    "matched": getattr(event, "matched_classes", []),
                 }
                 ok = self._exec_mqtt(action, extra)
                 self._audit_protocol(
@@ -298,38 +306,42 @@ class ActionTrigger:
         # 2. 锁外执行耗时的网络握手连接
         if not use_existing:
             import inspect
+
             init_func = getattr(ModbusTCPClient, "__init__", None)
             client_kwargs = {"host": action.host, "port": action.port}
             if init_func:
                 try:
                     sig = inspect.signature(init_func)
                     has_unit_id = "unit_id" in sig.parameters
-                    has_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                    has_kwargs = any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
                     if has_unit_id or has_kwargs:
                         client_kwargs["unit_id"] = action.unit_id
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Unable to inspect Modbus client signature: %s", exc)
             client = ModbusTCPClient(**client_kwargs)
             ok = bool(client.connect())
             if not ok:
                 logger.warning(f"[ActionTrigger] Modbus 连接失败: {key}")
                 return False
-            
+
             # 3. 再次加锁执行双重检查，将建立连接的客户端存入连接池
             with self._pool_lock:
                 existing_client = self._modbus_pool.get(key)
                 if existing_client is not None and existing_client.is_connected:
                     try:
                         client.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed to close duplicate Modbus client: %s", exc)
                     client = existing_client
                 else:
                     self._modbus_pool[key] = client
 
         fc = action.function_code
         addr = action.address
-        val  = action.value
+        val = action.value
         try:
             if fc == 5:
                 ok = bool(client.write_single_coil(addr, bool(val)))
@@ -361,7 +373,11 @@ class ActionTrigger:
         # 1. 锁内轻量级检查，如果已连接则直接复用
         with self._pool_lock:
             client = self._mqtt_pool.get(key)
-            use_existing = client is not None and getattr(client, "is_connected", False) and not ("Fake" in client.__class__.__name__)
+            use_existing = (
+                client is not None
+                and getattr(client, "is_connected", False)
+                and "Fake" not in client.__class__.__name__
+            )
 
         # 2. 锁外执行连接建立
         if not use_existing:
@@ -369,50 +385,97 @@ class ActionTrigger:
                 MQTTConfig(
                     host=action.broker,
                     port=action.port,
-                    client_id=str(self._mqtt_defaults.get("client_id") or "yolov8_action_trigger"),
+                    client_id=str(
+                        self._mqtt_defaults.get("client_id") or "yolov8_action_trigger"
+                    ),
+                    keepalive=self._mqtt_defaults.get("keepalive", 60),
+                    username=str(self._mqtt_defaults.get("username") or ""),
+                    password=str(self._mqtt_defaults.get("password") or ""),
+                    use_tls=self._mqtt_defaults.get("use_tls", False),
                     qos_default=action.qos,
+                    clean_session=self._mqtt_defaults.get(
+                        "clean_session",
+                        True,
+                    ),
+                    tls_ca_file=str(
+                        self._mqtt_defaults.get("tls_ca_file") or ""
+                    ),
+                    tls_cert_file=str(
+                        self._mqtt_defaults.get("tls_cert_file") or ""
+                    ),
+                    tls_key_file=str(
+                        self._mqtt_defaults.get("tls_key_file") or ""
+                    ),
+                    tls_insecure=self._mqtt_defaults.get(
+                        "tls_insecure",
+                        False,
+                    ),
+                    will_topic=str(
+                        self._mqtt_defaults.get("will_topic") or ""
+                    ),
+                    will_payload=self._mqtt_defaults.get("will_payload", ""),
+                    will_qos=self._mqtt_defaults.get("will_qos", 0),
+                    will_retain=self._mqtt_defaults.get(
+                        "will_retain",
+                        False,
+                    ),
                 )
             )
             ok = bool(client.connect())
             if not ok:
                 logger.warning(f"[ActionTrigger] MQTT 连接失败: {key}")
+                client.disconnect()
                 return False
-            
+
             # 3. 再次加锁执行双重检查
             with self._pool_lock:
                 existing_client = self._mqtt_pool.get(key)
-                if existing_client is not None and getattr(existing_client, "is_connected", False) and not ("Fake" in existing_client.__class__.__name__):
+                if (
+                    existing_client is not None
+                    and getattr(existing_client, "is_connected", False)
+                    and "Fake" not in existing_client.__class__.__name__
+                ):
                     try:
                         client.disconnect()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed to disconnect duplicate MQTT client: %s", exc)
                     client = existing_client
                 else:
                     self._mqtt_pool[key] = client
 
-        is_testing = not hasattr(client, "is_connected") or "Fake" in client.__class__.__name__
+        is_testing = (
+            not hasattr(client, "is_connected") or "Fake" in client.__class__.__name__
+        )
 
         try:
             payload_str = action.payload
             # 如果 payload 是模板 "{}"，用 extra 填充
             if payload_str.strip() in ("{}", ""):
                 payload_str = json.dumps(extra, ensure_ascii=False)
-            return bool(client.publish(action.topic, payload_str, qos=action.qos))
+            published = bool(
+                client.publish(action.topic, payload_str, qos=action.qos)
+            )
+            if not published and not is_testing:
+                with self._pool_lock:
+                    if self._mqtt_pool.get(key) is client:
+                        self._mqtt_pool.pop(key, None)
+                client.disconnect()
+            return published
         except Exception as exc:
             logger.warning(f"[ActionTrigger] MQTT 发送异常，重置连接: {exc}")
             with self._pool_lock:
                 self._mqtt_pool.pop(key, None)
             try:
                 client.disconnect()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to disconnect MQTT client after action error: %s", exc)
             return False
         finally:
             if is_testing:
                 try:
                     client.disconnect()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to disconnect MQTT test client: %s", exc)
 
     def _audit_protocol(
         self,
@@ -427,6 +490,7 @@ class ActionTrigger:
         """异步写入协议操作到审计日志。"""
         try:
             from yolov8.core.audit_logger import AuditLogger, ProtocolOpRecord
+
             record = ProtocolOpRecord(
                 ts=time.time(),
                 protocol=protocol,
@@ -435,9 +499,14 @@ class ActionTrigger:
                 payload=str(payload)[:256],
                 success=success,
             )
-            AuditLogger.instance().log_protocol(record)
-        except Exception:
-            pass
+            if not AuditLogger.instance().log_protocol(record):
+                logger.warning(
+                    "Protocol action audit event was rejected: protocol=%s target=%s",
+                    protocol,
+                    target,
+                )
+        except Exception as exc:
+            logger.warning("Failed to record protocol action audit event: %s", exc)
 
 
 __all__ = ["ActionTrigger", "ModbusAction", "MQTTAction"]

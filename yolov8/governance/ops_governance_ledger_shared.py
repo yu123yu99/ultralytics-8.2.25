@@ -33,10 +33,7 @@ def _ops_search_text_variants(value: str) -> list[str]:
         ("gbk", "utf-8"),
         ("gb18030", "utf-8"),
     ):
-        try:
-            add(text.encode(source_encoding, errors="ignore").decode(target_encoding, errors="ignore"))
-        except Exception:
-            continue
+        add(text.encode(source_encoding, errors="ignore").decode(target_encoding, errors="ignore"))
     for item in list(variants):
         if "?" in item:
             add(item.replace("?", ""))

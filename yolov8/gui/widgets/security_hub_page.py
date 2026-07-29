@@ -12,6 +12,12 @@ from yolov8.gui.widgets.security_hub_page_helpers import _ScanThread
 from yolov8.gui.widgets.security_hub_page_sections import (
     install_security_hub_page_sections,
 )
+from yolov8.gui.widgets.operation_status import (
+    STATUS_ERROR,
+    STATUS_RUNNING,
+    STATUS_SUCCESS,
+    set_status_label,
+)
 from yolov8.gui.widgets.toast_notification import ToastNotification
 
 
@@ -131,13 +137,10 @@ class SecurityHubPage(QWidget):
         score = report.get("health_score", 0)
         vulnerabilities = report.get("vulnerabilities", [])
 
-        self._scan_score_lbl.setText(f"健康分数: {score}")
+        status_name = STATUS_SUCCESS if score >= 90 else (STATUS_RUNNING if score >= 70 else STATUS_ERROR)
+        set_status_label(self._scan_score_lbl, f"健康分数: {score}", status_name)
         color = "#10B981" if score >= 90 else ("#F59E0B" if score >= 70 else "#EF4444")
-        self._scan_score_lbl.setStyleSheet(
-            f"color:{color}; font-size:14px; font-weight:bold;"
-        )
         self._score_bar.setStyleSheet(
-            "QProgressBar{background:#111827;border-radius:4px;}"
             f"QProgressBar::chunk{{background:{color};border-radius:4px;}}"
         )
         self._score_bar.setValue(score)

@@ -1,5 +1,7 @@
 """Compatibility facade for ops governance features."""
 
+# Imports populate the dynamic governance API declared by GOVERNANCE_EXPORTS.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import sys
@@ -61,17 +63,6 @@ from yolov8.governance.ops_governance_facade_knowledge import *  # noqa: F403
 from yolov8.governance.ops_governance_facade_periodic import *  # noqa: F403
 from yolov8.governance.ops_governance_facade_storage import *  # noqa: F403
 from yolov8.utils.ops_feature_hub_records import (
-    OpsCenterColdRestorePreview,
-    OpsCenterColdRestoreRecord,
-    OpsCenterCompressionRecord,
-    OpsCenterStoragePolicy,
-    OpsCenterStorageRestoreRecord,
-    OpsCenterStorageTieringRecord,
-    OpsConfigApprovalSlaReminderRecord,
-    OpsConfigChangeApprovalRecord,
-    OpsConfigImpactReport,
-    OpsCorrelationReport,
-    OpsGlobalSearchResult,
     OpsGovernanceDashboardSnapshot,
     OpsGovernanceInspectionRunRecord,
     OpsGovernanceInspectionScheduleRecord,
@@ -82,32 +73,10 @@ from yolov8.utils.ops_feature_hub_records import (
     OpsGovernanceTrendPoint,
     OpsGovernanceTrendSnapshot,
     OpsKnowledgeArticle,
-    OpsLedgerAutoSyncState,
-    OpsLedgerIndexHealthAdvice,
-    OpsLedgerIndexRepairRecord,
-    OpsLedgerModuleBackupRecord,
-    OpsLedgerSQLiteSnapshot,
-    OpsLedgerSlowQueryRecord,
-    OpsLedgerSyncMetric,
     OpsCapacityForecastRecord,
-    OpsPeriodicDigestReport,
-    OpsPeriodicDigestScheduleRecord,
-    OpsQuickFixActionCandidate,
-    OpsQuickFixActionPreview,
-    OpsQuickFixActionRecord,
-    OpsQuickFixIssue,
-    OpsQuickFixRunRecord,
     OpsReportDistributionRecord,
     OpsReportSubscriptionRecord,
     OpsRootCauseGraph,
-    OpsSearchTemplateRecord,
-    OpsTimelineEvent,
-)
-from yolov8.utils.ops_feature_hub_extra_records import (
-    OpsCapacityFollowupRecord,
-    OpsKnowledgeAutoLearningRecord,
-    OpsReportReceiptRecord,
-    OpsRootCauseInvestigationRecord,
 )
 from yolov8.governance.ops_governance_followups import (
     list_ops_capacity_followups,
@@ -124,7 +93,7 @@ from yolov8.governance.ops_governance_followups import (
 )
 
 
-__all__ = GOVERNANCE_EXPORTS
+__all__ = GOVERNANCE_EXPORTS  # noqa: PLE0605 - validated dynamic facade export list
 
 
 for _name in __all__:

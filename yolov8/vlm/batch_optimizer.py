@@ -6,8 +6,7 @@
 """
 
 import numpy as np
-from typing import List, Union, Tuple, Optional
-from pathlib import Path
+from typing import List, Tuple, Optional
 import logging
 
 logger = logging.getLogger(__name__)
@@ -172,6 +171,8 @@ class SmartBatchScheduler:
             initial_batch_size: 初始批大小
             adaptive: 是否自适应调整
         """
+        if initial_batch_size <= 0:
+            raise ValueError("initial_batch_size must be greater than zero")
         self.batch_size = initial_batch_size
         self.adaptive = adaptive
         self.performance_history = []
@@ -193,10 +194,14 @@ class SmartBatchScheduler:
         """
         # 如果有优先级，按优先级排序
         if priority_scores is not None:
+            if len(priority_scores) != len(items):
+                raise ValueError("priority_scores and items must have the same length")
             sorted_items = [
-                item for _, item in sorted(
-                    zip(priority_scores, items),
-                    reverse=True
+                item
+                for _, item in sorted(
+                    zip(priority_scores, items, strict=True),
+                    key=lambda pair: pair[0],
+                    reverse=True,
                 )
             ]
         else:

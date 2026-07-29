@@ -3,6 +3,7 @@
 """独立摄像头健康历史中心页面。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -30,6 +31,9 @@ from yolov8.utils.ops_feature_hub import (
     generate_camera_health_period_report,
     list_camera_health_camera_options,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class CameraHealthHistoryPage(QWidget):
@@ -173,30 +177,65 @@ class CameraHealthHistoryPage(QWidget):
     def _refresh_camera_options(self, selected_camera: str = "") -> None:
         current = selected_camera or self._camera_combo.currentData() or ""
         self._camera_combo.blockSignals(True)
-        self._camera_combo.clear()
-        self._camera_combo.addItem("全部摄像头", userData="")
-        for camera_id, label in list_camera_health_camera_options(project_root=self._project_root):
-            self._camera_combo.addItem(label, userData=camera_id)
-        index = self._camera_combo.findData(current)
-        self._camera_combo.setCurrentIndex(index if index >= 0 else 0)
-        self._camera_combo.blockSignals(False)
+        try:
+            self._camera_combo.clear()
+            self._camera_combo.addItem("全部摄像头", userData="")
+            for camera_id, label in list_camera_health_camera_options(project_root=self._project_root):
+                self._camera_combo.addItem(label, userData=camera_id)
+            index = self._camera_combo.findData(current)
+            self._camera_combo.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            self._camera_combo.blockSignals(False)
 
-    def _refresh_view(self) -> None:
-        selected_camera = self._camera_combo.currentData() if hasattr(self, "_camera_combo") else ""
-        self._refresh_camera_options(str(selected_camera or ""))
-        view = build_camera_health_history_view(
-            project_root=self._project_root,
-            period=self._period_combo.currentData() or "daily",
-            camera_id=self._camera_combo.currentData() or "",
-        )
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, notify: bool = True) -> None:
+        logger.exception("[CameraHealthHistory] %s failed", action_label)
+        message = f"{action_label}失败: {exc}"
+        self._set_error_view(message)
+        if notify:
+            ToastNotification.show_message(message, level="ERROR")
+
+    def _set_error_view(self, message: str) -> None:
+        self._current_view = {
+            "summary": message,
+            "latest_checked_at": "",
+            "bucket_rows": [],
+            "latest_records": [],
+            "camera_options": [],
+        }
+        self._summary_lbl.setText(message)
+        self._populate_trend_table()
+        self._populate_latest_table()
+        self._preview_current_selection()
+        self._set_status(message, "StatusErrorLabel")
+
+    def _refresh_view(self) -> bool:
+        try:
+            selected_camera = self._camera_combo.currentData() if hasattr(self, "_camera_combo") else ""
+            self._refresh_camera_options(str(selected_camera or ""))
+            view = build_camera_health_history_view(
+                project_root=self._project_root,
+                period=self._period_combo.currentData() or "daily",
+                camera_id=self._camera_combo.currentData() or "",
+            )
+        except Exception as exc:
+            self._report_action_error("摄像头健康历史刷新", exc, notify=False)
+            return False
         self._current_view = view
         self._summary_lbl.setText(view.get("summary", ""))
         self._populate_trend_table()
         self._populate_latest_table()
         self._preview_current_selection()
-        self._status_lbl.setText(
+        self._set_status(
             f"摄像头健康历史已刷新：{view.get('latest_checked_at', '') or '暂无快照'}"
         )
+        return True
 
     def _populate_trend_table(self) -> None:
         rows = self._current_view.get("bucket_rows", [])
@@ -264,23 +303,33 @@ class CameraHealthHistoryPage(QWidget):
 
     def _on_generate_report(self) -> None:
         period = self._period_combo.currentData() or "daily"
-        report = generate_camera_health_period_report(
-            project_root=self._project_root,
-            period=period,
-        )
-        self._refresh_view()
-        self._status_lbl.setText(f"已生成摄像头健康{'周报' if period == 'weekly' else '日报'}：{report.markdown_path}")
+        try:
+            report = generate_camera_health_period_report(
+                project_root=self._project_root,
+                period=period,
+            )
+        except Exception as exc:
+            self._report_action_error("摄像头健康周期报告生成", exc)
+            return
+        refreshed = self._refresh_view()
+        if not refreshed:
+            return
+        self._set_status(f"已生成摄像头健康{'周报' if period == 'weekly' else '日报'}：{report.markdown_path}")
         ToastNotification.show_message("摄像头健康周期报告已生成", level="OK")
 
     def _on_export_view(self) -> None:
-        result = export_camera_health_history_view(
-            project_root=self._project_root,
-            period=self._period_combo.currentData() or "daily",
-            camera_id=self._camera_combo.currentData() or "",
-        )
-        markdown_path = Path(result["markdown_path"])
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(markdown_path.parent)))
-        self._status_lbl.setText(f"摄像头健康历史导出目录：{markdown_path.parent}")
+        try:
+            result = export_camera_health_history_view(
+                project_root=self._project_root,
+                period=self._period_combo.currentData() or "daily",
+                camera_id=self._camera_combo.currentData() or "",
+            )
+            markdown_path = Path(result["markdown_path"])
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(markdown_path.parent)))
+        except Exception as exc:
+            self._report_action_error("摄像头健康历史导出", exc)
+            return
+        self._set_status(f"摄像头健康历史导出目录：{markdown_path.parent}")
         ToastNotification.show_message("摄像头健康历史已导出", level="OK")
 
 

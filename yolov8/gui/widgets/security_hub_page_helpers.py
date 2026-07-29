@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""SecurityHubPage 的辅助线程与共享样式。"""
+"""SecurityHubPage 的后台扫描线程。"""
 from __future__ import annotations
 
 import logging
@@ -8,17 +8,6 @@ import logging
 from PySide6.QtCore import QThread, Signal
 
 logger = logging.getLogger(__name__)
-
-_TABLE_STYLE = (
-    "QTableWidget{background:#0D1117;color:#D1D5DB;border:none;font-size:11px;}"
-    "QHeaderView::section{background:#161B22;color:#9CA3AF;border:none;padding:4px;}"
-    "QTableWidget::item:alternate{background:#111827;}"
-)
-_LOG_STYLE = (
-    "background:#080B14;color:#9CA3AF;"
-    "font-family:'Cascadia Code','Consolas','Courier New';font-size:11px;border:none;"
-)
-_MUTED_STYLE = "color:#6B7280; font-size:11px;"
 
 
 class _ScanThread(QThread):
@@ -61,4 +50,4 @@ class _ScanThread(QThread):
             self.error_occurred.emit(str(exc))
 
 
-__all__ = ["_LOG_STYLE", "_MUTED_STYLE", "_ScanThread", "_TABLE_STYLE"]
+__all__ = ["_ScanThread"]

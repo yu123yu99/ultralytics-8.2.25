@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.ui_components import muted_label, primary_button, secondary_button, section_title
 
@@ -34,6 +35,39 @@ SOURCE_LABELS = {
     "dawn": "DAWN",
     "acdc": "ACDC",
 }
+
+
+def _traffic_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_traffic.{key}")
+
+
+def _traffic_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _traffic_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _traffic_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_traffic_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_traffic_default_int(
+            f"toast_{duration_name or _traffic_duration_name(level)}_duration_ms"
+        ),
+    )
 
 
 def _project_root() -> Path:
@@ -91,16 +125,22 @@ def _load_payload(config_path: Path) -> dict[str, Any]:
 
 def _source_status(config_path: Path, root_text: str, enabled: bool) -> tuple[str, str]:
     if not root_text.strip():
-        return "未配置", "#F59E0B"
+        return "未配置", "StatusWarningLabel"
     resolved = _resolve_config_path(config_path, root_text)
     if resolved.is_dir():
-        return ("已启用" if enabled else "可用未启用"), ("#34D399" if enabled else "#9CA3AF")
-    return ("启用但缺失" if enabled else "路径缺失"), ("#F87171" if enabled else "#F59E0B")
+        return ("已启用" if enabled else "可用未启用"), (
+            "StatusSuccessLabel" if enabled else "MutedText"
+        )
+    return ("启用但缺失" if enabled else "路径缺失"), (
+        "StatusErrorLabel" if enabled else "StatusWarningLabel"
+    )
 
 
-def _set_status_label(label: QLabel, text: str, color: str) -> None:
+def _set_status_label(label: QLabel, text: str, object_name: str) -> None:
     label.setText(text)
-    label.setStyleSheet(f"color:{color}; font-size:11px; font-weight:bold;")
+    label.setObjectName(object_name)
+    label.style().unpolish(label)
+    label.style().polish(label)
 
 
 def _build_traffic_intersection_tab(self) -> QWidget:
@@ -170,7 +210,7 @@ def _traffic_refresh_sources(self) -> None:
         self._traffic_source_rows = {}
         self._traffic_output_edit.setText("")
         self._traffic_status_label.setText(str(exc))
-        ToastNotification.show_message(str(exc), level="ERROR")
+        _show_traffic_toast(_traffic_preview(exc, "toast_error_message_max_chars"), "ERROR")
         return
 
     self._traffic_payload = payload
@@ -184,9 +224,9 @@ def _traffic_refresh_sources(self) -> None:
 
     rows: dict[str, dict[str, Any]] = {}
     for row_index, (source_name, source_payload) in enumerate(dict(payload.get("sources", {}) or {}).items(), start=1):
-        source_payload = dict(source_payload or {})
-        enabled = bool(source_payload.get("enabled", True))
-        root_text = str(source_payload.get("root", "") or "")
+        normalized_source_payload = dict(source_payload or {})
+        enabled = bool(normalized_source_payload.get("enabled", True))
+        root_text = str(normalized_source_payload.get("root", "") or "")
 
         enabled_box = QCheckBox(grid.parentWidget())
         enabled_box.setChecked(enabled)
@@ -195,7 +235,7 @@ def _traffic_refresh_sources(self) -> None:
 
         name_label = QLabel(SOURCE_LABELS.get(source_name, source_name), grid.parentWidget())
         name_label.setToolTip(source_name)
-        name_label.setStyleSheet("color:#E5E7EB; font-size:12px;")
+        name_label.setObjectName("FormLabel")
         grid.addWidget(name_label, row_index, 1)
 
         path_edit = QLineEdit(root_text, grid.parentWidget())
@@ -216,7 +256,7 @@ def _traffic_refresh_sources(self) -> None:
             "enabled": enabled_box,
             "path": path_edit,
             "status": status_label,
-            "payload": source_payload,
+            "payload": normalized_source_payload,
         }
 
     self._traffic_source_rows = rows
@@ -231,8 +271,8 @@ def _traffic_update_statuses(self) -> None:
     for source_name, row in dict(getattr(self, "_traffic_source_rows", {}) or {}).items():
         enabled = row["enabled"].isChecked()
         root_text = row["path"].text().strip()
-        status_text, color = _source_status(config_path, root_text, enabled)
-        _set_status_label(row["status"], status_text, color)
+        status_text, object_name = _source_status(config_path, root_text, enabled)
+        _set_status_label(row["status"], status_text, object_name)
         if _resolve_config_path(config_path, root_text).is_dir():
             available_total += 1
         if enabled:
@@ -240,11 +280,17 @@ def _traffic_update_statuses(self) -> None:
             if status_text == "启用但缺失":
                 missing_enabled.append(SOURCE_LABELS.get(source_name, source_name))
     if missing_enabled:
-        self._traffic_status_label.setText("需要处理：启用的数据源路径不存在：" + "、".join(missing_enabled))
-        self._traffic_status_label.setStyleSheet("color:#F87171; font-size:11px;")
+        _set_status_label(
+            self._traffic_status_label,
+            "需要处理：启用的数据源路径不存在：" + "、".join(missing_enabled),
+            "StatusErrorLabel",
+        )
     else:
-        self._traffic_status_label.setText(f"可用数据源 {available_total} 个，当前启用 {enabled_total} 个。")
-        self._traffic_status_label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+        _set_status_label(
+            self._traffic_status_label,
+            f"可用数据源 {available_total} 个，当前启用 {enabled_total} 个。",
+            "MutedText",
+        )
 
 
 def _traffic_browse_source(self, source_name: str) -> None:
@@ -282,10 +328,10 @@ def _traffic_save_config(self) -> None:
                 missing_enabled.append(SOURCE_LABELS.get(source_name, source_name))
 
     if not enabled_names:
-        ToastNotification.show_message("至少需要启用一个交通数据源。", level="WARN")
+        _show_traffic_toast("至少需要启用一个交通数据源。", "WARN")
         return
     if missing_enabled:
-        ToastNotification.show_message("启用的数据源路径不存在：" + "、".join(missing_enabled), level="WARN")
+        _show_traffic_toast("启用的数据源路径不存在：" + "、".join(missing_enabled), "WARN")
         self._traffic_update_statuses()
         return
 
@@ -294,7 +340,7 @@ def _traffic_save_config(self) -> None:
     config_path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
     self._traffic_payload = payload
     self._traffic_update_statuses()
-    ToastNotification.show_message("交通路口数据源配置已保存。", level="OK")
+    _show_traffic_toast("交通路口数据源配置已保存。", "OK")
 
 
 def install_dataset_page_traffic_intersection_tab(dataset_page_cls) -> None:

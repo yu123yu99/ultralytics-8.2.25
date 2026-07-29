@@ -1,50 +1,80 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-yolov8/core/drift_sentinel.py — 模型漂移检测哨兵
+"""Thread-safe confidence drift detection."""
 
-职责：
-  - 滑动窗口跟踪推理置信度均值
-  - 与基线对比，若下降超过阈值触发漂移告警
-  - 漂移检测以纯 Python 实现，无 Qt/GUI 依赖
-"""
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Callable, Deque, List, Optional
+from dataclasses import dataclass
+from numbers import Integral, Real
+from typing import Callable, Deque, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+_now = time.time
+
+_CONFIG_KEYS = {
+    "window_size": "gui.defaults.mlops.drift_window_size",
+    "baseline_samples": "gui.defaults.mlops.drift_baseline_samples",
+    "threshold_pct": "gui.defaults.mlops.drift_threshold_pct",
+    "cooldown_sec": "gui.defaults.mlops.drift_cooldown_sec",
+}
 
 
-@dataclass
+def _load_config_value(key: str):
+    """Read a required drift setting from the unified configuration layer."""
+    try:
+        from yolov8.utils.config import get_config
+
+        config = get_config()
+        value = config.get(_CONFIG_KEYS[key], None)
+    except Exception as exc:
+        raise RuntimeError(f"Unable to load drift setting {_CONFIG_KEYS[key]}: {exc}") from exc
+    if value is None or value == "":
+        raise KeyError(f"Missing required drift setting: {_CONFIG_KEYS[key]}")
+    return value
+
+
+def _positive_int(name: str, value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise TypeError(f"{name} must be an integer")
+    normalized = int(value)
+    if normalized <= 0:
+        raise ValueError(f"{name} must be greater than zero")
+    return normalized
+
+
+def _finite_float(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TypeError(f"{name} must be a real number")
+    normalized = float(value)
+    if not math.isfinite(normalized):
+        raise ValueError(f"{name} must be finite")
+    return normalized
+
+
+def _confidence(value: float) -> float:
+    normalized = _finite_float("confidence", value)
+    if not 0.0 <= normalized <= 1.0:
+        raise ValueError("confidence must be within [0, 1]")
+    return normalized
+
+
+@dataclass(frozen=True)
 class DriftEvent:
-    """漂移事件数据结构。"""
+    """Immutable description of one confidence drift event."""
+
     triggered_at: float
-    baseline_conf: float      # 基线置信度均值
-    current_conf: float       # 当前滑动窗口置信度均值
-    drop_pct: float           # 下降百分比
-    sample_count: int         # 当前窗口样本数
+    baseline_conf: float
+    current_conf: float
+    drop_pct: float
+    sample_count: int
 
 
 class DriftSentinel:
-    """
-    模型置信度漂移检测哨兵（线程安全，单例友好）。
-
-    用法::
-
-        sentinel = DriftSentinel(threshold_pct=10.0)
-        sentinel.on_drift(lambda event: print("漂移:", event))
-        sentinel.start()
-
-        # 每帧推理后：
-        sentinel.record(conf=0.82)
-        # 或批量：
-        sentinel.record_batch([0.80, 0.85, 0.78])
-    """
+    """Detect sustained confidence drops against an initial baseline."""
 
     _instance: Optional["DriftSentinel"] = None
     _inst_lock = threading.Lock()
@@ -58,164 +88,193 @@ class DriftSentinel:
 
     def __init__(
         self,
-        window_size: Optional[int] = None,         # 滑动窗口样本数
-        baseline_samples: Optional[int] = None,    # 初始基线建立所需样本数
-        threshold_pct: Optional[float] = None,    # 触发阈值（下降百分比）
-        cooldown_sec: Optional[float] = None,    # 漂移事件冷却时间（秒）
+        window_size: Optional[int] = None,
+        baseline_samples: Optional[int] = None,
+        threshold_pct: Optional[float] = None,
+        cooldown_sec: Optional[float] = None,
     ) -> None:
-        try:
-            from yolov8.utils.config import get_config
-            cfg = get_config()
-        except Exception:
-            cfg = None
+        resolved_window_size = (
+            _load_config_value("window_size") if window_size is None else window_size
+        )
+        resolved_baseline_samples = (
+            _load_config_value("baseline_samples")
+            if baseline_samples is None
+            else baseline_samples
+        )
+        resolved_threshold = (
+            _load_config_value("threshold_pct") if threshold_pct is None else threshold_pct
+        )
+        resolved_cooldown = (
+            _load_config_value("cooldown_sec") if cooldown_sec is None else cooldown_sec
+        )
 
-        def g(key, default):
-            if cfg is None:
-                return default
-            try:
-                parts = key.split(".")
-                curr = cfg
-                for p in parts:
-                    if hasattr(curr, "get"):
-                        curr = curr.get(p)
-                    elif isinstance(curr, dict):
-                        curr = curr.get(p)
-                    else:
-                        curr = None
-                        break
-                return curr if curr is not None else default
-            except Exception:
-                return default
+        self._window_size = _positive_int("window_size", resolved_window_size)
+        self._baseline_samples = _positive_int(
+            "baseline_samples", resolved_baseline_samples
+        )
+        if self._baseline_samples > self._window_size:
+            raise ValueError("baseline_samples cannot exceed window_size")
 
-        actual_window_size = window_size if window_size is not None else int(g("gui.defaults.mlops.drift_window_size", 500))
-        self._window: Deque[float] = deque(maxlen=actual_window_size)
-        self._baseline_samples = baseline_samples if baseline_samples is not None else int(g("gui.defaults.mlops.drift_baseline_samples", 200))
-        self._threshold_pct = threshold_pct if threshold_pct is not None else float(g("gui.defaults.mlops.drift_threshold_pct", 10.0))
-        self._cooldown_sec = cooldown_sec if cooldown_sec is not None else float(g("gui.defaults.mlops.drift_cooldown_sec", 300.0))
+        self._threshold_pct = _finite_float("threshold_pct", resolved_threshold)
+        if not 0.0 < self._threshold_pct <= 100.0:
+            raise ValueError("threshold_pct must be within (0, 100]")
+        self._cooldown_sec = _finite_float("cooldown_sec", resolved_cooldown)
+        if self._cooldown_sec < 0.0:
+            raise ValueError("cooldown_sec must be non-negative")
+
+        self._window: Deque[float] = deque(maxlen=self._window_size)
         self._baseline_conf: Optional[float] = None
         self._lock = threading.Lock()
         self._callbacks: List[Callable[[DriftEvent], None]] = []
-        self._last_drift_at: float = 0.0
+        self._last_drift_at = 0.0
         self._total_samples = 0
         self._drift_count = 0
         self._enabled = True
         logger.info(
-            f"[DriftSentinel] 初始化: window={actual_window_size}, "
-            f"threshold={self._threshold_pct}%, cooldown={self._cooldown_sec}s"
+            "[DriftSentinel] initialized: window=%d, baseline_samples=%d, "
+            "threshold=%.3f%%, cooldown=%.3fs",
+            self._window_size,
+            self._baseline_samples,
+            self._threshold_pct,
+            self._cooldown_sec,
         )
 
-    # ------------------------------------------------------------------
-    # 注册回调
-    # ------------------------------------------------------------------
-
     def on_drift(self, callback: Callable[[DriftEvent], None]) -> None:
-        """注册漂移事件回调（可注册多个）。"""
+        """Register a callback once."""
+        if not callable(callback):
+            raise TypeError("callback must be callable")
         with self._lock:
-            self._callbacks.append(callback)
+            if callback not in self._callbacks:
+                self._callbacks.append(callback)
 
     def start(self) -> None:
-        self._enabled = True
-        logger.info("[DriftSentinel] 已启动")
+        with self._lock:
+            self._enabled = True
+        logger.info("[DriftSentinel] started")
 
     def stop(self) -> None:
-        self._enabled = False
-
-    # ------------------------------------------------------------------
-    # 数据接入
-    # ------------------------------------------------------------------
+        with self._lock:
+            self._enabled = False
+        logger.info("[DriftSentinel] stopped")
 
     def record(self, conf: float) -> None:
-        """记录单帧置信度（线程安全）。"""
-        if not self._enabled:
-            return
+        """Record one confidence sample."""
+        normalized = _confidence(conf)
+        event: Optional[DriftEvent] = None
+        callbacks: Tuple[Callable[[DriftEvent], None], ...] = ()
         with self._lock:
-            self._window.append(conf)
+            if not self._enabled:
+                return
+            self._window.append(normalized)
             self._total_samples += 1
-            self._check()
+            event = self._check()
+            if event is not None:
+                callbacks = tuple(self._callbacks)
+        if event is not None:
+            self._dispatch_event(event, callbacks)
 
     def record_batch(self, confs: List[float]) -> None:
-        """批量记录（一帧中多个检测框）。"""
-        if not self._enabled or not confs:
+        """Record the average confidence for one non-empty detection batch."""
+        if not confs:
             return
-        avg = sum(confs) / len(confs)
-        self.record(avg)
+        normalized = [_confidence(confidence) for confidence in confs]
+        self.record(sum(normalized) / len(normalized))
 
-    # ------------------------------------------------------------------
-    # 检测逻辑（在锁内调用）
-    # ------------------------------------------------------------------
-
-    def _check(self) -> None:
-        n = len(self._window)
-
-        # 基线建立
+    def _check(self) -> Optional[DriftEvent]:
+        """Evaluate the current window. The caller must hold ``self._lock``."""
+        sample_count = len(self._window)
         if self._baseline_conf is None:
-            if n >= self._baseline_samples:
-                self._baseline_conf = sum(self._window) / n
+            if sample_count >= self._baseline_samples:
+                self._baseline_conf = sum(self._window) / sample_count
                 logger.info(
-                    f"[DriftSentinel] 基线已建立: conf均值 = {self._baseline_conf:.4f}"
+                    "[DriftSentinel] baseline established: mean_confidence=%.4f",
+                    self._baseline_conf,
                 )
-            return
+            return None
 
-        # 滑动窗口均值
-        current_conf = sum(self._window) / n
-        drop_pct = (self._baseline_conf - current_conf) / self._baseline_conf * 100
+        current_conf = sum(self._window) / sample_count
+        if self._baseline_conf == 0.0:
+            return None
+        drop_pct = (self._baseline_conf - current_conf) / self._baseline_conf * 100.0
+        if drop_pct < self._threshold_pct:
+            return None
 
-        if drop_pct >= self._threshold_pct:
-            now = time.time()
-            if now - self._last_drift_at >= self._cooldown_sec:
-                self._last_drift_at = now
-                self._drift_count += 1
-                event = DriftEvent(
-                    triggered_at=now,
-                    baseline_conf=self._baseline_conf,
-                    current_conf=current_conf,
-                    drop_pct=drop_pct,
-                    sample_count=n,
-                )
-                logger.warning(
-                    f"[DriftSentinel] ⚠ 检测到模型漂移! "
-                    f"基线={self._baseline_conf:.3f} → "
-                    f"当前={current_conf:.3f} (↓{drop_pct:.1f}%)"
-                )
-                for cb in self._callbacks:
-                    # 引入异步子线程解耦分发，防止外部回调耗时造成推理主线程持锁阻塞或死锁
-                    threading.Thread(
-                        target=self._safe_run_callback,
-                        args=(cb, event),
-                        daemon=True,
-                        name=f"drift-callback-{id(cb)}"
-                    ).start()
+        now = _now()
+        if now - self._last_drift_at < self._cooldown_sec:
+            return None
 
-    def _safe_run_callback(self, cb: Callable[[DriftEvent], None], event: DriftEvent) -> None:
+        self._last_drift_at = now
+        self._drift_count += 1
+        event = DriftEvent(
+            triggered_at=now,
+            baseline_conf=self._baseline_conf,
+            current_conf=current_conf,
+            drop_pct=drop_pct,
+            sample_count=sample_count,
+        )
+        logger.warning(
+            "[DriftSentinel] confidence drift detected: baseline=%.3f, "
+            "current=%.3f, drop=%.1f%%",
+            self._baseline_conf,
+            current_conf,
+            drop_pct,
+        )
+        return event
+
+    def _dispatch_event(
+        self,
+        event: DriftEvent,
+        callbacks: Tuple[Callable[[DriftEvent], None], ...],
+    ) -> None:
+        for callback in callbacks:
+            try:
+                threading.Thread(
+                    target=self._safe_run_callback,
+                    args=(callback, event),
+                    daemon=True,
+                    name=f"drift-callback-{id(callback)}",
+                ).start()
+            except Exception as exc:
+                logger.error("[DriftSentinel] unable to start callback: %s", exc)
+
+    def _safe_run_callback(
+        self,
+        callback: Callable[[DriftEvent], None],
+        event: DriftEvent,
+    ) -> None:
         try:
-            cb(event)
+            callback(event)
         except Exception as exc:
-            logger.error(f"[DriftSentinel] 异步回调执行异常: {exc}")
-
-    # ------------------------------------------------------------------
-    # 查询接口
-    # ------------------------------------------------------------------
+            logger.error("[DriftSentinel] callback failed: %s", exc)
 
     def get_stats(self) -> dict:
+        """Return a consistent state snapshot."""
         with self._lock:
-            n = len(self._window)
+            sample_count = len(self._window)
             return {
-                "baseline_conf":  self._baseline_conf,
-                "current_conf":   (sum(self._window) / n) if n > 0 else None,
-                "window_size":    n,
-                "total_samples":  self._total_samples,
-                "drift_count":    self._drift_count,
-                "threshold_pct":  self._threshold_pct,
+                "baseline_conf": self._baseline_conf,
+                "current_conf": (
+                    sum(self._window) / sample_count if sample_count > 0 else None
+                ),
+                "window_size": sample_count,
+                "window_capacity": self._window_size,
+                "baseline_samples": self._baseline_samples,
+                "total_samples": self._total_samples,
+                "drift_count": self._drift_count,
+                "threshold_pct": self._threshold_pct,
+                "cooldown_sec": self._cooldown_sec,
                 "baseline_ready": self._baseline_conf is not None,
+                "enabled": self._enabled,
             }
 
     def reset_baseline(self) -> None:
-        """强制重建基线（下次采样足够后自动建立）。"""
+        """Clear the baseline and cooldown while retaining lifetime event count."""
         with self._lock:
             self._baseline_conf = None
             self._window.clear()
             self._total_samples = 0
-        logger.info("[DriftSentinel] 基线已重置")
+            self._last_drift_at = 0.0
+        logger.info("[DriftSentinel] baseline reset")
 
 
 __all__ = ["DriftSentinel", "DriftEvent"]

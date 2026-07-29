@@ -19,37 +19,41 @@
   - 所有配置参数通过 GUIConfigManager 读取
   - 必须保留 nav_bar / control_bar / video_display / status_bar / main_layout 属性（测试依赖）
 """
+
 from __future__ import annotations
 
 import logging
 import sys
-from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore    import Qt, QPoint, QTimer
-from PySide6.QtGui     import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QPoint, QTimer
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget,
-    QVBoxLayout, QHBoxLayout, QFileDialog
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
 )
 
-from yolov8.config.config_utils              import GUIConfigManager
-from yolov8.gui.core.video_thread            import VideoThread
-from yolov8.gui.core.inference_exporter      import InferenceExporter
-from yolov8.gui.core.video_recorder          import VideoRecorder
-from yolov8.gui.core.alert_overlay           import AlertOverlay
-from yolov8.gui.utils.font_manager           import configure_application_fonts
-from yolov8.gui.utils.qss_loader             import load_stylesheet
-from yolov8.gui.utils.dialog_factory         import DialogFactory
-from yolov8.gui.utils.tray_manager           import TrayManager
-from yolov8.gui.widgets.nav_bar              import NavBar
-from yolov8.gui.widgets.control_bar          import ControlBar
-from yolov8.gui.widgets.status_bar           import StatusBarWidget
-from yolov8.gui.widgets.fullscreen_video     import FullscreenVideo
-from yolov8.gui.widgets.toast_notification   import ToastNotification
-from yolov8.gui.widgets.shortcut_panel       import ShortcutPanel
+from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.core.video_thread import VideoThread
+from yolov8.gui.core.inference_exporter import InferenceExporter
+from yolov8.gui.core.video_recorder import VideoRecorder
+from yolov8.gui.core.alert_overlay import AlertOverlay
+from yolov8.gui.utils.font_manager import ensure_application_fonts
+from yolov8.gui.utils.qss_loader import load_stylesheet
+from yolov8.gui.utils.dialog_factory import DialogFactory
+from yolov8.gui.utils.tray_manager import TrayManager
+from yolov8.gui.widgets.nav_bar import NavBar
+from yolov8.gui.widgets.control_bar import ControlBar
+from yolov8.gui.widgets.status_bar import StatusBarWidget
+from yolov8.gui.widgets.fullscreen_video import FullscreenVideo
+from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.shortcut_panel import ShortcutPanel
 from yolov8.gui.widgets.command_palette_dialog import CommandPaletteDialog
 from yolov8.gui.main_window.layout_manager import LayoutManager
+from yolov8.gui.main_window.window_geometry import WindowGeometrySettings
 from yolov8.gui.main_window.window_command_palette import (
     EXTRA_COMMAND_TARGETS,
     build_command_palette_entries,
@@ -68,25 +72,37 @@ from yolov8.gui.widgets.project_health_page_checks import (
     collect_project_health,
     summarize_results,
 )
-from yolov8.utils.common.path                import get_path_helper
-from yolov8.utils.ops_feature_hub           import run_due_ops_policy_digest_schedules, run_due_ops_policy_schedules
+from yolov8.utils.common.path import get_path_helper
+from yolov8.utils.ops_feature_hub import (
+    run_due_ops_policy_digest_schedules,
+    run_due_ops_policy_schedules,
+)
+
+
+__all__ = [
+    "MainWindow",
+    "STATUS_FAIL",
+    "STATUS_WARN",
+    "collect_project_health",
+    "get_path_helper",
+    "run_due_ops_policy_digest_schedules",
+    "run_due_ops_policy_schedules",
+    "summarize_results",
+]
 
 logger = logging.getLogger(__name__)
 
 
 def _ensure_application_fonts() -> None:
-    app = QApplication.instance()
-    if app is None or app.property("yolov8_fonts_configured"):
-        return
-    configure_application_fonts(app)
-    app.setProperty("yolov8_fonts_configured", True)
+    ensure_application_fonts(QApplication.instance())
 
 
-
-
-
-
-class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin, WindowBackgroundTasksMixin):
+class MainWindow(
+    QMainWindow,
+    WindowInferenceRuntimeMixin,
+    WindowModelSyncMixin,
+    WindowBackgroundTasksMixin,
+):
     """
     Modular Command Center 主窗口。
 
@@ -94,21 +110,21 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
       nav_bar, control_bar, video_display, status_bar, main_layout
     """
 
-
     _EXTRA_COMMAND_TARGETS = EXTRA_COMMAND_TARGETS
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         _ensure_application_fonts()
-        self._config               = GUIConfigManager()
+        self._config = GUIConfigManager()
         self._video_thread: VideoThread | None = None
-        self._exporter             = InferenceExporter()
-        self._recorder             = VideoRecorder(self)
+        self._exporter = InferenceExporter()
+        self._recorder = VideoRecorder(self)
         self._fullscreen_win: FullscreenVideo | None = None
         self._alert: AlertOverlay | None = None
-        self._tray: TrayManager | None  = None
-        self._drag_pos: QPoint | None   = None
+        self._tray: TrayManager | None = None
+        self._drag_pos: QPoint | None = None
         self._startup_health_thread: _StartupHealthCheckThread | None = None
+        self._startup_health_timer: QTimer | None = None
         self._startup_health_checked = False
         self._ops_policy_schedule_timer: QTimer | None = None
         self._ops_policy_schedule_thread: _OpsPolicyScheduleThread | None = None
@@ -133,11 +149,15 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
 
     def _setup_window(self) -> None:
         self.setWindowTitle("YOLO 视觉中枢 — 指挥控制台")
-        min_width = int(self._config.get("gui.window_min_width", 1280))
-        min_height = int(self._config.get("gui.window_min_height", 800))
-        width = int(self._config.get("gui.window_width", 1440))
-        height = int(self._config.get("gui.window_height", 900))
-        self.setMinimumSize(min_width, min_height)
+        settings = WindowGeometrySettings.from_config(self._config)
+        width, height = settings.width, settings.height
+        screen = self.screen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width, height = settings.fit_to_available(
+                available.width(), available.height()
+            )
+        self.setMinimumSize(settings.min_width, settings.min_height)
         self.resize(width, height)
 
     def _apply_stylesheet(self) -> None:
@@ -175,8 +195,12 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         # 卡片网格容器
         grid_container = QWidget()
         grid_container.setObjectName("CentralWidget")
-        self._layout_manager = LayoutManager(grid_container)
-        self._layout_manager.quick_action_panel.action_requested.connect(self.open_quick_action)
+        self._layout_manager = LayoutManager(
+            grid_container, config_manager=self._config
+        )
+        self._layout_manager.quick_action_panel.action_requested.connect(
+            self.open_quick_action
+        )
         work_layout.addWidget(grid_container, 1)
 
         self.main_layout.addWidget(work_area, 1)
@@ -191,7 +215,6 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         # 快捷键面板（视觉层）
         self._shortcut_panel = ShortcutPanel(central)
         self._shortcut_panel.hide()
-
 
     # ------------------------------------------------------------------
     # 信号连接
@@ -223,7 +246,9 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
             lambda p: ToastNotification.show_message(f"录制中: {Path(p).name}", "INFO")
         )
         self._recorder.recording_stopped.connect(
-            lambda p: ToastNotification.show_message(f"录制已保存: {Path(p).name}", "OK")
+            lambda p: ToastNotification.show_message(
+                f"录制已保存: {Path(p).name}", "OK"
+            )
         )
         self._recorder.error_occurred.connect(
             lambda e: ToastNotification.show_message(f"录制错误: {e}", "ERROR")
@@ -232,18 +257,6 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         # 设置页“保存设置”信号 → 联动刷新各组件
         # 延迟连接防止 settings_page 在启动时被强制实例化，破坏延迟加载效果
         QTimer.singleShot(0, self._connect_settings_signal)
-
-
-
-
-
-
-
-
-
-
-
-
 
     def _connect_settings_signal(self) -> None:
         """(slot) 事件循环启动后才连接 settings_page 的信号（延迟实例化）。"""
@@ -316,15 +329,27 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         QShortcut(QKeySequence(Qt.Key.Key_Space), self).activated.connect(
             self.control_bar._on_start_stop
         )
-        QShortcut(QKeySequence(Qt.Key.Key_F),   self).activated.connect(self._on_fullscreen_requested)
-        QShortcut(QKeySequence(Qt.Key.Key_F11), self).activated.connect(self._on_fullscreen_requested)
-        QShortcut(QKeySequence(Qt.Key.Key_S),   self).activated.connect(self._on_screenshot)
-        QShortcut(QKeySequence("Ctrl+Shift+E"), self).activated.connect(self._on_export_results)
+        QShortcut(QKeySequence(Qt.Key.Key_F), self).activated.connect(
+            self._on_fullscreen_requested
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_F11), self).activated.connect(
+            self._on_fullscreen_requested
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_S), self).activated.connect(
+            self._on_screenshot
+        )
+        QShortcut(QKeySequence("Ctrl+Shift+E"), self).activated.connect(
+            self._on_export_results
+        )
         QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(
             self._layout_manager.log_card.clear
         )
-        QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self._on_record_toggle)
-        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self._open_command_palette)
+        QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(
+            self._on_record_toggle
+        )
+        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
+            self._open_command_palette
+        )
         self._quick_action_shortcuts: dict[str, QShortcut] = {}
         for action in QUICK_ACTIONS:
             shortcut = QShortcut(QKeySequence(action.shortcut), self)
@@ -353,17 +378,6 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
     # 槽函数
     # ------------------------------------------------------------------
 
-
-
-
-
-
-
-
-
-
-
-
     def _on_settings_saved(self) -> None:
         """设置保存后联动刷新各组件（ControlBar 模型列表、VideoThread 参数、TrainPage 超参）。"""
         self._apply_stylesheet()
@@ -390,49 +404,36 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
                 new_conf = float(prediction["conf"])
                 new_iou = float(prediction["iou"])
                 self._video_thread.update_config(new_conf, new_iou)
-                logger.info("_on_settings_saved: 动态更新推理 conf=%.2f iou=%.2f", new_conf, new_iou)
+                logger.info(
+                    "_on_settings_saved: 动态更新推理 conf=%.2f iou=%.2f",
+                    new_conf,
+                    new_iou,
+                )
             except Exception as exc:
                 logger.warning("_on_settings_saved: 更新 VideoThread 失败 — %s", exc)
 
         # 4. Toast 提示
         ToastNotification.show_message("设置已保存并生效", level="OK")
 
-
-
-
-
-
-
     # ------------------------------------------------------------------
     # 类别过滤
     # ------------------------------------------------------------------
-
-
-
-
-
-
 
     # ------------------------------------------------------------------
     # 录制控制
     # ------------------------------------------------------------------
 
-
     # ------------------------------------------------------------------
     # 全屏视频
     # ------------------------------------------------------------------
-
-
 
     # ------------------------------------------------------------------
     # 截图
     # ------------------------------------------------------------------
 
-
     # ------------------------------------------------------------------
     # 检测结果导出
     # ------------------------------------------------------------------
-
 
     # ------------------------------------------------------------------
     # 对话框接口（测试依赖此方法）
@@ -462,11 +463,186 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         """
         logger.info("MainWindow 正在关闭，清理所有后台任务...")
 
+        try:
+            pages = getattr(self._layout_manager, "_pages", {})
+            project_health_page = (
+                pages.get("project_health") if isinstance(pages, dict) else None
+            )
+            shutdown_health_tasks = getattr(
+                project_health_page, "shutdown_background_tasks", None
+            )
+            if callable(shutdown_health_tasks) and not shutdown_health_tasks():
+                logger.warning("项目健康后台任务尚未结束，本次关闭已取消")
+                ToastNotification.show_message(
+                    "项目健康后台任务仍在结束，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理项目健康后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            pages = getattr(self._layout_manager, "_pages", {})
+            flywheel_page = (
+                pages.get("flywheel") if isinstance(pages, dict) else None
+            )
+            shutdown_flywheel = getattr(
+                flywheel_page,
+                "shutdown_background_tasks",
+                None,
+            )
+            if callable(shutdown_flywheel) and not shutdown_flywheel():
+                logger.warning("数据飞轮后台任务尚未结束，本次关闭已取消")
+                ToastNotification.show_message(
+                    "数据飞轮仍在停止，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理数据飞轮后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            get_loaded_tab = getattr(
+                self._layout_manager, "get_loaded_center_tab", None
+            )
+            market_page = (
+                get_loaded_tab("plugin_ecosystem_center", "market")
+                if callable(get_loaded_tab)
+                else None
+            )
+            shutdown_market = getattr(market_page, "shutdown", None)
+            if callable(shutdown_market) and not shutdown_market():
+                logger.warning("插件市场后台任务尚未结束，本次关闭已取消")
+                ToastNotification.show_message(
+                    "插件设备仍在停止，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理插件市场后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            get_loaded_tab = getattr(
+                self._layout_manager, "get_loaded_center_tab", None
+            )
+            validate_page = (
+                get_loaded_tab("model_evaluation_center", "validate")
+                if callable(get_loaded_tab)
+                else None
+            )
+            shutdown_validation = getattr(
+                validate_page, "shutdown_background_tasks", None
+            )
+            if callable(shutdown_validation) and not shutdown_validation():
+                logger.warning("模型验证后台任务尚未结束，本次关闭已取消")
+                ToastNotification.show_message(
+                    "模型验证或难例导出仍在停止，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理模型验证后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            get_loaded_tab = getattr(
+                self._layout_manager, "get_loaded_center_tab", None
+            )
+            for tab_id, label in (("export", "模型导出"), ("deploy", "边缘部署")):
+                page = (
+                    get_loaded_tab("model_delivery_center", tab_id)
+                    if callable(get_loaded_tab)
+                    else None
+                )
+                shutdown = getattr(page, "shutdown_background_tasks", None)
+                if callable(shutdown) and not shutdown():
+                    logger.warning("%s后台任务尚未结束，本次关闭已取消", label)
+                    ToastNotification.show_message(
+                        f"{label}仍在停止，请稍后再次关闭",
+                        level="WARN",
+                    )
+                    event.ignore()
+                    return
+        except Exception as exc:
+            logger.exception("清理模型交付中心后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            get_loaded_tab = getattr(
+                self._layout_manager, "get_loaded_center_tab", None
+            )
+            for tab_id, label in (("compare", "模型对比"), ("profiler", "性能分析")):
+                page = (
+                    get_loaded_tab("model_evaluation_center", tab_id)
+                    if callable(get_loaded_tab)
+                    else None
+                )
+                shutdown = getattr(page, "shutdown_background_tasks", None)
+                if callable(shutdown) and not shutdown():
+                    logger.warning("%s后台任务尚未结束，本次关闭已取消", label)
+                    ToastNotification.show_message(
+                        f"{label}仍在停止，请稍后再次关闭",
+                        level="WARN",
+                    )
+                    event.ignore()
+                    return
+        except Exception as exc:
+            logger.exception("清理模型评估中心后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            notification_page = self._layout_manager.get_loaded_center_tab(
+                "safety_audit_center", "notification_hub"
+            )
+            shutdown_notifications = getattr(
+                notification_page, "shutdown_background_tasks", None
+            )
+            if callable(shutdown_notifications) and not shutdown_notifications():
+                logger.warning("测试通知仍在发送，本次关闭已取消")
+                ToastNotification.show_message(
+                    "测试通知仍在发送，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理通知中心测试任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            alert_rule_page = self._layout_manager.get_loaded_center_tab(
+                "safety_audit_center", "alert_rule"
+            )
+            if alert_rule_page is not None:
+                alert_rule_page.close()
+        except Exception as exc:
+            logger.warning("清理告警规则页面失败: %s", exc)
+
         # 0. 停止策略编排自动排程轮询，避免窗口销毁后仍触发后台动作
         if self._ops_policy_schedule_timer is not None:
             self._ops_policy_schedule_timer.stop()
             self._ops_policy_schedule_timer = None
-        if self._ops_policy_schedule_thread and self._ops_policy_schedule_thread.isRunning():
+        if self._startup_health_timer is not None:
+            self._startup_health_timer.stop()
+            self._startup_health_timer = None
+        if (
+            self._ops_policy_schedule_thread
+            and self._ops_policy_schedule_thread.isRunning()
+        ):
             self._ops_policy_schedule_thread.quit()
             self._ops_policy_schedule_thread.wait(2000)
             self._ops_policy_schedule_thread = None
@@ -505,8 +681,14 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
                 self._alert = None
 
         try:
-            get_loaded_tab = getattr(self._layout_manager, "get_loaded_center_tab", None)
-            radar_page = get_loaded_tab("industrial_access_center", "radar_3d") if callable(get_loaded_tab) else None
+            get_loaded_tab = getattr(
+                self._layout_manager, "get_loaded_center_tab", None
+            )
+            radar_page = (
+                get_loaded_tab("industrial_access_center", "radar_3d")
+                if callable(get_loaded_tab)
+                else None
+            )
             if radar_page is not None:
                 stop_sources = getattr(radar_page, "_stop_sources", None)
                 if callable(stop_sources):
@@ -554,7 +736,14 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         except Exception as exc:
             logger.warning("停止 HardwareCard 定时器失败: %s", exc)
 
-        # 8. 释放系统托盘，避免 GUI 回归或长时间运行中遗留 native 对象
+        # 8. 停止状态栏内部定时器与视觉动画
+        try:
+            if getattr(self, "status_bar", None) is not None:
+                self.status_bar.stop()
+        except Exception as exc:
+            logger.warning("停止状态栏定时器失败: %s", exc)
+
+        # 9. 释放系统托盘，避免 GUI 回归或长时间运行中遗留 native 对象
         if self._tray:
             try:
                 self._tray.shutdown()
@@ -570,21 +759,40 @@ class MainWindow(QMainWindow, WindowInferenceRuntimeMixin, WindowModelSyncMixin,
         # 9. 停止全局看门狗与推流器，确保测试间清理干净
         try:
             from yolov8.core.hardware_watchdog import HardwareWatchdog
-            HardwareWatchdog.instance().stop()
+
+            HardwareWatchdog.shutdown_instance()
         except Exception as exc:
             logger.warning("停止 HardwareWatchdog 失败: %s", exc)
 
         try:
             from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
-            TwinWebSocketStreamer.instance().stop()
+
+            TwinWebSocketStreamer.shutdown_instance()
         except Exception as exc:
             logger.warning("停止 TwinWebSocketStreamer 失败: %s", exc)
+
+        try:
+            from yolov8.core.notification_hub import NotificationHub
+
+            if not NotificationHub.shutdown_instance():
+                logger.warning("通知投递队列尚未排空，本次关闭已取消")
+                ToastNotification.show_message(
+                    "通知投递仍在收尾，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("停止 NotificationHub 失败: %s", exc)
+            event.ignore()
+            return
 
         event.accept()
 
     def changeEvent(self, event) -> None:
         """最小化时隐藏到系统托盘（如果托盘可用）。"""
         from PySide6.QtCore import QEvent
+
         if event.type() == QEvent.Type.WindowStateChange:
             if self.isMinimized() and self._tray and self._tray._tray:
                 event.ignore()

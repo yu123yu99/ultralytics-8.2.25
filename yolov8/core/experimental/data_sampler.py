@@ -7,7 +7,7 @@
 
 import numpy as np
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from yolov8.utils.common.event_bus import event_bus
 
 class DynamicDataSampler:

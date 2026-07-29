@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 
+from yolov8.utils.common.process_utils import prepare_subprocess_command
 from yolov8.utils.yolo_ecosystem_runtime import EcosystemRuntimeInfo
 
 
@@ -197,14 +198,18 @@ def _probe_paddle2onnx_runtime(python_executable: str | Path | None = None) -> t
         ]
     )
     try:
-        result = subprocess.run(
-            [str(probe_python), "-c", probe_script],
+        command = prepare_subprocess_command(
+            (str(probe_python), "-c", probe_script)
+        )
+        result = subprocess.run(  # noqa: S603 - executable resolved above
+            command,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             env=env,
             timeout=20,
+            check=False,
         )
     except Exception as exc:  # pragma: no cover - subprocess failure
         return False, f"当前环境无法完成 paddle2onnx 预检，PP-YOLOE ONNX 导出暂时不可用。原始错误：{exc}"

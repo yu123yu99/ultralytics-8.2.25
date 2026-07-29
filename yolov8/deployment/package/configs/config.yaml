@@ -95,14 +95,52 @@ prediction:
   # 是否保存结果
   save: true
 
+inference:
+  source: "0"
+  rtsp_startup_timeout_sec: 25.0
+  rtsp_reconnect_startup_timeout_sec: 25.0
+  rtsp_reconnect_probe_enabled: true
+  rtsp_reconnect_probe_timeout_sec: 0.25
+  rtsp_reconnect_probe_retry_sec: 0.5
+  rtsp_open_timeout_ms: 5000
+  rtsp_read_timeout_ms: 5000
+  rtsp_capture_options: rtsp_transport;tcp
+
 # 视频检测配置
 video:
   # 默认视频源 (0=摄像头, 或视频文件路径)
-  default_source: "0"
+  hardware_acceleration: auto
+  open_retry_attempts: 3
+  open_retry_initial_delay_seconds: 1.0
+  max_reconnect_attempts: 3
   # 编码器 (mp4v, H264, avc1)
   codec: mp4v
   # 帧率
   fps: 30
+  frame_skip: 0
+  output_dir: runs/detect/video
+  output_suffix: _detected
+  output_extension: .mp4
+  output_timestamp_format: "%Y%m%d_%H%M%S_%f"
+  screenshot_timestamp_format: "%Y%m%d_%H%M%S_%f"
+  camera_output_stem: webcam
+  stream_output_stem: stream
+  hit_frames_dirname: hit_frames
+  hit_frame_prefix: hit
+  hit_frame_extension: .jpg
+  preview_wait_ms: 1
+  preview_quit_key: q
+  annotation_color_bgr: [0, 255, 0]
+  annotation_box_thickness: 2
+  annotation_text_thickness: 2
+  annotation_font_scale: 0.5
+  queue_size: 128
+  queue_backpressure_threshold: 0.8
+  queue_webcam_backpressure_sleep_seconds: 0.01
+  queue_file_backpressure_sleep_seconds: 0.05
+  queue_put_timeout_seconds: 2.0
+  queue_read_timeout_seconds: 2.0
+  queue_join_timeout_seconds: 1.0
   # 是否显示FPS
   show_fps: true
   # 是否保存结果视频
@@ -190,6 +228,13 @@ workflow:
   auto_optimize: true
   # 是否自动部署
   auto_deploy: true
+  # 工作流脚本配置
+  scripts:
+    python: sys.executable
+    main: main.py
+  # 超时配置（秒）
+  timeout:
+    optimization: 600
 
 # 数据集划分配置
 data_split:
@@ -299,15 +344,6 @@ screenshot:
   webcam_dir: temp/webcam_screenshots
   video_dir: screenshots/video
 
-# 工作流脚本配置
-workflow:
-  scripts:
-    train: yolov8_train.py
-    python: python
-  # 超时配置（秒）
-  timeout:
-    optimization: 600
-
 # 性能优化配置
 performance:
   # 是否启用模型预加载（显著提升启动速度）
@@ -321,3 +357,77 @@ performance:
   warmup_enabled: true
   # 预热图像尺寸
   warmup_image_size: 640
+
+model_manager:
+  max_cached_models: 2
+
+nvr:
+  clip_dir: data/nvr_clips
+  pre_sec: 5.0
+  post_sec: 5.0
+  fps: 25
+  max_buffer_frames: 500
+  worker_join_timeout_sec: 5.0
+  sample_interval_sec: 0.04
+  task_queue_maxsize: 128
+  task_submit_timeout_sec: 0.1
+  staging_dirname: .staging
+  staging_max_age_sec: 86400.0
+  concurrent_clip_tasks: 4
+
+audit:
+  db_path: data/audit.db
+  sqlite_timeout_sec: 5.0
+  queue_get_timeout_sec: 0.5
+  batch_size: 50
+  flush_interval_sec: 0.5
+  writer_join_timeout_sec: 5.0
+  queue_maxsize: 10000
+  alert_enqueue_timeout_sec: 0.25
+  clip_error_max_chars: 1000
+  write_retry_attempts: 3
+  write_retry_initial_delay_sec: 0.05
+  write_retry_backoff: 2.0
+  write_retry_max_delay_sec: 1.0
+  alert_query_limit: 1000
+  detection_query_limit: 5000
+  protocol_query_limit: 2000
+  ops_query_limit: 2000
+
+notification:
+  cooldown_min: 5.0
+  timeout_sec: 10.0
+  worker_count: 4
+  queue_maxsize: 256
+  enqueue_timeout_sec: 0.1
+  shutdown_timeout_sec: 20.0
+  pending_timeout_sec: 120.0
+  template: ''
+  wxwork:
+    enabled: false
+    webhook_url: ''
+  dingtalk:
+    enabled: false
+    webhook_url: ''
+    at_mobiles: ''
+  smtp:
+    enabled: false
+    host: ''
+    port: 465
+    username: ''
+    password: ''
+    to: ''
+    subject: 【工业AI】安全报警通知
+    security: ssl
+    auth_enabled: true
+    verify_tls: true
+    timeout_sec: 15.0
+
+retention:
+  max_days: 30
+  min_free_gb: 10.0
+  check_interval_h: 1.0
+  initial_delay_sec: 30.0
+  shutdown_timeout_sec: 5.0
+  sqlite_timeout_sec: 30.0
+  clean_missing_db_references: true

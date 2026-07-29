@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from yolov8.utils.ops_asset_ab import ModelABExperimentRecord
+from yolov8.utils.ops_asset_ab_records import ModelABExperimentRecord
 from yolov8.utils.ops_asset_ab_store import (
     _coerce_ab_record,
     _find_ab_record,
@@ -12,12 +12,14 @@ from yolov8.utils.ops_asset_ab_store import (
     _safe_pct_increase,
 )
 import yolov8.utils.ops_feature_hub as _hub
+from yolov8.utils.ops_operator import resolve_ops_operator
 
 
 def _facade():
     from yolov8.utils import ops_asset_ab as facade
 
     return facade
+
 
 def list_model_ab_experiments(
     *,
@@ -29,11 +31,19 @@ def list_model_ab_experiments(
     model_text = str(model_path or "").strip()
     if model_text:
         records = [
-            item for item in records
-            if model_text in {item.baseline_model_path, item.candidate_model_path, Path(item.candidate_model_path).name, Path(item.baseline_model_path).name}
+            item
+            for item in records
+            if model_text
+            in {
+                item.baseline_model_path,
+                item.candidate_model_path,
+                Path(item.candidate_model_path).name,
+                Path(item.baseline_model_path).name,
+            }
         ]
     records = sorted(records, key=lambda item: item.created_at, reverse=True)
     return records[:limit] if limit else records
+
 
 def mark_model_ab_experiment_applied(
     experiment_id: str,
@@ -45,6 +55,7 @@ def mark_model_ab_experiment_applied(
     if record.runtime_status in {"待采集线上指标", "待补充线上指标"}:
         record.runtime_status = "已采纳待观察"
     return _persist_ab_record(record, project_root=project_root)
+
 
 def update_model_ab_runtime_metrics(
     experiment_id: str,
@@ -69,13 +80,18 @@ def update_model_ab_runtime_metrics(
     record.candidate_online_hit_rate = float(candidate_hit_rate)
     record.last_metrics_at = _hub._now_text()
     if stop_loss_alert_increase_pct is not None:
-        record.stop_loss_alert_increase_pct = max(float(stop_loss_alert_increase_pct), 0.0)
+        record.stop_loss_alert_increase_pct = max(
+            float(stop_loss_alert_increase_pct), 0.0
+        )
     if stop_loss_fps_drop_pct is not None:
         record.stop_loss_fps_drop_pct = max(float(stop_loss_fps_drop_pct), 0.0)
     if stop_loss_hit_rate_drop_pct is not None:
-        record.stop_loss_hit_rate_drop_pct = max(float(stop_loss_hit_rate_drop_pct), 0.0)
+        record.stop_loss_hit_rate_drop_pct = max(
+            float(stop_loss_hit_rate_drop_pct), 0.0
+        )
     record.runtime_status = "已写入线上指标"
     return _persist_ab_record(record, project_root=project_root)
+
 
 def evaluate_model_ab_experiment(
     experiment_id: str,
@@ -99,15 +115,27 @@ def evaluate_model_ab_experiment(
         record.summary = f"{record.summary.split('；')[0]}；当前还缺少线上指标，暂时无法判断是否止损或转正。"
         return _persist_ab_record(record, project_root=project_root)
 
-    fps_drop_pct = _safe_pct_drop(record.baseline_online_fps, record.candidate_online_fps)
-    alert_increase_pct = _safe_pct_increase(record.baseline_online_alert_rate, record.candidate_online_alert_rate)
-    hit_rate_drop_pct = _safe_pct_drop(record.baseline_online_hit_rate, record.candidate_online_hit_rate)
+    fps_drop_pct = _safe_pct_drop(
+        record.baseline_online_fps, record.candidate_online_fps
+    )
+    alert_increase_pct = _safe_pct_increase(
+        record.baseline_online_alert_rate, record.candidate_online_alert_rate
+    )
+    hit_rate_drop_pct = _safe_pct_drop(
+        record.baseline_online_hit_rate, record.candidate_online_hit_rate
+    )
     reasons: list[str] = []
-    if alert_increase_pct is not None and alert_increase_pct > float(record.stop_loss_alert_increase_pct or 0.0):
+    if alert_increase_pct is not None and alert_increase_pct > float(
+        record.stop_loss_alert_increase_pct or 0.0
+    ):
         reasons.append(f"告警率上升 {alert_increase_pct:.1f}%")
-    if fps_drop_pct is not None and fps_drop_pct > float(record.stop_loss_fps_drop_pct or 0.0):
+    if fps_drop_pct is not None and fps_drop_pct > float(
+        record.stop_loss_fps_drop_pct or 0.0
+    ):
         reasons.append(f"FPS 下降 {fps_drop_pct:.1f}%")
-    if hit_rate_drop_pct is not None and hit_rate_drop_pct > float(record.stop_loss_hit_rate_drop_pct or 0.0):
+    if hit_rate_drop_pct is not None and hit_rate_drop_pct > float(
+        record.stop_loss_hit_rate_drop_pct or 0.0
+    ):
         reasons.append(f"命中率下降 {hit_rate_drop_pct:.1f}%")
 
     record.stop_loss_triggered = bool(reasons)
@@ -140,29 +168,35 @@ def evaluate_model_ab_experiment(
     )
     return _persist_ab_record(record, project_root=project_root)
 
+
 def promote_model_ab_experiment(
     experiment_id: str,
     *,
     config=None,
     approved_by: str = "",
     note: str = "",
-    operator: str = "模型 A/B 实验台",
+    operator: str | None = None,
     project_root: str | Path | None = None,
 ) -> ModelABExperimentRecord:
     record = evaluate_model_ab_experiment(experiment_id, project_root=project_root)
     if record.stop_loss_triggered:
-        raise ValueError(f"当前实验已触发止损，不能转正式发布：{record.stop_loss_reason or '请先复核线上指标'}")
+        raise ValueError(
+            f"当前实验已触发止损，不能转正式发布：{record.stop_loss_reason or '请先复核线上指标'}"
+        )
     if not record.promote_ready:
         raise ValueError("当前实验尚未达到转正式发布条件，请先补充线上指标并完成评估。")
+    resolved_operator = resolve_ops_operator(operator)
     release = _facade().publish_model_gray_release(
         record.candidate_model_path,
         config=config,
         dataset_path=record.dataset_path,
-        operator=operator or "模型 A/B 实验台",
+        operator=resolved_operator,
         note=note or f"由 A/B 灰度实验 {record.experiment_id} 转正式发布",
         stage="A/B 转正式发布",
-        approved_by=str(approved_by or "模型 A/B 实验台"),
-        release_signature=_hub._sha1_text(record.experiment_id + record.candidate_model_path)[:12],
+        approved_by=str(approved_by or resolved_operator),
+        release_signature=_hub._sha1_text(
+            record.experiment_id + record.candidate_model_path
+        )[:12],
         project_root=project_root,
     )
     record.promoted_release_id = str(release.release_id or "")
@@ -177,6 +211,7 @@ def promote_model_ab_experiment(
         "若线上风险升高，可直接进入回滚审批流。",
     ]
     return _persist_ab_record(record, project_root=project_root)
+
 
 __all__ = [
     "list_model_ab_experiments",

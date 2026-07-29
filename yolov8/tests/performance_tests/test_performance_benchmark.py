@@ -30,7 +30,7 @@ class TestPerformanceBenchmark(unittest.TestCase):
         
         # 测试大量读取操作
         start_time = time.time()
-        for i in range(1000):
+        for _ in range(1000):
             _ = config.get('model.type', default='yolov8n.pt')
         elapsed = time.time() - start_time
         
@@ -40,14 +40,13 @@ class TestPerformanceBenchmark(unittest.TestCase):
     
     def test_file_utils_performance(self):
         """测试文件工具性能"""
-        from yolov8.utils.common.file import ensure_file_exists, validate_model_path
+        from yolov8.utils.common.file import ensure_file_exists
         import tempfile
         import os
         
         # 创建临时文件
-        temp_file = tempfile.NamedTemporaryFile(delete=False)
-        temp_file.write(b'test content')
-        temp_file.close()
+        with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+            temp_file.write(b'test content')
         
         try:
             # 测试文件存在检查性能

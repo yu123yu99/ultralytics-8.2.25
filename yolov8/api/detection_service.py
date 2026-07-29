@@ -13,8 +13,6 @@ from yolov8.utils.inference_config import build_inference_params, get_inference_
 class DetectionService:
     """Encapsulates model loading and image detection for API routes."""
 
-    MAX_IMAGE_BYTES = 50 * 1024 * 1024
-
     def __init__(
         self,
         *,
@@ -82,13 +80,12 @@ class DetectionService:
         if model_path is None:
             model_path = get_inference_model_path(self.runtime.config)
 
-        if model_path in self.runtime.model_cache:
-            return self.runtime.model_cache[model_path]
-
         with self.runtime.model_lock:
             if model_path in self.runtime.model_cache:
+                self.runtime.current_model_path = model_path
                 return self.runtime.model_cache[model_path]
 
+            engine = None
             try:
                 if not self.inference_deps_available:
                     raise self._http_exception(
@@ -105,10 +102,14 @@ class DetectionService:
                 self.logger.info("模型已加载: %s", model_path)
                 return engine
             except self.http_exception_cls:
+                if engine is not None:
+                    self.runtime.release_model(engine)
                 raise
             except Exception as exc:
+                if engine is not None:
+                    self.runtime.release_model(engine)
                 self.logger.error("加载模型失败: %s", exc)
-                raise self._http_exception(500, f"模型加载失败: {exc}")
+                raise self._http_exception(500, f"模型加载失败: {exc}") from exc
 
     def process_image(
         self,
@@ -120,8 +121,11 @@ class DetectionService:
     ) -> Dict[str, Any]:
         start_time = time.time()
 
-        if len(image_data) > self.MAX_IMAGE_BYTES:
-            raise self._http_exception(413, "图像大小超限（最大允许 50MB）")
+        max_image_bytes = self._positive_config_int(
+            "api.max_detection_upload_bytes"
+        )
+        if len(image_data) > max_image_bytes:
+            raise self._http_exception(413, "图像大小超出配置限制")
 
         try:
             if not self.inference_deps_available or self.cv2 is None or self.np is None:
@@ -154,6 +158,7 @@ class DetectionService:
             # 级联 OCR 识别 (由配置 plugins.ocr 控制，防硬编码且安全自愈)
             config = self.runtime.config
             if config.get("plugins.ocr.enabled", False):
+                ocr_plugin = None
                 try:
                     from yolov8.plugins.ocr_engine import OCRPlugin
                     ocr_plugin = OCRPlugin(config)
@@ -164,17 +169,18 @@ class DetectionService:
                         det["box"] = det["bbox"]
 
                     detections = ocr_plugin.recognize(img, detections)
-                    ocr_plugin.stop()
-
                     # 移除临时兼容键，避免污染输出
                     for det in detections:
                         det.pop("box", None)
                 except Exception as ocr_err:
                     self.logger.error("OCR 插件级联执行异常: %s", ocr_err, exc_info=True)
+                finally:
+                    self._stop_plugin(ocr_plugin, "OCR")
 
             # 级联无监督异常检测 (由配置 plugins.anomaly_detector 控制，安全自愈)
             global_anomaly_result = None
             if config.get("plugins.anomaly_detector.enabled", False):
+                anomaly_detector = None
                 try:
                     from yolov8.plugins.anomaly_detector import AnomalyDetectorPlugin
                     anomaly_detector = AnomalyDetectorPlugin(config)
@@ -198,16 +204,20 @@ class DetectionService:
                                 if x2 > x1 and y2 > y1:
                                     roi = img[y1:y2, x1:x2]
                                     det["anomaly_result"] = anomaly_detector.detect(roi)
-
-                    anomaly_detector.stop()
                 except Exception as anomaly_err:
                     self.logger.error("异常检测插件执行异常: %s", anomaly_err, exc_info=True)
+                finally:
+                    self._stop_plugin(anomaly_detector, "anomaly detector")
 
             response_data = {
                 "success": True,
                 "detections": detections,
                 "processing_time": time.time() - start_time,
-                "model_path": self.runtime.current_model_path or "unknown",
+                "model_path": (
+                    self.runtime.model_path_for_engine(model)
+                    or self.runtime.current_model_path
+                    or "unknown"
+                ),
                 "image_size": img.shape[:2],
             }
             if global_anomaly_result is not None:
@@ -218,10 +228,27 @@ class DetectionService:
             raise
         except Exception as exc:
             self.logger.error("图像处理失败: %s", exc)
-            raise self._http_exception(500, f"图像处理失败: {exc}")
+            raise self._http_exception(500, f"图像处理失败: {exc}") from exc
 
     def _http_exception(self, status_code: int, detail: str) -> BaseException:
         try:
             return self.http_exception_cls(status_code=status_code, detail=detail)
         except TypeError:
             return self.http_exception_cls(status_code, detail)
+
+    def _positive_config_int(self, key: str) -> int:
+        try:
+            value = self.runtime.config.get(key, default=None)
+        except TypeError:
+            value = self.runtime.config.get(key, None)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{key} must be a positive integer")
+        return value
+
+    def _stop_plugin(self, plugin: Any, name: str) -> None:
+        if plugin is None:
+            return
+        try:
+            plugin.stop()
+        except Exception:
+            self.logger.warning("%s plugin cleanup failed", name, exc_info=True)

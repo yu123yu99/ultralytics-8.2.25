@@ -67,7 +67,7 @@ def test_opcua_config_uses_unified_defaults_when_config_is_omitted(monkeypatch):
     assert result.endpoint == "opc.tcp://127.0.0.1:4840"
     assert result.namespace == "urn:factory:plc"
     assert result.timeout_sec == 10.0
-    assert result.reconnect_sec == 30.0
+    assert result.reconnect_sec == 5.0
     assert result.security_mode == "None"
     assert result.username is None
     assert result.password is None

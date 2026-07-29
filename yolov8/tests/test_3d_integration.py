@@ -9,7 +9,7 @@ Test script for 3D features integration
 
 import sys
 import os
-import time
+from importlib import import_module
 from unittest.mock import MagicMock
 
 # 确保项目根目录在 python path 中
@@ -27,35 +27,43 @@ def test_imports():
     
     # 1. 测试单目深度估计
     try:
-        from yolov8.vision.depth_learning import MonocularDepthEstimator
+        module = import_module("yolov8.vision.depth_learning")
+        assert module.MonocularDepthEstimator is not None
         results['MonocularDepthEstimator'] = '✅'
     except Exception as e:
         results['MonocularDepthEstimator'] = f'❌ {str(e)[:50]}'
         
     # 2. 测试时空滤波器
     try:
-        from yolov8.vision.radar_filter import Radar3DTracker, Radar3DKalmanFilter
+        module = import_module("yolov8.vision.radar_filter")
+        assert module.Radar3DTracker is not None
+        assert module.Radar3DKalmanFilter is not None
         results['Radar3DTracker'] = '✅'
     except Exception as e:
         results['Radar3DTracker'] = f'❌ {str(e)[:50]}'
         
     # 3. 测试全息俯视雷达与交互
     try:
-        from yolov8.vision.rendering import OpenGLRadarWidget, ParticleSystem, CameraController
+        module = import_module("yolov8.vision.rendering")
+        assert module.OpenGLRadarWidget is not None
+        assert module.ParticleSystem is not None
+        assert module.CameraController is not None
         results['Rendering (OpenGL)'] = '✅'
     except Exception as e:
         results['Rendering (OpenGL)'] = f'❌ {str(e)[:50]}'
         
     # 4. 测试 3D 孪生雷达 GUI 主页面
     try:
-        from yolov8.gui.widgets.radar_3d_page import Radar3DPage
+        module = import_module("yolov8.gui.widgets.radar_3d_page")
+        assert module.Radar3DPage is not None
         results['Radar3DPage'] = '✅'
     except Exception as e:
         results['Radar3DPage'] = f'❌ {str(e)[:50]}'
         
     # 5. 测试 TTS 插件
     try:
-        from yolov8.plugins.tts import TTSPlugin
+        module = import_module("yolov8.plugins.tts")
+        assert module.TTSPlugin is not None
         results['TTSPlugin'] = '✅'
     except Exception as e:
         results['TTSPlugin'] = f'❌ {str(e)[:50]}'

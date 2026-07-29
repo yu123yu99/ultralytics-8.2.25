@@ -4,11 +4,15 @@ This module contains small utility functions specific to YOLOv8 models.
 These helpers are extracted from the monolithic yolo.py to improve
 maintainability and testability.
 """
+import logging
 import math
 import torch
 from typing import Callable, List
 
 from yolov8.models.utils import compute_strides
+
+
+logger = logging.getLogger(__name__)
 
 
 def build_yolo_strides(
@@ -47,10 +51,8 @@ def build_yolo_strides(
     if hasattr(detect_module, "bias_init"):
         try:
             detect_module.bias_init()
-        except Exception:
-            # Some test/mock environments may not have bias_init or it may fail
-            # Ignore to maintain compatibility
-            pass
+        except Exception as exc:
+            logger.debug("Detect bias initialization failed; continuing for compatibility: %s", exc)
 
     return stride
 
@@ -87,7 +89,12 @@ def init_detect_biases(
         >>> # ... build strides first ...
         >>> init_detect_biases(detect, num_classes=80)
     """
-    for a, b, s in zip(detect_module.cv2, detect_module.cv3, detect_module.stride):
+    for a, b, s in zip(
+        detect_module.cv2,
+        detect_module.cv3,
+        detect_module.stride,
+        strict=True,
+    ):
         # Initialize box bias to 1.0
         a[-1].bias.data[:] = 1.0
 

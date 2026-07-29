@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QPushButton, QVBoxLayout
 
 from yolov8.gui.widgets.enhanced_search_widget import EnhancedSearchWidget
 
 
 class CommandPanelDialog(QDialog):
-    COMMANDS = [
+    COMMANDS: ClassVar[list[str]] = [
         "Open Project",
         "Start Detection",
         "Start Training",

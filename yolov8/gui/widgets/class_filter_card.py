@@ -8,10 +8,12 @@
 """
 from __future__ import annotations
 
+from typing import ClassVar
+
 from PySide6.QtCore    import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QScrollArea, QWidget, QCheckBox, QSpacerItem, QSizePolicy, QLineEdit
+    QPushButton, QScrollArea, QWidget, QCheckBox, QLineEdit
 )
 
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
@@ -71,10 +73,9 @@ class ClassFilterCard(QFrame):
         title_row.addStretch()
 
         self._filter_chip = QLabel("无类别")
+        self._filter_chip.setObjectName("ClassFilterStatusChip")
+        self._filter_chip.setProperty("status", "empty")
         self._filter_chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._filter_chip.setStyleSheet(
-            self._chip_style("#64748B", "rgba(31, 41, 55, 0.62)")
-        )
         title_row.addWidget(self._filter_chip)
 
         btn_all  = QPushButton("全选")
@@ -91,46 +92,28 @@ class ClassFilterCard(QFrame):
 
         # 计数标签
         self._count_label = QLabel("0 / 0 类已选中")
-        self._count_label.setStyleSheet("color: #6B7280; font-size: 10px;")
+        self._count_label.setObjectName("ClassFilterCount")
         root.addWidget(self._count_label)
 
         self._source_label = QLabel("当前类别源：待同步")
-        self._source_label.setStyleSheet(
-            "color: #4B5563; font-size: 10px; "
-            "background: transparent; border: none;"
-        )
+        self._source_label.setObjectName("ClassFilterSource")
         root.addWidget(self._source_label)
 
         self._search_edit = QLineEdit()
         self._search_edit.setObjectName("ClassFilterSearch")
         self._search_edit.setPlaceholderText("\u641c\u7d22\u7c7b\u522b")
         self._search_edit.setClearButtonEnabled(True)
-        self._search_edit.setStyleSheet(
-            """
-            QLineEdit#ClassFilterSearch {
-                color: #E5E7EB;
-                background: rgba(15, 23, 42, 0.70);
-                border: 1px solid rgba(34, 211, 238, 0.22);
-                border-radius: 8px;
-                padding: 5px 8px;
-                font-size: 11px;
-            }
-            QLineEdit#ClassFilterSearch:focus {
-                border-color: rgba(34, 211, 238, 0.55);
-            }
-            """
-        )
         self._search_edit.textChanged.connect(self._apply_search_filter)
         root.addWidget(self._search_edit)
 
         # ── 可滚动类别列表 ──────────────────────────
         scroll = QScrollArea()
+        scroll.setObjectName("ClassFilterScroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
 
         self._scroll_body = QWidget()
-        self._scroll_body.setStyleSheet("background: transparent;")
+        self._scroll_body.setObjectName("ClassFilterScrollBody")
         self._scroll_layout = QVBoxLayout(self._scroll_body)
         self._scroll_layout.setSpacing(2)
         self._scroll_layout.setContentsMargins(0, 0, 4, 0)
@@ -141,25 +124,22 @@ class ClassFilterCard(QFrame):
         # 预填充 COCO 80 类列表（推理后可通过 load_names 实时更新）
         self.load_names(_COCO_NAMES)
 
-    @staticmethod
-    def _chip_style(color: str, background: str) -> str:
-        return (
-            f"color: {color}; background: {background};"
-            "border: 1px solid rgba(148, 163, 184, 0.22);"
-            "border-radius: 8px; font-size: 10px; font-weight: 800;"
-            "padding: 3px 8px;"
-        )
-
-    def _set_filter_chip(self, text: str, color: str, background: str) -> None:
+    def _set_filter_chip(self, text: str, status: str) -> None:
         self._filter_chip.setText(text)
-        self._filter_chip.setStyleSheet(self._chip_style(color, background))
+        if self._filter_chip.property("status") == status:
+            return
+        self._filter_chip.setProperty("status", status)
+        style = self._filter_chip.style()
+        style.unpolish(self._filter_chip)
+        style.polish(self._filter_chip)
+        self._filter_chip.update()
 
     # ------------------------------------------------------------------
     # 公有 API
     # ------------------------------------------------------------------
 
     # ── 英文 COCO 类名 → 中文对照表 ─────────────────
-    _EN_TO_CN: dict[str, str] = {
+    _EN_TO_CN: ClassVar[dict[str, str]] = {
         "person": "人", "bicycle": "自行车", "car": "汽车",
         "motorcycle": "摩托车", "airplane": "飞机", "bus": "公共汽车",
         "train": "火车", "truck": "卡车", "boat": "船",
@@ -214,13 +194,14 @@ class ClassFilterCard(QFrame):
         while self._scroll_layout.count():
             item = self._scroll_layout.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         self._checkboxes.clear()
 
         for cid in sorted(cn_names.keys()):
             cb = QCheckBox(f"  {cn_names[cid]}")
+            cb.setObjectName("ClassFilterCheckBox")
             cb.setChecked(True)
-            cb.setStyleSheet("color: #D1D5DB; font-size: 11px;")
             cb.stateChanged.connect(self._on_changed)
             self._checkboxes[cid] = cb
             self._scroll_layout.addWidget(cb)
@@ -274,13 +255,13 @@ class ClassFilterCard(QFrame):
 
     def _update_filter_chip(self, selected: int, total: int) -> None:
         if total == 0:
-            self._set_filter_chip("无类别", "#64748B", "rgba(31, 41, 55, 0.62)")
+            self._set_filter_chip("无类别", "empty")
         elif selected == total:
-            self._set_filter_chip("全部类别", "#39FF14", "rgba(20, 83, 45, 0.28)")
+            self._set_filter_chip("全部类别", "all")
         elif selected == 0:
-            self._set_filter_chip("未选择", "#F59E0B", "rgba(120, 53, 15, 0.30)")
+            self._set_filter_chip("未选择", "none")
         else:
-            self._set_filter_chip("已过滤", "#22D3EE", "rgba(8, 145, 178, 0.14)")
+            self._set_filter_chip("已过滤", "filtered")
 
     def _emit_filter(self) -> None:
         self.filter_changed.emit(self.selected_ids())

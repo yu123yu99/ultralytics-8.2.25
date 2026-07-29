@@ -122,6 +122,65 @@ def test_sanitize_artifact_prefix_returns_safe_default():
     assert artifacts.sanitize_artifact_prefix("shape 实验 #1") == "shape_1"
 
 
+def test_resolve_available_model_path_recovers_from_missing_prediction_default(tmp_path):
+    unified_dir = tmp_path / "yolov8" / "weights"
+    unified_dir.mkdir(parents=True)
+    available = unified_dir / "manual_custom.pt"
+    available.write_bytes(b"manual")
+
+    cfg = _DummyConfig({"prediction": {"model_path": "yolov8/weights/missing_default.pt"}})
+
+    assert artifacts.resolve_available_model_path(cfg, project_root=tmp_path) == "yolov8/weights/manual_custom.pt"
+
+    cfg = _DummyConfig({"prediction": {"model_path": "yolov8/weights/manual_custom.pt"}})
+
+    assert artifacts.resolve_available_model_path(cfg, project_root=tmp_path) == "yolov8/weights/manual_custom.pt"
+
+
+def test_validate_unified_model_path_accepts_supported_existing_file(tmp_path):
+    unified_dir = tmp_path / "yolov8" / "weights"
+    unified_dir.mkdir(parents=True)
+    model = unified_dir / "runtime_best.pdparams"
+    model.write_bytes(b"paddle")
+
+    result = artifacts.validate_unified_model_path(
+        "yolov8/weights/runtime_best.pdparams",
+        project_root=tmp_path,
+    )
+
+    assert result.ok is True
+    assert result.model_path == "yolov8/weights/runtime_best.pdparams"
+    assert result.resolved_path == model.resolve()
+    assert result.error == ""
+
+
+def test_validate_unified_model_path_rejects_missing_file(tmp_path):
+    result = artifacts.validate_unified_model_path(
+        "yolov8/weights/missing_best.pt",
+        project_root=tmp_path,
+    )
+
+    assert result.ok is False
+    assert result.model_path == "yolov8/weights/missing_best.pt"
+    assert "不存在" in result.error
+
+
+def test_validate_unified_model_path_rejects_unsupported_extension(tmp_path):
+    unified_dir = tmp_path / "yolov8" / "weights"
+    unified_dir.mkdir(parents=True)
+    model = unified_dir / "bad_model.onnx"
+    model.write_bytes(b"onnx")
+
+    result = artifacts.validate_unified_model_path(
+        "yolov8/weights/bad_model.onnx",
+        project_root=tmp_path,
+    )
+
+    assert result.ok is False
+    assert result.resolved_path == model.resolve()
+    assert ".onnx" in result.error
+
+
 def test_sync_training_run_models_avoids_collision_for_same_run_name(tmp_path):
     first_dir = tmp_path / "runs" / "detect" / "shape"
     second_dir = tmp_path / "runs" / "segment" / "shape"
@@ -404,6 +463,14 @@ def test_normalize_root_level_model_files_moves_root_models_into_unified_dir(tmp
     assert not root_export.exists()
     assert (tmp_path / "yolov8" / "weights" / "yolo26n.pt").read_bytes() == b"weights"
     assert (tmp_path / "yolov8" / "weights" / "yolov8n.onnx").read_bytes() == b"onnx"
+
+
+def test_model_listing_accepts_missing_project_root_without_creating_it(tmp_path):
+    missing_root = tmp_path / "fresh-install"
+
+    assert artifacts.normalize_root_level_model_files(project_root=missing_root) == []
+    assert artifacts.list_unified_models(project_root=missing_root) == []
+    assert not missing_root.exists()
 
 
 def test_normalize_root_level_model_files_deduplicates_same_named_artifacts(tmp_path):

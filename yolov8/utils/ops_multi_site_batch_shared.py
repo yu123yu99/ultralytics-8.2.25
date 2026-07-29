@@ -49,7 +49,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     yaml,
 )
 
-_COMPAT_NAMES = (
+__all__ = [
     "Any",
     "MultiSiteBatchCalendarEntry",
     "MultiSiteBatchQueueItem",
@@ -94,9 +94,7 @@ _COMPAT_NAMES = (
     "sync_multi_site_configuration",
     "timedelta",
     "yaml",
-)
-
-_EXPORTED_COMPAT_NAMES = list(_COMPAT_NAMES)
+]
 
 def _read_site_config_payload(site_root: str | Path) -> dict[str, Any]:
     path = _site_config_path(site_root)
@@ -248,8 +246,7 @@ def _collect_failure_categories_from_items(items: list[MultiSiteBatchTaskItem]) 
         categories[category] = categories.get(category, 0) + 1
     return categories
 
-__all__ = [
-    *_EXPORTED_COMPAT_NAMES,
+__all__ += [
     "_read_site_config_payload",
     "_get_nested_config_value",
     "_resolve_site_dataset_path",

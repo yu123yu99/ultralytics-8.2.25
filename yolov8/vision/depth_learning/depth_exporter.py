@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import pathlib
 from typing import Callable, Optional, Tuple
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +140,9 @@ class DepthModelExporter:
         import torch
 
         onnx_path = self._export_dir / f"{safe_name}.onnx"
+        staged_onnx_path = self._export_dir / (
+            f".{safe_name}.staging-{uuid4().hex}.onnx"
+        )
         self._notify_progress("准备导出 ONNX…", 5)
 
         dummy_input = torch.zeros(1, 3, h, w)
@@ -150,19 +155,28 @@ class DepthModelExporter:
         model.eval()
         self._notify_progress("正在运行 torch.onnx.export…", 20)
 
-        torch.onnx.export(
-            model,
-            dummy_input,
-            str(onnx_path),
-            opset_version=opset,
-            input_names=["input"],
-            output_names=["output"],
-            dynamic_axes={
-                "input":  {0: "batch"},
-                "output": {0: "batch"},
-            },
-            do_constant_folding=True,
-        )
+        try:
+            torch.onnx.export(
+                model,
+                dummy_input,
+                str(staged_onnx_path),
+                opset_version=opset,
+                input_names=["input"],
+                output_names=["output"],
+                dynamic_axes={
+                    "input":  {0: "batch"},
+                    "output": {0: "batch"},
+                },
+                do_constant_folding=True,
+            )
+            if (
+                not staged_onnx_path.is_file()
+                or staged_onnx_path.stat().st_size <= 0
+            ):
+                raise RuntimeError("ONNX 导出未生成有效文件")
+            os.replace(staged_onnx_path, onnx_path)
+        finally:
+            staged_onnx_path.unlink(missing_ok=True)
 
         self._notify_progress(f"✅ ONNX 导出完成 → {onnx_path.name}", 60)
         logger.info(f"[DepthExporter] ONNX 导出完成: {onnx_path}")
@@ -185,10 +199,10 @@ class DepthModelExporter:
 
         try:
             import onnxruntime as ort
-        except ImportError:
+        except ImportError as exc:
             raise RuntimeError(
                 "onnxruntime 未安装，请运行：pip install onnxruntime-gpu"
-            )
+            ) from exc
 
         providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
         available_providers = getattr(
@@ -239,6 +253,9 @@ class DepthModelExporter:
         onnx_path = pathlib.Path(onnx_path)
         workspace_gb = _positive_float(workspace_gb, 2.0)
         engine_path = onnx_path.with_suffix(".engine")
+        staged_engine_path = engine_path.with_name(
+            f".{engine_path.stem}.staging-{uuid4().hex}.engine"
+        )
         if not onnx_path.is_file():
             msg = f"ONNX file not found: {onnx_path}"
             logger.warning(f"[DepthExporter] {msg}")
@@ -285,8 +302,13 @@ class DepthModelExporter:
             if serialized is None:
                 raise RuntimeError("engine 序列化失败")
 
-            with open(str(engine_path), "wb") as f:
+            with open(str(staged_engine_path), "wb") as f:
                 f.write(serialized)
+                f.flush()
+                os.fsync(f.fileno())
+            if staged_engine_path.stat().st_size <= 0:
+                raise RuntimeError("engine 序列化结果为空")
+            os.replace(staged_engine_path, engine_path)
 
             self._notify_progress(
                 f"✅ TensorRT engine 编译完成 → {engine_path.name}", 100
@@ -297,6 +319,8 @@ class DepthModelExporter:
             logger.error(f"[DepthExporter] TRT 编译失败: {exc}")
             self._notify_progress(f"❌ TRT 编译失败: {exc}", 100)
             return None
+        finally:
+            staged_engine_path.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------
     # 自动探测最优后端

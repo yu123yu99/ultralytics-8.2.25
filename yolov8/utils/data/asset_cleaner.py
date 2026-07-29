@@ -1,274 +1,533 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-资产清理器
-清理临时文件、缓存、过期日志、旧实验等
-"""
+"""Sandboxed, configuration-driven cleanup for generated project assets."""
+
+from __future__ import annotations
 
 import logging
+import math
 import shutil
-from typing import Dict, Optional, Any, List
-from pathlib import Path
-from datetime import datetime, timedelta
+import threading
+import time
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
 from yolov8.utils.common.standardized_logger import get_logger
-
-try:
-    from yolov8.utils.common_init import init_common_modules
-
-    config, logger, path_helper = init_common_modules()
-except Exception:
-    logger = get_logger(__name__)
-    config = None
+from yolov8.utils.data.asset_cleaner_config import AssetCleanerSettings
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class CleanupRule:
-    """清理规则"""
+    """One retention rule rooted below the project directory."""
 
     name: str
     path: Path
-    pattern: str  # 文件模式，如 "*.log", "*.tmp"
-    max_age_days: Optional[int] = None  # 最大保留天数
-    max_size_mb: Optional[float] = None  # 最大总大小（MB）
-    max_count: Optional[int] = None  # 最大文件数
+    pattern: str
+    max_age_days: float | None = None
+    max_size_mb: float | None = None
+    max_count: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("Cleanup rule name must be non-empty")
+        if not isinstance(self.path, Path):
+            object.__setattr__(self, "path", Path(self.path))
+        if not isinstance(self.pattern, str) or not self.pattern.strip():
+            raise ValueError("Cleanup rule pattern must be non-empty")
+        if ".." in Path(self.pattern).parts:
+            raise ValueError("Cleanup rule pattern cannot traverse parent directories")
+        for name in ("max_age_days", "max_size_mb"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(f"{name} must be a positive finite number or null")
+        if self.max_count is not None and (
+            isinstance(self.max_count, bool)
+            or not isinstance(self.max_count, int)
+            or self.max_count <= 0
+        ):
+            raise ValueError("max_count must be a positive integer or null")
+        if (
+            self.max_age_days is None
+            and self.max_size_mb is None
+            and self.max_count is None
+        ):
+            raise ValueError("Cleanup rule must define at least one retention limit")
+
+
+@dataclass(frozen=True, slots=True)
+class _FileRecord:
+    path: Path
+    size: int
+    modified_at: float
 
 
 class AssetCleaner:
-    """资产清理器"""
+    """Preview or remove generated assets without escaping the project sandbox."""
 
-    def __init__(self, logger=None):
-        """
-        初始化资产清理器
-
-        Args:
-            logger: 日志记录器
-        """
-        self.logger = logger or get_logger(__name__)
-
-        try:
-            from yolov8.utils.path import get_path_helper
-            base = get_path_helper().base_dir
-        except ImportError:
-            base = Path(".")
-
-        # 默认清理规则
-        self.rules = [
-            CleanupRule("临时文件", base / "temp", "*", max_age_days=7),
-            CleanupRule("日志文件", base / "logs", "*.log", max_age_days=30, max_size_mb=1000),
-            CleanupRule("检测结果", base / "runs/detect", "*", max_age_days=14),
-            CleanupRule("训练缓存", base / "runs/train", "*.cache", max_age_days=30),
-            CleanupRule("预处理缓存", base / "temp/preprocessing_cache", "*", max_age_days=7),
+    def __init__(
+        self,
+        logger=None,
+        *,
+        config: Any = None,
+        base_dir: str | Path | None = None,
+        rules: list[CleanupRule] | tuple[CleanupRule, ...] | None = None,
+    ) -> None:
+        self.logger = logger if logger is not None else get_logger(__name__)
+        self.settings = AssetCleanerSettings.from_config(config)
+        self.base_dir = self._resolve_base_dir(base_dir)
+        configured_rules = [
+            CleanupRule(
+                name=rule.name,
+                path=Path(rule.path),
+                pattern=rule.pattern,
+                max_age_days=rule.max_age_days,
+                max_size_mb=rule.max_size_mb,
+                max_count=rule.max_count,
+            )
+            for rule in self.settings.rules
         ]
+        self.rules: list[CleanupRule] = []
+        for rule in configured_rules if rules is None else rules:
+            self.add_rule(rule)
+        self._lock = threading.RLock()
+        self.reset_statistics()
 
-        # 统计
-        self._total_files_deleted = 0
-        self._total_space_freed = 0
-
-    def add_rule(self, rule: CleanupRule):
-        """添加清理规则"""
-        self.rules.append(rule)
-
-    def clean_by_rules(self, dry_run: bool = True) -> Dict[str, Any]:
-        """
-        按规则清理
-
-        Args:
-            dry_run: 是否只是预览
-
-        Returns:
-            清理结果
-        """
-        results = {"rules": [], "total_files_deleted": 0, "total_space_freed": 0}
-
-        for rule in self.rules:
-            rule_result = self.clean_by_rule(rule, dry_run)
-            results["rules"].append(rule_result)
-            results["total_files_deleted"] += rule_result["files_deleted"]
-            results["total_space_freed"] += rule_result["space_freed"]
-
-        self._total_files_deleted += results["total_files_deleted"]
-        self._total_space_freed += results["total_space_freed"]
-
-        return results
-
-    def clean_by_rule(self, rule: CleanupRule, dry_run: bool = True) -> Dict[str, Any]:
-        """按单个规则清理"""
-        result = {"rule_name": rule.name, "files_deleted": 0, "space_freed": 0, "files": []}
-
-        if not rule.path.exists():
-            return result
-            
-        # 🛡️ [安全修复] AssetCleaner 路径穿透沙盒拦截
-        try:
+    @staticmethod
+    def _resolve_base_dir(base_dir: str | Path | None) -> Path:
+        if base_dir is None:
             from yolov8.utils.path import get_path_helper
-            base_dir = get_path_helper().base_dir.resolve()
-        except ImportError:
-            base_dir = Path(".").resolve()
-            
-        target_dir = rule.path.resolve()
-        
-        # 必须是 base_dir 的子目录，不能越权清理系统文件
-        if not target_dir.is_relative_to(base_dir):
-            self.logger.critical(f"🔒 [严重安全拦截] 拒绝执行越界清理计划! 目标 {target_dir} 试图跳脱沙盒根目录 {base_dir}。")
-            raise PermissionError(f"Security Alert: Asset cleaner sandbox violation for path: {target_dir}")
 
-        # 获取匹配的文件
-        files = list(rule.path.rglob(rule.pattern))
+            base_dir = get_path_helper().base_dir
+        resolved = Path(base_dir).expanduser().resolve()
+        if not resolved.exists() or not resolved.is_dir():
+            raise ValueError(f"Asset cleaner base directory is invalid: {resolved}")
+        return resolved
 
-        # 按修改时间排序（旧的在前）
-        files.sort(key=lambda f: f.stat().st_mtime)
+    def _resolve_sandbox_directory(
+        self,
+        path: str | Path,
+        *,
+        must_exist: bool,
+    ) -> Path:
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.base_dir / candidate
+        resolved = candidate.resolve(strict=must_exist)
+        if resolved == self.base_dir or not resolved.is_relative_to(self.base_dir):
+            self.logger.critical(
+                "Asset cleaner blocked sandbox escape: %s (base=%s)",
+                resolved,
+                self.base_dir,
+            )
+            raise PermissionError(f"Asset cleaner sandbox violation: {resolved}")
+        if must_exist and not resolved.is_dir():
+            raise NotADirectoryError(f"Cleanup target is not a directory: {resolved}")
+        return resolved
 
-        # 应用规则
-        now = datetime.now()
-        total_size = 0
+    def add_rule(self, rule: CleanupRule) -> None:
+        if not isinstance(rule, CleanupRule):
+            raise TypeError("rule must be a CleanupRule")
+        target = self._resolve_sandbox_directory(rule.path, must_exist=False)
+        normalized = CleanupRule(
+            name=rule.name.strip(),
+            path=target,
+            pattern=rule.pattern.strip(),
+            max_age_days=rule.max_age_days,
+            max_size_mb=rule.max_size_mb,
+            max_count=rule.max_count,
+        )
+        if any(existing.name == normalized.name for existing in self.rules):
+            raise ValueError(f"Duplicate cleanup rule name: {normalized.name}")
+        self.rules.append(normalized)
 
-        for file_path in files:
-            if not file_path.is_file():
-                continue
-
-            file_stat = file_path.stat()
-            file_size = file_stat.st_size
-            file_age = now - datetime.fromtimestamp(file_stat.st_mtime)
-
-            should_delete = False
-
-            # 检查年龄
-            if rule.max_age_days and file_age.days > rule.max_age_days:
-                should_delete = True
-
-            # 检查总大小
-            if rule.max_size_mb and total_size / (1024 * 1024) > rule.max_size_mb:
-                should_delete = True
-
-            # 检查文件数
-            if rule.max_count and len(result["files"]) >= rule.max_count:
-                should_delete = True
-
-            if should_delete:
+    def _scan_files(
+        self,
+        target: Path,
+        pattern: str,
+    ) -> tuple[list[_FileRecord], list[dict[str, str]]]:
+        records: list[_FileRecord] = []
+        errors: list[dict[str, str]] = []
+        try:
+            candidates = target.rglob(pattern)
+            for candidate in candidates:
                 try:
-                    if not dry_run:
-                        file_path.unlink()
-                        self.logger.info(f"已删除文件: {file_path}")
+                    if candidate.is_symlink() or not candidate.is_file():
+                        continue
+                    resolved = candidate.resolve(strict=True)
+                    if not resolved.is_relative_to(target):
+                        raise PermissionError("matched file escaped cleanup target")
+                    file_stat = resolved.stat()
+                    records.append(
+                        _FileRecord(
+                            path=resolved,
+                            size=int(file_stat.st_size),
+                            modified_at=float(file_stat.st_mtime),
+                        )
+                    )
+                except (OSError, PermissionError, ValueError) as exc:
+                    errors.append({"path": str(candidate), "error": str(exc)})
+        except (OSError, ValueError) as exc:
+            errors.append({"path": str(target), "error": str(exc)})
+        records.sort(key=lambda record: (-record.modified_at, str(record.path)))
+        return records, errors
 
-                    result["files"].append(str(file_path))
-                    result["files_deleted"] += 1
-                    result["space_freed"] += file_size
-                except Exception as e:
-                    self.logger.error(f"删除文件失败 {file_path}: {e}")
-            else:
-                total_size += file_size
+    @staticmethod
+    def _select_candidates(
+        records: list[_FileRecord],
+        rule: CleanupRule,
+        now: float,
+    ) -> dict[Path, list[str]]:
+        selected: dict[Path, list[str]] = {}
 
-        return result
+        if rule.max_age_days is not None:
+            maximum_age_seconds = float(rule.max_age_days) * 86400.0
+            for record in records:
+                if now - record.modified_at > maximum_age_seconds:
+                    selected.setdefault(record.path, []).append("age")
+
+        remaining = [record for record in records if record.path not in selected]
+        if rule.max_count is not None:
+            for record in remaining[rule.max_count :]:
+                selected.setdefault(record.path, []).append("count")
+
+        remaining = [record for record in remaining if record.path not in selected]
+        if rule.max_size_mb is not None:
+            maximum_size = float(rule.max_size_mb) * 1024.0 * 1024.0
+            retained_size = 0
+            for record in remaining:
+                if retained_size + record.size > maximum_size:
+                    selected.setdefault(record.path, []).append("size")
+                else:
+                    retained_size += record.size
+        return selected
+
+    def _delete_file(self, record: _FileRecord, target: Path) -> None:
+        if record.path.is_symlink():
+            raise PermissionError("refusing to delete a symbolic link")
+        resolved = record.path.resolve(strict=True)
+        if resolved != record.path or not resolved.is_relative_to(target):
+            raise PermissionError("file changed or escaped cleanup target")
+        resolved.unlink()
+
+    def clean_by_rule(
+        self,
+        rule: CleanupRule,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be boolean")
+        if not isinstance(rule, CleanupRule):
+            raise TypeError("rule must be a CleanupRule")
+        with self._lock:
+            target = self._resolve_sandbox_directory(rule.path, must_exist=False)
+            result: dict[str, Any] = {
+                "rule_name": rule.name,
+                "dry_run": dry_run,
+                "files_scanned": 0,
+                "files_planned": 0,
+                "files_deleted": 0,
+                "files_failed": 0,
+                "space_reclaimable": 0,
+                "space_freed": 0,
+                "files": [],
+                "errors": [],
+            }
+            if not target.exists():
+                return result
+            if not target.is_dir():
+                raise NotADirectoryError(f"Cleanup target is not a directory: {target}")
+
+            records, scan_errors = self._scan_files(target, rule.pattern)
+            selected = self._select_candidates(records, rule, time.time())
+            selected_records = [
+                record for record in reversed(records) if record.path in selected
+            ]
+            result["files_scanned"] = len(records)
+            result["files_planned"] = len(selected_records)
+            result["space_reclaimable"] = sum(
+                record.size for record in selected_records
+            )
+            result["files"] = [
+                {
+                    "path": str(record.path),
+                    "size": record.size,
+                    "reasons": selected[record.path],
+                }
+                for record in selected_records
+            ]
+            result["errors"].extend(scan_errors)
+
+            if not dry_run:
+                for record in selected_records:
+                    try:
+                        self._delete_file(record, target)
+                    except (OSError, PermissionError, ValueError) as exc:
+                        result["files_failed"] += 1
+                        result["errors"].append(
+                            {"path": str(record.path), "error": str(exc)}
+                        )
+                        self.logger.error("Failed to delete asset %s: %s", record.path, exc)
+                    else:
+                        result["files_deleted"] += 1
+                        result["space_freed"] += record.size
+                        self.logger.info("Deleted asset: %s", record.path)
+
+            self._record_cleanup_result(result)
+            return result
+
+    def clean_by_rules(self, dry_run: bool = True) -> dict[str, Any]:
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be boolean")
+        rule_results = [
+            self.clean_by_rule(rule, dry_run=dry_run) for rule in self.rules
+        ]
+        return {
+            "dry_run": dry_run,
+            "rules": rule_results,
+            "total_files_scanned": sum(
+                result["files_scanned"] for result in rule_results
+            ),
+            "total_files_planned": sum(
+                result["files_planned"] for result in rule_results
+            ),
+            "total_files_deleted": sum(
+                result["files_deleted"] for result in rule_results
+            ),
+            "total_files_failed": sum(
+                result["files_failed"] for result in rule_results
+            ),
+            "total_space_reclaimable": sum(
+                result["space_reclaimable"] for result in rule_results
+            ),
+            "total_space_freed": sum(
+                result["space_freed"] for result in rule_results
+            ),
+        }
 
     def clean_old_experiments(
-        self, experiments_dir: Path, keep_count: int = 10, dry_run: bool = True
-    ) -> Dict[str, Any]:
-        """
-        清理旧实验
+        self,
+        experiments_dir: Path,
+        keep_count: int = 10,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        if (
+            isinstance(keep_count, bool)
+            or not isinstance(keep_count, int)
+            or keep_count < 0
+        ):
+            raise ValueError("keep_count must be a non-negative integer")
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be boolean")
+        with self._lock:
+            target = self._resolve_sandbox_directory(
+                experiments_dir,
+                must_exist=False,
+            )
+            result: dict[str, Any] = {
+                "dry_run": dry_run,
+                "experiments_scanned": 0,
+                "experiments_planned": 0,
+                "experiments_deleted": 0,
+                "experiments_failed": 0,
+                "space_reclaimable": 0,
+                "space_freed": 0,
+                "experiments": [],
+                "errors": [],
+            }
+            if not target.exists():
+                return result
+            if not target.is_dir():
+                raise NotADirectoryError(f"Experiment target is not a directory: {target}")
 
-        Args:
-            experiments_dir: 实验目录
-            keep_count: 保留的实验数量
-            dry_run: 是否只是预览
-
-        Returns:
-            清理结果
-        """
-        result = {"experiments_deleted": 0, "space_freed": 0, "experiments": []}
-
-        if not experiments_dir.exists():
-            return result
-            
-        # 🛡️ [安全修复] 同样拦截旧实验清理的恶意越权
-        try:
-            from yolov8.utils.path import get_path_helper
-            base_dir = get_path_helper().base_dir.resolve()
-        except ImportError:
-            base_dir = Path(".").resolve()
-            
-        target_dir = experiments_dir.resolve()
-        
-        if not target_dir.is_relative_to(base_dir):
-            self.logger.critical(f"🔒 [严重安全拦截] 拒绝对不受信的工作目录执行实验归档删除! 目标 {target_dir}。")
-            raise PermissionError(f"Security Alert: Experiment cleaner sandbox violation for path: {target_dir}")
-
-        # 获取所有实验目录
-        experiments = []
-        for exp_dir in experiments_dir.iterdir():
-            if exp_dir.is_dir():
-                exp_stat = exp_dir.stat()
-                experiments.append({"path": exp_dir, "mtime": exp_stat.st_mtime, "size": self._get_dir_size_fallback(exp_dir)})
-
-        # 按修改时间排序（旧的在前）
-        experiments.sort(key=lambda x: x["mtime"])
-
-        # 删除多余的实验
-        if len(experiments) > keep_count:
-            to_delete = experiments[:-keep_count]
-
-            for exp in to_delete:
+            experiments: list[dict[str, Any]] = []
+            for candidate in target.iterdir():
                 try:
-                    if not dry_run:
-                        shutil.rmtree(exp["path"])
-                        self.logger.info(f"已删除实验: {exp['path']}")
+                    if candidate.is_symlink() or not candidate.is_dir():
+                        continue
+                    resolved = candidate.resolve(strict=True)
+                    if not resolved.is_relative_to(target):
+                        raise PermissionError("experiment escaped cleanup target")
+                    stat_result = resolved.stat()
+                    experiments.append(
+                        {
+                            "path": resolved,
+                            "mtime": float(stat_result.st_mtime),
+                            "size": self._get_dir_size_fallback(resolved),
+                        }
+                    )
+                except (OSError, PermissionError, ValueError) as exc:
+                    result["errors"].append(
+                        {"path": str(candidate), "error": str(exc)}
+                    )
+            experiments.sort(
+                key=lambda item: (-item["mtime"], str(item["path"]))
+            )
+            to_delete = experiments[keep_count:]
+            result["experiments_scanned"] = len(experiments)
+            result["experiments_planned"] = len(to_delete)
+            result["space_reclaimable"] = sum(
+                experiment["size"] for experiment in to_delete
+            )
+            result["experiments"] = [
+                {
+                    "path": str(experiment["path"]),
+                    "size": experiment["size"],
+                }
+                for experiment in reversed(to_delete)
+            ]
 
-                    result["experiments"].append(str(exp["path"]))
-                    result["experiments_deleted"] += 1
-                    result["space_freed"] += exp["size"]
-                except Exception as e:
-                    self.logger.error(f"删除实验失败 {exp['path']}: {e}")
+            if not dry_run:
+                for experiment in reversed(to_delete):
+                    path = experiment["path"]
+                    try:
+                        if path.is_symlink():
+                            raise PermissionError(
+                                "refusing to delete a symbolic link"
+                            )
+                        resolved = path.resolve(strict=True)
+                        if resolved != path or not resolved.is_relative_to(target):
+                            raise PermissionError(
+                                "experiment changed or escaped cleanup target"
+                            )
+                        shutil.rmtree(resolved)
+                    except (OSError, PermissionError, ValueError) as exc:
+                        result["experiments_failed"] += 1
+                        result["errors"].append(
+                            {"path": str(path), "error": str(exc)}
+                        )
+                        self.logger.error(
+                            "Failed to delete experiment %s: %s",
+                            path,
+                            exc,
+                        )
+                    else:
+                        result["experiments_deleted"] += 1
+                        result["space_freed"] += experiment["size"]
+                        self.logger.info("Deleted experiment: %s", path)
 
-        return result
+            self._record_experiment_result(result)
+            return result
 
     def _get_dir_size_fallback(self, directory: Path) -> int:
-        """获取目录大小（使用统一工具函数）"""
-        # ✅ 代码迁移：使用 common_utils.get_dir_size
-        USE_COMMON_UTILS = False
-        if USE_COMMON_UTILS:
-            return self._get_dir_size_fallback(directory)
-        # 回退实现
+        target = self._resolve_sandbox_directory(directory, must_exist=True)
         total_size = 0
-        try:
-            for file_path in directory.rglob("*"):
-                if file_path.is_file():
-                    total_size += file_path.stat().st_size
-        except Exception as e:
-            self.logger.debug(f"文件大小计算失败: {e}")
+        for candidate in target.rglob("*"):
+            try:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                resolved = candidate.resolve(strict=True)
+                if not resolved.is_relative_to(target):
+                    continue
+                total_size += int(resolved.stat().st_size)
+            except (OSError, PermissionError, ValueError) as exc:
+                self.logger.debug("Asset size scan failed for %s: %s", candidate, exc)
         return total_size
 
-    def _archive_assets_fallback(self, source_dir: Path, archive_path: Path, compression: str = "zip") -> bool:
-        """
-        归档资产（使用统一工具函数）
-
-        Args:
-            source_dir: 源目录
-            archive_path: 归档文件路径
-            compression: 压缩格式
-
-        Returns:
-            是否成功
-        """
-        # ✅ 代码迁移：使用 common_utils.archive_assets
-        USE_COMMON_UTILS = False
-        if USE_COMMON_UTILS:
-            return self._archive_assets_fallback(source_dir, archive_path, compression)
-        # 回退实现
+    def _archive_assets_fallback(
+        self,
+        source_dir: Path,
+        archive_path: Path,
+        compression: str = "zip",
+    ) -> bool:
+        normalized_format = str(compression).strip().lower()
+        if normalized_format not in self.settings.allowed_archive_formats:
+            self.logger.error("Archive format is not allowed: %s", compression)
+            return False
         try:
-            if compression == "zip":
-                shutil.make_archive(str(archive_path.with_suffix("")), "zip", source_dir)
-            elif compression == "tar":
-                shutil.make_archive(str(archive_path.with_suffix("")), "tar", source_dir)
-
-            self.logger.info(f"已归档: {source_dir} -> {archive_path}")
+            source = self._resolve_sandbox_directory(source_dir, must_exist=True)
+            destination = Path(archive_path).expanduser()
+            if not destination.is_absolute():
+                destination = self.base_dir / destination
+            destination = destination.resolve(strict=False)
+            if (
+                destination == self.base_dir
+                or not destination.is_relative_to(self.base_dir)
+                or destination.is_relative_to(source)
+            ):
+                raise PermissionError(
+                    f"Archive destination violates sandbox rules: {destination}"
+                )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists() and not self.settings.archive_overwrite:
+                self.logger.error("Archive already exists: %s", destination)
+                return False
+            archive_base = destination.with_suffix("")
+            expected_path = Path(
+                shutil.make_archive(
+                    str(archive_base),
+                    normalized_format,
+                    root_dir=str(source),
+                )
+            ).resolve()
+            if expected_path != destination:
+                if destination.exists():
+                    destination.unlink()
+                expected_path.replace(destination)
+            self.logger.info("Archived assets: %s -> %s", source, destination)
             return True
-        except Exception as e:
-            self.logger.error(f"归档失败: {e}")
+        except (OSError, PermissionError, ValueError) as exc:
+            self.logger.error("Asset archive failed: %s", exc)
             return False
 
+    def _record_cleanup_result(self, result: dict[str, Any]) -> None:
+        self._cleanup_runs += 1
+        self._total_files_planned += int(result["files_planned"])
+        self._total_files_deleted += int(result["files_deleted"])
+        self._total_files_failed += int(result["files_failed"])
+        self._total_space_reclaimable += int(result["space_reclaimable"])
+        self._total_space_freed += int(result["space_freed"])
 
-def create_asset_cleaner(logger: Optional[logging.Logger] = None) -> AssetCleaner:
-    """创建资产清理器"""
-    return AssetCleaner(logger)
+    def _record_experiment_result(self, result: dict[str, Any]) -> None:
+        self._experiment_runs += 1
+        self._total_experiments_planned += int(result["experiments_planned"])
+        self._total_experiments_deleted += int(result["experiments_deleted"])
+        self._total_experiments_failed += int(result["experiments_failed"])
+        self._total_space_reclaimable += int(result["space_reclaimable"])
+        self._total_space_freed += int(result["space_freed"])
+
+    def get_statistics(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "cleanup_runs": self._cleanup_runs,
+                "experiment_runs": self._experiment_runs,
+                "total_files_planned": self._total_files_planned,
+                "total_files_deleted": self._total_files_deleted,
+                "total_files_failed": self._total_files_failed,
+                "total_experiments_planned": self._total_experiments_planned,
+                "total_experiments_deleted": self._total_experiments_deleted,
+                "total_experiments_failed": self._total_experiments_failed,
+                "total_space_reclaimable": self._total_space_reclaimable,
+                "total_space_freed": self._total_space_freed,
+            }
+
+    def reset_statistics(self) -> None:
+        with getattr(self, "_lock", threading.RLock()):
+            self._cleanup_runs = 0
+            self._experiment_runs = 0
+            self._total_files_planned = 0
+            self._total_files_deleted = 0
+            self._total_files_failed = 0
+            self._total_experiments_planned = 0
+            self._total_experiments_deleted = 0
+            self._total_experiments_failed = 0
+            self._total_space_reclaimable = 0
+            self._total_space_freed = 0
 
 
+def create_asset_cleaner(
+    logger: logging.Logger | None = None,
+    *,
+    config: Any = None,
+    base_dir: str | Path | None = None,
+) -> AssetCleaner:
+    """Create a configured asset cleaner."""
+    return AssetCleaner(logger, config=config, base_dir=base_dir)
+
+
+__all__ = ["AssetCleaner", "CleanupRule", "create_asset_cleaner"]

@@ -16,16 +16,12 @@ def test_path_defaults_exist_and_resolve(path_helper: PathHelper):
     
     # 抽样验证几个核心路径
     expected_model_path = path_helper.project_root / _PATH_DEFAULTS["model.path"]
-    expected_video_in   = path_helper.project_root / _PATH_DEFAULTS["paths.videos.input"]
-    expected_logs_root  = path_helper.project_root / _PATH_DEFAULTS["paths.logs.root"]
-    
-    # 如果用户的 config.yaml 没有配死绝对路径，默认就是这些由 PathHelper 拼接的值
-    model_name = path_helper.config.get("model.path", default=_PATH_DEFAULTS["model.path"])
-    
-    # 对于纯文件名 "yolov8n.pt" -> Path(_resolve_path) 是相对于工作目录还是项目目录？
-    # path.py: get_model_file() 是怎么处理的？
-    # 我们知道 get_model_file() 内部逻辑是基于 get_model_dir() 组合的。
-    # 这里直接做一层基础连通性检查。
+    expected_video_in = path_helper.project_root / _PATH_DEFAULTS["paths.videos.input"]
+    expected_logs_root = path_helper.project_root / _PATH_DEFAULTS["paths.logs.root"]
+
+    assert path_helper._resolve_path(_PATH_DEFAULTS["model.path"], create=False) == expected_model_path
+    assert path_helper._resolve_path(_PATH_DEFAULTS["paths.videos.input"], create=False) == expected_video_in
+    assert path_helper._resolve_path(_PATH_DEFAULTS["paths.logs.root"], create=False) == expected_logs_root
     assert isinstance(_PATH_DEFAULTS, dict)
     assert len(_PATH_DEFAULTS) > 20
 

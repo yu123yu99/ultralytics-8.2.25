@@ -1,651 +1,586 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-多摄像头同步检测模块
-支持同时处理多个摄像头，实现多路视频流同步检测
-"""
+"""Validated multi-camera batch detection coordinator."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from numbers import Integral, Real
+from pathlib import Path
+from typing import Any
 
 import cv2
-import time
-import threading
-import logging
-from typing import List, Dict, Optional, Callable, Any, Tuple
-from pathlib import Path
-from collections import deque
 import numpy as np
 
-# ✅ 统一初始化通用模块（配置、日志、路径）
-from yolov8.utils.common.standardized_logger import get_logger
-from yolov8.utils.common.event_bus import event_bus
-from yolov8.utils.data.input_validator import create_input_validator
-
-# ✅ 统一初始化通用模块
-from yolov8.utils.common.env_config import ConfigManager
-from yolov8.utils.common.path import get_path_helper
-
-try:
-    from yolov8.utils.common.retry_utils import retry
-except ImportError:
-    # 若 retry_utils 不可用，提供一个空操作装饰器保持接口兼容
-    def retry(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-config = ConfigManager()
-logger = get_logger(__name__)
-path_helper = get_path_helper()
+from yolov8.core.multi_camera_config import MultiCameraSettings
+from yolov8.core.multi_camera_stream import CameraStream
 
 
-class CameraStream:
-    """单个摄像头流"""
+def _probability(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TypeError(f"{name} must be a real number")
+    normalized = float(value)
+    if not np.isfinite(normalized) or not 0.0 <= normalized <= 1.0:
+        raise ValueError(f"{name} must be finite and between 0 and 1")
+    return normalized
 
-    def __init__(
-        self,
-        source: str,
-        camera_id: int,
-        model,
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
-        logger: Optional[logging.Logger] = None,
-        rtsp_manager: Optional[Any] = None,
-    ):
-        """
-        初始化摄像头流
 
-        Args:
-            source: 视频源（摄像头ID或URL）
-            camera_id: 摄像头ID（用于标识）
-            model: YOLO模型或InferenceEngine实例
-            conf_threshold: 置信度阈值
-            iou_threshold: IoU阈值
-            logger: 日志记录器
-            rtsp_manager: RTSP多路流调度管理器
-        """
-        self.source = source
-        self.camera_id = camera_id
-        
-        # 兼容性 design：检测传入的是普通的 YOLO/mock 还是统一的 InferenceEngine
-        from yolov8.core.inference.inference_engine import InferenceEngine
-        from unittest.mock import Mock
-        if isinstance(model, InferenceEngine):
-            self.engine = model
-            self.model = model.model
-            if isinstance(self.model, Mock):
-                self.engine = None
-        else:
-            self.engine = None
-            self.model = model
-            
-        self.conf_threshold = conf_threshold
-        self.iou_threshold = iou_threshold
-        self.logger = logger or logging.getLogger(__name__)
-        self.rtsp_manager = rtsp_manager
+def _nonnegative_integer(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise TypeError(f"{name} must be an integer")
+    normalized = int(value)
+    if normalized < 0:
+        raise ValueError(f"{name} must be non-negative")
+    return normalized
 
-        # 从全局配置中读取配置，严禁硬编码
-        self.config = ConfigManager() if "ConfigManager" in globals() else None
 
-        self.cap: Optional[cv2.VideoCapture] = None
-        self.is_running = False
-        self.frame_count = 0
-        self.last_frame: Optional[np.ndarray] = None
-        self.last_results: Optional[Any] = None
-        self.last_timestamp = 0.0
-        self.lock = threading.Lock()
-        
-        # 异步非阻塞抓帧线程相关属性
-        self._capture_thread: Optional[threading.Thread] = None
-        self._stop_event = threading.Event()
-        self._read_lock = threading.Lock()
-
-        # 错误恢复参数从配置中读取
-        if self.config:
-            self.max_retries = int(self.config.get("webcam.max_retries", 3))
-            self.retry_interval = float(self.config.get("webcam.retry_interval", 5.0))
-        else:
-            self.max_retries = 3
-            self.retry_interval = 5.0
-            
-        self.retry_count = 0
-        self.last_error_time = 0.0
-
-    @retry(max_attempts=3, initial_delay=1.0, backoff="exponential")
-    def _open_camera(self) -> bool:
-        """打开摄像头（带重试）"""
-        try:
-            if self.source.isdigit() or self.source == "0":
-                source_id = int(self.source)
-            else:
-                source_id = self.source
-
-            cap = cv2.VideoCapture(source_id)
-            if cap.isOpened():
-                self.cap = cap
-                self.retry_count = 0
-                return True
-            else:
-                raise ConnectionError(f"无法打开摄像头: {self.source}")
-        except Exception as e:
-            self.logger.error(f"打开摄像头失败 {self.source}: {e}")
-            raise
-
-    def start(self):
-        """启动摄像头流（异步抓帧支持）"""
-        if self.is_running:
-            return
-
-        self.is_running = True
-        self.frame_count = 0
-        self._stop_event.clear()
-
-        if self.rtsp_manager is not None:
-            channel_id = str(self.camera_id)
-            self.rtsp_manager.add_stream(
-                channel_id=channel_id,
-                source=self.source,
-                label=f"cam_{channel_id}",
-                fps_target=self.config.get("video.fps", 30.0) if self.config else 30.0,
-            )
-            self.rtsp_manager.start_stream(channel_id)
-        else:
-            # 开启异步非阻塞抓帧
-            try:
-                self._open_camera()
-            except Exception as e:
-                self.logger.warning(f"摄像头 {self.camera_id} 启动时打开失败: {e}，将在后台线程中持续尝试重连。")
-            
-            self._capture_thread = threading.Thread(
-                target=self._capture_loop,
-                name=f"CameraStream-{self.camera_id}-Capture",
-                daemon=True
-            )
-            self._capture_thread.start()
-
-        self.logger.info(f"摄像头 {self.camera_id} 已启动: {self.source} (使用RTSPManager: {self.rtsp_manager is not None})")
-
-    def stop(self):
-        """停止摄像头流（确保资源安全释放与线程退出）"""
-        self.is_running = False
-        self._stop_event.set()
-
-        if self.rtsp_manager is not None:
-            try:
-                self.rtsp_manager.stop_stream(str(self.camera_id))
-                self.rtsp_manager.remove_stream(str(self.camera_id))
-            except Exception as e:
-                self.logger.warning(f"释放摄像头 {self.camera_id} RTSP资源时出错: {e}")
-        else:
-            if self._capture_thread is not None:
-                try:
-                    self._capture_thread.join(timeout=1.0)
-                except Exception as e:
-                    self.logger.warning(f"等待摄像头 {self.camera_id} 捕获线程退出时出错: {e}")
-                finally:
-                    self._capture_thread = None
-
-            if self.cap:
-                try:
-                    self.cap.release()
-                except Exception as e:
-                    self.logger.warning(f"释放摄像头 {self.camera_id} 资源时出错: {e}")
-                finally:
-                    self.cap = None
-
-        with self._read_lock:
-            self.last_frame = None
-
-        self.logger.info(f"摄像头 {self.camera_id} 已停止")
-
-    def _capture_loop(self):
-        """后台异步抓帧死循环"""
-        self.logger.info(f"摄像头 {self.camera_id} 异步抓帧后台线程已启动")
-        
-        last_reconnect_time = 0.0
-        
-        while not self._stop_event.is_set() and self.is_running:
-            # 1. 检查摄像头是否打开
-            if not self.cap or not self.cap.isOpened():
-                current_time = time.time()
-                if current_time - last_reconnect_time > self.retry_interval:
-                    last_reconnect_time = current_time
-                    try:
-                        self.logger.info(f"摄像头 {self.camera_id} 离线，尝试重新打开...")
-                        if self.cap:
-                            self.cap.release()
-                        self._open_camera()
-                    except Exception as e:
-                        self.logger.warning(f"摄像头 {self.camera_id} 后台重连失败: {e}")
-                
-                self._stop_event.wait(1.0)
-                continue
-
-            # 2. 读取一帧
-            try:
-                ret, frame = self.cap.read()
-            except Exception as e:
-                self.logger.warning(f"摄像头 {self.camera_id} 读取异常: {e}")
-                ret, frame = False, None
-
-            # 3. 如果读取失败，尝试触发重连
-            if not ret or frame is None:
-                current_time = time.time()
-                if current_time - last_reconnect_time > self.retry_interval:
-                    last_reconnect_time = current_time
-                    self.logger.warning(f"摄像头 {self.camera_id} 读取失败，尝试重连...")
-                    try:
-                        if self.cap:
-                            self.cap.release()
-                        self._open_camera()
-                    except Exception as e:
-                        self.logger.warning(f"摄像头 {self.camera_id} 重连失败: {e}")
-                
-                self._stop_event.wait(0.1)
-                continue
-
-            # 4. 加锁更新最新帧
-            with self._read_lock:
-                self.last_frame = frame.copy() if frame is not None else None
-                self.last_timestamp = time.time()
-                self.frame_count += 1
-
-            # 极微休眠，防止视频文件等快速源无限耗尽 CPU
-            time.sleep(0.001)
-
-        self.logger.info(f"摄像头 {self.camera_id} 异步抓帧后台线程已安全退出")
-
-    def __enter__(self):
-        """上下文管理器入口"""
-        self.start()
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口"""
-        self.stop()
-        return False
-
-    def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
-        """
-        读取一帧，如果是异步模式，则直接返回缓存的最新的帧（非阻塞）
-        """
-        if not self.is_running:
-            return False, None
-
-        if self.rtsp_manager is not None:
-            frame = self.rtsp_manager.get_frame(str(self.camera_id))
-            if frame is None:
-                return False, None
-            self.frame_count += 1
-            return True, frame
-
-        # 非 RTSP 的异步线程模式：从共享变量中加锁读取
-        with self._read_lock:
-            if self.last_frame is None:
-                return False, None
-            return True, self.last_frame.copy()
-
-    def detect_frame(self, frame: np.ndarray) -> Any:
-        """
-        检测帧
-
-        Args:
-            frame: 帧数据
-
-        Returns:
-            检测结果
-        """
-        try:
-            if self.engine is not None:
-                results = self.engine.predict_raw(
-                    frame,
-                    conf=self.conf_threshold,
-                    iou=self.iou_threshold,
-                    verbose=False
-                )
-            else:
-                results = self.model.predict(
-                    frame,
-                    conf=self.conf_threshold,
-                    iou=self.iou_threshold,
-                    verbose=False
-                )
-            return results[0] if results else None
-        except Exception as e:
-            self.logger.error(f"检测失败: {e}")
-            return None
+def _boolean(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be boolean")
+    return value
 
 
 class MultiCameraDetector:
-    """
-    多摄像头检测器
-    同步处理多个摄像头
-    """
+    """Coordinate source lifecycles and one batch inference call per cycle."""
 
     def __init__(
         self,
         model_path: str,
-        camera_sources: List[str],
-        conf_threshold: float = 0.25,
-        iou_threshold: float = 0.45,
-        frame_skip: int = 0,
-        sync_mode: bool = True,
-        logger: Optional[logging.Logger] = None,
-        rtsp_manager: Optional[Any] = None,
-    ):
-        """
-        初始化多摄像头检测器
+        camera_sources: Sequence[str],
+        conf_threshold: float | None = None,
+        iou_threshold: float | None = None,
+        frame_skip: int | None = None,
+        sync_mode: bool | None = None,
+        logger: logging.Logger | None = None,
+        rtsp_manager: Any = None,
+        config_manager: Any = None,
+        inference_engine: Any = None,
+        settings: MultiCameraSettings | None = None,
+    ) -> None:
+        from yolov8.utils.config import get_config_manager
 
-        Args:
-            model_path: 模型路径
-            camera_sources: 摄像头源列表（摄像头ID或URL）
-            conf_threshold: 置信度阈值
-            iou_threshold: IoU阈值
-            frame_skip: 帧跳过数
-            sync_mode: 是否同步模式（True：等待所有摄像头，False：独立处理）
-            logger: 日志记录器
-            rtsp_manager: RTSP多路流调度管理器
-        """
-        self.model_path = model_path
-        self.camera_sources = camera_sources
-        self.conf_threshold = conf_threshold
-        self.iou_threshold = iou_threshold
-        self.frame_skip = frame_skip
-        self.sync_mode = sync_mode
+        self.config = get_config_manager() if config_manager is None else config_manager
+        self.settings = settings or MultiCameraSettings.from_config(self.config)
+
+        normalized_model_path = str(model_path).strip()
+        if not normalized_model_path:
+            raise ValueError("model_path must not be empty")
+        if isinstance(camera_sources, (str, bytes)) or not isinstance(
+            camera_sources, Sequence
+        ):
+            raise TypeError("camera_sources must be a sequence")
+        normalized_sources = [str(source).strip() for source in camera_sources]
+        if not normalized_sources:
+            raise ValueError("at least one camera source is required")
+        if len(normalized_sources) > self.settings.max_sources:
+            raise ValueError(
+                f"camera source count exceeds configured limit "
+                f"{self.settings.max_sources}"
+            )
+        if any(not source for source in normalized_sources):
+            raise ValueError("camera sources must not be empty")
+        if any(
+            any(character in source for character in ("\x00", "\r", "\n"))
+            for source in normalized_sources
+        ):
+            raise ValueError("camera source contains unsafe control characters")
+        if len(set(normalized_sources)) != len(normalized_sources):
+            raise ValueError("camera sources must be unique")
+
+        self.model_path = normalized_model_path
+        self.camera_sources = normalized_sources
+        self.conf_threshold = _probability(
+            self.settings.conf_threshold if conf_threshold is None else conf_threshold,
+            "conf_threshold",
+        )
+        self.iou_threshold = _probability(
+            self.settings.iou_threshold if iou_threshold is None else iou_threshold,
+            "iou_threshold",
+        )
+        self.frame_skip = _nonnegative_integer(
+            self.settings.frame_skip if frame_skip is None else frame_skip,
+            "frame_skip",
+        )
+        self.sync_mode = _boolean(
+            self.settings.sync_mode if sync_mode is None else sync_mode,
+            "sync_mode",
+        )
         self.rtsp_manager = rtsp_manager
         self.logger = logger if logger is not None else logging.getLogger(__name__)
-        self.config = config if "config" in globals() else None
+        self._owns_engine = inference_engine is None
+        self._owns_model = False
+        self.engine: Any = None
+        self.model: Any = None
+        self._load_runtime(inference_engine)
 
-        # 统一使用 InferenceEngine 并接入并发网关，同时保持对 YOLO 的降级兼容性以适配测试 mock 
-        try:
-            from yolov8.core.inference.inference_engine import InferenceEngine
-            from unittest.mock import Mock
-
-            self.engine = InferenceEngine(self.config)
-            self.engine.load_model(self.model_path)
-            self.model = self.engine.model
-            
-            # 如果加载的模型是 Mock 实例（说明处于 Mock 测试环境），则清空 engine 以走降级路线
-            if isinstance(self.model, Mock):
-                self.logger.info("检测到 YOLO 模型为 Mock 对象，使用降级逻辑（禁用 InferenceEngine 网关）以适配单元测试。")
-                self.engine = None
-        except Exception as e:
-            self.logger.warning(f"使用 InferenceEngine 初始化失败，降级回退到原始 YOLO 类: {e}")
-            try:
-                from ultralytics import YOLO
-                self.model = YOLO(model_path)
-                self.engine = None
-            except Exception as ex:
-                self.logger.error(f"回退加载模型也失败: {ex}")
-                raise ex
-
-        # 创建摄像头流
-        self.camera_streams: List[CameraStream] = []
-        for i, source in enumerate(camera_sources):
-            stream = CameraStream(
+        self.camera_streams = [
+            CameraStream(
                 source=source,
-                camera_id=i,
+                camera_id=index,
                 model=self.engine if self.engine is not None else self.model,
-                conf_threshold=conf_threshold,
-                iou_threshold=iou_threshold,
-                logger=self.logger if self.logger else logger,
+                conf_threshold=self.conf_threshold,
+                iou_threshold=self.iou_threshold,
+                logger=self.logger,
                 rtsp_manager=rtsp_manager,
+                config_manager=self.config,
+                settings=self.settings,
             )
-            self.camera_streams.append(stream)
-
+            for index, source in enumerate(self.camera_sources)
+        ]
         self.is_running = False
-        self.detection_callback: Optional[Callable[[Dict[int, Any]], None]] = None
-
-        # ✅ 增强：性能统计
-        self.stats = {
+        self.detection_callback: Callable[[dict[int, Any]], None] | None = None
+        self._state_lock = threading.RLock()
+        self._inference_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._starting = False
+        self._closed = False
+        self._runtime_released = False
+        self._pending_frames: dict[int, tuple[CameraStream, np.ndarray, int]] = {}
+        self.stats: dict[str, Any] = {
             "total_frames": 0,
             "total_detections": 0,
-            "fps_history": deque(maxlen=100),  # 最近100帧的FPS
+            "fps_history": deque(maxlen=100),
             "error_count": 0,
             "start_time": None,
+            "elapsed_time": 0.0,
         }
 
-    def set_detection_callback(self, callback: Callable[[Dict[int, Any]], None]):
-        """
-        设置检测回调函数
+    def _load_runtime(self, inference_engine: Any) -> None:
+        if inference_engine is not None:
+            if not callable(getattr(inference_engine, "predict_raw", None)):
+                raise TypeError("inference_engine must provide predict_raw()")
+            self.engine = inference_engine
+            if getattr(self.engine, "model", None) is None:
+                loader = getattr(self.engine, "load_model", None)
+                if not callable(loader):
+                    raise TypeError("inference_engine must provide load_model()")
+                loader(self.model_path)
+            self.model = getattr(self.engine, "model", None)
+            return
 
-        Args:
-            callback: 回调函数，接收 {camera_id: results} 字典
-        """
+        candidate = None
+        try:
+            from yolov8.core.inference.inference_engine import InferenceEngine
+
+            candidate = InferenceEngine(self.config)
+            if candidate.model is None:
+                candidate.load_model(self.model_path)
+            if not callable(getattr(candidate, "predict_raw", None)):
+                raise TypeError("InferenceEngine must provide predict_raw()")
+            self.engine = candidate
+            self.model = candidate.model
+            return
+        except Exception as engine_error:
+            if candidate is not None:
+                releaser = getattr(candidate, "release", None)
+                if callable(releaser):
+                    try:
+                        releaser()
+                    except Exception:
+                        self.logger.warning(
+                            "Failed to release partially initialized inference engine",
+                            exc_info=True,
+                        )
+            self.logger.warning(
+                "InferenceEngine initialization failed; falling back to YOLO: %s",
+                engine_error,
+            )
+
+        from ultralytics import YOLO
+
+        self.model = YOLO(self.model_path)
+        if not callable(getattr(self.model, "predict", None)):
+            raise TypeError("YOLO model must provide predict()")
+        self.engine = None
+        self._owns_engine = False
+        self._owns_model = True
+
+    def set_detection_callback(
+        self,
+        callback: Callable[[dict[int, Any]], None] | None,
+    ) -> None:
+        if callback is not None and not callable(callback):
+            raise TypeError("detection callback must be callable or null")
         self.detection_callback = callback
 
-    def start(self):
-        """启动所有摄像头（增强版：初始化统计）"""
+    def _finish_startup(self) -> None:
+        with self._state_lock:
+            self._starting = False
+
+    def start(self) -> bool:
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("multi-camera detector is closed")
+            if self.is_running:
+                return True
+            if self._starting:
+                raise RuntimeError("multi-camera startup is already in progress")
+            self._starting = True
+            self._stop_event.clear()
+
+        started_streams: list[CameraStream] = []
+        try:
+            for stream in self.camera_streams:
+                if self._stop_event.is_set():
+                    raise RuntimeError("multi-camera startup was cancelled")
+                stream.start()
+                started_streams.append(stream)
+                if self._stop_event.is_set():
+                    raise RuntimeError("multi-camera startup was cancelled")
+            with self._state_lock:
+                if self._stop_event.is_set():
+                    raise RuntimeError("multi-camera startup was cancelled")
+                self.is_running = True
+                self._pending_frames.clear()
+                self.stats["start_time"] = time.monotonic()
+                self.stats["total_frames"] = 0
+                self.stats["total_detections"] = 0
+                self.stats["error_count"] = 0
+                self.stats["fps_history"].clear()
+                self.stats["elapsed_time"] = 0.0
+        except Exception:
+            for stream in reversed(started_streams):
+                try:
+                    stream.stop()
+                except Exception:
+                    self.logger.warning(
+                        "Failed to roll back camera %s",
+                        stream.camera_id,
+                        exc_info=True,
+                    )
+            raise
+        finally:
+            self._finish_startup()
+        self.logger.info(
+            "Multi-camera detector started with %d sources",
+            len(self.camera_streams),
+        )
+        return True
+
+    def stop(self) -> bool:
+        with self._state_lock:
+            if self.is_running and self.stats["start_time"] is not None:
+                self.stats["elapsed_time"] = max(
+                    0.0,
+                    time.monotonic() - self.stats["start_time"],
+                )
+            self.is_running = False
+            self._stop_event.set()
+            self._pending_frames.clear()
+        clean = True
         for stream in self.camera_streams:
-            stream.start()
-        self.is_running = True
-        self.stats["start_time"] = time.time()
-        self.stats["total_frames"] = 0
-        self.stats["total_detections"] = 0
-        self.stats["error_count"] = 0
-        self.logger.info(f"多摄像头检测已启动: {len(self.camera_streams)} 个摄像头")
-
-    def stop(self):
-        """停止所有摄像头"""
-        self.is_running = False
-        for stream in self.camera_streams:
-            stream.stop()
-        self.logger.info("多摄像头检测已停止")
-
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取多摄像头检测统计信息（增强版：新增功能）
-
-        Returns:
-            统计字典
-        """
-        elapsed_time = time.time() - self.stats["start_time"] if self.stats["start_time"] else 0
-        avg_fps = self.stats["total_frames"] / elapsed_time if elapsed_time > 0 else 0
-
-        stats = {
-            "total_frames": self.stats["total_frames"],
-            "total_detections": self.stats["total_detections"],
-            "error_count": self.stats["error_count"],
-            "elapsed_time": elapsed_time,
-            "average_fps": avg_fps,
-            "cameras_count": len(self.camera_streams),
-            "is_running": self.is_running,
-            "recent_fps": list(self.stats["fps_history"]) if self.stats["fps_history"] else [],
-            "average_recent_fps": (
-                sum(self.stats["fps_history"]) / len(self.stats["fps_history"]) if self.stats["fps_history"] else 0.0
-            ),
-        }
-        return stats
-
-    def detect_all(self) -> Dict[int, Any]:
-        """
-        检测所有摄像头（同步模式）（增强版：添加 Batch 推理与性能统计）
-
-        Returns:
-            {camera_id: results} 字典
-        """
-        import time
-
-        start_time = time.time()
-        results = {}
-
-        frames_to_detect = []
-        active_streams = []
-
-        # 1. 收集所有当前活动流的帧
-        for stream in self.camera_streams:
-            if not stream.is_running:
-                continue
-
-            # 读取帧
-            success, frame = stream.read_frame()
-            if not success or frame is None:
-                self.stats["error_count"] += 1
-                continue
-
-            # 帧跳过
-            if self.frame_skip > 0 and stream.frame_count % (self.frame_skip + 1) != 0:
-                continue
-
-            frames_to_detect.append(frame)
-            active_streams.append(stream)
-
-        # 2. 合并为 Batch 并进行批量前向推理
-        if frames_to_detect:
             try:
-                # 优先调用 InferenceEngine 的 predict_raw 执行批量推理以通过网关
-                if self.engine is not None:
-                    batch_results = self.engine.predict_raw(
-                        frames_to_detect,
-                        conf=self.conf_threshold,
-                        iou=self.iou_threshold,
-                        verbose=False
+                clean = stream.stop() and clean
+            except Exception:
+                self.logger.warning(
+                    "Failed to stop camera %s",
+                    stream.camera_id,
+                    exc_info=True,
+                )
+                clean = False
+                with self._state_lock:
+                    self.stats["error_count"] += 1
+        self.logger.info("Multi-camera detector stopped (clean=%s)", clean)
+        return clean
+
+    def close(self) -> bool:
+        with self._state_lock:
+            already_closed = self._closed
+        if already_closed:
+            return True
+        clean = self.stop()
+        runtime = self.engine if self._owns_engine else self.model
+        owns_runtime = self._owns_engine or self._owns_model
+        if owns_runtime and runtime is not None and not self._runtime_released:
+            closer = getattr(runtime, "release", None) or getattr(
+                runtime, "close", None
+            )
+            if callable(closer):
+                try:
+                    closer()
+                    self._runtime_released = True
+                except Exception:
+                    self.logger.warning(
+                        "Failed to release owned inference runtime",
+                        exc_info=True,
                     )
-                else:
-                    batch_results = self.model.predict(
-                        frames_to_detect,
-                        conf=self.conf_threshold,
-                        iou=self.iou_threshold,
-                        verbose=False
-                    )
-                
-                # 3. 将批量结果分发解包到各路流
-                for idx, stream in enumerate(active_streams):
-                    res = batch_results[idx] if idx < len(batch_results) else None
-                    if res is not None:
-                        # 统计检测数量
-                        num_detections = 0
-                        if hasattr(res, "boxes") and res.boxes is not None:
-                            num_detections = len(res.boxes)
-                            self.stats["total_detections"] += num_detections
+                    clean = False
+            else:
+                self._runtime_released = True
+        with self._state_lock:
+            self._closed = clean
+        return clean
 
-                        results[stream.camera_id] = {
-                            "frame": frames_to_detect[idx],
-                            "result": res,
-                            "timestamp": time.monotonic(),
-                            "frame_count": stream.frame_count,
-                            "num_detections": num_detections,
-                        }
-            except Exception as e:
-                self.logger.error(f"批量推理检测失败: {e}", exc_info=True)
-                self.stats["error_count"] += len(frames_to_detect)
+    def __enter__(self) -> "MultiCameraDetector":
+        self.start()
+        return self
 
-        # ✅ 增强：更新性能统计
-        processing_time = time.time() - start_time
-        if processing_time > 0:
-            fps = 1.0 / processing_time
-            self.stats["fps_history"].append(fps)
-        self.stats["total_frames"] += 1
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> bool:
+        self.close()
+        return False
 
-        # 触发回调
-        if self.detection_callback and results:
-            self.detection_callback(results)
+    def _collect_frames(
+        self,
+    ) -> list[tuple[CameraStream, np.ndarray, int]]:
+        active_streams = [stream for stream in self.camera_streams if stream.is_running]
+        active_ids = {stream.camera_id for stream in active_streams}
+        for stale_id in set(self._pending_frames) - active_ids:
+            self._pending_frames.pop(stale_id, None)
 
+        collected: list[tuple[CameraStream, np.ndarray, int]] = []
+        for stream in active_streams:
+            try:
+                success, frame = stream.read_frame()
+            except Exception:
+                self.logger.exception(
+                    "Failed to read camera %s",
+                    stream.camera_id,
+                )
+                with self._state_lock:
+                    self.stats["error_count"] += 1
+                continue
+            if not success or frame is None:
+                continue
+            frame_count = stream.frame_count
+            if self.frame_skip > 0 and frame_count % (self.frame_skip + 1) != 0:
+                continue
+            item = (stream, frame, frame_count)
+            if self.sync_mode:
+                self._pending_frames[stream.camera_id] = item
+            else:
+                collected.append(item)
+
+        if not self.sync_mode:
+            return collected
+        if not active_streams or active_ids - set(self._pending_frames):
+            return []
+        synchronized = [
+            self._pending_frames.pop(stream.camera_id) for stream in active_streams
+        ]
+        return synchronized
+
+    def _predict_batch(self, frames: list[np.ndarray]) -> list[Any]:
+        if self.engine is not None:
+            raw_results = self.engine.predict_raw(
+                frames,
+                conf=self.conf_threshold,
+                iou=self.iou_threshold,
+                verbose=False,
+            )
+        else:
+            predictor = getattr(self.model, "predict", None)
+            if not callable(predictor):
+                raise TypeError("model must provide predict()")
+            raw_results = predictor(
+                frames,
+                conf=self.conf_threshold,
+                iou=self.iou_threshold,
+                verbose=False,
+            )
+        if raw_results is None or isinstance(raw_results, (str, bytes)):
+            raise TypeError("batch inference must return one result per frame")
+        try:
+            results = list(raw_results)
+        except TypeError as exc:
+            raise TypeError("batch inference must return an iterable result") from exc
+        if len(results) != len(frames):
+            raise RuntimeError(
+                f"batch inference returned {len(results)} results for "
+                f"{len(frames)} frames"
+            )
         return results
 
-    def get_stats(self) -> Dict[str, Any]:
-        """
-        获取性能统计信息
+    def get_statistics(self) -> dict[str, Any]:
+        with self._state_lock:
+            start_time = self.stats["start_time"]
+            if self.is_running and start_time is not None:
+                elapsed = max(0.0, time.monotonic() - start_time)
+            else:
+                elapsed = float(self.stats["elapsed_time"])
+            history = list(self.stats["fps_history"])
+            total_frames = int(self.stats["total_frames"])
+            return {
+                "total_frames": total_frames,
+                "total_detections": int(self.stats["total_detections"]),
+                "error_count": int(self.stats["error_count"]),
+                "elapsed_time": elapsed,
+                "average_fps": total_frames / elapsed if elapsed > 0 else 0.0,
+                "cameras_count": len(self.camera_streams),
+                "is_running": self.is_running,
+                "recent_fps": history,
+                "average_recent_fps": (sum(history) / len(history) if history else 0.0),
+            }
 
-        Returns:
-            统计信息字典
-        """
-        avg_fps = 0.0
-        if self.stats["fps_history"]:
-            avg_fps = sum(self.stats["fps_history"]) / len(self.stats["fps_history"])
+    def detect_all(self) -> dict[int, Any]:
+        with self._state_lock:
+            closed = self._closed
+        if closed:
+            raise RuntimeError("multi-camera detector is closed")
 
-        runtime = 0.0
-        if self.stats["start_time"]:
-            runtime = time.time() - self.stats["start_time"]
+        started_at = time.perf_counter()
+        with self._inference_lock:
+            collected = self._collect_frames()
+            if not collected:
+                return {}
+            frames = [item[1] for item in collected]
+            try:
+                batch_results = self._predict_batch(frames)
+            except Exception:
+                self.logger.exception("Multi-camera batch inference failed")
+                with self._state_lock:
+                    self.stats["error_count"] += len(frames)
+                return {}
 
+        results: dict[int, Any] = {}
+        detections = 0
+        for (stream, frame, frame_count), result in zip(
+            collected,
+            batch_results,
+            strict=True,
+        ):
+            if result is None:
+                with self._state_lock:
+                    self.stats["error_count"] += 1
+                continue
+            boxes = getattr(result, "boxes", None)
+            try:
+                count = len(boxes) if boxes is not None else 0
+            except Exception:
+                self.logger.exception(
+                    "Camera %s returned an invalid detection result",
+                    stream.camera_id,
+                )
+                with self._state_lock:
+                    self.stats["error_count"] += 1
+                continue
+            detections += count
+            stream.last_results = result
+            results[stream.camera_id] = {
+                "frame": frame,
+                "result": result,
+                "timestamp": time.monotonic(),
+                "frame_count": frame_count,
+                "num_detections": count,
+            }
+
+        elapsed = time.perf_counter() - started_at
+        fps = len(results) / elapsed if results and elapsed > 0 else None
+        fps_samples = () if fps is None else (fps,)
+        with self._state_lock:
+            self.stats["total_frames"] += len(results)
+            self.stats["total_detections"] += detections
+            self.stats["fps_history"].extend(fps_samples)
+
+        callback = self.detection_callback
+        if callback is not None and results:
+            try:
+                callback(dict(results))
+            except Exception:
+                self.logger.exception("Multi-camera detection callback failed")
+                with self._state_lock:
+                    self.stats["error_count"] += 1
+        return results
+
+    def get_stats(self) -> dict[str, Any]:
         from yolov8.utils.format_utils import format_duration, format_fps
 
+        stats = self.get_statistics()
+        recent = stats["recent_fps"]
+        current_fps = recent[-1] if recent else 0.0
+        average_fps = stats["average_recent_fps"]
         return {
-            "total_frames": self.stats["total_frames"],
-            "total_detections": self.stats["total_detections"],
-            "avg_fps": avg_fps,
-            "avg_fps_formatted": format_fps(avg_fps) if avg_fps > 0 else "0.00 FPS",
-            "current_fps": self.stats["fps_history"][-1] if self.stats["fps_history"] else 0.0,
-            "current_fps_formatted": (
-                format_fps(self.stats["fps_history"][-1]) if self.stats["fps_history"] else "0.00 FPS"
+            "total_frames": stats["total_frames"],
+            "total_detections": stats["total_detections"],
+            "avg_fps": average_fps,
+            "avg_fps_formatted": (
+                format_fps(average_fps) if average_fps > 0 else "0.00 FPS"
             ),
-            "error_count": self.stats["error_count"],
-            "runtime_seconds": runtime,
-            "runtime_formatted": format_duration(runtime),
+            "current_fps": current_fps,
+            "current_fps_formatted": (
+                format_fps(current_fps) if current_fps > 0 else "0.00 FPS"
+            ),
+            "error_count": stats["error_count"],
+            "runtime_seconds": stats["elapsed_time"],
+            "runtime_formatted": format_duration(stats["elapsed_time"]),
             "num_cameras": len(self.camera_streams),
-            "active_cameras": sum(1 for s in self.camera_streams if s.is_running),
+            "active_cameras": sum(
+                1 for stream in self.camera_streams if stream.is_running
+            ),
         }
 
-    def run_continuous(self, show_result: bool = True, save_result: bool = False, output_dir: Optional[str] = None):
-        """
-        持续运行检测
+    def run_continuous(
+        self,
+        show_result: bool = True,
+        save_result: bool = False,
+        output_dir: str | None = None,
+    ) -> None:
+        _boolean(show_result, "show_result")
+        _boolean(save_result, "save_result")
+        output_path: Path | None = None
+        if save_result:
+            if output_dir is None or not str(output_dir).strip():
+                raise ValueError("output_dir is required when save_result is enabled")
+            output_path = Path(output_dir).expanduser()
+            output_path.mkdir(parents=True, exist_ok=True)
 
-        Args:
-            show_result: 是否显示结果
-            save_result: 是否保存结果
-            output_dir: 输出目录
-        """
         self.start()
-
         try:
-            while self.is_running:
+            while self.is_running and not self._stop_event.is_set():
                 results = self.detect_all()
-
-                if show_result:
-                    # 显示结果（可以合并显示或分别显示）
-                    for camera_id, data in results.items():
-                        annotated = data["result"].plot()
+                for camera_id, data in results.items():
+                    if not show_result and output_path is None:
+                        continue
+                    plotter = getattr(data["result"], "plot", None)
+                    if not callable(plotter):
+                        raise TypeError("detection result must provide plot()")
+                    annotated = plotter()
+                    if show_result:
                         cv2.imshow(f"Camera {camera_id}", annotated)
+                    if output_path is not None:
+                        timestamp = datetime.now().strftime(
+                            self.settings.output_timestamp_format
+                        )
+                        filename = output_path / (
+                            f"camera_{camera_id}_{data['frame_count']}_{timestamp}"
+                            f"{self.settings.output_image_extension}"
+                        )
+                        if not cv2.imwrite(str(filename), annotated):
+                            raise OSError(f"failed to save detection frame: {filename}")
 
-                if save_result and output_dir:
-                    # 保存结果
-                    output_path = Path(output_dir)
-                    output_path.mkdir(parents=True, exist_ok=True)
-                    for camera_id, data in results.items():
-                        timestamp = int(data["timestamp"])
-                        filename = output_path / f"camera_{camera_id}_{timestamp}.jpg"
-                        cv2.imwrite(str(filename), data["result"].plot())
-
-                # 按'q'退出
-                if cv2.waitKey(1) & 0xFF == ord("q"):
+                if show_result and (
+                    cv2.waitKey(self.settings.preview_wait_ms) & 0xFF
+                ) == ord("q"):
                     break
-
-                time.sleep(0.01)  # 避免CPU占用过高
-
+                self._stop_event.wait(self.settings.continuous_idle_wait_seconds)
         finally:
-            # ✅ 增强：确保资源正确释放
             self.stop()
             if show_result:
                 try:
                     cv2.destroyAllWindows()
-                except Exception as e:
-                    self.logger.warning(f"清理OpenCV窗口时出错: {e}")
+                except Exception:
+                    self.logger.warning(
+                        "Failed to destroy OpenCV windows",
+                        exc_info=True,
+                    )
 
 
 def create_multi_camera_detector(
     model_path: str,
-    camera_sources: List[str],
-    conf_threshold: float = 0.25,
-    iou_threshold: float = 0.45,
-    frame_skip: int = 0,
-    sync_mode: bool = True,
-    logger: Optional[logging.Logger] = None,
-    rtsp_manager: Optional[Any] = None,
+    camera_sources: Sequence[str],
+    conf_threshold: float | None = None,
+    iou_threshold: float | None = None,
+    frame_skip: int | None = None,
+    sync_mode: bool | None = None,
+    logger: logging.Logger | None = None,
+    rtsp_manager: Any = None,
+    config_manager: Any = None,
+    inference_engine: Any = None,
+    settings: MultiCameraSettings | None = None,
 ) -> MultiCameraDetector:
-    """
-    创建多摄像头检测器实例
-
-    Args:
-        model_path: 模型路径
-        camera_sources: 摄像头源列表
-        conf_threshold: 置信度阈值
-        iou_threshold: IoU阈值
-        frame_skip: 帧跳过数
-        sync_mode: 是否同步模式
-        logger: 日志记录器
-        rtsp_manager: RTSP多路流调度管理器
-
-    Returns:
-        MultiCameraDetector实例
-    """
+    """Create one validated multi-camera detector."""
     return MultiCameraDetector(
         model_path=model_path,
         camera_sources=camera_sources,
@@ -655,4 +590,15 @@ def create_multi_camera_detector(
         sync_mode=sync_mode,
         logger=logger,
         rtsp_manager=rtsp_manager,
+        config_manager=config_manager,
+        inference_engine=inference_engine,
+        settings=settings,
     )
+
+
+__all__ = [
+    "CameraStream",
+    "MultiCameraDetector",
+    "MultiCameraSettings",
+    "create_multi_camera_detector",
+]

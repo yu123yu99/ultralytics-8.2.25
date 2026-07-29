@@ -4,7 +4,6 @@
 tests/unit/test_self_healing_components.py - 对显存降级、VLM 指数退避与 OPC-UA 异步队列的自动化集成单元测试
 """
 import time
-import pytest
 from unittest.mock import MagicMock, patch
 from yolov8.core.inference.inference_gateway import InferenceGateway
 from yolov8.core.vlm_rule_engine import VLMRuleEngine, VLMRule
@@ -14,7 +13,7 @@ from yolov8.utils.config import get_config
 def test_inference_gateway_vram_degradation():
     """测试显存降级自愈算法的 imgsz 参数参数化拦截改写"""
     cfg = get_config()
-    gateway = InferenceGateway.instance(cfg)
+    gateway = InferenceGateway(cfg)
 
     # 模拟高水位，触发 imgsz 降级
     gateway._gpu_mem_orange_pct = 0.0
@@ -30,9 +29,6 @@ def test_inference_gateway_vram_degradation():
     # 验证 imgsz 被改写为 448 (640 * 0.7)
     _, call_kwargs = mock_engine._execute_predict_original.call_args
     assert call_kwargs.get("imgsz") == 448
-
-    # 恢复原状态以防影响后续测试
-    gateway._gpu_mem_orange_pct = cfg.get("prediction.gpu_mem_orange_pct", 85.0)
 
 def test_vlm_backoff_retry_logic():
     """测试 VLM 网络瞬断时的指数退避重试以及次数限制"""
@@ -340,4 +336,3 @@ def test_watchdog_backpressure_throttling():
     # 冷却过后应当自愈恢复为 fps_full (30.0)
     assert wd.get_fps_limit() == 30.0
     wd.stop()
-

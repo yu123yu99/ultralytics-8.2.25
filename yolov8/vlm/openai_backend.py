@@ -58,11 +58,11 @@ class OpenAIBackend:
                     http_client=http_client
                 )
         except Exception as e:
-            raise RuntimeError(f"OpenAI SDK 初始化失败: {e}")
+            raise RuntimeError(f"OpenAI SDK 初始化失败: {e}") from e
 
     def analyze_image(self, image_path: str, prompt: str) -> str:
         request = VLMRequest(prompt=prompt)
-        setattr(request, "image_path", image_path)
+        request.image_path = image_path
         response = self.query(request)
         if response.success:
             return response.raw_text
@@ -76,7 +76,10 @@ class OpenAIBackend:
     def analyze_batch(self, images: list[str], prompts: list[str]) -> list[str]:
         if len(images) != len(prompts):
             raise ValueError("images and prompts must have the same length")
-        return [self.analyze_image(img, pt) for img, pt in zip(images, prompts)]
+        return [
+            self.analyze_image(img, pt)
+            for img, pt in zip(images, prompts, strict=True)
+        ]
 
     def query(self, request: VLMRequest) -> VLMResponse:
         t0 = time.perf_counter()
@@ -84,7 +87,7 @@ class OpenAIBackend:
             self._init_client()
             
             img_data = None
-            if getattr(request, "image_path", None) and os.path.exists(request.image_path):
+            if request.image_path and os.path.exists(request.image_path):
                 with open(request.image_path, "rb") as f:
                     img_data = base64.b64encode(f.read()).decode('utf-8')
             

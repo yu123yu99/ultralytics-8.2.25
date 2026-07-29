@@ -111,7 +111,6 @@ from .yolov8.modules import (
     Detect,
     Segment,
     DFL,
-    Proto as Proto_YOLOv8,
 )
 
 # YOLOv9模块

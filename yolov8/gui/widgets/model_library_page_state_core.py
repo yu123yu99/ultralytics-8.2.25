@@ -3,7 +3,29 @@
 """Core model library state, filtering, and table helpers."""
 from __future__ import annotations
 
-from yolov8.gui.widgets.model_library_page_state_common import *  # noqa: F401,F403
+from yolov8.gui.widgets.ui_components import batch_table_update
+from yolov8.gui.widgets.model_library_page_state_common import (
+    Path,
+    QColor,
+    QTableWidgetItem,
+    ToastNotification,
+    UnifiedModelRecord,
+    build_model_profile,
+    collect_model_tags,
+    format_model_size,
+    format_model_time,
+    format_status_text,
+    format_task_label,
+    format_validation_count,
+    format_validation_score,
+    list_model_ab_experiments,
+    list_model_release_records,
+    list_unified_models,
+    logger,
+    source_to_color,
+    summarize_model_release_status,
+    validation_record_primary_metric_value,
+)
 
 
 class ModelLibraryStateCoreMixin:
@@ -185,42 +207,44 @@ class ModelLibraryStateCoreMixin:
         current_record = self._selected_model()
         selected_rel_path = preferred_path or (current_record.relative_path if current_record else "")
 
-        self._model_table.setRowCount(len(self._visible_models))
-        for row, record in enumerate(self._visible_models):
-            values = [
-                record.name,
-                record.source_label,
-                format_task_label(record.task_type),
-                format_validation_score(record),
-                format_validation_count(record),
-                format_status_text(record),
-                format_model_size(record.size_bytes),
-                format_model_time(record.modified_at),
-                record.relative_path,
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if col == 1:
-                    item.setForeground(QColor(source_to_color(record.source_kind)))
-                if col == 3 and record.best_validation is not None:
-                    item.setForeground(QColor("#10B981"))
-                self._model_table.setItem(row, col, item)
+        table = self._model_table
+        with batch_table_update(table, block_signals=True):
+            table.setRowCount(len(self._visible_models))
+            for row, record in enumerate(self._visible_models):
+                values = [
+                    record.name,
+                    record.source_label,
+                    format_task_label(record.task_type),
+                    format_validation_score(record),
+                    format_validation_count(record),
+                    format_status_text(record),
+                    format_model_size(record.size_bytes),
+                    format_model_time(record.modified_at),
+                    record.relative_path,
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if col == 1:
+                        item.setForeground(QColor(source_to_color(record.source_kind)))
+                    if col == 3 and record.best_validation is not None:
+                        item.setForeground(QColor("#10B981"))
+                    table.setItem(row, col, item)
 
-        selected_row = -1
-        if selected_rel_path:
-            for index, record in enumerate(self._visible_models):
-                if record.relative_path == selected_rel_path:
-                    selected_row = index
-                    break
-        elif self._visible_models:
-            selected_row = 0
+            selected_row = -1
+            if selected_rel_path:
+                for index, record in enumerate(self._visible_models):
+                    if record.relative_path == selected_rel_path:
+                        selected_row = index
+                        break
+            elif self._visible_models:
+                selected_row = 0
 
-        self._model_table.clearSelection()
-        if selected_row >= 0:
-            self._model_table.selectRow(selected_row)
-        else:
-            self._update_detail_panel()
-            self._refresh_actions()
+            table.clearSelection()
+            if selected_row >= 0:
+                table.selectRow(selected_row)
+
+        self._update_detail_panel()
+        self._refresh_actions()
         self._refresh_status()
 
     def _refresh_status(self) -> None:

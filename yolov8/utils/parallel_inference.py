@@ -5,10 +5,8 @@
 用于加速大批量图像的预测处理
 """
 
-import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Any, Optional, Dict
-from pathlib import Path
+from typing import List, Any
 
 class ParallelInference:
     """并行推理管理器，支持多线程处理图像批量任务"""

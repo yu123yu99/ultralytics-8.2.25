@@ -4,9 +4,9 @@ Advanced Topics
 .. toctree::
    :maxdepth: 2
 
-   vlm_integration
-   performance_optimization
-   ci_cd
+   ../VLM_COMPLETE_GUIDE
+   ../PERFORMANCE_OPTIMIZATION_GUIDE
+   ../CICD_SETUP_GUIDE
 
 VLM Integration
 ---------------

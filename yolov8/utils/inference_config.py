@@ -4,6 +4,10 @@
 
 from typing import Any, Dict, Optional
 
+from yolov8.utils.common.runtime_paths import (
+    is_source_checkout,
+    resolve_runtime_path,
+)
 from yolov8.utils.config_migration import migrate_config_dict
 
 
@@ -53,20 +57,27 @@ def _first_config_value(cfg: Any, *keys: str, default: Any = None) -> Any:
 
 
 def get_inference_model_path(cfg: Any, default: str = DEFAULT_MODEL_PATH) -> str:
-    return _first_config_value(
-        cfg,
-        "prediction.model_path",
-        "model.weights_path",
-        "model.path",
-        "model.paths.predict",
-        "model.paths.default",
-        "model.paths.webcam",
-        "model.paths.video",
-        "model.paths.train",
-        "training.model_path",
-        "model.type",
-        default=default,
+    configured = str(
+        _first_config_value(
+            cfg,
+            "prediction.model_path",
+            "model.weights_path",
+            "model.path",
+            "model.paths.predict",
+            "model.paths.default",
+            "model.paths.webcam",
+            "model.paths.video",
+            "model.paths.train",
+            "training.model_path",
+            "model.type",
+            default=default,
+        )
     )
+    if is_source_checkout():
+        return configured
+
+    resolved = resolve_runtime_path(configured)
+    return str(resolved) if resolved.exists() else configured
 
 
 def get_inference_output_dir(cfg: Any, default: str = "runs/predict") -> str:
@@ -91,26 +102,31 @@ def build_inference_params(
         "conf": conf if conf is not None else _first_config_value(
             cfg,
             "prediction.conf",
+            "inference.conf_threshold",
             default=0.25,
         ),
         "iou": iou if iou is not None else _first_config_value(
             cfg,
             "prediction.iou",
+            "inference.iou_threshold",
             default=0.45,
         ),
         "device": device if device is not None else _first_config_value(
             cfg,
             "prediction.device",
+            "inference.device",
             default="auto",
         ),
         "imgsz": imgsz if imgsz is not None else _first_config_value(
             cfg,
             "prediction.imgsz",
+            "inference.img_size",
             default=640,
         ),
         "half": half if half is not None else _first_config_value(
             cfg,
             "prediction.half_precision",
+            "inference.half_precision",
             default=False,
         ),
     }

@@ -6,10 +6,8 @@ YOLOv8 & VLM System Command and Profiler Unit Tests
   - 覆盖 SystemCommand 的不同指令派发与外部 Mock 调用逻辑。
 """
 from __future__ import annotations
-import pytest
 import argparse
 import sys
-import os
 import urllib.error
 from unittest.mock import MagicMock, patch, mock_open
 
@@ -29,6 +27,8 @@ def test_system_profiler_diag_cpu():
             assert isinstance(cpu_report["load_avg"], tuple) or isinstance(cpu_report["load_avg"], list)
         else:
             assert cpu_report["load_avg"] == [0, 0, 0]
+        mock_percent.assert_called_once()
+        mock_count.assert_called_once()
 
 def test_system_profiler_diag_memory():
     profiler = SystemProfiler()
@@ -73,6 +73,28 @@ def test_system_profiler_diag_gpu_nvml():
         assert dev["vram_free_gb"] == 12.0
         assert dev["vram_percent"] == 50.0
         assert dev["utilization_percent"] == 65
+        mock_pynvml.nvmlShutdown.assert_called_once()
+
+
+def test_system_profiler_diag_gpu_releases_nvml_after_partial_failure():
+    profiler = SystemProfiler()
+    mock_pynvml = MagicMock()
+    mock_pynvml.nvmlDeviceGetCount.side_effect = RuntimeError("device query failed")
+
+    with patch.dict("sys.modules", {"pynvml": mock_pynvml}), \
+         patch("yolov8.tools.system_profiler.resolve_executable", side_effect=FileNotFoundError):
+        gpu_report = profiler._diag_gpu()
+
+    assert gpu_report == {"available": False, "devices": []}
+    mock_pynvml.nvmlShutdown.assert_called_once()
+
+
+def test_system_profiler_diag_io_uses_configured_runs_directory(tmp_path):
+    runs_dir = tmp_path / "diagnostics"
+    report = SystemProfiler(runs_dir=str(runs_dir))._diag_io()
+
+    assert report["status"] in {"normal", "slow (I/O Bottleneck Risk)", "critical (Severe Disk I/O Latency)"}
+    assert not (runs_dir / "profiler_io_test").exists()
 
 def test_system_profiler_diag_gpu_nvidia_smi_fallback():
     profiler = SystemProfiler()
@@ -84,6 +106,7 @@ def test_system_profiler_diag_gpu_nvidia_smi_fallback():
     mock_pynvml.nvmlInit.side_effect = Exception("NVML Load Failed")
     
     with patch.dict("sys.modules", {"pynvml": mock_pynvml}), \
+         patch("yolov8.tools.system_profiler.resolve_executable", return_value="/trusted/nvidia-smi"), \
          patch("subprocess.run", return_value=mock_res) as mock_run:
         
         gpu_report = profiler._diag_gpu()
@@ -94,6 +117,7 @@ def test_system_profiler_diag_gpu_nvidia_smi_fallback():
         assert dev["temperature"] == 68.0
         assert dev["utilization_percent"] == 45.0
         assert dev["vram_total_gb"] == 0.0
+        mock_run.assert_called_once()
 
 def test_system_profiler_diag_io_normal():
     profiler = SystemProfiler()
@@ -178,6 +202,8 @@ def test_system_profiler_run_diagnostics():
         assert report["io_performance"]["status"] == "normal"
         assert report["api_latency"]["status"] == "healthy"
         assert isinstance(report["thread_count"], int)
+        for diagnostic in (m1, m2, m3, m4, m5):
+            diagnostic.assert_called_once_with()
 
 # ==================== SystemCommand 单元测试 ====================
 

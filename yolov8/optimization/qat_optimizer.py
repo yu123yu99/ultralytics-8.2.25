@@ -7,7 +7,7 @@
 
 import torch
 import torch.nn as nn
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any
 
 class QATOptimizer:
     """量化感知训练与校准引擎"""

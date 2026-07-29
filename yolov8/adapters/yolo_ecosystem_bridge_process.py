@@ -8,7 +8,6 @@ from typing import Callable
 import json
 import os
 import shutil
-import subprocess
 
 from yolov8.adapters.yolo_ecosystem_bridge_runtime_helpers import (
     _python_dll_search_dirs,
@@ -21,6 +20,11 @@ from yolov8.adapters.yolo_ecosystem_bridge_variants import (
     _resolve_yolo_nas_variant,
     _resolve_yolox_variant,
 )
+from yolov8.utils.common.streaming_subprocess import (
+    StreamingSubprocessSettings,
+    run_streaming_subprocess,
+)
+from yolov8.utils.config import get_config_manager
 from yolov8.utils.yolo_ecosystem_runtime import EcosystemRuntimeInfo
 
 
@@ -90,37 +94,23 @@ def _run_streaming_subprocess(
     env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     if env_overrides:
         env.update({key: str(value) for key, value in env_overrides.items() if value not in (None, "")})
-    process = subprocess.Popen(
+    result = run_streaming_subprocess(
         command,
         cwd=cwd,
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
+        settings=StreamingSubprocessSettings.from_config(
+            get_config_manager()
+        ),
+        on_line=on_line,
+        stop_check=stop_check,
+        cancelled_message="训练/验证已被用户中止",
     )
-    captured: list[str] = []
-    try:
-        assert process.stdout is not None
-        for raw_line in process.stdout:
-            if stop_check is not None and stop_check():
-                process.terminate()
-                raise RuntimeError("训练/验证已被用户中止")
-            line = raw_line.rstrip("\n")
-            captured.append(line)
-            if on_line is not None:
-                on_line(line)
-        return_code = process.wait()
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-    output = "\n".join(captured)
-    if return_code != 0:
-        raise RuntimeError(output or f"外部生态 runtime 进程退出码异常：{return_code}")
-    return output
+    if result.returncode != 0:
+        raise RuntimeError(
+            result.output
+            or f"外部生态 runtime 进程退出码异常：{result.returncode}"
+        )
+    return result.output
 
 
 def _copy_if_exists(source: Path, target: Path) -> None:

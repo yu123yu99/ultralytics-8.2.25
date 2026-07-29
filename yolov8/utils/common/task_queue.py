@@ -1,26 +1,25 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-任务队列管理器
-支持优先级队列、并发控制、任务重试等功能
-"""
+"""Thread-safe bounded priority queue for in-process callable tasks."""
 
-import time
-import threading
+from __future__ import annotations
+
+import itertools
 import logging
-from typing import Dict, List, Optional, Any, Callable, Tuple
-from pathlib import Path
+import math
+import threading
+import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from queue import PriorityQueue, Queue
-from collections import deque
-import uuid
+from numbers import Integral, Real
+from queue import Empty, Full, PriorityQueue
+from typing import Any, Callable, Dict, List, Optional
 
 from yolov8.utils.common.standardized_logger import get_logger
+from yolov8.utils.common.task_queue_config import TaskQueueSettings
 
 
 class TaskPriority(Enum):
-    """任务优先级"""
+    """Lower numeric values run first."""
 
     LOW = 3
     NORMAL = 2
@@ -29,8 +28,6 @@ class TaskPriority(Enum):
 
 
 class TaskStatus(Enum):
-    """任务状态"""
-
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -40,8 +37,6 @@ class TaskStatus(Enum):
 
 @dataclass
 class Task:
-    """任务"""
-
     task_id: str
     func: Callable
     args: tuple = field(default_factory=tuple)
@@ -56,80 +51,102 @@ class Task:
     result: Any = None
     error: Optional[str] = None
     retry_count: int = 0
+    _pending_accounted: bool = field(default=True, repr=False)
 
 
 class TaskQueue:
-    """
-    任务队列管理器
-    支持优先级队列、并发控制、任务重试
-    """
+    """Execute bounded priority tasks with retries and observable shutdown."""
 
-    def __init__(self, max_workers: int = 4, max_queue_size: int = 1000, logger=None):
-        """
-        初始化任务队列管理器
+    _SENTINEL_ID = "__task_queue_stop__"
 
-        Args:
-            max_workers: 最大工作线程数
-            max_queue_size: 最大队列大小
-            logger: 日志记录器
-        """
-        self.max_workers = max_workers
-        self.max_queue_size = max_queue_size
-        self.logger = logger or get_logger(__name__)
+    def __init__(
+        self,
+        max_workers: int | None = None,
+        max_queue_size: int | None = None,
+        logger=None,
+        *,
+        config: Any = None,
+    ) -> None:
+        self.settings = TaskQueueSettings.from_config(config)
+        self.max_workers = self._positive_integer(
+            "max_workers",
+            self.settings.default_max_workers
+            if max_workers is None
+            else max_workers,
+        )
+        self.max_queue_size = self._positive_integer(
+            "max_queue_size",
+            self.settings.default_max_queue_size
+            if max_queue_size is None
+            else max_queue_size,
+        )
+        self.logger = logger if logger is not None else get_logger(__name__)
 
-        # 优先级队列
-        self.task_queue: PriorityQueue = PriorityQueue(maxsize=max_queue_size)
-
-        # 任务字典 {task_id: Task}
+        self.task_queue: PriorityQueue = PriorityQueue(
+            maxsize=self.max_queue_size
+        )
         self.tasks: Dict[str, Task] = {}
-
-        # 工作线程
         self.workers: List[threading.Thread] = []
         self.is_running = False
-        self._stop_event = threading.Event()
 
-        # 统计信息
+        self._state_lock = threading.RLock()
+        self._pending_condition = threading.Condition(self._state_lock)
+        self._stop_event = threading.Event()
+        self._sequence = itertools.count()
+        self._accepting = True
+        self._closed = False
+        self._pending_tasks = 0
+        self._active_tasks = 0
         self._total_tasks = 0
         self._completed_tasks = 0
         self._failed_tasks = 0
         self._cancelled_tasks = 0
+        self._timed_out_tasks = 0
+        self._worker_errors = 0
 
-    def start(self):
-        """启动任务队列"""
-        if self.is_running:
-            return
+    @staticmethod
+    def _positive_integer(name: str, value: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            raise TypeError(f"{name} must be an integer")
+        normalized = int(value)
+        if normalized <= 0:
+            raise ValueError(f"{name} must be greater than zero")
+        return normalized
 
-        self.is_running = True
-        self._stop_event.clear()
+    @staticmethod
+    def _validate_timeout(timeout: Any) -> float | None:
+        if timeout is None:
+            return None
+        if isinstance(timeout, bool) or not isinstance(timeout, Real):
+            raise TypeError("timeout must be a real number or null")
+        normalized = float(timeout)
+        if not math.isfinite(normalized) or normalized <= 0:
+            raise ValueError("timeout must be a positive finite number")
+        return normalized
 
-        # 创建工作线程
-        for i in range(self.max_workers):
-            worker = threading.Thread(target=self._worker_loop, name=f"TaskWorker-{i}", daemon=True)
+    def start(self) -> None:
+        with self._state_lock:
+            if self.is_running:
+                return
+            if self._closed:
+                raise RuntimeError("Task queue is closed")
+            self.is_running = True
+            self._stop_event.clear()
+            workers = [
+                threading.Thread(
+                    target=self._worker_loop,
+                    name=f"TaskQueueWorker-{index}",
+                    daemon=True,
+                )
+                for index in range(self.max_workers)
+            ]
+            self.workers = workers
+        for worker in workers:
             worker.start()
-            self.workers.append(worker)
-
-        self.logger.info(f"任务队列已启动: {self.max_workers} 个工作线程")
-
-    def stop(self, wait: bool = True):
-        """
-        停止任务队列
-
-        Args:
-            wait: 是否等待所有任务完成
-        """
-        if not self.is_running:
-            return
-
-        self.is_running = False
-        self._stop_event.set()
-
-        if wait:
-            # 等待所有工作线程完成
-            for worker in self.workers:
-                worker.join(timeout=5.0)
-
-        self.workers.clear()
-        self.logger.info("任务队列已停止")
+        self.logger.info(
+            "Task queue started with %d workers",
+            self.max_workers,
+        )
 
     def submit(
         self,
@@ -140,188 +157,473 @@ class TaskQueue:
         timeout: Optional[float] = None,
         **kwargs,
     ) -> str:
-        """提交任务"""
-        task_id = str(uuid.uuid4())
-
+        if not callable(func):
+            raise TypeError("func must be callable")
+        if not isinstance(priority, TaskPriority):
+            raise TypeError("priority must be a TaskPriority")
+        retries = self._positive_or_zero_integer("max_retries", max_retries)
+        normalized_timeout = self._validate_timeout(timeout)
         task = Task(
-            task_id=task_id,
+            task_id=str(uuid.uuid4()),
             func=func,
             args=args,
-            kwargs=kwargs,
+            kwargs=dict(kwargs),
             priority=priority,
-            max_retries=max_retries,
-            timeout=timeout,
+            max_retries=retries,
+            timeout=normalized_timeout,
         )
-
-        self.tasks[task_id] = task
-        self.task_queue.put((priority.value, task.created_at, task_id))
-        self._total_tasks += 1
-        
-        # 🔴 [品控级防溢出清理] 清除历史账簿，保护字典不被积压吃塌 OOM
-        self._cleanup_old_tasks()
-
-        self.logger.debug(f"任务已提交: {task_id} (优先级: {priority.name})")
-
-        return task_id
-
-    def _cleanup_old_tasks(self):
-        """定期裁剪已经完成、失败或取消的陈旧任务记录，保留阀值设为 max_queue_size * 2"""
-        retention_limit = self.max_queue_size * 2
-        
-        if len(self.tasks) <= retention_limit:
-            return
-            
-        # 筛选出可以被淘汰的结束态任务，按完成时间早的在前
-        finished_tasks = sorted(
-            [t for t in self.tasks.values() if t.status in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}],
-            key=lambda t: t.completed_at or t.created_at
-        )
-        
-        # 淘汰溢出的旧记录
-        overflow = len(self.tasks) - retention_limit
-        if overflow > 0 and finished_tasks:
-            for old_task in finished_tasks[:overflow]:
-                self.tasks.pop(old_task.task_id, None)
-
-    def _worker_loop(self):
-        """工作线程循环"""
-        while self.is_running or not self.task_queue.empty():
+        with self._state_lock:
+            if not self._accepting or self._closed:
+                raise RuntimeError("Task queue is not accepting new tasks")
+            self.tasks[task.task_id] = task
             try:
-                # 从队列获取任务（带超时）
+                self.task_queue.put(
+                    self._queue_entry(task),
+                    timeout=self.settings.enqueue_timeout_seconds,
+                )
+            except Full as exc:
+                self.tasks.pop(task.task_id, None)
+                raise RuntimeError("Task queue is full") from exc
+            self._pending_tasks += 1
+            self._total_tasks += 1
+            self._cleanup_old_tasks_locked()
+            self._pending_condition.notify_all()
+        self.logger.debug(
+            "Task submitted: %s (priority=%s)",
+            task.task_id,
+            priority.name,
+        )
+        return task.task_id
+
+    @staticmethod
+    def _positive_or_zero_integer(name: str, value: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            raise TypeError(f"{name} must be an integer")
+        normalized = int(value)
+        if normalized < 0:
+            raise ValueError(f"{name} must be non-negative")
+        return normalized
+
+    def _queue_entry(self, task: Task) -> tuple[int, int, str]:
+        return (task.priority.value, next(self._sequence), task.task_id)
+
+    def _worker_loop(self) -> None:
+        while True:
+            try:
+                _priority, _sequence, task_id = self.task_queue.get(
+                    timeout=self.settings.worker_poll_interval_seconds
+                )
+            except Empty:
+                with self._state_lock:
+                    if self._closed and not self.is_running:
+                        return
+                continue
+
+            try:
+                if task_id == self._SENTINEL_ID:
+                    return
+                with self._state_lock:
+                    task = self.tasks.get(task_id)
+                    if task is None or task.status == TaskStatus.CANCELLED:
+                        continue
+                    task.status = TaskStatus.RUNNING
+                    task.started_at = time.time()
+                    task.completed_at = None
+                    self._active_tasks += 1
+                    self._pending_condition.notify_all()
                 try:
-                    _, _, task_id = self.task_queue.get(timeout=1.0)
-                except Exception as e:
-                    # 队列获取超时或失败，继续下一轮循环（预期行为）
-                    continue
+                    self._execute_task(task)
+                finally:
+                    with self._state_lock:
+                        self._active_tasks -= 1
+                        self._pending_condition.notify_all()
+            except BaseException as exc:
+                with self._state_lock:
+                    self._record_worker_error_locked(task_id, exc)
+                    self._pending_condition.notify_all()
+                self.logger.error("Task queue worker error: %s", exc)
+            finally:
+                self.task_queue.task_done()
 
-                task = self.tasks.get(task_id)
-                if not task:
-                    continue
-
-                # 执行任务
-                self._execute_task(task)
-
-            except Exception as e:
-                self.logger.error(f"工作线程错误: {e}")
-
-    def _execute_task(self, task: Task):
-        """执行任务"""
-        task.status = TaskStatus.RUNNING
-        task.started_at = time.time()
-
+    def _execute_task(self, task: Task) -> None:
         try:
-            # 执行任务（带超时）
-            if task.timeout:
-                import concurrent.futures
-                # 在子线程中安全实现超时，不使用会使整个工作池崩溃的 signal.SIGALRM
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(task.func, *task.args, **task.kwargs)
-                    try:
-                        result = future.result(timeout=task.timeout)
-                    except concurrent.futures.TimeoutError:
-                        raise TimeoutError(f"任务超时: {task.timeout}秒")
+            result = self._run_callable(task)
+        except BaseException as exc:
+            error = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
+            timed_out = isinstance(error, TimeoutError)
+            should_retry = False
+            with self._state_lock:
+                task.error = str(error)
+                if timed_out:
+                    self._timed_out_tasks += 1
+                should_retry = (
+                    not timed_out
+                    and task.retry_count < task.max_retries
+                    and not self._closed
+                )
+                if should_retry:
+                    task.retry_count += 1
+                    task.status = TaskStatus.PENDING
+                    task.started_at = None
+                    task.completed_at = None
+                else:
+                    task.status = TaskStatus.FAILED
+                    task.completed_at = time.time()
+                    self._failed_tasks += 1
+                    self._finish_pending_locked(task)
+                self._pending_condition.notify_all()
+            if should_retry:
+                self.logger.warning(
+                    "Task failed; retrying %d/%d: %s",
+                    task.retry_count,
+                    task.max_retries,
+                    task.task_id,
+                )
+                self._requeue_after_delay(task)
             else:
-                result = task.func(*task.args, **task.kwargs)
-                
+                self.logger.error(
+                    "Task failed: %s, error=%s",
+                    task.task_id,
+                    error,
+                )
+            return
+
+        with self._state_lock:
             task.result = result
+            task.error = None
             task.status = TaskStatus.COMPLETED
-            self._completed_tasks += 1
-            self.logger.debug(f"任务完成: {task.task_id}")
-
-        except Exception as e:
-            task.error = str(e)
-
-            # 重试
-            if task.retry_count < task.max_retries:
-                task.retry_count += 1
-                task.status = TaskStatus.PENDING
-                self.logger.warning(f"任务失败，重试 ({task.retry_count}/{task.max_retries}): {task.task_id}")
-                self.task_queue.put((task.priority.value, time.time(), task.task_id))
-            else:
-                task.status = TaskStatus.FAILED
-                self._failed_tasks += 1
-                self.logger.error(f"任务失败: {task.task_id}, 错误: {e}")
-
-        finally:
             task.completed_at = time.time()
+            self._completed_tasks += 1
+            self._finish_pending_locked(task)
+            self._pending_condition.notify_all()
+        self.logger.debug("Task completed: %s", task.task_id)
 
-    def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
-        """获取任务状态"""
+    def _record_worker_error_locked(
+        self,
+        task_id: str,
+        exc: BaseException,
+    ) -> None:
+        self._worker_errors += 1
         task = self.tasks.get(task_id)
-        if not task:
-            return None
+        if task is None or task.status in {
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }:
+            return
+        task.status = TaskStatus.FAILED
+        task.error = f"Task queue worker error: {exc}"
+        task.completed_at = time.time()
+        self._failed_tasks += 1
+        self._finish_pending_locked(task)
 
-        return {
-            "task_id": task.task_id,
-            "status": task.status.value,
-            "priority": task.priority.name,
-            "created_at": task.created_at,
-            "started_at": task.started_at,
-            "completed_at": task.completed_at,
-            "retry_count": task.retry_count,
-            "error": task.error,
-        }
+    def _run_callable(self, task: Task) -> Any:
+        if task.timeout is None:
+            return task.func(*task.args, **task.kwargs)
+
+        completed = threading.Event()
+        outcome: dict[str, Any] = {}
+
+        def invoke() -> None:
+            try:
+                outcome["result"] = task.func(*task.args, **task.kwargs)
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                completed.set()
+
+        helper = threading.Thread(
+            target=invoke,
+            name=f"TaskTimeout-{task.task_id}",
+            daemon=True,
+        )
+        helper.start()
+        if not completed.wait(task.timeout):
+            raise TimeoutError(f"Task timed out after {task.timeout} seconds")
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome.get("result")
+
+    def _requeue_after_delay(self, task: Task) -> None:
+        if self.settings.retry_delay_seconds > 0:
+            self._stop_event.wait(self.settings.retry_delay_seconds)
+        with self._state_lock:
+            if self._closed or task.status == TaskStatus.CANCELLED:
+                if task.status != TaskStatus.CANCELLED:
+                    task.status = TaskStatus.FAILED
+                    task.error = "Task retry abandoned because queue closed"
+                    task.completed_at = time.time()
+                    self._failed_tasks += 1
+                    self._finish_pending_locked(task)
+                self._pending_condition.notify_all()
+                return
+            try:
+                self.task_queue.put(
+                    self._queue_entry(task),
+                    timeout=self.settings.enqueue_timeout_seconds,
+                )
+            except Full:
+                task.status = TaskStatus.FAILED
+                task.error = "Task retry could not be queued"
+                task.completed_at = time.time()
+                self._failed_tasks += 1
+                self._finish_pending_locked(task)
+            self._pending_condition.notify_all()
 
     def cancel_task(self, task_id: str) -> bool:
-        """取消任务"""
-        task = self.tasks.get(task_id)
-        if not task:
-            return False
-
-        if task.status == TaskStatus.PENDING:
+        with self._state_lock:
+            task = self.tasks.get(task_id)
+            if task is None or task.status != TaskStatus.PENDING:
+                return False
             task.status = TaskStatus.CANCELLED
+            task.completed_at = time.time()
             self._cancelled_tasks += 1
+            self._finish_pending_locked(task)
+            self._pending_condition.notify_all()
             return True
 
-        return False
+    def get_task(self, task_id: str) -> Optional[Task]:
+        with self._state_lock:
+            return self.tasks.get(task_id)
+
+    def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
+        with self._state_lock:
+            task = self.tasks.get(task_id)
+            if task is None:
+                return None
+            return {
+                "task_id": task.task_id,
+                "status": task.status.value,
+                "priority": task.priority.name,
+                "created_at": task.created_at,
+                "started_at": task.started_at,
+                "completed_at": task.completed_at,
+                "retry_count": task.retry_count,
+                "error": task.error,
+            }
+
+    def list_tasks(self, status: TaskStatus | None = None) -> List[Task]:
+        if status is not None and not isinstance(status, TaskStatus):
+            raise TypeError("status must be a TaskStatus or null")
+        with self._state_lock:
+            tasks = list(self.tasks.values())
+            if status is None:
+                return tasks
+            return [task for task in tasks if task.status == status]
+
+    def wait_for_task(
+        self,
+        task_id: str,
+        timeout: float | None = None,
+    ) -> bool:
+        deadline = self._deadline(timeout)
+        with self._pending_condition:
+            while True:
+                task = self.tasks.get(task_id)
+                if task is None:
+                    return False
+                if task.status in {
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                }:
+                    return True
+                remaining = self._remaining(deadline)
+                if remaining == 0:
+                    return False
+                self._pending_condition.wait(remaining)
+
+    def wait_for_all(self, timeout: float | None = None) -> bool:
+        deadline = self._deadline(timeout)
+        with self._pending_condition:
+            while self._pending_tasks > 0:
+                remaining = self._remaining(deadline)
+                if remaining == 0:
+                    return False
+                self._pending_condition.wait(remaining)
+            return True
+
+    @staticmethod
+    def _deadline(timeout: float | None) -> float | None:
+        normalized = TaskQueue._validate_wait_timeout(timeout)
+        return None if normalized is None else time.monotonic() + normalized
+
+    @staticmethod
+    def _validate_wait_timeout(timeout: Any) -> float | None:
+        if timeout is None:
+            return None
+        if isinstance(timeout, bool) or not isinstance(timeout, Real):
+            raise TypeError("wait timeout must be a real number or null")
+        normalized = float(timeout)
+        if not math.isfinite(normalized) or normalized < 0:
+            raise ValueError("wait timeout must be non-negative and finite")
+        return normalized
+
+    @staticmethod
+    def _remaining(deadline: float | None) -> float | None:
+        if deadline is None:
+            return None
+        return max(0.0, deadline - time.monotonic())
+
+    def stop(
+        self,
+        wait: bool = True,
+        timeout: float | None = None,
+    ) -> bool:
+        if not isinstance(wait, bool):
+            raise TypeError("wait must be boolean")
+        shutdown_timeout = (
+            self.settings.shutdown_timeout_seconds
+            if timeout is None
+            else self._validate_wait_timeout(timeout)
+        )
+        with self._state_lock:
+            if self._closed:
+                return not any(worker.is_alive() for worker in self.workers)
+            self._accepting = False
+            self._closed = True
+            started = self.is_running
+
+        drained = True
+        if wait and started:
+            drained = self.wait_for_all(shutdown_timeout)
+
+        with self._state_lock:
+            if not drained or not wait or not started:
+                self._cancel_pending_locked()
+            self.is_running = False
+            self._stop_event.set()
+            workers = list(self.workers)
+            for _worker in workers:
+                try:
+                    self.task_queue.put_nowait(
+                        (
+                            max(priority.value for priority in TaskPriority) + 1,
+                            next(self._sequence),
+                            self._SENTINEL_ID,
+                        )
+                    )
+                except Full:
+                    break
+            self._pending_condition.notify_all()
+
+        deadline = (
+            None
+            if shutdown_timeout is None
+            else time.monotonic() + shutdown_timeout
+        )
+        for worker in workers:
+            if worker is threading.current_thread():
+                drained = False
+                continue
+            remaining = self._remaining(deadline)
+            worker.join(remaining)
+        with self._state_lock:
+            alive = [worker for worker in workers if worker.is_alive()]
+            self.workers = alive
+        clean_stop = drained and not alive
+        self.logger.info("Task queue stopped (clean=%s)", clean_stop)
+        return clean_stop
+
+    close = stop
+
+    def _cancel_pending_locked(self) -> None:
+        for task in self.tasks.values():
+            if task.status == TaskStatus.PENDING:
+                task.status = TaskStatus.CANCELLED
+                task.completed_at = time.time()
+                self._cancelled_tasks += 1
+                self._finish_pending_locked(task)
+
+    def _finish_pending_locked(self, task: Task) -> None:
+        if not task._pending_accounted:
+            return
+        task._pending_accounted = False
+        self._pending_tasks -= 1
+
+    def _cleanup_old_tasks(self) -> None:
+        with self._state_lock:
+            self._cleanup_old_tasks_locked()
+
+    def _cleanup_old_tasks_locked(self) -> None:
+        retention_limit = (
+            self.max_queue_size
+            * self.settings.history_retention_multiplier
+        )
+        if len(self.tasks) <= retention_limit:
+            return
+        finished = sorted(
+            (
+                task
+                for task in self.tasks.values()
+                if task.status
+                in {
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                }
+            ),
+            key=lambda task: task.completed_at or task.created_at,
+        )
+        overflow = len(self.tasks) - retention_limit
+        for task in finished[:overflow]:
+            self.tasks.pop(task.task_id, None)
 
     def get_statistics(self) -> Dict[str, Any]:
-        """获取统计信息"""
-        pending_count = sum(1 for t in self.tasks.values() if t.status == TaskStatus.PENDING)
-        running_count = sum(1 for t in self.tasks.values() if t.status == TaskStatus.RUNNING)
+        with self._state_lock:
+            return {
+                "total_tasks": self._total_tasks,
+                "completed_tasks": self._completed_tasks,
+                "failed_tasks": self._failed_tasks,
+                "cancelled_tasks": self._cancelled_tasks,
+                "timed_out_tasks": self._timed_out_tasks,
+                "worker_errors": self._worker_errors,
+                "pending_tasks": self._pending_tasks,
+                "running_tasks": self._active_tasks,
+                "queue_size": self.task_queue.qsize(),
+                "max_workers": self.max_workers,
+                "is_running": self.is_running,
+                "accepting_tasks": self._accepting,
+                "closed": self._closed,
+            }
 
-        return {
-            "total_tasks": self._total_tasks,
-            "completed_tasks": self._completed_tasks,
-            "failed_tasks": self._failed_tasks,
-            "cancelled_tasks": self._cancelled_tasks,
-            "pending_tasks": pending_count,
-            "running_tasks": running_count,
-            "queue_size": self.task_queue.qsize(),
-            "max_workers": self.max_workers,
-            "is_running": self.is_running,
-        }
+    def reset_statistics(self) -> None:
+        with self._state_lock:
+            self._total_tasks = 0
+            self._completed_tasks = 0
+            self._failed_tasks = 0
+            self._cancelled_tasks = 0
+            self._timed_out_tasks = 0
+            self._worker_errors = 0
 
-    def reset_statistics(self):
-        """重置统计信息"""
-        self._total_tasks = 0
-        self._completed_tasks = 0
-        self._failed_tasks = 0
-        self._cancelled_tasks = 0
-
-    def __enter__(self):
-        """上下文管理器入口"""
+    def __enter__(self) -> "TaskQueue":
         self.start()
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口"""
-        self.stop()
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+        self.stop(wait=True)
         return False
 
 
 def create_task_queue(
-    max_workers: int = 4, max_queue_size: int = 1000, logger: Optional[logging.Logger] = None
+    max_workers: int | None = None,
+    max_queue_size: int | None = None,
+    logger: Optional[logging.Logger] = None,
+    *,
+    config: Any = None,
 ) -> TaskQueue:
-    """
-    创建任务队列实例
+    return TaskQueue(
+        max_workers=max_workers,
+        max_queue_size=max_queue_size,
+        logger=logger,
+        config=config,
+    )
 
-    Args:
-        max_workers: 最大工作线程数
-        max_queue_size: 最大队列大小
-        logger: 日志记录器
 
-    Returns:
-        TaskQueue实例
-    """
-    return TaskQueue(max_workers, max_queue_size, logger)
+__all__ = [
+    "Task",
+    "TaskPriority",
+    "TaskQueue",
+    "TaskStatus",
+    "create_task_queue",
+]

@@ -13,7 +13,21 @@ from yolov8.api.ops_routes import register_ops_routes
 
 class DummyConfig:
     def __init__(self, values=None):
-        self.values = values or {}
+        self.values = {
+            "api.allowed_result_export_formats": [
+                "json",
+                "csv",
+                "excel",
+                "xml",
+                "yolo",
+            ],
+            "api.max_export_results": 10,
+            "api.max_export_text_length": 256,
+            "api.system_status_cpu_interval_sec": 0.0,
+            "api.system_status_max_cpu_interval_sec": 1.0,
+            "api.max_thread_id_length": 128,
+        }
+        self.values.update(values or {})
 
     def get(self, key, default=None):
         return self.values.get(key, default)
@@ -24,6 +38,7 @@ def _client(tmp_path, config=None):
     deps = SimpleNamespace(
         logger=logging.getLogger("test-api-ops-routes"),
         get_config=lambda: config or DummyConfig(),
+        get_api_middleware=lambda: None,
         path_helper=SimpleNamespace(get_predict_output_dir=lambda: str(tmp_path)),
     )
     register_ops_routes(app, deps)
@@ -109,6 +124,29 @@ def test_export_results_rejects_non_list_results(monkeypatch, tmp_path) -> None:
     assert calls == []
 
 
+def test_export_results_rejects_too_many_items_before_export(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    calls = []
+    _install_fake_predict(
+        monkeypatch,
+        lambda **kwargs: calls.append(kwargs),
+    )
+    client = _client(
+        tmp_path,
+        DummyConfig({"api.max_export_results": 1}),
+    )
+
+    response = client.post(
+        "/api/v1/export/results",
+        json={"results": [{}, {}]},
+    )
+
+    assert response.status_code == 413
+    assert calls == []
+
+
 def test_export_results_reports_failed_core_export(monkeypatch, tmp_path) -> None:
     _install_fake_predict(monkeypatch, lambda **_kwargs: False)
     client = _client(tmp_path)
@@ -174,3 +212,20 @@ def test_system_status_uses_configured_sampling_and_disk_path(monkeypatch, tmp_p
     assert data["memory_percent"] == 34.5
     assert data["disk_percent"] == 56.5
     assert data["gpu"] == {"available": True, "count": 2, "current_device": 1}
+
+
+def test_system_status_rejects_unbounded_sampling_interval(
+    tmp_path,
+) -> None:
+    client = _client(
+        tmp_path,
+        DummyConfig(
+            {
+                "api.system_status_cpu_interval_sec": float("inf"),
+            }
+        ),
+    )
+
+    response = client.get("/api/v1/system/status")
+
+    assert response.status_code == 500

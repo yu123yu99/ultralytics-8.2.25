@@ -3,10 +3,20 @@
 """
 Modbus 与 OPC UA 工业协议客户端连接与读写冒烟集成测试
 """
-import time
-import pytest
 from yolov8.core.protocols.modbus_client import ModbusTCPClient
 from yolov8.core.protocols.opcua_client import OPCUAClient
+
+
+class _PersistentlyFullQueue:
+    maxsize = 1
+
+    def put_nowait(self, _task):
+        import queue
+
+        raise queue.Full
+
+    def get_nowait(self):
+        return {"old": True}
 
 def test_modbus_client_invalid_connection_fallback_and_close():
     # 实例化连接到一个无法访问的本地端口，不进行自动重连
@@ -33,3 +43,22 @@ def test_opcua_client_invalid_connection_handling():
     
     # 验证 disconnect 动作能安全下线
     client.disconnect()
+
+
+def test_modbus_async_write_reports_persistent_queue_saturation():
+    client = ModbusTCPClient(host="127.0.0.1", port=59999, auto_reconnect=False)
+    client._task_queue = _PersistentlyFullQueue()
+
+    assert client.write_single_coil(1, True) is False
+    assert client.write_single_register(2, 42) is False
+
+
+def test_opcua_async_write_reports_persistent_queue_saturation(monkeypatch):
+    from yolov8.core.protocols import opcua_client as opcua_module
+
+    monkeypatch.setattr(opcua_module, "_BACKEND", "asyncua")
+    client = OPCUAClient(endpoint="opc.tcp://127.0.0.1:59999")
+    client._task_queue = _PersistentlyFullQueue()
+
+    assert client.write_node("ns=2;i=1", 42) is False
+    assert client.write_batch({"ns=2;i=1": 42}) == {"ns=2;i=1": False}

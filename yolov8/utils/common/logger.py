@@ -6,7 +6,6 @@
 """
 
 from typing import Any, Optional
-from pathlib import Path
 from yolov8.utils.common.standardized_logger import get_logger as _get_logger, StandardizedLogger, LogConfig, LogLevel, LoggerManager
 
 __all__ = [
@@ -57,22 +56,30 @@ def init_logger_config(config_manager: Any = None):
         if config_manager:
             # 尝试从配置读取日志设置
             log_level = config_manager.get("logging.level", "INFO")
-            log_file = config_manager.get("logging.file", "logs/yolov8.log")
-            console_output = config_manager.get("logging.console", True)
+            console_output = config_manager.get(
+                "logging.console_output",
+                config_manager.get("logging.console", True),
+            )
 
-            from .path import get_path_helper
-            path_helper = get_path_helper()
+            from .path import PathHelper
+
+            path_helper = PathHelper(config_manager)
             
             log_config.level = log_level
             log_config.console_level = log_level
-            log_config.file_level = "DEBUG"
+            log_config.file_level = config_manager.get("logging.file_level", "DEBUG")
+            log_config.error_file_level = config_manager.get("logging.error_file_level", "ERROR")
             
             # 使用 PathHelper 解析最终的日志文件路径
             final_log_path = path_helper.get_main_log_file(create=True)
             log_config.main_log_file = final_log_path.name
             log_config.log_dir = str(final_log_path.parent)
             log_config.console_output = console_output
-            log_config.file_output = True
+            log_config.file_output = config_manager.get("logging.file_output", True)
+            log_config.enable_error_file = config_manager.get("logging.enable_error_file", True)
+            log_config.async_queue = config_manager.get("logging.async_queue", False)
+            log_config.max_file_size = config_manager.get("logging.max_file_size", log_config.max_file_size)
+            log_config.backup_count = config_manager.get("logging.backup_count", log_config.backup_count)
 
         # 设置默认配置
         LoggerManager.set_default_config(log_config)

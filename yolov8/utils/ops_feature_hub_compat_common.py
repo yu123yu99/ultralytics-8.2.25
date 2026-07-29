@@ -53,7 +53,11 @@ def _slug(value: str, fallback: str = "item") -> str:
 
 
 def _sha1_text(value: str) -> str:
-    return hashlib.sha1(value.encode("utf-8", errors="ignore")).hexdigest()
+    """Return the legacy stable identifier digest used by existing ops records."""
+    return hashlib.sha1(
+        value.encode("utf-8", errors="ignore"),
+        usedforsecurity=False,
+    ).hexdigest()
 
 
 def _read_json(path: Path, default):

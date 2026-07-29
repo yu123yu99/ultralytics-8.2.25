@@ -5,7 +5,6 @@ VLM 模块单元测试
 测试视觉语言模型管理器的核心功能
 """
 import unittest
-from unittest.mock import Mock, patch, MagicMock
 import sys
 from pathlib import Path
 

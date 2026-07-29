@@ -1,4 +1,3 @@
-from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtWidgets import QWidget
@@ -62,6 +61,83 @@ def _sync_record(**kwargs):
         note=kwargs.get("note", "测试同步"),
         report_path=kwargs.get("report_path", "runs/ops_center/multi_site_sync_reports/sync_001.md"),
     )
+
+
+def _three_way_diff(**kwargs):
+    return SimpleNamespace(
+        diff_id=kwargs.get("diff_id", "diff_site_a"),
+        target_site_id=kwargs.get("target_site_id", "site_a"),
+        target_site_name=kwargs.get("target_site_name", "一号站点"),
+        current_vs_baseline_summary=kwargs.get("current_vs_baseline_summary", "当前模型与基线存在差异"),
+        pending_vs_baseline_summary=kwargs.get("pending_vs_baseline_summary", "待发布版本与基线一致"),
+        pending_vs_current_summary=kwargs.get("pending_vs_current_summary", "待发布版本可覆盖当前差异"),
+        merge_suggestion=kwargs.get("merge_suggestion", "建议按待发布版本合并。"),
+        recommended_components=kwargs.get("recommended_components", ["default_model"]),
+        camera_policy_diffs=kwargs.get("camera_policy_diffs", []),
+        alert_rule_diffs=kwargs.get("alert_rule_diffs", []),
+        conflict_items=kwargs.get("conflict_items", []),
+    )
+
+
+def _install_registry_dependencies(
+    monkeypatch,
+    tmp_path,
+    *,
+    sites=None,
+    previews=None,
+    sync_records=None,
+    overview_items=None,
+    baseline_templates=None,
+    three_way_diffs=None,
+    sync_result=None,
+    export_result=None,
+):
+    site_root = tmp_path / "site_a"
+    site_root.mkdir(parents=True, exist_ok=True)
+    sites = list(sites) if sites is not None else [_site(project_root=str(site_root))]
+    previews = list(previews) if previews is not None else [_preview(project_root=str(site_root))]
+    sync_records = list(sync_records) if sync_records is not None else []
+    overview_items = (
+        list(overview_items)
+        if overview_items is not None
+        else [
+            SimpleNamespace(
+                site_id="site_a",
+                site_name="一号站点",
+                latest_model="yolov8/weights/source.pt",
+                open_ticket_total=1,
+                risk_level="中",
+                risk_score=42.0,
+            )
+        ]
+    )
+    baseline_templates = list(baseline_templates) if baseline_templates is not None else []
+    three_way_diffs = list(three_way_diffs) if three_way_diffs is not None else []
+    sync_result = list(sync_result) if sync_result is not None else [_sync_record(target_project_root=str(site_root))]
+    export_result = export_result or SimpleNamespace(
+        markdown_path=str(tmp_path / "multi_site_report.md"),
+        csv_path=str(tmp_path / "multi_site_report.csv"),
+        json_path=str(tmp_path / "multi_site_report.json"),
+        target_count=len(sites),
+    )
+
+    monkeypatch.setattr(page_module, "list_multi_site_registry_sites", lambda **_kwargs: list(sites))
+    monkeypatch.setattr(page_module, "save_multi_site_registry_sites", lambda rows, **_kwargs: rows)
+    monkeypatch.setattr(page_module, "register_multi_site_project", lambda *args, **_kwargs: sites[0])
+    monkeypatch.setattr(page_module, "build_multi_site_sync_previews", lambda **_kwargs: list(previews))
+    monkeypatch.setattr(page_module, "build_multi_site_ops_overview", lambda **_kwargs: list(overview_items))
+    monkeypatch.setattr(page_module, "list_multi_site_sync_records", lambda **_kwargs: list(sync_records))
+    monkeypatch.setattr(page_module, "sync_multi_site_configuration", lambda **_kwargs: list(sync_result))
+    monkeypatch.setattr(page_module, "export_multi_site_sync_report", lambda **_kwargs: export_result)
+    monkeypatch.setattr(page_module, "list_multi_site_baseline_templates", lambda **_kwargs: list(baseline_templates))
+    monkeypatch.setattr(page_module, "list_multi_site_three_way_diffs", lambda **_kwargs: list(three_way_diffs))
+    monkeypatch.setattr(
+        page_module,
+        "save_multi_site_baseline_template",
+        lambda **_kwargs: SimpleNamespace(template_id="baseline_a", name="现场基线"),
+    )
+    monkeypatch.setattr(page_module, "build_multi_site_three_way_diff", lambda **_kwargs: list(three_way_diffs))
+    monkeypatch.setattr(page_module, "apply_multi_site_three_way_merge", lambda **_kwargs: list(sync_result))
 
 
 def test_multi_site_registry_page_manages_registry_and_sync(qtbot, monkeypatch, tmp_path):
@@ -267,3 +343,220 @@ def test_multi_site_registry_page_registered_in_navigation_and_layout(qtbot):
         "multi_site_ops_center",
         {"multi_site_tab": "multi_site_registry"},
     )
+
+
+def test_multi_site_registry_page_refresh_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    assert page._registry_table.rowCount() == 1
+
+    def _raise_refresh_error(**_kwargs):
+        raise RuntimeError("registry unavailable")
+
+    monkeypatch.setattr(page_module, "list_multi_site_registry_sites", _raise_refresh_error)
+
+    page._refresh_page()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "刷新多站点中心失败" in page._status_lbl.text()
+    assert "registry unavailable" in page._status_lbl.text()
+    assert page._registry_table.rowCount() == 0
+    assert page._preview_table.rowCount() == 0
+    assert page._three_way_table.rowCount() == 0
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_sync_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._registry_table.selectRow(0)
+
+    def _raise_sync_error(**_kwargs):
+        raise RuntimeError("sync refused")
+
+    monkeypatch.setattr(page_module, "sync_multi_site_configuration", _raise_sync_error)
+
+    page._sync_selected_sites()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "同步多站点配置失败" in page._status_lbl.text()
+    assert "sync refused" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_export_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    def _raise_export_error(**_kwargs):
+        raise RuntimeError("export blocked")
+
+    monkeypatch.setattr(page_module, "export_multi_site_sync_report", _raise_export_error)
+
+    page._export_sync_report()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "导出多站点筛选报告失败" in page._status_lbl.text()
+    assert "export blocked" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_open_failure_reports_status(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    page._open_last_report()
+
+    assert page._status_lbl.objectName() == "StatusWarningLabel"
+    assert "暂无可打开的同步报告" in page._status_lbl.text()
+    assert notifications[-1][1] == "WARN"
+
+
+def test_multi_site_registry_page_preview_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._registry_table.selectRow(0)
+
+    def _raise_preview_error(**_kwargs):
+        raise RuntimeError("preview broken")
+
+    monkeypatch.setattr(page_module, "build_multi_site_sync_previews", _raise_preview_error)
+
+    page._preview_selected_sites()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "生成多站点差异预览失败" in page._status_lbl.text()
+    assert "preview broken" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_sync_all_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    def _raise_sync_error(**_kwargs):
+        raise RuntimeError("sync all refused")
+
+    monkeypatch.setattr(page_module, "sync_multi_site_configuration", _raise_sync_error)
+
+    page._sync_all_sites()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "同步全部站点配置失败" in page._status_lbl.text()
+    assert "sync all refused" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_save_baseline_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    def _raise_save_error(**_kwargs):
+        raise RuntimeError("baseline denied")
+
+    monkeypatch.setattr(page_module, "save_multi_site_baseline_template", _raise_save_error)
+
+    page._save_baseline_template()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "保存基线模板失败" in page._status_lbl.text()
+    assert "baseline denied" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_three_way_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path)
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    def _raise_three_way_error(**_kwargs):
+        raise RuntimeError("diff service down")
+
+    monkeypatch.setattr(page_module, "build_multi_site_three_way_diff", _raise_three_way_error)
+
+    page._build_three_way_diff()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "生成三方对比失败" in page._status_lbl.text()
+    assert "diff service down" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"
+
+
+def test_multi_site_registry_page_merge_failure_reports_error(qtbot, monkeypatch, tmp_path):
+    _install_registry_dependencies(monkeypatch, tmp_path, three_way_diffs=[_three_way_diff()])
+    notifications = []
+    monkeypatch.setattr(
+        page_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda message, level="INFO", **_kwargs: notifications.append((message, level))),
+    )
+    page = page_module.MultiSiteRegistryPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+    page._three_way_table.selectRow(0)
+
+    def _raise_merge_error(**_kwargs):
+        raise RuntimeError("merge conflict persisted")
+
+    monkeypatch.setattr(page_module, "apply_multi_site_three_way_merge", _raise_merge_error)
+
+    page._apply_three_way_merge()
+
+    assert page._status_lbl.objectName() == "StatusErrorLabel"
+    assert "三方对比合并失败" in page._status_lbl.text()
+    assert "merge conflict persisted" in page._status_lbl.text()
+    assert notifications[-1][1] == "ERROR"

@@ -2,12 +2,16 @@
 混合精度训练支持
 使用PyTorch AMP加速训练，减少显存占用
 """
-from typing import Optional, Dict, Any
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import torch
 from torch import nn
-from torch.optim import Optimizer
 from torch.cuda.amp import GradScaler, autocast
-import logging
+from torch.optim import Optimizer
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +58,7 @@ class MixedPrecisionTrainer:
         """
         self.model = model
         self.optimizer = optimizer
-        self.enabled = enabled
+        self.enabled = bool(enabled and torch.cuda.is_available())
         
         # 创建梯度缩放器
         if self.enabled:
@@ -68,9 +72,15 @@ class MixedPrecisionTrainer:
             )
         else:
             self.scaler = None
+            if enabled:
+                logger.info("CUDA 不可用，混合精度训练已自动回退到 FP32")
             logger.info("混合精度训练未启用（使用FP32）")
     
-    def train_step(self, batch: Any, compute_loss_fn: callable) -> torch.Tensor:
+    def train_step(
+        self,
+        batch: Any,
+        compute_loss_fn: Callable[[nn.Module, Any], torch.Tensor],
+    ) -> torch.Tensor:
         """
         执行一个训练步骤
         
@@ -121,7 +131,7 @@ class MixedPrecisionTrainer:
         """清零梯度"""
         self.optimizer.zero_grad()
     
-    def state_dict(self) -> Dict:
+    def state_dict(self) -> dict[str, Any]:
         """保存状态"""
         if self.enabled:
             return {
@@ -130,12 +140,12 @@ class MixedPrecisionTrainer:
             }
         return {'enabled': False}
     
-    def load_state_dict(self, state_dict: Dict):
+    def load_state_dict(self, state_dict: dict[str, Any]):
         """加载状态"""
         if state_dict.get('enabled', False) and self.enabled:
             self.scaler.load_state_dict(state_dict['scaler'])
     
-    def get_scale(self) -> Optional[float]:
+    def get_scale(self) -> float | None:
         """获取当前缩放因子"""
         if self.enabled:
             return self.scaler.get_scale()
@@ -145,7 +155,7 @@ class MixedPrecisionTrainer:
 def create_mixed_precision_trainer(
     model: nn.Module,
     optimizer: Optimizer,
-    config: Dict[str, Any]
+    config: Mapping[str, Any] | Any,
 ) -> MixedPrecisionTrainer:
     """
     从配置创建混合精度训练器
@@ -165,9 +175,9 @@ def create_mixed_precision_trainer(
     Returns:
         MixedPrecisionTrainer实例
     """
-    enabled = config.get('training.mixed_precision.enabled', default=True)
-    init_scale = config.get('training.mixed_precision.init_scale', default=2.**16)
-    growth_interval = config.get('training.mixed_precision.growth_interval', default=2000)
+    enabled = _config_value(config, "training.mixed_precision.enabled", True)
+    init_scale = _config_value(config, "training.mixed_precision.init_scale", 2.0**16)
+    growth_interval = _config_value(config, "training.mixed_precision.growth_interval", 2000)
     
     return MixedPrecisionTrainer(
         model=model,
@@ -176,6 +186,27 @@ def create_mixed_precision_trainer(
         init_scale=init_scale,
         growth_interval=growth_interval
     )
+
+
+def _config_value(config: Any, key: str, default: Any) -> Any:
+    """Read a dotted key from either a mapping or a ConfigManager-like object."""
+    if isinstance(config, Mapping):
+        if key in config:
+            return config[key]
+        current: Any = config
+        for part in key.split("."):
+            if not isinstance(current, Mapping) or part not in current:
+                return default
+            current = current[part]
+        return current
+
+    getter = getattr(config, "get", None)
+    if not callable(getter):
+        return default
+    try:
+        return getter(key, default=default)
+    except TypeError:
+        return getter(key, default)
 
 
 # 便捷函数
@@ -199,37 +230,49 @@ def train_with_amp(
     Returns:
         训练后的模型
     """
-    model = model.to(device)
-    trainer = MixedPrecisionTrainer(model, optimizer, enabled=True)
+    if epochs <= 0:
+        raise ValueError("epochs must be greater than zero")
+
+    target_device = torch.device(device)
+    model = model.to(target_device)
+    trainer = MixedPrecisionTrainer(
+        model,
+        optimizer,
+        enabled=target_device.type == "cuda",
+    )
     
     for epoch in range(epochs):
         model.train()
-        total_loss = 0
+        total_loss = 0.0
+        batch_count = 0
         
         for batch in dataloader:
-            # 准备数据
-            inputs = batch['image'].to(device)
-            targets = batch['label'].to(device)
-            
             # 训练步骤
-            def compute_loss(m, b):
+            def compute_loss(m, current_batch):
+                inputs = current_batch["image"].to(target_device)
+                targets = current_batch["label"].to(target_device)
                 outputs = m(inputs)
                 return torch.nn.functional.cross_entropy(outputs, targets)
-            
+
+            trainer.zero_grad()
             loss = trainer.train_step(batch, compute_loss)
             
             # 优化
             trainer.optimizer_step()
-            trainer.zero_grad()
             
             total_loss += loss.item()
+            batch_count += 1
         
-        avg_loss = total_loss / len(dataloader)
+        if batch_count == 0:
+            raise ValueError("dataloader must yield at least one batch")
+
+        avg_loss = total_loss / batch_count
         scale = trainer.get_scale()
+        scale_label = f"{scale:.0f}" if scale is not None else "FP32"
         logger.info(
             f"Epoch {epoch+1}/{epochs}, "
             f"Loss: {avg_loss:.4f}, "
-            f"Scale: {scale:.0f}"
+            f"Scale: {scale_label}"
         )
     
     return model

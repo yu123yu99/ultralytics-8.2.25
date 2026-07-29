@@ -9,19 +9,24 @@ YOLOv8 & VLM System Performance Profiler & Diagnostics
   - 输出格式化的工业诊断分析报告。
 """
 from __future__ import annotations
+import logging
 import os
 import sys
 import time
-import json
 import psutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Callable, Dict, Any, List
+from typing import Callable, Dict, Any
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
+from yolov8.utils.common.process_utils import resolve_executable
 from yolov8.utils.system.runtime_defaults import (
     resolve_watchdog_health_url,
     resolve_watchdog_timeout_sec,
 )
+
+
+logger = logging.getLogger(__name__)
 
 class SystemProfiler:
     """系统性能与瓶颈诊断运行器"""
@@ -62,9 +67,12 @@ class SystemProfiler:
         gpu_info = {"available": False, "devices": []}
         
         # 1. 优先使用 pynvml 采集精细指标
+        pynvml = None
+        nvml_initialized = False
         try:
             import pynvml
             pynvml.nvmlInit()
+            nvml_initialized = True
             device_count = pynvml.nvmlDeviceGetCount()
             gpu_info["available"] = True
             for i in range(device_count):
@@ -82,15 +90,25 @@ class SystemProfiler:
                     "vram_percent": round((mem.used / mem.total) * 100, 1),
                     "utilization_percent": util.gpu
                 })
-            pynvml.nvmlShutdown()
             return gpu_info
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("NVML GPU diagnostics failed: %s", exc)
+        finally:
+            if nvml_initialized and pynvml is not None:
+                try:
+                    pynvml.nvmlShutdown()
+                except Exception as exc:
+                    logger.debug("NVML shutdown failed after profiling: %s", exc)
 
         # 2. 尝试 nvidia-smi 兜底
         try:
-            res = subprocess.run(
-                ["nvidia-smi", "--query-gpu=name,temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"],
+            nvidia_smi = resolve_executable("nvidia-smi")
+            res = subprocess.run(  # noqa: S603 - resolved executable, fixed arguments
+                [
+                    nvidia_smi,
+                    "--query-gpu=name,temperature.gpu,utilization.gpu",
+                    "--format=csv,noheader,nounits",
+                ],
                 capture_output=True, text=True, check=True, timeout=3
             )
             gpu_info["available"] = True
@@ -108,15 +126,15 @@ class SystemProfiler:
                         "utilization_percent": float(parts[2].strip())
                     })
             return gpu_info
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("nvidia-smi GPU diagnostics failed: %s", exc)
 
         return gpu_info
 
     def _diag_io(self) -> Dict[str, Any]:
         """磁盘 I/O 写入延迟诊断，模拟 VLM 存图场景。"""
         import uuid
-        temp_dir = Path("temp") / "profiler_io_test"
+        temp_dir = Path(self.runs_dir) / "profiler_io_test"
         temp_dir.mkdir(parents=True, exist_ok=True)
 
         # 构造一个 300KB 的 Mock 数据 (类似 VLM 核验时的 JPEG 帧)
@@ -134,19 +152,19 @@ class SystemProfiler:
                     os.fsync(f.fileno())
                 t1 = time.perf_counter()
                 write_times.append((t1 - t0) * 1000)  # 毫秒
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning("Profiler I/O write failed for %s: %s", filename, exc)
             finally:
                 if filename.exists():
                     try:
                         filename.unlink()
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        logger.warning("Profiler I/O temporary file cleanup failed for %s: %s", filename, exc)
 
         try:
             temp_dir.rmdir()
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Profiler I/O temporary directory cleanup skipped for %s: %s", temp_dir, exc)
 
         if not write_times:
             return {"status": "failed", "avg_write_latency_ms": 0.0}
@@ -167,7 +185,6 @@ class SystemProfiler:
 
     def _diag_api(self) -> Dict[str, Any]:
         """通过检测本地 API 服务时延判断是否阻塞或挂死。"""
-        import urllib.request
         if self._config_provider is None:
             from yolov8.utils.config import get_config
             cfg = get_config()
@@ -178,8 +195,8 @@ class SystemProfiler:
         
         t0 = time.perf_counter()
         try:
-            req = urllib.request.Request(url, method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            req = build_http_request(url, method="GET")
+            with open_http_url(req, timeout=timeout) as response:
                 if response.status == 200:
                     t1 = time.perf_counter()
                     latency = round((t1 - t0) * 1000, 2)
@@ -222,7 +239,7 @@ class SystemProfiler:
         if api["rtt_ms"] >= 0.0:
             print(f"   API 往返时延 (RTT): {api['rtt_ms']} ms")
         else:
-            print(f"   诊断警告: API 服务器响应异常或当前端口 8000 尚未处于监听状态")
+            print("   诊断警告: API 服务器响应异常或当前端口 8000 尚未处于监听状态")
 
         print("-" * 60)
         print("💡 智能瓶颈诊断分析:")

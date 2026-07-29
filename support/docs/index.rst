@@ -12,6 +12,17 @@ Welcome to the Ultralytics YOLOv8 documentation!
    examples/index
    advanced/index
 
+.. toctree::
+   :maxdepth: 1
+   :caption: Guides:
+
+   QUICK_START
+   CONFIG_GUIDE
+   BEST_PRACTICES
+   LLAVA_GUIDE
+   CI_CD_TESTING
+   SPHINX_GUIDE
+
 Quick Start
 -----------
 

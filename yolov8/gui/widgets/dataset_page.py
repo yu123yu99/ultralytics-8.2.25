@@ -7,10 +7,12 @@ import ast
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, Qt
+from PySide6.QtCore import QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QLabel, QListWidgetItem, QTableWidgetItem, QWidget
 
+from yolov8.gui.utils.text_edit import append_plain_text
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.dataset_page_advanced_tabs import (
     install_dataset_page_advanced_tabs,
 )
@@ -43,6 +45,8 @@ from yolov8.gui.widgets.dataset_page_workers import (
     _BlendThread as _ExtractedBlendThread,
     _ClusterThread as _ExtractedClusterThread,
     _ConvertThread as _ExtractedConvertThread,
+    _DedupRemovalThread as _ExtractedDedupRemovalThread,
+    _DedupRestoreThread as _ExtractedDedupRestoreThread,
     _DeduplicationThread as _ExtractedDeduplicationThread,
     _PoissonThread as _ExtractedPoissonThread,
     _QualityThread as _ExtractedQualityThread,
@@ -69,6 +73,40 @@ logger = logging.getLogger(__name__)
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
 
+
+def _dataset_page_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page.{key}")
+
+
+def _dataset_page_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _dataset_page_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _dataset_page_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_dataset_page_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_dataset_page_default_int(
+            f"toast_{duration_name or _dataset_page_duration_name(level)}_duration_ms"
+        ),
+    )
+
+
 _RemapThread = _ExtractedRemapThread
 _QualityThread = _ExtractedQualityThread
 _AugThread = _ExtractedAugThread
@@ -77,6 +115,8 @@ _AutoLabelThread = _ExtractedAutoLabelThread
 _AnalysisThread = _ExtractedAnalysisThread
 _SplitMergeThread = _ExtractedSplitMergeThread
 _DeduplicationThread = _ExtractedDeduplicationThread
+_DedupRemovalThread = _ExtractedDedupRemovalThread
+_DedupRestoreThread = _ExtractedDedupRestoreThread
 _ClusterThread = _ExtractedClusterThread
 _PoissonThread = _ExtractedPoissonThread
 _BlendThread = _ExtractedBlendThread
@@ -85,10 +125,19 @@ _BlendThread = _ExtractedBlendThread
 class DatasetPage(QWidget):
     """数据集质量、转换、整理与数据操作管理页面。"""
 
+    _plain_log_message = Signal(object, str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._thread = None
+        self._plain_log_message.connect(self._append_plain_log_message)
         self._build_ui()
+
+    def _append_plain_log(self, text_edit, message: object) -> None:
+        self._plain_log_message.emit(text_edit, str(message))
+
+    def _append_plain_log_message(self, text_edit, message: str) -> None:
+        append_plain_text(text_edit, message)
 
     def apply_navigation_context(self, context: dict | None) -> None:
         context = dict(context or {})
@@ -131,10 +180,10 @@ class DatasetPage(QWidget):
                         break
                     name = meta.get("display_name", py_file.stem)
                     desc = meta.get("description", "")
-                    suffix = "..." if len(desc) > 80 else ""
+                    preview = _dataset_page_preview(desc, "factory_description_max_chars")
                     item = QListWidgetItem(
                         f"  {name} - {py_file.name}\n"
-                        f"       {desc[:80]}{suffix}"
+                        f"       {preview}"
                     )
                     item.setToolTip(f"{py_file}\n\n{desc}")
                     self._factory_list.addItem(item)
@@ -154,7 +203,10 @@ class DatasetPage(QWidget):
             self._refresh_factory_list()
         except Exception as exc:
             logger.exception("Failed to open dataset factory: %s", exc)
-            ToastNotification.show_message(f"打开失败: {exc}", level="ERROR")
+            _show_dataset_page_toast(
+                f"打开失败: {_dataset_page_preview(exc, 'toast_error_message_max_chars')}",
+                "ERROR",
+            )
 
     def _pick_dir(self, label: QLabel, attr: str) -> None:
         path = QFileDialog.getExistingDirectory(self, "选择目录")
@@ -181,7 +233,10 @@ class DatasetPage(QWidget):
         if possible_labels_dir.exists() and possible_labels_dir.is_dir():
             setattr(self, label_attr, str(possible_labels_dir))
             label_label.setText("labels [自动匹配]")
-            label_label.setStyleSheet("color:#34D399; font-size:11px; font-weight:bold;")
+            label_label.setStyleSheet("")
+            label_label.setObjectName("StatusSuccessLabel")
+            label_label.style().unpolish(label_label)
+            label_label.style().polish(label_label)
 
     def _pick_convert_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -206,7 +261,7 @@ class DatasetPage(QWidget):
         image_dir = getattr(self, "_q_img_path", "")
         label_dir = getattr(self, "_q_lbl_path", "")
         if not image_dir or not label_dir:
-            ToastNotification.show_message("请先选择图像和标签目录", level="WARN")
+            _show_dataset_page_toast("请先选择图像和标签目录", "WARN")
             return
 
         self._q_btn.setEnabled(False)
@@ -216,9 +271,9 @@ class DatasetPage(QWidget):
         self._thread.result_ready.connect(self._on_quality_done)
         self._thread.error_occurred.connect(
             lambda message: (
-                ToastNotification.show_message(
-                    f"质量检查失败: {message[:40]}",
-                    level="ERROR",
+                _show_dataset_page_toast(
+                    f"质量检查失败: {_dataset_page_preview(message, 'toast_error_message_max_chars')}",
+                    "ERROR",
                 ),
                 self._q_btn.setEnabled(True),
                 self._q_btn.setText("开始质量检查"),
@@ -261,7 +316,7 @@ class DatasetPage(QWidget):
         except Exception as exc:
             logger.warning("记录数据集质量排行榜失败: %s", exc)
             self._q_log.append(f"质量排行榜记录失败: {exc}")
-        ToastNotification.show_message(f"质量检查完成，评分 {score:.1f}/100", level="OK")
+        _show_dataset_page_toast(f"质量检查完成，评分 {score:.1f}/100", "OK")
 
     def _refresh_quality_rankings(self) -> None:
         try:
@@ -351,23 +406,23 @@ class DatasetPage(QWidget):
     def _on_capture_quality_snapshot(self) -> None:
         record = self._selected_quality_record()
         if record is None:
-            ToastNotification.show_message("请先在排行榜中选择一条数据集记录", level="INFO")
+            _show_dataset_page_toast("请先在排行榜中选择一条数据集记录", "INFO")
             return
         snapshot = record_dataset_version_snapshot(record)
         if hasattr(self, "_q_snapshot_status"):
             self._q_snapshot_status.setText(
                 f"已手动记录版本快照：{snapshot.dataset_name} | {snapshot.created_at}"
             )
-        ToastNotification.show_message("数据集版本快照已记录", level="OK")
+        _show_dataset_page_toast("数据集版本快照已记录", "OK")
 
     def _on_compare_latest_snapshot(self) -> None:
         record = self._selected_quality_record()
         if record is None:
-            ToastNotification.show_message("请先在排行榜中选择一条数据集记录", level="INFO")
+            _show_dataset_page_toast("请先在排行榜中选择一条数据集记录", "INFO")
             return
         snapshots = list_dataset_version_snapshots(dataset_key=record.dataset_key)
         if not snapshots:
-            ToastNotification.show_message("当前数据集还没有版本快照记录", level="WARN")
+            _show_dataset_page_toast("当前数据集还没有版本快照记录", "WARN")
             return
         current = snapshots[0]
         previous = snapshots[1] if len(snapshots) > 1 else None
@@ -381,7 +436,7 @@ class DatasetPage(QWidget):
     def _on_create_governance_tasks(self) -> None:
         record = self._selected_quality_record()
         if record is None:
-            ToastNotification.show_message("请先在排行榜中选择一条数据集记录", level="INFO")
+            _show_dataset_page_toast("请先在排行榜中选择一条数据集记录", "INFO")
             return
         created = create_dataset_governance_tasks(record)
         tasks = list_dataset_governance_tasks(dataset_key=record.dataset_key)
@@ -399,7 +454,7 @@ class DatasetPage(QWidget):
             )
         self._q_rank_detail.setPlainText("\n".join(lines))
         self._refresh_governance_board(dataset_key=record.dataset_key)
-        ToastNotification.show_message(f"已生成 {len(created)} 条数据治理任务", level="OK")
+        _show_dataset_page_toast(f"已生成 {len(created)} 条数据治理任务", "OK")
 
     def _refresh_governance_board(self, dataset_key: str | None = None) -> None:
         if not hasattr(self, "_governance_table"):
@@ -452,12 +507,12 @@ class DatasetPage(QWidget):
     def _on_update_governance_status(self) -> None:
         task = self._selected_governance_task()
         if task is None:
-            ToastNotification.show_message("请先选择一条治理任务", level="INFO")
+            _show_dataset_page_toast("请先选择一条治理任务", "INFO")
             return
         status = self._governance_status_combo.currentText()
         updated = update_dataset_governance_task(task.task_id, status=status)
         self._refresh_governance_board(dataset_key=updated.dataset_key)
-        ToastNotification.show_message(f"治理任务状态已更新为：{status}", level="OK")
+        _show_dataset_page_toast(f"治理任务状态已更新为：{status}", "OK")
 
     def _format_quality_record_detail(self, record) -> str:
         distribution = sorted(
@@ -510,9 +565,9 @@ class DatasetPage(QWidget):
             path.parent.mkdir(parents=True, exist_ok=True)
             target = path.parent
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve()))):
-            ToastNotification.show_message("已打开数据集质量排行榜文件", level="OK")
+            _show_dataset_page_toast("已打开数据集质量排行榜文件", "OK")
         else:
-            ToastNotification.show_message(f"排行榜文件路径：{target}", level="INFO")
+            _show_dataset_page_toast(f"排行榜文件路径：{target}", "INFO")
 
     def _on_convert_run(self) -> None:
         if self._thread and self._thread.isRunning():
@@ -520,30 +575,48 @@ class DatasetPage(QWidget):
         source = getattr(self, "_c_src_path", "")
         output = getattr(self, "_c_out_path", "")
         if not source or not output:
-            ToastNotification.show_message("请先选择源文件和输出目录", level="WARN")
+            _show_dataset_page_toast("请先选择源文件和输出目录", "WARN")
             return
 
         self._c_btn.setEnabled(False)
         self._c_btn.setText("转换中...")
+        self._c_cancel_btn.setEnabled(True)
         fmt = self._fmt_combo.currentText()
-        self._thread = _ConvertThread(fmt, source, output, parent=self)
+        self._thread = _ConvertThread(
+            fmt,
+            source,
+            output,
+            parent=self,
+            overwrite=self._c_overwrite.isChecked(),
+        )
         self._thread.log_msg.connect(lambda message: self._c_log.append(message))
         self._thread.finished_ok.connect(
-            lambda _: ToastNotification.show_message(f"{fmt} 转换完成", level="OK")
+            lambda _: _show_dataset_page_toast(f"{fmt} 转换完成", "OK")
+        )
+        self._thread.cancelled.connect(
+            lambda message: _show_dataset_page_toast(message, "WARN")
         )
         self._thread.error_occurred.connect(
-            lambda message: ToastNotification.show_message(
-                f"转换失败: {message[:40]}",
-                level="ERROR",
+            lambda message: _show_dataset_page_toast(
+                f"转换失败: {_dataset_page_preview(message, 'toast_error_message_max_chars')}",
+                "ERROR",
             )
         )
         self._thread.finished.connect(
             lambda: (
                 self._c_btn.setEnabled(True),
                 self._c_btn.setText("开始转换"),
+                self._c_cancel_btn.setEnabled(False),
             )
         )
         self._thread.start()
+
+    def _on_convert_cancel(self) -> None:
+        if self._thread is None or not self._thread.isRunning():
+            return
+        self._thread.requestInterruption()
+        self._c_cancel_btn.setEnabled(False)
+        _show_dataset_page_toast("正在取消格式转换...", "INFO")
 
 
 install_dataset_page_sections(DatasetPage)

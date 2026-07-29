@@ -1,395 +1,462 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-YOLO-World 开放词汇检测适配层 (yolo_world_adapter.py)
-由算法与模型专家智能体维护 — 严禁修改 YOLO 推理核心
-
-职责：
-  - 封装 YOLO-World（ultralytics YOLOWorld）模型，提供文字 Prompt 驱动的零样本检测
-  - 输出格式与标准 YOLOv8 检测结果字典完全兼容，可直接接入追踪/绘图模块
-  - 降级策略：若 YOLO-World 权重不存在 →
-      降级模式 A：尝试用标准 YOLOv8 + 类名过滤
-      降级模式 B：用 VLM（Gemini/Claude）做语义判断（最后的兜底）
-  - 所有模型路径均从 config.yaml 读取
-
-典型场景：
-  detector = OpenVocabDetector(cfg=config_manager)
-  results = detector.detect(image, texts=["戴安全帽的工人", "摩托车"])
-  # → 返回标准检测字典列表：[{"class_name": "摩托车", "bbox_xyxy": [...], "conf": 0.87}, ...]
-"""
+"""Thread-safe YOLO-World adapter with deterministic local fallbacks."""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import math
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from numbers import Real
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
 import numpy as np
 
-from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
-
-logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# 统一结果数据结构
-# ---------------------------------------------------------------------------
-
-@dataclass
-class DetectionResult:
-    """
-    开放词汇检测结果，与标准 YOLOv8 结构对齐。
-
-    bbox_xyxy: [x1, y1, x2, y2]（绝对像素坐标）
-    bbox_norm: [cx, cy, w, h]（归一化 YOLO 格式，0~1）
-    """
-    class_name: str
-    conf: float
-    bbox_xyxy: List[float] = field(default_factory=list)
-    bbox_norm: Optional[List[float]] = None
-    prompt_matched: str = ""        # 触发这个检测的原始文字提示
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "class_name": self.class_name,
-            "conf": round(self.conf, 4),
-            "bbox_xyxy": [round(v, 2) for v in self.bbox_xyxy],
-            "bbox_norm": [round(v, 6) for v in (self.bbox_norm or [])],
-            "prompt_matched": self.prompt_matched,
-        }
+from yolov8.models.open_vocab.yolo_world_adapter_config import OpenVocabSettings
+from yolov8.models.open_vocab.yolo_world_adapter_results import (
+    DetectionResult,
+    match_prompt,
+    parse_vlm_response,
+    parse_yolo_results,
+)
+from yolov8.utils.common.runtime_paths import resolve_runtime_path
 
 
-# ---------------------------------------------------------------------------
-# 开放词汇检测器
-# ---------------------------------------------------------------------------
+_STATISTIC_NAMES = (
+    "total_detections",
+    "successful_detections",
+    "failed_detections",
+    "backend_failures",
+    "fallback_transitions",
+)
+
+
+def _load_world_model(weights: str) -> Any:
+    from ultralytics import YOLOWorld
+
+    return YOLOWorld(weights)
+
+
+def _load_fallback_model(weights: str) -> Any:
+    from ultralytics import YOLO
+
+    return YOLO(weights)
+
+
+def _create_vlm_router(config: Any) -> Any:
+    from yolov8.vlm.vlm_router import VLMRouter
+
+    return VLMRouter(config)
+
+
+def _probability(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TypeError(f"{name} must be a finite number between 0 and 1")
+    normalized = float(value)
+    if not math.isfinite(normalized) or not 0 <= normalized <= 1:
+        raise ValueError(f"{name} must be a finite number between 0 and 1")
+    return normalized
+
 
 class OpenVocabDetector:
-    """
-    开放词汇（零样本）检测统一入口。
+    """Run prompt-driven detection with YOLO-World, YOLO, then VLM."""
 
-    运行模式（自动降级）：
-      - mode="yolo_world"：基于 YOLO-World 模型，真正意义的文字 Prompt 驱动检测
-      - mode="filter"：标准 YOLOv8 推理 + 按类名字符串匹配过滤（速度快，词汇受限）
-      - mode="vlm"：将图片 + Prompt 送给 VLM（Gemini/Claude）做语义解析（最灵活，最慢）
+    def __init__(
+        self,
+        cfg: Any = None,
+        *,
+        settings: OpenVocabSettings | None = None,
+        logger: logging.Logger | None = None,
+        world_model_factory: Callable[[str], Any] | None = None,
+        fallback_model_factory: Callable[[str], Any] | None = None,
+        vlm_router_factory: Callable[[Any], Any] | None = None,
+    ) -> None:
+        if cfg is None:
+            from yolov8.utils.config import get_config_manager
 
-    使用示例::
-
-        from yolov8.models.open_vocab import OpenVocabDetector
-
-        detector = OpenVocabDetector()
-
-        # 零样本检测：不需要训练，直接描述目标
-        results = detector.detect(
-            image="frame.jpg",                              # 文件路径或 BGR numpy
-            texts=["戴安全帽的工人", "不戴安全帽的人", "叉车"],
-        )
-        for r in results:
-            print(r.class_name, r.conf, r.bbox_xyxy)
-    """
-
-    # YOLO-World 默认权重（可在 config.yaml 中覆盖）
-    _DEFAULT_WORLD_WEIGHTS = "yolov8/weights/yolov8s-world.pt"
-
-    def __init__(self, cfg: Optional[Any] = None) -> None:
+            cfg = get_config_manager()
         self._cfg = cfg
-        self._model: Optional[Any] = None  # YOLO-World 模型实例
-        self._fallback_model: Optional[Any] = None  # 标准 YOLOv8 降级模型
-        self._mode: str = "uninitialized"
-        inference_params = build_inference_params(self._cfg or {})
-        self._imgsz: int = int(inference_params["imgsz"])
-        self._conf: float = float(inference_params["conf"])
-        self._world_weights: str = self._cfg_get(
-            "model.open_vocab_weights", self._DEFAULT_WORLD_WEIGHTS
+        self.settings = settings or OpenVocabSettings.from_config(cfg)
+        self.logger = logging.getLogger(__name__) if logger is None else logger
+        self._world_model_factory = world_model_factory or _load_world_model
+        self._fallback_model_factory = (
+            fallback_model_factory or _load_fallback_model
         )
-        self._base_weights: str = get_inference_model_path(
-            self._cfg or {}, "yolov8/weights/yolov8n.pt"
-        )
+        self._vlm_router_factory = vlm_router_factory or _create_vlm_router
 
-    # ------------------------------------------------------------------
-    # 公开 API
-    # ------------------------------------------------------------------
+        self._model: Any | None = None
+        self._fallback_model: Any | None = None
+        self._vlm_router: Any | None = None
+        self._mode = "uninitialized"
+        self._closed = False
+        self._state_lock = threading.RLock()
+        self._inference_lock = threading.RLock()
+        self._statistics = dict.fromkeys(_STATISTIC_NAMES, 0)
+
+        self._imgsz = self.settings.image_size
+        self._conf = self.settings.confidence
+        self._world_weights = str(self.settings.world_weights)
+        self._base_weights = str(self.settings.fallback_weights)
 
     def detect(
         self,
-        image: Union[str, np.ndarray],
-        texts: List[str],
-        conf: Optional[float] = None,
-    ) -> List[DetectionResult]:
-        """
-        基于自然语言文字 Prompt 对图像执行开放词汇检测。
-
-        Args:
-            image:  图片文件路径（str）或 BGR numpy 数组
-            texts:  目标类别描述列表，如 ["摩托车", "戴红色头盔的骑手"]
-            conf:   置信度阈值（None 则使用 config 默认值）
-
-        Returns:
-            List[DetectionResult]，每个元素对应一个检测框
-        """
-        if not texts:
+        image: str | Path | np.ndarray,
+        texts: Sequence[str],
+        conf: float | None = None,
+    ) -> list[DetectionResult]:
+        """Detect configured prompts in one local image or BGR frame."""
+        with self._state_lock:
+            is_closed = self._closed
+        if is_closed:
+            raise RuntimeError("Open-vocabulary detector is closed")
+        prompts = self._normalize_prompts(texts)
+        if not prompts:
             return []
-
-        effective_conf = conf if conf is not None else self._conf
-
-        # 惰性初始化，首次调用时决定运行模式
-        if self._mode == "uninitialized":
-            self._initialize()
-
-        if self._mode == "yolo_world":
-            return self._detect_yolo_world(image, texts, effective_conf)
-        elif self._mode == "filter":
-            return self._detect_filter(image, texts, effective_conf)
-        else:  # vlm
-            return self._detect_vlm(image, texts)
-
-    def get_mode(self) -> str:
-        """返回当前运行模式。"""
-        if self._mode == "uninitialized":
-            self._initialize()
-        return self._mode
-
-    # ------------------------------------------------------------------
-    # 初始化与模式选择
-    # ------------------------------------------------------------------
-
-    def _initialize(self) -> None:
-        """按优先级尝试初始化，确定最优运行模式。"""
-        # 尝试模式 1：YOLO-World
-        if self._try_init_yolo_world():
-            self._mode = "yolo_world"
-            logger.info("[OpenVocabDetector] ✅ 运行模式: YOLO-World (零样本)")
-            return
-
-        # 尝试模式 2：标准 YOLOv8 + 类名过滤
-        if self._try_init_fallback_yolo():
-            self._mode = "filter"
-            logger.warning(
-                "[OpenVocabDetector] ⚠️ YOLO-World 不可用，降级为: YOLOv8 + 类名过滤\n"
-                f"提示: 下载权重文件 '{self._world_weights}' 以启用零样本检测"
-            )
-            return
-
-        # 最终降级：VLM 模式
-        self._mode = "vlm"
-        logger.warning(
-            "[OpenVocabDetector] ⚠️ 双重降级至 VLM 模式（最慢但最灵活）\n"
-            "建议安装 ultralytics 并下载 yolov8s-world.pt 以获得最佳性能"
+        source = self._validate_image(image)
+        effective_confidence = _probability(
+            self._conf if conf is None else conf,
+            "conf",
         )
 
-    def _try_init_yolo_world(self) -> bool:
-        """尝试加载 YOLO-World 模型，成功返回 True。"""
-        # 优先使用 PathHelper 解析路径（如果 cfg 可用）
-        weights_path = Path(self._world_weights)
-        if not weights_path.exists():
-            # 尝试在 yolov8/weights/ 下查找
-            try:
-                from yolov8.utils.common.env_config import ConfigManager
-                from yolov8.utils.common.path import PathHelper
-                ph = PathHelper(ConfigManager())
-                resolved = ph.get_model_dir() / weights_path.name
-                if resolved.exists():
-                    weights_path = resolved
-            except Exception:
-                pass
+        with self._state_lock:
+            self._statistics["total_detections"] += 1
+        self._initialize()
 
-        if not weights_path.exists():
-            logger.debug(f"[OpenVocabDetector] YOLO-World 权重不存在: {weights_path}")
+        with self._inference_lock:
+            while True:
+                mode = self.get_mode()
+                try:
+                    if mode == "yolo_world":
+                        results = self._detect_yolo_world(
+                            source, prompts, effective_confidence
+                        )
+                    elif mode == "filter":
+                        results = self._detect_filter(
+                            source, prompts, effective_confidence
+                        )
+                    elif mode == "vlm":
+                        results = self._detect_vlm(
+                            source, prompts, effective_confidence
+                        )
+                    else:
+                        raise RuntimeError(
+                            "No open-vocabulary detection backend is available"
+                        )
+                except Exception as exc:
+                    self.logger.error(
+                        "Open-vocabulary %s inference failed: %s",
+                        mode,
+                        exc,
+                    )
+                    if self._transition_after_failure(mode):
+                        continue
+                    with self._state_lock:
+                        self._statistics["failed_detections"] += 1
+                    return []
+
+                with self._state_lock:
+                    self._statistics["successful_detections"] += 1
+                return results
+
+    def get_mode(self) -> str:
+        """Return the initialized backend mode."""
+        with self._state_lock:
+            is_closed = self._closed
+            mode = self._mode
+        if is_closed:
+            return mode
+        self._initialize()
+        with self._state_lock:
+            return self._mode
+
+    def _initialize(self) -> None:
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("Open-vocabulary detector is closed")
+            if self._mode != "uninitialized":
+                return
+            if self._try_init_yolo_world():
+                self._mode = "yolo_world"
+                self.logger.info("Open-vocabulary mode: YOLO-World")
+                return
+            if self._try_init_fallback_yolo():
+                self._mode = "filter"
+                self.logger.warning(
+                    "YOLO-World unavailable; using standard YOLO class filtering"
+                )
+                return
+            if self.settings.allow_vlm_fallback:
+                self._mode = "vlm"
+                self.logger.warning(
+                    "Local detection models unavailable; using VLM fallback"
+                )
+            else:
+                self._mode = "unavailable"
+                self.logger.error("No open-vocabulary backend is available")
+
+    def _resolve_weight_file(self, configured: str | Path) -> Path | None:
+        resolved = resolve_runtime_path(configured)
+        return resolved if resolved.is_file() else None
+
+    def _try_init_yolo_world(self) -> bool:
+        weights = self._resolve_weight_file(self.settings.world_weights)
+        if weights is None:
+            self.logger.debug(
+                "YOLO-World weights do not exist: %s",
+                self.settings.world_weights,
+            )
             return False
-            
         try:
-            from ultralytics import YOLOWorld
-            self._model = YOLOWorld(str(weights_path))
-            logger.debug(f"[OpenVocabDetector] YOLO-World 权重加载成功: {weights_path}")
-            return True
-        except (ImportError, AttributeError):
-            logger.debug("[OpenVocabDetector] 当前 ultralytics 版本不支持 YOLOWorld")
+            self._model = self._world_model_factory(str(weights))
+        except (ImportError, AttributeError) as exc:
+            self.logger.debug("YOLO-World is unavailable: %s", exc)
+            self._model = None
             return False
         except Exception as exc:
-            logger.debug(f"[OpenVocabDetector] YOLO-World 加载失败: {exc}")
+            self.logger.debug("YOLO-World loading failed: %s", exc)
+            self._model = None
             return False
+        return True
 
     def _try_init_fallback_yolo(self) -> bool:
-        """尝试加载标准 YOLOv8 作为降级模型，成功返回 True。"""
-        try:
-            from ultralytics import YOLO
-            weights = self._base_weights
-            if not Path(weights).exists():
-                weights = "yolov8/weights/yolov8n.pt"  # 使用统一模型目录中的最小模型
-            self._fallback_model = YOLO(weights)
+        if self._fallback_model is not None:
             return True
+        weights = self._resolve_weight_file(self.settings.fallback_weights)
+        if weights is None:
+            self.logger.debug(
+                "Fallback YOLO weights do not exist: %s",
+                self.settings.fallback_weights,
+            )
+            return False
+        try:
+            self._fallback_model = self._fallback_model_factory(str(weights))
         except Exception as exc:
-            logger.debug(f"[OpenVocabDetector] 标准 YOLOv8 也加载失败: {exc}")
+            self.logger.debug("Fallback YOLO loading failed: %s", exc)
+            self._fallback_model = None
+            return False
+        return True
+
+    def _transition_after_failure(self, failed_mode: str) -> bool:
+        with self._state_lock:
+            self._statistics["backend_failures"] += 1
+            if (
+                failed_mode == "yolo_world"
+                and self.settings.fallback_on_inference_error
+                and self._try_init_fallback_yolo()
+            ):
+                self._mode = "filter"
+                self._statistics["fallback_transitions"] += 1
+                return True
+            if (
+                failed_mode in {"yolo_world", "filter"}
+                and self.settings.allow_vlm_fallback
+            ):
+                self._mode = "vlm"
+                self._statistics["fallback_transitions"] += 1
+                return True
+            self._mode = "unavailable"
             return False
 
-    # ------------------------------------------------------------------
-    # 三种检测实现
-    # ------------------------------------------------------------------
+    def _prediction_kwargs(self, confidence: float) -> dict[str, Any]:
+        return {
+            "conf": confidence,
+            "iou": self.settings.iou,
+            "imgsz": self.settings.image_size,
+            "device": self.settings.device,
+            "half": self.settings.half,
+            "verbose": False,
+        }
 
     def _detect_yolo_world(
         self,
-        image: Union[str, np.ndarray],
-        texts: List[str],
+        image: str | np.ndarray,
+        texts: Sequence[str],
         conf: float,
-    ) -> List[DetectionResult]:
-        """使用 YOLO-World 进行真正的开放词汇检测。"""
-        try:
-            # 动态设置检测类别文本
-            self._model.set_classes(texts)
-            raw = self._model.predict(
-                image,
-                conf=conf,
-                imgsz=self._imgsz,
-                verbose=False,
-            )
-            return self._parse_yolo_results(raw, texts)
-        except Exception as exc:
-            logger.error(f"[OpenVocabDetector] YOLO-World 推理失败: {exc}")
-            return []
+    ) -> list[DetectionResult]:
+        if self._model is None:
+            raise RuntimeError("YOLO-World model is not initialized")
+        self._model.set_classes(list(texts))
+        raw = self._model.predict(image, **self._prediction_kwargs(conf))
+        return self._parse_yolo_results(raw, texts)
 
     def _detect_filter(
         self,
-        image: Union[str, np.ndarray],
-        texts: List[str],
+        image: str | np.ndarray,
+        texts: Sequence[str],
         conf: float,
-    ) -> List[DetectionResult]:
-        """标准 YOLOv8 推理 + 关键词过滤（对预定义类名有效）。"""
-        try:
-            raw = self._fallback_model.predict(
-                image,
-                conf=conf,
-                imgsz=self._imgsz,
-                verbose=False,
-            )
-            all_results = self._parse_yolo_results(raw, None)
-            # 按用户指定文本做模糊过滤
-            texts_lower = [t.lower() for t in texts]
-            filtered = [
-                r for r in all_results
-                if any(
-                    t in r.class_name.lower() or r.class_name.lower() in t
-                    for t in texts_lower
+    ) -> list[DetectionResult]:
+        if self._fallback_model is None:
+            raise RuntimeError("Fallback YOLO model is not initialized")
+        raw = self._fallback_model.predict(
+            image,
+            **self._prediction_kwargs(conf),
+        )
+        detections = self._parse_yolo_results(raw, None)
+        filtered: list[DetectionResult] = []
+        for detection in detections:
+            prompt = match_prompt(detection.class_name, texts)
+            if prompt is not None:
+                filtered.append(
+                    replace(detection, prompt_matched=prompt)
                 )
-            ]
-            return filtered
-        except Exception as exc:
-            logger.error(f"[OpenVocabDetector] YOLOv8 降级推理失败: {exc}")
-            return []
+        return filtered
 
     def _detect_vlm(
         self,
-        image: Union[str, np.ndarray],
-        texts: List[str],
-    ) -> List[DetectionResult]:
-        """
-        用 VLM（Gemini/Claude/LLaVA）做语义检测（最终兜底）。
-        VLM 不能返回精确 BBox，此模式返回类别结论而非精确坐标。
-        """
-        try:
-            from yolov8.vlm.vlm_router import VLMRouter
-            from yolov8.vlm.vlm_schema import VLMRequest
+        image: str | np.ndarray,
+        texts: Sequence[str],
+        conf: float,
+    ) -> list[DetectionResult]:
+        from yolov8.vlm.vlm_schema import VLMRequest
 
-            targets = "、".join(texts)
-            prompt = (
+        if self._vlm_router is None:
+            self._vlm_router = self._vlm_router_factory(self._cfg)
+        targets = "、".join(texts)
+        request = VLMRequest(
+            prompt=(
                 f"请判断图中是否出现以下目标：{targets}。\n"
-                "对于每个出现的目标，请按格式回复：目标名称|置信度(0.0-1.0)\n"
-                "每行一个，没有出现的目标不要列出。"
+                "每个出现的目标按“目标名称|置信度(0.0-1.0)”输出，"
+                "每行一个；未出现的目标不要输出。"
+            ),
+            frame=image if isinstance(image, np.ndarray) else None,
+            image_path=image if isinstance(image, str) else None,
+            max_tokens=self.settings.vlm_max_tokens,
+        )
+        response = self._vlm_router.query(request)
+        if not getattr(response, "success", False):
+            raise RuntimeError(
+                getattr(response, "error_message", "") or "VLM query failed"
             )
-            request = VLMRequest(prompt=prompt)
-            if isinstance(image, str):
-                setattr(request, "image_path", image)
-
-            router = VLMRouter(self._cfg)
-            response = router.query(request)
-
-            if not response.success:
-                return []
-
-            results = []
-            for line in (response.raw_text or "").strip().split("\n"):
-                parts = line.strip().split("|")
-                if len(parts) >= 2:
-                    try:
-                        name = parts[0].strip()
-                        conf = float(parts[1].strip())
-                        results.append(DetectionResult(
-                            class_name=name,
-                            conf=conf,
-                            bbox_xyxy=[],   # VLM 模式无精确坐标
-                            prompt_matched=name,
-                        ))
-                    except ValueError:
-                        continue
-            return results
-        except Exception as exc:
-            logger.error(f"[OpenVocabDetector] VLM 检测失败: {exc}")
-            return []
-
-    # ------------------------------------------------------------------
-    # 解析 YOLO 原始结果为标准字典
-    # ------------------------------------------------------------------
+        return parse_vlm_response(
+            response,
+            texts,
+            confidence_threshold=conf,
+        )
 
     def _parse_yolo_results(
         self,
         raw_results: Any,
-        texts: Optional[List[str]],
-    ) -> List[DetectionResult]:
-        """将 ultralytics 原始 Results 对象解析为标准 DetectionResult 列表。"""
-        detections: List[DetectionResult] = []
-        if not raw_results:
-            return detections
+        texts: Sequence[str] | None,
+    ) -> list[DetectionResult]:
+        return parse_yolo_results(
+            raw_results,
+            texts,
+            logger=self.logger,
+        )
 
-        for result in raw_results:
-            if result.boxes is None or len(result.boxes) == 0:
-                continue
-            h, w = result.orig_shape
-            for box in result.boxes:
-                try:
-                    cls_id = int(box.cls.item())
-                    conf = float(box.conf.item())
-                    x1, y1, x2, y2 = [float(v) for v in box.xyxy[0].cpu().numpy()]
+    def _normalize_prompts(self, texts: Sequence[str]) -> list[str]:
+        if isinstance(texts, (str, bytes)) or not isinstance(texts, Sequence):
+            raise TypeError("texts must be a sequence of non-empty strings")
+        if len(texts) > self.settings.max_prompts:
+            raise ValueError(
+                f"texts exceeds the configured limit of {self.settings.max_prompts}"
+            )
+        prompts: list[str] = []
+        seen: set[str] = set()
+        for index, text in enumerate(texts):
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"texts[{index}] must be a non-empty string")
+            normalized = text.strip()
+            key = normalized.casefold()
+            if key not in seen:
+                prompts.append(normalized)
+                seen.add(key)
+        return prompts
 
-                    class_name = (
-                        result.names.get(cls_id, str(cls_id))
-                        if hasattr(result, "names") and result.names
-                        else str(cls_id)
-                    )
-
-                    # 归一化 YOLO 格式
-                    cx = (x1 + x2) / 2.0 / w
-                    cy = (y1 + y2) / 2.0 / h
-                    bw = (x2 - x1) / w
-                    bh = (y2 - y1) / h
-                    bbox_norm = [cx, cy, bw, bh]
-
-                    prompt_matched = texts[cls_id] if texts and cls_id < len(texts) else class_name
-
-                    detections.append(DetectionResult(
-                        class_name=class_name,
-                        conf=conf,
-                        bbox_xyxy=[x1, y1, x2, y2],
-                        bbox_norm=bbox_norm,
-                        prompt_matched=prompt_matched,
-                    ))
-                except Exception as exc:
-                    logger.debug(f"[OpenVocabDetector] 解析单个检测框失败: {exc}")
-
-        return detections
-
-    # ------------------------------------------------------------------
-    # 配置辅助
-    # ------------------------------------------------------------------
+    @staticmethod
+    def _validate_image(image: str | Path | np.ndarray) -> str | np.ndarray:
+        if isinstance(image, (str, Path)):
+            if not str(image).strip():
+                raise ValueError("image path must not be empty")
+            path = Path(image).expanduser().resolve()
+            if not path.is_file():
+                raise FileNotFoundError(f"image file does not exist: {path}")
+            return str(path)
+        if not isinstance(image, np.ndarray):
+            raise TypeError("image must be a file path or numpy array")
+        if image.size == 0 or image.ndim not in {2, 3}:
+            raise ValueError("image array must be a non-empty 2D or 3D frame")
+        if image.ndim == 3 and image.shape[2] not in {1, 3, 4}:
+            raise ValueError("image array must have 1, 3, or 4 channels")
+        if not (
+            np.issubdtype(image.dtype, np.integer)
+            or np.issubdtype(image.dtype, np.floating)
+        ):
+            raise TypeError("image array must have an integer or floating dtype")
+        if np.issubdtype(image.dtype, np.floating) and not np.isfinite(image).all():
+            raise ValueError("image array must contain only finite values")
+        return image
 
     def _cfg_get(self, key: str, default: Any) -> Any:
         if self._cfg is None:
             return default
+        if isinstance(self._cfg, Mapping):
+            if key in self._cfg:
+                return self._cfg[key]
+            value: Any = self._cfg
+            for part in key.split("."):
+                if not isinstance(value, Mapping) or part not in value:
+                    return default
+                value = value[part]
+            return value
+        getter = getattr(self._cfg, "get", None)
+        if not callable(getter):
+            return default
         try:
-            return self._cfg.get(key, default=default)
-        except Exception:
+            return getter(key, default)
+        except TypeError:
+            try:
+                return getter(key, default=default)
+            except (KeyError, TypeError, ValueError):
+                return default
+        except (KeyError, ValueError):
             return default
 
+    def close(self) -> bool:
+        """Release initialized backend resources and reject future inference."""
+        with self._inference_lock, self._state_lock:
+            if self._closed:
+                return True
+            success = True
+            for backend in (self._model, self._fallback_model, self._vlm_router):
+                close = getattr(backend, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        self.logger.warning(
+                            "Open-vocabulary backend cleanup failed",
+                            exc_info=True,
+                        )
+                        success = False
+            self._model = None
+            self._fallback_model = None
+            self._vlm_router = None
+            self._mode = "closed"
+            self._closed = True
+            return success
 
-__all__ = [
-    "OpenVocabDetector",
-    "DetectionResult",
-]
+    def get_statistics(self) -> dict[str, int | float | str]:
+        with self._state_lock:
+            statistics: dict[str, int | float | str] = dict(self._statistics)
+            statistics["mode"] = self._mode
+        statistics["success_rate"] = (
+            statistics["successful_detections"] / statistics["total_detections"]
+            if statistics["total_detections"]
+            else 0.0
+        )
+        return statistics
+
+    def reset_statistics(self) -> None:
+        with self._state_lock:
+            self._statistics = dict.fromkeys(_STATISTIC_NAMES, 0)
+
+    def __enter__(self) -> "OpenVocabDetector":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.close()
+
+
+__all__ = ["DetectionResult", "OpenVocabDetector"]

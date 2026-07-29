@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """State and list-payload helpers for ops feature hub compatibility modules."""
+
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from yolov8.utils.ops_feature_hub_compat_common import _now_text, _read_json, _write_json
-from yolov8.utils.ops_feature_hub_constants import *  # noqa: F403
+from yolov8.utils.ops_feature_hub_compat_common import (
+    _now_text,
+    _read_json,
+    _write_json,
+)
+from yolov8.utils.ops_feature_hub_constants import (
+    _OPS_GOVERNANCE_FILE,
+    _OPS_LEDGER_DB_FILE,
+)
 
 __all__ = [
     "_safe_config_get",
@@ -67,7 +75,9 @@ def _write_list_payload(path: Path, key: str, rows: list[dict[str, Any]]) -> Non
     _mark_ops_ledger_sync_pending_for_path(path)
 
 
-def _mark_ops_ledger_sync_pending_for_path(path: Path, reason: str = "台账写入") -> None:
+def _mark_ops_ledger_sync_pending_for_path(
+    path: Path, reason: str = "台账写入"
+) -> None:
     """Mark ledger auto-sync pending after ops-center data is written."""
 
     try:
@@ -80,10 +90,16 @@ def _mark_ops_ledger_sync_pending_for_path(path: Path, reason: str = "台账写�
                 break
         if ops_index < 0:
             return
-        relative = Path(*parts[ops_index + 2:]) if len(parts) > ops_index + 2 else Path()
+        relative = (
+            Path(*parts[ops_index + 2 :]) if len(parts) > ops_index + 2 else Path()
+        )
         if resolved.name in {_OPS_GOVERNANCE_FILE, _OPS_LEDGER_DB_FILE}:
             return
-        if relative.parts and relative.parts[0] in {"archive", "restored_layers", "ledger_sqlite"}:
+        if relative.parts and relative.parts[0] in {
+            "archive",
+            "restored_layers",
+            "ledger_sqlite",
+        }:
             return
         root = Path(*parts[:ops_index]) if ops_index > 0 else resolved.anchor
         governance_path = Path(root) / "runs" / "ops_center" / _OPS_GOVERNANCE_FILE

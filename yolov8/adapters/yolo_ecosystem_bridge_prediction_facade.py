@@ -11,7 +11,6 @@ from yolov8.adapters.yolo_ecosystem_bridge_readiness import BRIDGED_ECOSYSTEM_FA
 from yolov8.adapters.yolo_ecosystem_bridge_common import (
     _ecosystem_env_overrides,
     _ecosystem_run_name,
-    _normalize_device,
     _resolve_darknet_cfg,
     _resolve_ppyoloe_cfg,
     _resolve_yolor_cfg,
@@ -25,7 +24,6 @@ from yolov8.adapters.yolo_ecosystem_bridge_predict import (
     _prediction_payload_to_results,
     _resolve_ppyoloe_infer_entry,
     _resolve_yolor_detect_entry,
-    _resolve_yolo_nas_source_root,
     _resolve_yolox_demo_entry,
 )
 

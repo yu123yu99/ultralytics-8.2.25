@@ -79,7 +79,7 @@ def test_main_window_dialog_factory_integration(qapp, skip_if_no_display, qtbot,
     - 使用 monkeypatch 注入一个假的对话框类
     """
     try:
-        from yolov8.gui.utils import dialog_factory
+        __import__("yolov8.gui.utils.dialog_factory")
     except Exception as e:
         pytest.skip(f"无法导入 dialog_factory: {e}")
     MainWindow = _load_main_window(monkeypatch)

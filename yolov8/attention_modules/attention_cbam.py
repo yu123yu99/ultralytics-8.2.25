@@ -45,7 +45,9 @@ class SpatialAttention(nn.Module):
     def __init__(self, kernel_size: int = 7) -> None:
         super().__init__()
         padding = (kernel_size - 1) // 2
-        self.conv = nn.Conv2d(2, 1, kernel_size=kernel_size, padding=padding, bias=False)
+        self.conv = nn.Conv2d(
+            2, 1, kernel_size=kernel_size, padding=padding, bias=False
+        )
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -57,7 +59,9 @@ class SpatialAttention(nn.Module):
 
 
 class CBAMBlock(nn.Module):
-    def __init__(self, channels: int, reduction: int = 16, spatial_kernel: int = 7) -> None:
+    def __init__(
+        self, channels: int, reduction: int = 16, spatial_kernel: int = 7
+    ) -> None:
         super().__init__()
         self.ca = ChannelAttention(channels, reduction=reduction)
         self.sa = SpatialAttention(kernel_size=spatial_kernel)
@@ -71,30 +75,29 @@ class CBAMBlock(nn.Module):
 def register_attention(
     model: Any,
     layer_indices: Optional[List[int]] = None,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
 ) -> None:
     """
     为 YOLO 模型注册 CBAM 注意力模块。
 
     - 默认对若干 deeper 层（例如 6, 8, 10）挂载 CBAM；
     - 这些层通常是骨干网络中较深的特征层，对检测效果影响较大。
-    
+
     Args:
         model: YOLO 模型实例
         layer_indices: 自定义层索引列表，如 [6, 8, 10]。如果为None，使用默认值 [6, 8, 10]
         logger: 日志记录器
     """
     from yolov8.attention_modules.attention_utils import register_attention_to_layers
-    
+
     register_attention_to_layers(
         model=model,
         attention_block_class=CBAMBlock,
         attention_name="CBAM",
         default_indices=[6, 8, 10],
         layer_indices=layer_indices,
-        logger=logger
+        logger=logger,
     )
 
 
 __all__ = ["register_attention", "CBAMBlock"]
-

@@ -9,11 +9,13 @@
 """
 from __future__ import annotations
 
+from typing import ClassVar
+
 from PySide6.QtCore    import Qt, Signal
-from PySide6.QtGui     import QIcon, QPainter
+from PySide6.QtGui     import QPainter
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QPushButton,
-    QSpacerItem, QSizePolicy, QLabel
+    QLabel
 )
 from yolov8.gui.widgets.nav_icons import SVG_ICONS as _SVG_ICONS
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
@@ -28,6 +30,7 @@ class _NavButton(QPushButton):
         super().__init__(parent)
         self.setObjectName("NavBtn")
         self._label = label
+        self.setAccessibleName(label)
         self.setToolTip(label)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -199,7 +202,7 @@ class NavBar(QFrame):
     _NAV_WIDTH   = 160    # 初始宽度（展开状）
 
     # 分类结构: (分类标题, default_expanded, [(page_id, label, icon_key), ...])
-    _SECTIONS: list[tuple[str, bool, list[tuple[str, str, str]]]] = [
+    _SECTIONS: ClassVar[list[tuple[str, bool, list[tuple[str, str, str]]]]] = [
         ("推理 & 检测", True, [
             ("home",        "主控台",       "home"),
             ("production_dashboard", "生产驾驶舱", "profiler"),
@@ -239,7 +242,7 @@ class NavBar(QFrame):
             ("settings",         "系统设置",     "settings"),
         ]),
     ]
-    _PAGE_ALIASES = {
+    _PAGE_ALIASES: ClassVar[dict[str, str]] = {
         "dataset_mix": "dataset",
         "export": "model_delivery",
         "prune": "model_delivery",

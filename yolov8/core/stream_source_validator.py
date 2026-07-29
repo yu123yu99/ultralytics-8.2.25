@@ -3,10 +3,11 @@
 """Runtime validation helpers for camera and RTSP sources."""
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable
 from uuid import uuid4
 
 from yolov8.core.rtsp_stream_manager import RTSPStreamManager
@@ -36,11 +37,46 @@ def classify_stream_source(source: object) -> str:
     lowered = text.lower()
     if lowered.startswith("rtsp://"):
         return "rtsp"
-    if lowered.startswith(("http://", "https://")):
+    if lowered.startswith(
+        (
+            "http://",
+            "https://",
+            "rtmp://",
+            "rtmps://",
+            "srt://",
+            "udp://",
+            "tcp://",
+        )
+    ):
         return "network"
     if text and Path(text).suffix:
         return "file"
     return "unknown"
+
+
+def validate_stream_parameters(
+    *,
+    timeout_sec: float,
+    min_frames: int,
+    fps_target: float,
+    soak_sec: float = 0.0,
+) -> tuple[float, int, float, float]:
+    """Normalize and validate stream-check timing and frame requirements."""
+    timeout = float(timeout_sec)
+    frames = int(min_frames)
+    fps = float(fps_target)
+    soak = float(soak_sec)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout_sec must be a finite positive number")
+    if frames < 1:
+        raise ValueError("min_frames must be at least 1")
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("fps_target must be a finite positive number")
+    if not math.isfinite(soak) or soak < 0:
+        raise ValueError("soak_sec must be a finite non-negative number")
+    if soak > timeout:
+        raise ValueError("soak_sec must not exceed timeout_sec")
+    return timeout, frames, fps, soak
 
 
 def _as_list(value: object) -> list[str]:
@@ -70,27 +106,39 @@ def validate_stream_source(
     soak_sec: float = 0.0,
     manager_factory: Callable[[], RTSPStreamManager] = RTSPStreamManager,
 ) -> StreamValidationResult:
+    timeout_sec, min_frames, fps_target, soak_sec = validate_stream_parameters(
+        timeout_sec=timeout_sec,
+        min_frames=min_frames,
+        fps_target=fps_target,
+        soak_sec=soak_sec,
+    )
     start = time.monotonic()
     channel_id = f"validate-{uuid4().hex[:8]}"
     manager = manager_factory()
     manager.add_stream(channel_id, source, label=label or classify_stream_source(source), fps_target=fps_target)
     started = manager.start_stream(channel_id)
     if not started:
+        statuses = manager.get_status()
+        status = statuses[0] if statuses else {}
+        error = str(status.get("error_msg", "") or "stream did not start")
+        reconnect_count = int(status.get("reconnect_count", 0) or 0)
+        manager.stop_stream(channel_id)
         return StreamValidationResult(
             source=str(source),
             label=label,
             ok=False,
             frames_seen=0,
-            duration_sec=0.0,
-            error="stream did not start",
+            duration_sec=round(time.monotonic() - start, 3),
+            error=error,
+            reconnect_count=reconnect_count,
         )
 
     frames_seen = 0
     error = ""
     reconnect_count = 0
     try:
-        observation_sec = max(float(soak_sec), 0.0)
-        deadline = start + max(float(timeout_sec), observation_sec, 0.0)
+        observation_sec = soak_sec
+        deadline = start + timeout_sec
         while time.monotonic() < deadline:
             statuses = manager.get_status()
             status = statuses[0] if statuses else {}
@@ -98,7 +146,7 @@ def validate_stream_source(
             reconnect_count = max(reconnect_count, int(status.get("reconnect_count", 0) or 0))
             error = str(status.get("error_msg", "") or error)
             observed_for = time.monotonic() - start
-            if frames_seen >= max(int(min_frames), 1) and observed_for >= observation_sec:
+            if frames_seen >= min_frames and observed_for >= observation_sec:
                 break
             time.sleep(0.05)
     finally:
@@ -110,7 +158,7 @@ def validate_stream_source(
         error = str(status.get("error_msg", "") or error)
 
     duration = time.monotonic() - start
-    ok = frames_seen >= max(int(min_frames), 1)
+    ok = frames_seen >= min_frames
     if not ok and not error:
         error = f"timed out before receiving {min_frames} frame(s)"
     return StreamValidationResult(
@@ -156,6 +204,7 @@ __all__ = [
     "StreamValidationTarget",
     "classify_stream_source",
     "collect_configured_stream_targets",
+    "validate_stream_parameters",
     "validate_configured_stream_sources",
     "validate_stream_source",
 ]

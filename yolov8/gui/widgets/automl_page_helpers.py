@@ -96,7 +96,7 @@ class _AutoMLThread(QThread):
                     try:
                         self._signal.emit(self.format(record))
                     except Exception:
-                        pass
+                        self.handleError(record)
 
             handler = _GuiHandler(self.log_line)
             handler.setFormatter(logging.Formatter("%(levelname)s | %(message)s"))

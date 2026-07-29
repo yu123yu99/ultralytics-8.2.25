@@ -8,7 +8,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import yaml
 
@@ -64,6 +64,8 @@ def iter_image_files(
     directory: str | Path,
     recursive: bool = False,
     config: Optional[Any] = None,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> list[Path]:
     """Return configured image files in a deterministic order."""
     root = Path(directory)
@@ -74,11 +76,13 @@ def iter_image_files(
         return [root] if root.suffix.lower() in extensions else []
 
     pattern = "**/*" if recursive else "*"
-    return sorted(
-        path
-        for path in root.glob(pattern)
-        if path.is_file() and path.suffix.lower() in extensions
-    )
+    image_files: list[Path] = []
+    for path in root.glob(pattern):
+        if should_cancel is not None and should_cancel():
+            raise RuntimeError("Dataset operation was cancelled")
+        if path.is_file() and path.suffix.lower() in extensions:
+            image_files.append(path)
+    return sorted(image_files)
 
 
 def index_image_files_by_stem(

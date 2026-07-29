@@ -7,72 +7,17 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Iterator
+from typing import Any, Iterator
 
 from PySide6.QtCore import QObject, QThread, QTimer
 from PySide6.QtWidgets import QApplication, QWidget
 
-
-PAGE_STYLE = """
-QWidget {
-    background: #0B1020;
-    color: #E5E7EB;
-}
-QFrame#GuardCard {
-    background: #111827;
-    border: 1px solid #1F2937;
-    border-radius: 12px;
-}
-QLabel#GuardTitle {
-    color: #00E5FF;
-    font-size: 20px;
-    font-weight: 800;
-}
-QLabel#MutedText {
-    color: #9CA3AF;
-    font-size: 11px;
-}
-QPushButton#BtnPrimary {
-    background: #00E5FF;
-    color: #04111F;
-    border: none;
-    border-radius: 8px;
-    padding: 8px 14px;
-    font-weight: 700;
-}
-QPushButton#BtnSecondary {
-    background: #1F2937;
-    color: #D1D5DB;
-    border: 1px solid #374151;
-    border-radius: 8px;
-    padding: 8px 12px;
-    font-weight: 600;
-}
-QPushButton#BtnSecondary:hover {
-    border-color: #00E5FF;
-    color: #00E5FF;
-}
-QTableWidget {
-    background: #080B14;
-    color: #D1D5DB;
-    border: 1px solid #1F2937;
-    border-radius: 8px;
-    gridline-color: #1F2937;
-}
-QHeaderView::section {
-    background: #111827;
-    color: #9CA3AF;
-    border: none;
-    padding: 6px;
-}
-QTextEdit {
-    background: #080B14;
-    color: #D1D5DB;
-    border: 1px solid #1F2937;
-    border-radius: 8px;
-    font-size: 12px;
-}
-"""
+from yolov8.utils.runtime_resource_snapshot import (
+    RuntimeGuardThresholds,
+    build_runtime_resource_warnings,
+    collect_runtime_resource_snapshot,
+    format_gpu_summary,
+)
 
 
 @dataclass(slots=True)
@@ -84,6 +29,20 @@ class RuntimeGuardSnapshot:
     memory_mb: float = 0.0
     cpu_percent: float = 0.0
     gpu_summary: str = "未检测到 CUDA"
+    gpu_available: bool = False
+    gpu_provider: str = "unavailable"
+    gpu_memory_pct: float | None = None
+    gpu_memory_scope: str = "unavailable"
+    gpu_temperature_c: float | None = None
+    gpu_temperature_provider: str = ""
+    thermal_state: str = "unavailable"
+    hardware_watchdog_running: bool = False
+    inference_gateway_available: bool = False
+    inference_memory_alert_active: bool = False
+    inference_degraded: bool = False
+    inference_pressure_episode_id: str = ""
+    inference_cleanup_count: int = 0
+    inference_cleanup_attempt_count: int = 0
     fps: float = 0.0
     top_level_windows: int = 0
     qt_widget_count: int = 0
@@ -104,6 +63,10 @@ class RuntimeGuardSnapshot:
         if self.warnings:
             return f"需要关注 {len(self.warnings)} 项"
         return "运行平稳"
+
+    @property
+    def has_gpu_metrics(self) -> bool:
+        return self.gpu_available or "CUDA 可用" in self.gpu_summary
 
 
 def format_duration(seconds: float) -> str:
@@ -145,6 +108,7 @@ def collect_runtime_guard_snapshot(
     *,
     app_started_at: float | None = None,
     fps: float = 0.0,
+    config: Any = None,
 ) -> RuntimeGuardSnapshot:
     """采集 GUI 运行时、Qt 对象、线程、定时器、内存与显存状态。"""
     checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -152,6 +116,7 @@ def collect_runtime_guard_snapshot(
     suggestions: list[str] = []
     memory_mb = 0.0
     cpu_percent = 0.0
+    thresholds = RuntimeGuardThresholds.from_config(config)
 
     try:
         import psutil
@@ -163,19 +128,15 @@ def collect_runtime_guard_snapshot(
         warnings.append("未安装 psutil，内存、CPU 与线程统计只能使用基础信息。")
         suggestions.append("建议在项目环境中安装 psutil，用于长期运行资源采样。")
 
-    gpu_summary = "未检测到 CUDA"
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            free_mb, total_mb = torch.cuda.mem_get_info()
-            gpu_summary = f"CUDA 可用，显存剩余 {free_mb / (1024 ** 2):.0f} MB / 总计 {total_mb / (1024 ** 2):.0f} MB"
-        else:
-            warnings.append("未检测到 CUDA，生产推理可能回退到 CPU。")
-            suggestions.append("如果现场依赖 GPU 推理，请在项目健康中心执行一键实机自检。")
-    except Exception:
-        warnings.append("无法读取 CUDA 状态。")
-        suggestions.append("建议检查 PyTorch 与显卡驱动是否匹配。")
+    resource_snapshot = collect_runtime_resource_snapshot(config)
+    runtime_state = resource_snapshot.to_dict()
+    gpu_summary = format_gpu_summary(resource_snapshot)
+    resource_warnings, resource_suggestions = build_runtime_resource_warnings(
+        resource_snapshot,
+        thresholds,
+    )
+    warnings.extend(resource_warnings)
+    suggestions.extend(resource_suggestions)
 
     app = QApplication.instance()
     top_levels = list(app.topLevelWidgets()) if app is not None else []
@@ -242,25 +203,24 @@ def collect_runtime_guard_snapshot(
     uptime_s = max(time.time() - float(app_started_at or time.time()), 0.0)
     fps_value = float(fps or 0.0)
 
-    if memory_mb > 4096:
+    if memory_mb > thresholds.memory_warning_mb:
         warnings.append(f"GUI 当前内存占用 {memory_mb:.0f} MB，建议观察是否存在持续增长。")
         suggestions.append("如果内存持续上升，请优先检查视频流、截图缓存、后台线程和未释放的页面。")
-    if cpu_percent > 90:
+    if cpu_percent > thresholds.cpu_warning_pct:
         warnings.append(f"CPU 占用约 {cpu_percent:.0f}%，建议避开高负载时段训练或验证。")
         suggestions.append("可把训练/验证任务放入资源排队中心，等待资源恢复后再执行。")
-    if fps_value and fps_value < 5:
+    if fps_value and fps_value < thresholds.fps_warning_threshold:
         warnings.append(f"当前 FPS 约 {fps_value:.1f}，建议检查摄像头、模型大小或推理设备。")
         suggestions.append("可按摄像头启用轻量模型、降低分辨率或临时提升告警阈值。")
-    if len(active_timer_ids) > 40:
+    if len(active_timer_ids) > thresholds.active_timer_warning_count:
         warnings.append(f"当前活跃 QTimer 数量为 {len(active_timer_ids)}，建议检查是否存在重复启动的轮询。")
         suggestions.append("关闭不需要的页面后再次采样，确认定时器数量是否下降。")
-    if len(running_qthread_ids) > 8:
+    if len(running_qthread_ids) > thresholds.running_qthread_warning_count:
         warnings.append(f"当前运行中的 QThread 数量为 {len(running_qthread_ids)}，建议检查后台任务是否及时结束。")
         suggestions.append("优先检查训练、模型导入、摄像头扫描和健康检查线程的关闭逻辑。")
-    if tray_count > 1:
+    if tray_count > thresholds.tray_warning_count:
         warnings.append(f"检测到 {tray_count} 个系统托盘管理器，可能存在窗口关闭后资源未释放。")
         suggestions.append("建议关闭并重启 GUI，若仍重复出现请检查 MainWindow.closeEvent。")
-
     if not suggestions:
         suggestions.append("暂无需要处理的运行守护建议，请保持定期采样和日报归档。")
 
@@ -270,6 +230,7 @@ def collect_runtime_guard_snapshot(
         memory_mb=round(memory_mb, 2),
         cpu_percent=round(cpu_percent, 1),
         gpu_summary=gpu_summary,
+        **runtime_state,
         fps=round(fps_value, 2),
         top_level_windows=len(top_levels),
         qt_widget_count=len(widget_ids),
@@ -297,6 +258,9 @@ def build_runtime_guard_snapshot_text(snapshot: RuntimeGuardSnapshot) -> str:
         f"内存占用：{snapshot.memory_mb:.1f} MB",
         f"CPU 占用：{snapshot.cpu_percent:.1f}%",
         f"GPU 状态：{snapshot.gpu_summary}",
+        f"硬件温控：{snapshot.thermal_state}（{'运行中' if snapshot.hardware_watchdog_running else '未运行'}）",
+        f"推理内存保护：{'分辨率降级' if snapshot.inference_degraded else '黄线保护' if snapshot.inference_memory_alert_active else '正常'}",
+        f"压力周期：{snapshot.inference_pressure_episode_id or '-'}，缓存清理 {snapshot.inference_cleanup_count}/{snapshot.inference_cleanup_attempt_count} 次成功",
         f"实时 FPS：{snapshot.fps:.1f}",
         f"顶层窗口：{snapshot.top_level_windows} 个",
         f"Qt 控件：{snapshot.qt_widget_count} 个",
@@ -317,7 +281,7 @@ def build_runtime_guard_snapshot_text(snapshot: RuntimeGuardSnapshot) -> str:
 
 
 __all__ = [
-    "PAGE_STYLE",
+    "RuntimeGuardThresholds",
     "RuntimeGuardSnapshot",
     "build_runtime_guard_snapshot_text",
     "collect_runtime_guard_snapshot",

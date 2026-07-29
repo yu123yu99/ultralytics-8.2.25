@@ -240,15 +240,15 @@ ACDC 主要包含：
 
 输出目录为：
 
-- [../datasets/traffic_intersection_v1](../datasets/traffic_intersection_v1)
+- `../datasets/traffic_intersection_v1`
 
 训练 YAML 为：
 
-- [../datasets/traffic_intersection_v1/data.yaml](../datasets/traffic_intersection_v1/data.yaml)
+- `../datasets/traffic_intersection_v1/data.yaml`
 
 构建结果统计为：
 
-- [../datasets/traffic_intersection_v1/build_summary.json](../datasets/traffic_intersection_v1/build_summary.json)
+- `../datasets/traffic_intersection_v1/build_summary.json`
 
 ---
 

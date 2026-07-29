@@ -12,11 +12,11 @@ OpenGL 3D Radar Widget
 """
 
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSlider
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtGui import QSurfaceFormat
 import numpy as np
-from typing import List, Optional
+from typing import List
 
 # 延迟导入OpenGL
 OpenGL_available = False

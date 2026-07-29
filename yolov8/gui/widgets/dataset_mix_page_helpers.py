@@ -22,41 +22,6 @@ from yolov8.gui.widgets.gui_defaults import get_gui_float_default
 
 logger = logging.getLogger(__name__)
 
-_BG = "#0A0E1A"
-_SURF = "#131B2E"
-_BORDER = "#1A2035"
-_CYAN = "#00E5FF"
-_ERROR = "#EF4444"
-_MUTED = "#6B7280"
-_PRI = "#E2E8F0"
-
-
-def _btn_style(color: str) -> str:
-    return (
-        f"QPushButton {{ background: {color}22; border: 1px solid {color}55; "
-        f"border-radius: 4px; color: {color}; font-size: 11px; font-weight: 600; "
-        "padding: 6px 12px; min-height: 18px; }}"
-        f"QPushButton:hover {{ background: {color}44; }}"
-    )
-
-
-def _group_style(color: str) -> str:
-    return (
-        f"QGroupBox {{ color: #9CA3AF; font-size: 11px; font-weight: 600; "
-        f"border: 1px solid {color}44; border-radius: 8px; margin-top: 8px; padding: 10px; "
-        f"background: #0F1629; }}"
-        f"QGroupBox::title {{ subcontrol-origin: margin; left: 10px; color: {color}; }}"
-    )
-
-
-def _spin_style() -> str:
-    return (
-        "QSpinBox { background: #0A0E1A; color: #E2E8F0; "
-        "border: 1px solid #1A2035; border-radius: 4px; padding: 2px 4px; "
-        "font-size: 11px; }"
-    )
-
-
 class _MixThread(QThread):
     """后台执行数据集混合。"""
 
@@ -124,17 +89,7 @@ class _SourceRow(QFrame):
         super().__init__(parent)
         self._index = index
         self._yaml_path = ""
-        self.setObjectName("Card")
-        self.setStyleSheet(
-            f"""
-            QFrame {{
-                background: {_SURF};
-                border: 1px solid {_BORDER};
-                border-radius: 8px;
-                padding: 4px;
-            }}
-        """
-        )
+        self.setObjectName("DatasetMixSourceRow")
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -143,14 +98,12 @@ class _SourceRow(QFrame):
         layout.setSpacing(10)
 
         self._idx_lbl = QLabel(f"#{self._index + 1}")
-        self._idx_lbl.setStyleSheet(
-            f"color: {_CYAN}; font-weight: bold; font-size: 12px;"
-        )
+        self._idx_lbl.setObjectName("SectionTitle")
         self._idx_lbl.setFixedWidth(26)
         layout.addWidget(self._idx_lbl)
 
         self._path_lbl = QLabel("未选择 data.yaml")
-        self._path_lbl.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+        self._path_lbl.setObjectName("MutedText")
         self._path_lbl.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
@@ -158,7 +111,7 @@ class _SourceRow(QFrame):
 
         btn_pick = QPushButton("浏览")
         apply_action_button_metrics(btn_pick, fixed_width=80)
-        btn_pick.setStyleSheet(_btn_style(_CYAN))
+        btn_pick.setObjectName("BtnSecondary")
         btn_pick.clicked.connect(self._on_pick)
         layout.addWidget(btn_pick)
 
@@ -172,21 +125,11 @@ class _SourceRow(QFrame):
         self._weight_spin.setToolTip(
             "相对权重。最终采样比例会在所有数据源之间自动归一化。"
         )
-        self._weight_spin.setStyleSheet(
-            f"""
-            QDoubleSpinBox {{
-                background: {_BG}; color: {_PRI};
-                border: 1px solid {_BORDER}; border-radius: 4px;
-                padding: 2px 4px; font-size: 11px;
-            }}
-            QDoubleSpinBox:focus {{ border-color: {_CYAN}; }}
-        """
-        )
         layout.addWidget(self._weight_spin)
 
         btn_remove = QPushButton("移除")
         apply_action_button_metrics(btn_remove, fixed_width=60)
-        btn_remove.setStyleSheet(_btn_style(_ERROR))
+        btn_remove.setObjectName("BtnDanger")
         btn_remove.setToolTip("移除这个数据源")
         btn_remove.clicked.connect(lambda: self.remove_requested.emit(self))
         layout.addWidget(btn_remove)
@@ -202,7 +145,7 @@ class _SourceRow(QFrame):
             self._yaml_path = path
             self._path_lbl.setText(Path(path).name)
             self._path_lbl.setToolTip(path)
-            self._path_lbl.setStyleSheet(f"color: {_PRI}; font-size: 11px;")
+            self._path_lbl.setObjectName("StatusSuccessLabel")
 
     def set_index(self, index: int) -> None:
         self._index = index
@@ -220,7 +163,4 @@ class _SourceRow(QFrame):
 __all__ = [
     "_MixThread",
     "_SourceRow",
-    "_btn_style",
-    "_group_style",
-    "_spin_style",
 ]

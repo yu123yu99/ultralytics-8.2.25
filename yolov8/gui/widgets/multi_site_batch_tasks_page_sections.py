@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.multi_site_batch_tasks_page_common import page_attr as _page_attr
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 
 def _build_ui(self) -> None:
@@ -30,7 +31,6 @@ def _build_ui(self) -> None:
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
 
-    header = QHBoxLayout()
     title_box = QVBoxLayout()
     title = QLabel("多站点批量任务中心")
     title.setObjectName("PageTitle")
@@ -39,7 +39,8 @@ def _build_ui(self) -> None:
     subtitle.setObjectName("MutedText")
     subtitle.setWordWrap(True)
     title_box.addWidget(subtitle)
-    header.addLayout(title_box, 1)
+    root.addLayout(title_box)
+    header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
     self._group_combo = QComboBox()
     self._group_combo.currentIndexChanged.connect(self._apply_group_filter)

@@ -10,9 +10,7 @@ from pathlib import Path
 from typing import Any, List
 
 from yolov8.utils.common.error_management import handle_file_errors
-from yolov8.utils.common.file import ensure_file_exists
 
-from yolov8.utils.config_validator import load_config  # 保留以便需要时扩展
 from yolov8.utils.common.standardized_logger import get_logger
 
 logger = get_logger(__name__)
@@ -298,7 +296,7 @@ def export_to_xml(results_list: List[Any], output_path: Path, model_path: str, s
     """导出为XML格式（PASCAL VOC格式）"""
     try:
         from xml.etree.ElementTree import Element, SubElement, tostring
-        from xml.dom import minidom
+        from defusedxml import minidom
 
         root = Element("annotations")
 

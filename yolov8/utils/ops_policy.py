@@ -2,33 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import yolov8.utils.ops_feature_hub as _hub
-from yolov8.utils.ops_policy_metrics import (
-    _estimate_ops_policy_action_manual_minutes,
-    _next_ops_policy_digest_schedule_run,
-    _ops_policy_action_metrics,
-    _ops_policy_estimated_risk_reduction,
-)
-from yolov8.utils.ops_policy_reporting import (
-    _build_ops_policy_digest_inbox_payloads,
-    _find_ops_policy_digest_delivery_template,
-    _write_ops_policy_approval_report,
-)
-from yolov8.utils.ops_policy_storage import (
-    _clear_ops_policy_sync_pause_marker,
-    _list_policy_records,
-    _policy_path,
-    _read_policy_rows,
-    _recent_ops_policy_cooldown_hit,
-    _record_ops_policy_rollback,
-    _run_ops_policy_orchestration_entry,
-    _write_policy_rows,
-)
+from yolov8.utils.ops_operator import resolve_ops_operator
 from yolov8.utils.ops_policy_orchestration import (
     _build_ops_policy_trend_snapshot_impl,
     _list_ops_policy_orchestration_runs_impl,
@@ -78,22 +56,6 @@ from yolov8.utils.ops_policy_approval import (
     _preview_ops_policy_actions_for_approval_impl,
     _reject_ops_policy_approval_impl,
 )
-from yolov8.utils.ops_policy_runtime import (
-    _collect_ops_policy_signals,
-    _execute_ops_policy_actions,
-    _list_policy_camera_inference_policies,
-    _list_policy_field_acceptance_reports,
-    _list_policy_field_acceptance_score_reports,
-    _list_policy_inbox_messages,
-    _list_policy_registry_groups,
-    _list_policy_registry_sites,
-    _list_policy_site_backup_records,
-    _list_policy_unified_models,
-    _match_ops_policy_rule,
-    _ops_policy_signal_source_matches,
-    _save_policy_registry_sites,
-    _sync_ops_policy_inbox,
-)
 from yolov8.utils.ops_feature_hub import (
     FieldDeliveryWizardReport,
     OpsPolicyApprovalPreviewRecord,
@@ -113,6 +75,8 @@ from yolov8.utils.ops_feature_hub import (
     OpsPolicySimulationRecord,
     OpsPolicyTrendSnapshot,
 )
+
+
 def list_ops_policy_rules(
     *,
     project_root: str | Path | None = None,
@@ -517,14 +481,14 @@ def create_ops_policy_approval_from_preview(
     preview_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "???",
+    operator: str | None = None,
     note: str = "",
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
     return _create_ops_policy_approval_from_preview_impl(
         preview_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         note=note,
         conclusion=conclusion,
     )
@@ -543,14 +507,14 @@ def approve_ops_policy_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "???",
+    operator: str | None = None,
     note: str = "",
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
     return _approve_ops_policy_approval_impl(
         approval_id,
         project_root=project_root,
-        operator=operator,
+        operator=resolve_ops_operator(operator),
         note=note,
         conclusion=conclusion,
     )
@@ -560,10 +524,15 @@ def reject_ops_policy_approval(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "???",
+    operator: str | None = None,
     reason: str = "",
 ) -> OpsPolicyApprovalRecord:
-    return _reject_ops_policy_approval_impl(approval_id, project_root=project_root, operator=operator, reason=reason)
+    return _reject_ops_policy_approval_impl(
+        approval_id,
+        project_root=project_root,
+        operator=resolve_ops_operator(operator),
+        reason=reason,
+    )
 
 
 def preview_ops_policy_actions_for_approval(

@@ -3,8 +3,6 @@
 yolov8/tests/test_alert_notifier.py — 告警通知器单元测试
 """
 import time
-import pytest
-from unittest.mock import patch, MagicMock
 
 from yolov8.utils.common.event_bus import event_bus
 from yolov8.core.experimental.self_healing.alert_notifier import alert_notifier

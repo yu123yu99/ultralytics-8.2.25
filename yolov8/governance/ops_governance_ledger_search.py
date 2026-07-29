@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+# SQL predicates are fixed strings assembled in this module; all search values are
+# bound separately through SQLite parameters.
+# ruff: noqa: S608
+
 import json
 import sqlite3
+import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -95,7 +100,7 @@ def _search_ops_center_ledger_impl(
     )
     params.extend([max(int(limit), 1), max(int(offset), 0)])
     results: list[OpsGlobalSearchResult] = []
-    query_started = _hub.time.perf_counter()
+    query_started = time.perf_counter()
     with sqlite3.connect(db_path) as conn:
         _hub._ensure_ops_ledger_schema(conn)
         for row in conn.execute(sql, params).fetchall():
@@ -127,7 +132,7 @@ def _search_ops_center_ledger_impl(
                     tags=[str(module), str(status_value or "")],
                 )
             )
-    duration_ms = (_hub.time.perf_counter() - query_started) * 1000
+    duration_ms = (time.perf_counter() - query_started) * 1000
     if duration_ms >= float(slow_query_threshold_ms or 0):
         _hub.record_ops_ledger_slow_query(
             project_root=root,

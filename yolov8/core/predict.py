@@ -13,24 +13,28 @@ YOLOv8 图像预测脚本
 """
 
 # ✅ 统一导入顺序：标准库 → 第三方库 → 本地模块
-import os
 import sys
-from datetime import datetime
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 # 新的质量系统导入
-from yolov8.utils.common.error_management import handle_model_errors, handle_file_errors
+from yolov8.utils.common.error_management import handle_model_errors
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.config_validator import load_config
-from yolov8.utils.resource_manager import get_resource_manager, managed_gpu_memory, managed_file
+from yolov8.utils.resource_manager import get_resource_manager
 
 # 基础模块导入（轻量级）
 from yolov8.utils.common_init import init_common_modules
 from yolov8.utils.common.file import validate_model_path, ensure_file_exists
+from yolov8.utils.data.image_extensions import iter_image_files
 from yolov8.utils.prediction_cache import create_prediction_cache
 from yolov8.utils.input_validator import create_input_validator
-from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.utils.inference_config import (
+    build_inference_params,
+    get_inference_model_path,
+)
+from yolov8.utils.performance_optimizer import lru_cache_with_ttl
 from yolov8.utils.yolo_family_adapter import (
     infer_model_family,
     is_external_yolo_family,
@@ -43,22 +47,53 @@ from yolov8.core.predict_export import export_results
 from yolov8.core.predict_stats import (
     update_prediction_stat,
     get_prediction_stats_snapshot,
-    get_statistics,
 )
 
 # ✅ 使用新的日志系统
 logger = get_logger(__name__)
 
 # ✅ 延迟初始化：避免导入期副作用
-import threading
 config = None
 resource_manager = None
 path_helper = None
 _init_lock = threading.Lock()
 
 
+def _config_value_with_legacy(config_obj, key: str, legacy_key: str, default: Any):
+    value = config_obj.get(key, default=None)
+    if value is not None:
+        return value
+    return config_obj.get(legacy_key, default=default)
+
+
+def _create_prediction_cache_from_config(config_obj, cache_logger):
+    enabled = _config_value_with_legacy(
+        config_obj,
+        "prediction.cache.enabled",
+        "prediction.enable_cache",
+        False,
+    )
+    if not bool(enabled):
+        return None
+    return create_prediction_cache(
+        max_size=config_obj.get("prediction.cache.max_size", default=1000),
+        ttl=_config_value_with_legacy(
+            config_obj,
+            "prediction.cache.ttl",
+            "prediction.cache_ttl",
+            3600,
+        ),
+        cache_dir=config_obj.get(
+            "prediction.cache.dir", default="cache/predictions"
+        ),
+        hash_method=config_obj.get(
+            "prediction.cache.hash_method", default="sha256"
+        ),
+        logger=cache_logger,
+    )
+
+
 # ✅ 性能优化：添加缓存装饰器
-from yolov8.utils.performance_optimizer import lru_cache_with_ttl
 
 
 @lru_cache_with_ttl(maxsize=1, ttl=3600)  # 缓存1小时
@@ -130,7 +165,7 @@ def main(
 ) -> None:
     """
     YOLOv8模型预测/推理主函数
-    
+
     该函数提供完整的预测流程，支持：
     - 单图像、目录批量、视频、摄像头推理
     - 结果缓存和去重
@@ -138,7 +173,7 @@ def main(
     - 检测结果记录和导出
     - 批处理优化和并行推理
     - 断点续传支持
-    
+
     Args:
         source: 输入源，可以是：
                - 单个图像文件路径（.jpg, .png等）
@@ -161,10 +196,10 @@ def main(
                       - 'xml': XML格式
                       - 'coco': COCO格式
                       - None: 不导出
-    
+
     Returns:
         None: 预测结果保存到文件和数据库中
-    
+
     Raises:
         ImportError: 如果无法导入ultralytics模块
         FileNotFoundError: 如果模型文件或图像路径不存在
@@ -210,7 +245,9 @@ def main(
     model_path = (
         str(model)
         if model is not None
-        else str(get_inference_model_path(config, str(path_helper.get_model_path("predict"))))
+        else str(
+            get_inference_model_path(config, str(path_helper.get_model_path("predict")))
+        )
     )
     logger.info(f"正在加载模型: {model_path}")
 
@@ -220,14 +257,14 @@ def main(
         validate_model_path(model_path)
     except FileNotFoundError:
         # 模型不存在，尝试自动下载
-        logger.info(f"模型文件不存在，尝试自动下载...")
+        logger.info("模型文件不存在，尝试自动下载...")
         try:
             from yolov8.utils.model_loader import ModelLoader
 
             loader = ModelLoader(config)
             # 这会触发自动下载
             loader.load_for_inference(model_path)
-            logger.info(f"✓ 模型已自动下载")
+            logger.info("✓ 模型已自动下载")
         except Exception as e:
             logger.error(f"自动下载模型失败: {e}")
             raise
@@ -246,11 +283,16 @@ def main(
     if config.get("prediction.auto_batch", False) and "cuda" in str(device):
         try:
             from yolov8.utils.auto_tuner import AutoTuner
+
             tuner = AutoTuner()
-            recommended = tuner.profiler.recommend_config(model_size=config.get("model.name", "n"), task="predict")
+            recommended = tuner.profiler.recommend_config(
+                model_size=config.get("model.name", "n"), task="predict"
+            )
             recommended_backend = recommended["prediction"]["backend"]
             recommended_precision = recommended["prediction"]["tensorrt"]["precision"]
-            logger.info(f"[AutoML Profiler] 硬件自适应推荐后端: {recommended_backend}, 精度: {recommended_precision}")
+            logger.info(
+                f"[AutoML Profiler] 硬件自适应推荐后端: {recommended_backend}, 精度: {recommended_precision}"
+            )
             if backend == "auto":
                 backend = recommended_backend
         except Exception as e:
@@ -265,12 +307,16 @@ def main(
             f"外部生态推理桥已接管: {external_profile.version}（{external_profile.task_label}）"
         )
     else:
-        use_tensorrt = backend == "tensorrt" or (backend == "auto" and model_path.endswith(".engine"))
+        use_tensorrt = backend == "tensorrt" or (
+            backend == "auto" and model_path.endswith(".engine")
+        )
 
         if use_tensorrt:
             try:
                 from yolov8.core.tensorrt_support import TensorRTPredictor
+
                 logger.info("🚀 使用TensorRT加速推理")
+
                 # TensorRT使用不同的加载方式
                 # 这里创建一个包装器来统一接口
                 class TensorRTWrapper:
@@ -316,20 +362,12 @@ def main(
 
     # ✅ 初始化预测缓存（如果启用）
     prediction_cache = None
-    cache_enabled = config.get("prediction.cache.enabled", default=False)
-    if cache_enabled:
-        try:
-            cache_dir = config.get("prediction.cache.dir", default="cache/predictions")
-            prediction_cache = create_prediction_cache(
-                max_size=config.get("prediction.cache.max_size", default=1000),
-                ttl=config.get("prediction.cache.ttl", default=3600),
-                cache_dir=cache_dir,
-                hash_method=config.get("prediction.cache.hash_method", default="md5"),
-                logger=logger,
-            )
+    try:
+        prediction_cache = _create_prediction_cache_from_config(config, logger)
+        if prediction_cache is not None:
             logger.info("✓ 预测缓存已启用")
-        except Exception as e:
-            logger.warning(f"预测缓存初始化失败: {e}")
+    except Exception as e:
+        logger.warning(f"预测缓存初始化失败: {e}")
 
     # ✅ 初始化输入验证器
     input_validator = create_input_validator(logger=logger)
@@ -356,14 +394,12 @@ def main(
     update_prediction_stat("total_predictions", 1)
 
     # ✅ 初始化进度跟踪器（如果是批量处理）
-    from pathlib import Path
-
     source_path = Path(source)
     progress_tracker = None
 
     if source_path.is_dir():
         # 批量处理图像
-        image_files = list(source_path.glob("*.jpg")) + list(source_path.glob("*.png"))
+        image_files = iter_image_files(source_path, recursive=False, config=config)
         total_images = len(image_files)
 
         if total_images > 1 and config.get("progress.enabled", default=True):
@@ -430,17 +466,25 @@ def main(
                 )
 
                 # ✅ 新增：推理结果去重（如果启用）
-                deduplication_enabled = config.get("prediction.deduplication.enabled", default=False)
+                deduplication_enabled = config.get(
+                    "prediction.deduplication.enabled", default=False
+                )
                 if deduplication_enabled and results:
                     try:
-                        from yolov8.utils.detection_deduplicator import create_detection_deduplicator
+                        from yolov8.utils.detection_deduplicator import (
+                            create_detection_deduplicator,
+                        )
 
-                        dedup_config = config.get("prediction.deduplication", default={})
+                        dedup_config = config.get(
+                            "prediction.deduplication", default={}
+                        )
                         deduplicator = create_detection_deduplicator(
                             iou_threshold=dedup_config.get("iou_threshold", 0.5),
                             conf_threshold=dedup_config.get("conf_threshold", 0.25),
                             class_aware=dedup_config.get("class_aware", True),
-                            keep_highest_conf=dedup_config.get("keep_highest_conf", True),
+                            keep_highest_conf=dedup_config.get(
+                                "keep_highest_conf", True
+                            ),
                             logger=logger,
                         )
                         # 对每个结果去重
@@ -464,7 +508,6 @@ def main(
                 update_prediction_stat("cache_misses", 1)
     elif source_path.is_dir() and resume_enabled:
         # ✅ 增强：批量处理时跳过已处理的文件
-        image_files = list(source_path.glob("*.jpg")) + list(source_path.glob("*.png"))
         remaining_files = [f for f in image_files if f.stem not in processed_files]
 
         if len(remaining_files) < len(image_files):
@@ -479,11 +522,15 @@ def main(
             # 批量预测剩余文件
             results = []
             # ✅ 新增：推理结果去重（如果启用）
-            deduplication_enabled = config.get("prediction.deduplication.enabled", default=False)
+            deduplication_enabled = config.get(
+                "prediction.deduplication.enabled", default=False
+            )
             deduplicator = None
             if deduplication_enabled:
                 try:
-                    from yolov8.utils.detection_deduplicator import create_detection_deduplicator
+                    from yolov8.utils.detection_deduplicator import (
+                        create_detection_deduplicator,
+                    )
 
                     dedup_config = config.get("prediction.deduplication", default={})
                     deduplicator = create_detection_deduplicator(
@@ -506,27 +553,43 @@ def main(
                     for img_path in image_paths:
                         try:
                             result = loaded_model.predict(
-                                str(img_path), save=save, conf=conf, iou=iou, device=device, imgsz=imgsz
+                                str(img_path),
+                                save=save,
+                                conf=conf,
+                                iou=iou,
+                                device=device,
+                                imgsz=imgsz,
                             )
                             # 应用去重
                             if deduplicator and result:
-                                result = [deduplicator.deduplicate_yolo_results(r) for r in result]
-                            batch_results.extend(result if isinstance(result, list) else [result])
+                                result = [
+                                    deduplicator.deduplicate_yolo_results(r)
+                                    for r in result
+                                ]
+                            batch_results.extend(
+                                result if isinstance(result, list) else [result]
+                            )
                         except Exception as e:
                             logger.error(f"处理文件 {img_path} 失败: {e}")
                     return batch_results
 
                 # 使用批量优化器优化批量大小
-                optimal_batch_size = batch_optimizer.current_batch_size
-                logger.info(f"使用优化的批量大小: {optimal_batch_size}")
+                logger.info(
+                    f"使用优化的批量大小: {batch_optimizer.current_batch_size}"
+                )
 
-                # 分批处理
-                for i in range(0, len(remaining_files), optimal_batch_size):
-                    batch_files = remaining_files[i : i + optimal_batch_size]
+                # 游标循环会在动态批量变化后从正确位置继续，不跳过文件。
+                batch_index = 0
+                while batch_index < len(remaining_files):
+                    active_batch_size = batch_optimizer.current_batch_size
+                    batch_files = remaining_files[
+                        batch_index : batch_index + active_batch_size
+                    ]
                     batch_start_time = time.time()
                     batch_results = predict_batch(batch_files)
                     batch_elapsed = max(time.time() - batch_start_time, 1e-6)
                     results.extend(batch_results)
+                    batch_index += len(batch_files)
 
                     # 更新进度
                     if progress_tracker:
@@ -540,29 +603,43 @@ def main(
                         try:
                             if torch.cuda.is_available():
                                 device_index = (
-                                    device.index if getattr(device, "index", None) is not None else 0
+                                    device.index
+                                    if getattr(device, "index", None) is not None
+                                    else 0
                                 )
                                 allocated = torch.cuda.memory_allocated(device_index)
-                                total = torch.cuda.get_device_properties(device_index).total_memory
+                                total = torch.cuda.get_device_properties(
+                                    device_index
+                                ).total_memory
                                 if total > 0:
                                     current_memory_usage = allocated / total
                         except Exception:
-                            logger.debug("计算GPU显存占用失败（将使用0.0）", exc_info=True)
+                            logger.debug(
+                                "计算GPU显存占用失败（将使用0.0）", exc_info=True
+                            )
 
                         batch_optimizer.adjust_batch_size_dynamically(
-                            current_memory_usage=current_memory_usage, current_throughput=current_throughput
+                            current_memory_usage=current_memory_usage,
+                            current_throughput=current_throughput,
                         )
             else:
                 # 不使用批量优化器，逐个处理
                 for img_file in remaining_files:
                     try:
                         result = loaded_model.predict(
-                            str(img_file), save=save, conf=conf, iou=iou, device=device, imgsz=imgsz
+                            str(img_file),
+                            save=save,
+                            conf=conf,
+                            iou=iou,
+                            device=device,
+                            imgsz=imgsz,
                         )
 
                         # 应用去重
                         if deduplicator and result:
-                            result = [deduplicator.deduplicate_yolo_results(r) for r in result]
+                            result = [
+                                deduplicator.deduplicate_yolo_results(r) for r in result
+                            ]
                         results.extend(result if isinstance(result, list) else [result])
 
                         # 更新进度
@@ -582,18 +659,17 @@ def main(
         start_time = time.time()
 
         # ✅ 新增：如果是目录且启用批量优化，使用批量优化器
-        batch_optimizer = init_batch_optimizer(config, device, logger) if source_path.is_dir() else None
+        batch_optimizer = (
+            init_batch_optimizer(config, device, logger)
+            if source_path.is_dir()
+            else None
+        )
 
         try:
             if batch_optimizer and source_path.is_dir():
                 # 使用批量优化器处理目录
-                image_files = list(source_path.glob("*.jpg")) + list(source_path.glob("*.png"))
-                optimal_batch_size = batch_optimizer.current_batch_size
-
-                results = []
-                for i in range(0, len(image_files), optimal_batch_size):
-                    batch_files = image_files[i : i + optimal_batch_size]
-                    batch_results = loaded_model.predict(
+                def predict_optimized_batch(batch_files):
+                    return loaded_model.predict(
                         [str(f) for f in batch_files],
                         save=save,
                         conf=conf,
@@ -601,14 +677,18 @@ def main(
                         device=device,
                         imgsz=imgsz,
                     )
-                    results.extend(batch_results if isinstance(batch_results, list) else [batch_results])
+
+                results = batch_optimizer.optimize_batch_processing(
+                    image_files,
+                    predict_optimized_batch,
+                )
             else:
                 # 单个文件或未启用批量优化
                 results = loaded_model.predict(
                     source, save=save, conf=conf, iou=iou, device=device, imgsz=imgsz
                 )
             update_prediction_stat("successful_predictions", 1)
-        except Exception as e:
+        except Exception:
             update_prediction_stat("failed_predictions", 1)
             raise
 
@@ -619,7 +699,7 @@ def main(
 
             # 对于批量图片，播报每张图片的检测结果
             if isinstance(results, list):
-                for i, result in enumerate(results):
+                for _index, result in enumerate(results):
                     if result is not None:
                         tts_announcer.announce_detections([result], time.time())
                         # 避免播报过快，添加短暂延迟
@@ -673,10 +753,20 @@ def main(
 
     # ✅ 新增：导出检测结果（如果启用）
     # 允许通过外部参数覆盖导出格式
-    effective_export_format = export_format or config.get("prediction.export_format", default=None)
+    effective_export_format = export_format or config.get(
+        "prediction.export_format", default=None
+    )
     if effective_export_format and results:
         try:
-            export_results(results, model_path, source, effective_export_format, config, logger, path_helper)
+            export_results(
+                results,
+                model_path,
+                source,
+                effective_export_format,
+                config,
+                logger,
+                path_helper,
+            )
         except Exception as e:
             logger.warning(f"导出检测结果失败: {e}")
 
@@ -692,7 +782,11 @@ def main(
         images_processed = len(results_list)
         update_prediction_stat("total_images_processed", images_processed)
         for result in results_list:
-            if result is not None and hasattr(result, "boxes") and result.boxes is not None:
+            if (
+                result is not None
+                and hasattr(result, "boxes")
+                and result.boxes is not None
+            ):
                 detections_count = len(result.boxes)
                 total_detections += detections_count
                 update_prediction_stat("total_detections", detections_count)
@@ -700,7 +794,9 @@ def main(
     # ✅ 增强：输出预测统计信息
     import time
 
-    total_time = time.time() - start_time if "start_time" in locals() else prediction_time
+    total_time = (
+        time.time() - start_time if "start_time" in locals() else prediction_time
+    )
 
     logger.info("=" * 50)
     logger.info("预测完成")
@@ -726,7 +822,7 @@ def main(
         logger.info(f"总耗时: {format_duration(total_time)}")
 
         if source_path.is_dir():
-            total_files = len(list(source_path.glob("*.jpg")) + list(source_path.glob("*.png")))
+            total_files = len(image_files)
             if total_files > 0:
                 avg_time = total_time / total_files
                 fps = total_files / total_time if total_time > 0 else 0
@@ -752,13 +848,18 @@ def main(
 
         if (cache_hits + cache_misses) > 0:
             hit_rate = cache_hits / (cache_hits + cache_misses)
-            logger.info(f"缓存统计: 命中={cache_hits}, 未命中={cache_misses}, 命中率={hit_rate:.1%}")
+            logger.info(
+                f"缓存统计: 命中={cache_hits}, 未命中={cache_misses}, 命中率={hit_rate:.1%}"
+            )
 
     logger.info("=" * 50)
 
 
 def async_predict(
-    image_paths: List[str], model_path: Optional[str] = None, max_workers: Optional[int] = None, **predict_kwargs
+    image_paths: List[str],
+    model_path: Optional[str] = None,
+    max_workers: Optional[int] = None,
+    **predict_kwargs,
 ) -> List[Any]:
     """
     异步批量预测（增强版：新增功能）
@@ -771,16 +872,22 @@ def async_predict(
 
     try:
         from yolov8.utils.parallel_inference import ParallelInference
-    except ImportError:
-        logger.error("异步预测所需模块 yolov8.utils.parallel_inference 不可用，请检查是否已安装相关依赖")
-        raise RuntimeError("并行推理模块不可用，无法执行 async_predict")  # 明确失败原因
+    except ImportError as exc:
+        logger.error(
+            "异步预测所需模块 yolov8.utils.parallel_inference 不可用，请检查是否已安装相关依赖"
+        )
+        raise RuntimeError("并行推理模块不可用，无法执行 async_predict") from exc
 
     if model_path is None:
         path_helper = _get_path_helper()
         if path_helper is None:
             logger.error("路径管理器未初始化")
             raise RuntimeError("路径管理器未初始化")
-        model_path = str(get_inference_model_path(_get_config(), str(path_helper.get_model_path("predict"))))
+        model_path = str(
+            get_inference_model_path(
+                _get_config(), str(path_helper.get_model_path("predict"))
+            )
+        )
 
     if max_workers is None:
         import os

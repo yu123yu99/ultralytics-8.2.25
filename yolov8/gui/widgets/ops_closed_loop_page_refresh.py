@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QTableWidgetItem
 
+from yolov8.apps.notification_delivery import notification_delivery_status
 from yolov8.gui.widgets.ops_closed_loop_page_common import page_attr as _page_attr
 
 
@@ -23,7 +24,7 @@ def _refresh_support_panel(self) -> None:
         getattr(self, "_support_summary_lbl", None),
         config=self._config,
         current_profile=profile,
-        summary_prefix="å½åè¿ç»´é­ç¯é¾å·²çº³å¥",
+        summary_prefix="当前运维闭环链已纳入",
     )
 
 def _select_record_from_navigation_context(self) -> bool:
@@ -230,7 +231,7 @@ def _refresh_records(self) -> None:
                 f"- 截止时间：{latest_sla.due_at or '-'}",
                 f"- 摘要：{latest_sla.summary or '-'}",
                 f"- 升级工单：{getattr(latest_sla, 'escalation_ticket_id', '') or '-'}",
-                f"- 消息推送：{'已推送' if bool(getattr(latest_sla, 'notification_sent', False)) else '未推送'}",
+                f"- 消息推送：{notification_delivery_status(latest_sla)}",
                 f"- 值班日报：{getattr(latest_sla, 'duty_report_path', '') or '-'}",
             ]
         )

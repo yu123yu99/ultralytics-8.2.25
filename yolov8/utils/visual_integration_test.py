@@ -3,6 +3,7 @@
 """
 YOLOv8 工业级多智能体协同控制系统 — 视觉联动与热重载集成联调脚本
 """
+
 import sys
 from pathlib import Path
 
@@ -11,8 +12,9 @@ project_root = Path(__file__).resolve().parents[2]
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from PySide6.QtWidgets import QApplication
-from yolov8.config.config_utils import GUIConfigManager
+from PySide6.QtWidgets import QApplication  # noqa: E402
+from yolov8.config.config_utils import GUIConfigManager  # noqa: E402
+
 
 def test_visual_and_theme_hotload():
     print("=" * 70)
@@ -21,9 +23,10 @@ def test_visual_and_theme_hotload():
 
     # 1. 初始化 QApplication (使用无 GUI 阻塞形式运行，仅在内存中进行重绘验证)
     print("\n[1/3] 正在载入 GUI 运行环境与窗口骨架...")
-    app = QApplication.instance() or QApplication(sys.argv)
-    
+    _app = QApplication.instance() or QApplication(sys.argv)
+
     from yolov8.gui.main_window.window import MainWindow
+
     window = MainWindow()
 
     # 2. 检查初始主题 (默认应该是 dark)
@@ -35,11 +38,12 @@ def test_visual_and_theme_hotload():
     qss = window.styleSheet()
     is_dark = "#0A0E1A" in qss
     print(f"初始窗口样式表判定: {'暗黑模式 (#0A0E1A)' if is_dark else '非暗黑模式'}")
-    assert is_dark, "初始加载的样式表必须是暗黑主题！"
+    if not is_dark:
+        raise RuntimeError("初始加载的样式表必须是暗黑主题！")
 
     # 3. 模拟在设置页面将主题切换至 'light' 并点击保存
     print("\n[2/3] 模拟用户在 SettingsPage 中选择“明亮模式”并点击保存...")
-    
+
     # 模拟写入新主题
     config.set("gui.theme", "light")
     config.save()
@@ -51,9 +55,12 @@ def test_visual_and_theme_hotload():
     # 验证样式表是否热重载为明亮样式
     new_qss = window.styleSheet()
     is_light = "#F3F4F6" in new_qss
-    print(f"热重载后窗口样式表判定: {'明亮模式 (#F3F4F6)' if is_light else '非明亮模式'}")
-    assert is_light, "热重载后样式表未能成功切换为明亮主题！"
-    
+    print(
+        f"热重载后窗口样式表判定: {'明亮模式 (#F3F4F6)' if is_light else '非明亮模式'}"
+    )
+    if not is_light:
+        raise RuntimeError("热重载后样式表未能成功切换为明亮主题！")
+
     # 4. 验证参数的高频修改联动
     print("\n[3/3] 模拟修改推理置信度 (conf) 并验证联动机制...")
     config.set("prediction.conf", 0.55)
@@ -71,6 +78,7 @@ def test_visual_and_theme_hotload():
     print("\n" + "=" * 70)
     print(" 主题热切换与联动集成联调全部通过！机制 100% 健全！ ")
     print("=" * 70)
+
 
 if __name__ == "__main__":
     test_visual_and_theme_hotload()

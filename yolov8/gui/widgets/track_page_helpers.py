@@ -145,8 +145,8 @@ class _TrackThread(QThread):
             if capture is not None:
                 try:
                     capture.release()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("TrackThread capture cleanup failed: %s", exc)
             if model is not None:
                 try:
                     predictor = getattr(model, "predictor", None)

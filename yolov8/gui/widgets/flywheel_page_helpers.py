@@ -3,22 +3,18 @@
 """Helper widgets/worker extracted from FlywheelPage."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QFrame, QLabel, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from threading import Event
+from typing import ClassVar
 
-_BG_SURFACE = "#131B2E"
-_BORDER = "#1A2035"
-_TEXT_PRIMARY = "#E2E8F0"
-_TEXT_MUTED = "#6B7280"
-_TEXT_DIM = "#374151"
-_CYAN = "#00E5FF"
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QFrame, QLabel, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 
 class _FlowDiagram(QWidget):
     """绘制飞轮四步骤流程图。"""
 
-    STEPS = [
+    STEPS: ClassVar[list[tuple[str, str]]] = [
         ("挖掘难样本", "ActiveSampler", "#00E5FF"),
         ("智能伪标注", "PseudoLabeler + VLM", "#10B981"),
         ("质量门验证", "DatasetPurityValidator", "#F59E0B"),
@@ -41,6 +37,10 @@ class _FlowDiagram(QWidget):
 
         width, height = self.width(), self.height()
         step_width = width / len(self.STEPS)
+        palette = self.palette()
+        text_color = palette.color(QPalette.ColorRole.Text)
+        muted_color = palette.color(QPalette.ColorRole.PlaceholderText)
+        line_neutral = palette.color(QPalette.ColorRole.Mid)
 
         for index, (title, subtitle, color) in enumerate(self.STEPS):
             center_x = step_width * index + step_width / 2
@@ -54,7 +54,7 @@ class _FlowDiagram(QWidget):
 
             if index > 0:
                 prev_x = step_width * (index - 1) + step_width / 2
-                line_color = QColor(color) if is_done else QColor(_BORDER)
+                line_color = QColor(color) if is_done else line_neutral
                 painter.setPen(QPen(line_color, 2, Qt.PenStyle.DotLine))
                 painter.drawLine(
                     int(prev_x + radius),
@@ -100,7 +100,7 @@ class _FlowDiagram(QWidget):
                 "✓" if is_done else str(index + 1),
             )
 
-            painter.setPen(QColor(_TEXT_PRIMARY if (is_active or is_done) else _TEXT_DIM))
+            painter.setPen(text_color if (is_active or is_done) else muted_color)
             painter.setFont(
                 QFont(
                     "Arial",
@@ -117,7 +117,7 @@ class _FlowDiagram(QWidget):
                 title,
             )
 
-            painter.setPen(QColor(_TEXT_MUTED if is_active else _TEXT_DIM))
+            painter.setPen(text_color if is_active else muted_color)
             painter.setFont(QFont("Arial", 8))
             painter.drawText(
                 int(center_x - step_width / 2 + 4),
@@ -134,33 +134,31 @@ class _FlowDiagram(QWidget):
 class _StatCard(QFrame):
     """小型数字统计卡。"""
 
-    def __init__(self, title: str, value: str = "—", unit: str = "", color: str = _CYAN) -> None:
+    def __init__(
+        self,
+        title: str,
+        value: str = "—",
+        unit: str = "",
+        tone: str = "primary",
+    ) -> None:
         super().__init__()
-        self.setObjectName("StatCard")
-        self.setStyleSheet(
-            f"""
-            QFrame#StatCard {{
-                background: {_BG_SURFACE};
-                border: 1px solid {_BORDER};
-                border-radius: 10px;
-            }}
-        """
-        )
+        self.setObjectName("AIStatCard")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(4)
 
         title_lbl = QLabel(title)
-        title_lbl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 10px; font-weight: bold;")
+        title_lbl.setObjectName("AISecondaryText")
         layout.addWidget(title_lbl)
 
         value_row = QHBoxLayout()
         self._val_lbl = QLabel(value)
-        self._val_lbl.setStyleSheet(f"color: {color}; font-size: 24px; font-weight: 700;")
+        self._val_lbl.setObjectName("AIMetricValue")
+        self._val_lbl.setProperty("tone", tone)
         value_row.addWidget(self._val_lbl)
         if unit:
             unit_lbl = QLabel(unit)
-            unit_lbl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 11px; padding-top: 8px;")
+            unit_lbl.setObjectName("AISecondaryText")
             value_row.addWidget(unit_lbl)
         value_row.addStretch()
         layout.addLayout(value_row)
@@ -170,9 +168,17 @@ class _StatCard(QFrame):
 
 
 class _FlywheelWorker(QObject):
+    _STEP_MESSAGES: ClassVar[tuple[str, ...]] = (
+        "主动采样难样本...",
+        "伪标注 + VLM 二次验证...",
+        "质量门校验并入库...",
+        "判断是否触发重训...",
+    )
+
     step_changed = Signal(int)
     log_message = Signal(str)
     completed = Signal(dict)
+    cancelled = Signal()
     error_occurred = Signal(str)
     finished = Signal()
 
@@ -182,42 +188,37 @@ class _FlywheelWorker(QObject):
         self._output = output_dir
         self._strategy = strategy
         self._cfg = cfg
+        self._stop_event = Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+
+    def _emit_step(self, step: int) -> None:
+        self.step_changed.emit(step)
+        self.log_message.emit(
+            f"[步骤 {step + 1}] {self._STEP_MESSAGES[step]}"
+        )
 
     def run(self) -> None:
         try:
-            from yolov8.data.data_flywheel import DataFlywheel
+            from yolov8.data.data_flywheel import (
+                DataFlywheel,
+                FlywheelCancelledError,
+            )
 
             flywheel = DataFlywheel(cfg=self._cfg)
-            original_mine = flywheel._step1_mine
-            original_label = flywheel._step2_label_and_verify
-            original_validate = flywheel._step3_validate_and_commit
-            original_finetune = flywheel._step4_trigger_finetune
-
-            def wrap(fn, step, msg):
-                def wrapper(*args, **kwargs):
-                    self.step_changed.emit(step)
-                    self.log_message.emit(f"[步骤 {step + 1}] {msg}")
-                    return fn(*args, **kwargs)
-
-                return wrapper
-
-            flywheel._step1_mine = wrap(original_mine, 0, "主动采样难样本…")
-            flywheel._step2_label_and_verify = wrap(
-                original_label, 1, "伪标注 + VLM 二次验证…"
-            )
-            flywheel._step3_validate_and_commit = wrap(
-                original_validate, 2, "质量门校验并入库…"
-            )
-            flywheel._step4_trigger_finetune = wrap(
-                original_finetune, 3, "判断是否触发重训…"
-            )
-
             report = flywheel.run_cycle(
                 candidate_images_dir=self._candidate,
                 output_dataset_dir=self._output,
                 strategy=self._strategy,
+                should_cancel=self._stop_event.is_set,
+                on_step=self._emit_step,
             )
+            if self._stop_event.is_set():
+                raise FlywheelCancelledError("数据飞轮已取消")
             self.completed.emit(report.to_dict())
+        except FlywheelCancelledError:
+            self.cancelled.emit()
         except Exception as exc:
             self.error_occurred.emit(str(exc))
         finally:

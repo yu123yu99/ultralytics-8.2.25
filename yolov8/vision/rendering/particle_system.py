@@ -11,7 +11,7 @@ Particle System
 """
 
 import numpy as np
-from typing import List, Tuple, Optional
+from typing import List, Optional
 from enum import Enum
 import time
 

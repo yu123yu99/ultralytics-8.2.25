@@ -122,6 +122,7 @@ def test_predict_export_csv_json_xml_and_dispatch(tmp_path) -> None:
 
 def test_workflow_utils_run_command_branches(monkeypatch, tmp_path) -> None:
     from yolov8.core.experimental import workflow_utils
+    from yolov8.utils.common import process_utils
 
     logger = TestLogger()
     workflow_utils._CTX = (None, logger, None)
@@ -131,10 +132,19 @@ def test_workflow_utils_run_command_branches(monkeypatch, tmp_path) -> None:
         captured.update({"command": command, **kwargs})
         return SimpleNamespace(returncode=0, stderr="")
 
+    monkeypatch.setattr(
+        process_utils,
+        "resolve_executable",
+        lambda command: f"/trusted/{command}",
+    )
     monkeypatch.setattr(workflow_utils.subprocess, "run", fake_run)
     assert workflow_utils.run_command(["cmd", "arg"], shell=False, timeout=1) is True
-    assert captured["command"] == ["cmd", "arg"]
+    assert captured["command"] == ["/trusted/cmd", "arg"]
+    assert captured["shell"] is False
     assert captured["errors"] == "replace"
+
+    assert workflow_utils.run_command(["cmd"], shell=True) is False
+    assert "shell" in logger.error_messages[-1]
 
     assert workflow_utils.run_command("") is False
     assert logger.error_messages[-1]

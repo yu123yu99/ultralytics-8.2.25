@@ -1,9 +1,11 @@
 # Sphinx 文档配置文件
 # Configuration file for the Sphinx documentation builder.
 
-import os
 import sys
-sys.path.insert(0, os.path.abspath('..'))
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 # -- Project information -----------------------------------------------------
 project = 'Ultralytics YOLOv8'
@@ -21,14 +23,24 @@ extensions = [
     'sphinx.ext.coverage',
     'sphinx.ext.githubpages',
     'sphinx_autodoc_typehints',
+    'myst_parser',
 ]
 
-templates_path = ['_templates']
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
+templates_path = []
+exclude_patterns = [
+    '_build',
+    'Thumbs.db',
+    '.DS_Store',
+    'FINAL_SUMMARY.md',
+    'PHASE*.md',
+    'REFACTORING_COMPLETE.md',
+    'YOLO_SPLIT_PLAN.md',
+]
+myst_heading_anchors = 6
 
 # -- Options for HTML output -------------------------------------------------
 html_theme = 'sphinx_rtd_theme'
-html_static_path = ['_static']
+html_static_path = []
 html_logo = None
 html_favicon = None
 
@@ -62,9 +74,9 @@ napoleon_attr_annotations = True
 # intersphinx
 intersphinx_mapping = {
     'python': ('https://docs.python.org/3', None),
-    'torch': ('https://pytorch.org/docs/stable/', None),
+    'torch': ('https://docs.pytorch.org/docs/stable/', None),
     'numpy': ('https://numpy.org/doc/stable/', None),
 }
 
-# todo
+# task extension
 todo_include_todos = True

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from yolov8.apps.notification_delivery import (
+    NotificationDeliveryPolicy,
+    apply_notification_delivery_state,
+    dispatch_notification,
+    recover_stale_notification_delivery,
+)
 from yolov8.utils.ops_feature_hub_compat import (
     AlertTicketRecord,
     Any,
@@ -36,6 +42,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     update_alert_ticket,
     zipfile,
 )
+from yolov8.utils.ops_notification_store import JsonListRecordStore
 
 __all__ = [
     "import_remote_assistance_advice",
@@ -353,29 +360,47 @@ def list_remote_advice_sla_events(
     records = sorted(records, key=lambda item: item.created_at, reverse=True)
     return records[:limit] if limit else records
 
-def _send_sla_followup_notification(event: RemoteAdviceSLAEventRecord, sender=None) -> bool:
+def _send_sla_followup_notification(
+    event: RemoteAdviceSLAEventRecord,
+    sender=None,
+    *,
+    notification_hub=None,
+    on_state_change=None,
+    force: bool = False,
+) -> bool:
     message = (
         f"远程建议 SLA 联动：{event.event_type}\n"
         f"工单：{event.ticket_id}\n"
         f"责任人：{event.assignee or '现场负责人'}\n"
         f"摘要：{event.summary}"
     )
-    try:
-        if callable(sender):
-            sender(message)
-        else:
-            from yolov8.core.notification_hub import NotificationHub
+    notification_hub_factory = None
+    if notification_hub is None and not callable(sender):
+        from yolov8.core.notification_hub import NotificationHub
 
-            NotificationHub.instance().send(
-                rule_id=event.event_id,
-                rule_name=f"远程建议 SLA {event.event_type}",
-                triggered_at=event.created_at,
-                matched_classes=event.ticket_id,
-                clip_path=event.report_path or event.summary,
-            )
-        return True
-    except Exception:
-        return False
+        notification_hub_factory = NotificationHub.instance
+
+    def _state_changed(state):
+        applied = apply_notification_delivery_state(event, state)
+        if applied and callable(on_state_change):
+            on_state_change(event, state)
+
+    state = dispatch_notification(
+        message=message,
+        sender=sender,
+        notification_hub=notification_hub,
+        notification_hub_factory=notification_hub_factory,
+        send_kwargs={
+            "rule_id": event.event_id,
+            "force": force,
+            "rule_name": f"远程建议 SLA {event.event_type}",
+            "triggered_at": event.created_at,
+            "matched_classes": event.ticket_id,
+            "clip_path": event.report_path or event.summary,
+        },
+        on_state_change=_state_changed,
+    )
+    return state.dispatch_accepted
 
 def run_remote_advice_sla_followups(
     *,
@@ -383,6 +408,8 @@ def run_remote_advice_sla_followups(
     now: datetime | None = None,
     reminder_hours: int = 2,
     notification_sender=None,
+    notification_hub=None,
+    config=None,
     create_escalation_ticket: bool = True,
     write_duty_report: bool = True,
 ) -> list[RemoteAdviceSLAEventRecord]:
@@ -390,17 +417,33 @@ def run_remote_advice_sla_followups(
 
     root = _get_project_root(project_root)
     now_dt = now or datetime.now()
+    policy = NotificationDeliveryPolicy.from_config(config)
     now_text = _now_text(now_dt)
     reminder_threshold = max(int(reminder_hours or 1), 1)
     advice_path = _remote_assistance_path(root)
     advice_rows = _read_list_payload(advice_path, "advices")
     ticket_map = {item.ticket_id: item for item in list_alert_tickets(project_root=root)}
     existing_events = list_remote_advice_sla_events(project_root=root, limit=500)
+    recovered = [
+        item
+        for item in existing_events
+        if recover_stale_notification_delivery(
+            item,
+            policy=policy,
+            now=now_dt,
+        )
+    ]
     existing_keys = {
         (item.advice_id, item.ticket_id, item.event_type, str(item.created_at)[:13])
         for item in existing_events
     }
-    event_rows = _read_list_payload(_remote_assistance_sla_path(root), "events")
+    event_store = JsonListRecordStore(
+        path=_remote_assistance_sla_path(root),
+        collection="events",
+        id_field="event_id",
+        limit=500,
+        sort_field="created_at",
+    )
     report_dir = _ops_center_dir(root) / "remote_assistance_sla"
     report_dir.mkdir(parents=True, exist_ok=True)
     produced: list[RemoteAdviceSLAEventRecord] = []
@@ -531,8 +574,6 @@ def run_remote_advice_sla_followups(
                 report_path=str(report_path),
                 escalation_ticket_id=getattr(escalation_ticket, "ticket_id", "") if escalation_ticket else "",
             )
-            event.notification_sent = _send_sla_followup_notification(event, sender=notification_sender)
-            event_rows.insert(0, asdict(event))
             current_event_ids.append(event.event_id)
             existing_keys.add(event_key)
             produced.append(event)
@@ -545,8 +586,9 @@ def run_remote_advice_sla_followups(
         advice_rows[index] = row
         dirty_advices = True
 
-    if produced:
-        _write_list_payload(_remote_assistance_sla_path(root), "events", event_rows[:500])
+    delivery_candidates = [*recovered, *produced]
+    if delivery_candidates:
+        event_store.upsert_many(delivery_candidates)
     if dirty_advices:
         _write_list_payload(advice_path, "advices", advice_rows[:200])
     if produced and write_duty_report and any(item.event_type == "逾期升级" for item in produced):
@@ -556,11 +598,18 @@ def run_remote_advice_sla_followups(
         for item in produced:
             if item.event_id in produced_ids:
                 item.duty_report_path = duty_path
-        event_rows = _read_list_payload(_remote_assistance_sla_path(root), "events")
-        for row in event_rows:
-            if isinstance(row, dict) and str(row.get("event_id", "")) in produced_ids:
-                row["duty_report_path"] = duty_path
-        _write_list_payload(_remote_assistance_sla_path(root), "events", event_rows[:500])
+        event_store.upsert_many(
+            item for item in produced if item.event_id in produced_ids
+        )
+    recovered_ids = {event.event_id for event in recovered}
+    for event in delivery_candidates:
+        _send_sla_followup_notification(
+            event,
+            sender=notification_sender,
+            notification_hub=notification_hub,
+            force=event.event_id in recovered_ids,
+            on_state_change=lambda updated, _state: event_store.upsert(updated),
+        )
     return produced
 
 def _same_day(text: str, day: str) -> bool:

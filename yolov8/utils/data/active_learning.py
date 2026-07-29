@@ -1,453 +1,458 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-主动学习系统
-自动选择最有价值的样本进行标注，最大化标注效率
-"""
+"""Compatibility selector backed by the canonical active-learning evidence core."""
 
-import os
+from __future__ import annotations
+
+import json
 import logging
-import numpy as np
-from typing import List, Dict, Optional, Any, Tuple
-from pathlib import Path
+import math
+import os
 from dataclasses import dataclass, field
-from collections import defaultdict
-import cv2
+from pathlib import Path
+from typing import Any, Optional
 
+import cv2
+import numpy as np
+
+from yolov8.utils.ai.active_learning_config import ActiveLearningSettings
+from yolov8.utils.ai.active_learning_evidence import (
+    confidences_from_detection_results,
+    detection_evidence,
+    distance_to_reference,
+    extract_visual_feature,
+    farthest_first_selection,
+)
+from yolov8.utils.common.file import atomic_write
 from yolov8.utils.data.image_extensions import iter_image_files
 
 
 @dataclass
 class SampleScore:
-    """样本评分"""
-
     image_path: str
     score: float
     uncertainty: float
     diversity: float
     representativeness: float
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class ActiveLearningConfig:
-    """主动学习配置"""
-
-    strategy: str  # 'uncertainty', 'diversity', 'representative', 'hybrid'
-    num_samples: int  # 每轮选择的样本数
-    uncertainty_threshold: float = 0.5
-    diversity_weight: float = 0.3
-    uncertainty_weight: float = 0.5
-    representativeness_weight: float = 0.2
+    strategy: str
+    num_samples: int
+    uncertainty_threshold: Optional[float] = None
+    diversity_weight: Optional[float] = None
+    uncertainty_weight: Optional[float] = None
+    representativeness_weight: Optional[float] = None
 
 
 class ActiveLearningSelector:
-    """
-    主动学习选择器
-    自动选择最有价值的样本进行标注
-    """
+    """Select from an explicit pool without maintaining a second scoring algorithm."""
 
-    def __init__(self, model_path: str, logger: Optional[logging.Logger] = None):
-        """
-        初始化主动学习选择器
+    _STRATEGIES = {"uncertainty", "diversity", "representative", "hybrid"}
 
-        Args:
-            model_path: 模型路径
-            logger: 日志记录器
-        """
+    def __init__(
+        self,
+        model_path: str,
+        logger: Optional[logging.Logger] = None,
+        *,
+        cfg: Any = None,
+        model: Any = None,
+    ) -> None:
+        if not isinstance(model_path, str) or not model_path.strip():
+            raise ValueError("model_path 必须是非空字符串")
         self.logger = logger or logging.getLogger(__name__)
         self.model_path = model_path
-        self.model = None
-
-        # 已标注样本
-        self.labeled_samples: List[str] = []
-
-        # 未标注样本池
-        self.unlabeled_pool: List[str] = []
-
-        # 样本特征缓存
-        self.sample_features: Dict[str, np.ndarray] = {}
-
-        # 统计信息
+        self.cfg = cfg
+        self.settings = ActiveLearningSettings.from_config(cfg)
+        self.model = model
+        self.images_root: Optional[Path] = None
+        self.labels_root: Optional[Path] = None
+        self.labeled_samples: list[str] = []
+        self.unlabeled_pool: list[str] = []
+        self.sample_features: dict[str, np.ndarray] = {}
+        self.last_failures: list[dict[str, str]] = []
         self._total_selections = 0
         self._total_rounds = 0
 
-    def _load_model(self):
-        """加载模型"""
-        if self.model is None:
+    def _load_model(self) -> Any:
+        if self.model is not None:
+            return self.model
+        if not os.path.isfile(self.model_path):
+            raise FileNotFoundError(f"模型文件不存在: {self.model_path}")
+        from ultralytics import YOLO
+
+        self.model = YOLO(self.model_path)
+        self.logger.info("模型已加载: %s", self.model_path)
+        return self.model
+
+    def initialize_pool(
+        self,
+        images_dir: str,
+        labels_dir: Optional[str] = None,
+    ) -> None:
+        """Reset and classify the pool using collision-safe relative label paths."""
+        images_root = Path(images_dir)
+        labels_root = Path(labels_dir) if labels_dir else None
+        image_files = iter_image_files(
+            images_root,
+            recursive=self.settings.recursive_scan,
+            config=self.cfg,
+        )
+
+        self.images_root = images_root
+        self.labels_root = labels_root
+        self.labeled_samples = []
+        self.unlabeled_pool = []
+        self.sample_features.clear()
+        self.last_failures = []
+
+        for image_path in image_files:
+            if labels_root is None:
+                self.unlabeled_pool.append(str(image_path))
+                continue
+            relative_label = image_path.relative_to(images_root).with_suffix(".txt")
+            if (labels_root / relative_label).is_file():
+                self.labeled_samples.append(str(image_path))
+            else:
+                self.unlabeled_pool.append(str(image_path))
+        self.logger.info(
+            "样本池初始化完成: %d 已标注, %d 未标注",
+            len(self.labeled_samples),
+            len(self.unlabeled_pool),
+        )
+
+    @staticmethod
+    def _validated_count(value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError("num_samples 必须是正整数")
+        try:
+            normalized = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("num_samples 必须是正整数") from exc
+        if normalized != value or normalized <= 0:
+            raise ValueError("num_samples 必须是正整数")
+        return normalized
+
+    @staticmethod
+    def _validated_weights(values: tuple[Any, Any, Any]) -> tuple[float, float, float]:
+        normalized = []
+        for value in values:
+            if isinstance(value, bool):
+                raise ValueError("主动学习权重必须是非负有限数")
+            number = float(value)
+            if not math.isfinite(number) or number < 0:
+                raise ValueError("主动学习权重必须是非负有限数")
+            normalized.append(number)
+        total = sum(normalized)
+        if total <= 0:
+            raise ValueError("主动学习权重之和必须大于 0")
+        return tuple(value / total for value in normalized)
+
+    def _resolved_weights(
+        self,
+        uncertainty_weight: Optional[float],
+        diversity_weight: Optional[float],
+        representativeness_weight: Optional[float],
+    ) -> tuple[float, float, float]:
+        configured = self.settings.normalized_selector_weights
+        return self._validated_weights(
+            (
+                configured[0] if uncertainty_weight is None else uncertainty_weight,
+                configured[1] if diversity_weight is None else diversity_weight,
+                (
+                    configured[2]
+                    if representativeness_weight is None
+                    else representativeness_weight
+                ),
+            )
+        )
+
+    def _get_image_feature(self, image_path: str) -> np.ndarray:
+        cached = self.sample_features.get(image_path)
+        if cached is not None:
+            return cached
+        feature = extract_visual_feature(
+            image_path,
+            grid_size=self.settings.feature_grid_size,
+            histogram_bins=self.settings.feature_histogram_bins,
+            image_reader=cv2.imread,
+        )
+        self.sample_features[image_path] = feature
+        return feature
+
+    def _feature_records(
+        self,
+        paths: list[str],
+        stage: str,
+    ) -> tuple[list[str], np.ndarray, list[dict[str, str]]]:
+        valid_paths: list[str] = []
+        features: list[np.ndarray] = []
+        failures: list[dict[str, str]] = []
+        for path in paths:
             try:
-                from ultralytics import YOLO
+                features.append(self._get_image_feature(path))
+                valid_paths.append(path)
+            except Exception as exc:
+                failures.append(
+                    {"path": path, "stage": stage, "error": str(exc)}
+                )
+        if not features:
+            return valid_paths, np.empty((0, 0), dtype=np.float32), failures
+        return valid_paths, np.vstack(features), failures
 
-                self.model = YOLO(self.model_path)
-                self.logger.info(f"模型已加载: {self.model_path}")
-            except Exception as e:
-                self.logger.error(f"加载模型失败: {e}")
-                raise
+    def _uncertainty_records(
+        self,
+        paths: list[str],
+    ) -> tuple[dict[str, float], list[dict[str, str]]]:
+        model = self._load_model()
+        scores: dict[str, float] = {}
+        failures: list[dict[str, str]] = []
+        for path in paths:
+            try:
+                results = model.predict(
+                    path,
+                    verbose=False,
+                    conf=self.settings.inference_conf,
+                    device=self.settings.inference_device,
+                )
+                evidence = detection_evidence(
+                    confidences_from_detection_results(results),
+                    no_detection_uncertainty=self.settings.no_detection_uncertainty,
+                    epsilon=self.settings.entropy_epsilon,
+                )
+                if (
+                    evidence.detection_count == 0
+                    and not self.settings.include_no_detections
+                ):
+                    continue
+                scores[path] = evidence.uncertainty
+            except Exception as exc:
+                failures.append(
+                    {"path": path, "stage": "prediction", "error": str(exc)}
+                )
+        return scores, failures
 
-    def initialize_pool(self, images_dir: str, labels_dir: Optional[str] = None):
-        """
-        初始化样本池
+    @staticmethod
+    def _representativeness(features: np.ndarray) -> np.ndarray:
+        if len(features) == 0:
+            return np.empty(0, dtype=np.float32)
+        distances = distance_to_reference(features, None)
+        return 1.0 - np.clip(distances / 2.0, 0.0, 1.0)
 
-        Args:
-            images_dir: 图像目录
-            labels_dir: 标签目录（None则所有样本视为未标注）
-        """
-        self.logger.info(f"初始化样本池: {images_dir}")
-
-        images_path = Path(images_dir)
-        image_files = iter_image_files(images_path)
-
-        if labels_dir:
-            labels_path = Path(labels_dir)
-            # 区分已标注和未标注
-            for img_file in image_files:
-                label_file = labels_path / f"{img_file.stem}.txt"
-                if label_file.exists():
-                    self.labeled_samples.append(str(img_file))
-                else:
-                    self.unlabeled_pool.append(str(img_file))
-        else:
-            # 所有样本都视为未标注
-            self.unlabeled_pool = [str(f) for f in image_files]
-
-        self.logger.info(f"样本池初始化完成: {len(self.labeled_samples)} 已标注, {len(self.unlabeled_pool)} 未标注")
+    def _reference_features(self) -> tuple[np.ndarray | None, list[dict[str, str]]]:
+        _, features, failures = self._feature_records(
+            self.labeled_samples,
+            "reference_feature",
+        )
+        return (features if len(features) else None), failures
 
     def select_samples(
         self,
         num_samples: int,
         strategy: str = "hybrid",
-        uncertainty_weight: float = 0.5,
-        diversity_weight: float = 0.3,
-        representativeness_weight: float = 0.2,
-    ) -> List[SampleScore]:
-        """
-        选择最有价值的样本
-
-        Args:
-            num_samples: 选择的样本数
-            strategy: 选择策略 ('uncertainty', 'diversity', 'representative', 'hybrid')
-            uncertainty_weight: 不确定性权重
-            diversity_weight: 多样性权重
-            representativeness_weight: 代表性权重
-
-        Returns:
-            选中的样本评分列表
-        """
+        uncertainty_weight: Optional[float] = None,
+        diversity_weight: Optional[float] = None,
+        representativeness_weight: Optional[float] = None,
+    ) -> list[SampleScore]:
+        """Select samples and expose only scores backed by successful evidence."""
+        count = self._validated_count(num_samples)
+        normalized_strategy = str(strategy).strip().lower()
+        if normalized_strategy not in self._STRATEGIES:
+            raise ValueError(f"不支持的主动学习策略: {strategy}")
         if not self.unlabeled_pool:
-            self.logger.warning("未标注样本池为空")
             return []
 
-        self._load_model()
-
-        self.logger.info(f"开始选择样本: 策略={strategy}, 数量={num_samples}")
-
-        # 计算所有未标注样本的评分
-        sample_scores = []
-
-        for img_path in self.unlabeled_pool:
-            score = self._calculate_sample_score(
-                img_path, strategy, uncertainty_weight, diversity_weight, representativeness_weight
+        feature_paths, features, feature_failures = self._feature_records(
+            self.unlabeled_pool,
+            "candidate_feature",
+        )
+        path_to_index = {path: index for index, path in enumerate(feature_paths)}
+        representativeness = self._representativeness(features)
+        reference, reference_failures = self._reference_features()
+        uncertainty: dict[str, float] = {}
+        prediction_failures: list[dict[str, str]] = []
+        if normalized_strategy in {"uncertainty", "hybrid"}:
+            uncertainty, prediction_failures = self._uncertainty_records(
+                self.unlabeled_pool
             )
-            if score:
-                sample_scores.append(score)
 
-        # 按评分排序
-        sample_scores.sort(key=lambda x: x.score, reverse=True)
+        failures = feature_failures + reference_failures + prediction_failures
+        self.last_failures = failures[: self.settings.max_reported_failures]
+        selected: list[SampleScore] = []
 
-        # 选择前N个
-        selected = sample_scores[:num_samples]
+        if normalized_strategy == "uncertainty":
+            ordered = sorted(
+                uncertainty,
+                key=lambda path: (-uncertainty[path], path),
+            )[:count]
+            for path in ordered:
+                feature_index = path_to_index.get(path)
+                representative_score = (
+                    float(representativeness[feature_index])
+                    if feature_index is not None
+                    else 0.0
+                )
+                selected.append(
+                    SampleScore(
+                        image_path=path,
+                        score=uncertainty[path],
+                        uncertainty=uncertainty[path],
+                        diversity=0.0,
+                        representativeness=representative_score,
+                        metadata={"strategy": normalized_strategy},
+                    )
+                )
+        elif normalized_strategy in {"diversity", "representative"}:
+            if normalized_strategy == "diversity":
+                choices = farthest_first_selection(
+                    features,
+                    budget=count,
+                    reference_features=reference,
+                )
+            else:
+                order = np.argsort(-representativeness, kind="stable")[:count]
+                choices = [
+                    (
+                        int(index),
+                        float(representativeness[index]),
+                        0.0,
+                    )
+                    for index in order
+                ]
+            for index, joint_score, diversity_score in choices:
+                representative_score = float(representativeness[index])
+                selected.append(
+                    SampleScore(
+                        image_path=feature_paths[index],
+                        score=joint_score,
+                        uncertainty=0.0,
+                        diversity=diversity_score,
+                        representativeness=representative_score,
+                        metadata={"strategy": normalized_strategy},
+                    )
+                )
+        else:
+            weights = self._resolved_weights(
+                uncertainty_weight,
+                diversity_weight,
+                representativeness_weight,
+            )
+            common_paths = [
+                path for path in feature_paths if path in uncertainty
+            ]
+            common_indices = np.asarray(
+                [path_to_index[path] for path in common_paths],
+                dtype=np.int64,
+            )
+            common_features = features[common_indices]
+            common_representativeness = representativeness[common_indices]
+            common_uncertainty = np.asarray(
+                [uncertainty[path] for path in common_paths],
+                dtype=np.float32,
+            )
+            non_diversity_weight = weights[0] + weights[2]
+            if non_diversity_weight > 0:
+                base_scores = (
+                    common_uncertainty * weights[0]
+                    + common_representativeness * weights[2]
+                ) / non_diversity_weight
+            else:
+                base_scores = np.zeros(len(common_paths), dtype=np.float32)
+            choices = farthest_first_selection(
+                common_features,
+                budget=count,
+                reference_features=reference,
+                base_scores=base_scores,
+                base_weight=non_diversity_weight,
+                diversity_weight=weights[1],
+            )
+            for index, joint_score, diversity_score in choices:
+                selected.append(
+                    SampleScore(
+                        image_path=common_paths[index],
+                        score=joint_score,
+                        uncertainty=float(common_uncertainty[index]),
+                        diversity=diversity_score,
+                        representativeness=float(
+                            common_representativeness[index]
+                        ),
+                        metadata={
+                            "strategy": normalized_strategy,
+                            "weights": {
+                                "uncertainty": weights[0],
+                                "diversity": weights[1],
+                                "representativeness": weights[2],
+                            },
+                        },
+                    )
+                )
 
         self._total_selections += len(selected)
         self._total_rounds += 1
-
-        self.logger.info(f"样本选择完成: 选择了 {len(selected)} 个样本")
-
         return selected
 
-    def _calculate_sample_score(
-        self,
-        image_path: str,
-        strategy: str,
-        uncertainty_weight: float,
-        diversity_weight: float,
-        representativeness_weight: float,
-    ) -> Optional[SampleScore]:
-        """
-        计算样本评分
+    def update_labeled_samples(self, image_paths: list[str]) -> None:
+        known = set(self.labeled_samples) | set(self.unlabeled_pool)
+        unknown = [path for path in image_paths if path not in known]
+        if unknown:
+            raise ValueError(f"不能更新未知样本: {unknown}")
+        for image_path in dict.fromkeys(image_paths):
+            if image_path in self.unlabeled_pool:
+                self.unlabeled_pool.remove(image_path)
+            if image_path not in self.labeled_samples:
+                self.labeled_samples.append(image_path)
 
-        Args:
-            image_path: 图像路径
-            strategy: 选择策略
-            uncertainty_weight: 不确定性权重
-            diversity_weight: 多样性权重
-            representativeness_weight: 代表性权重
-
-        Returns:
-            样本评分
-        """
-        try:
-            # 1. 计算不确定性
-            uncertainty = self._calculate_uncertainty(image_path)
-
-            # 2. 计算多样性
-            diversity = self._calculate_diversity(image_path)
-
-            # 3. 计算代表性
-            representativeness = self._calculate_representativeness(image_path)
-
-            # 4. 综合评分
-            if strategy == "uncertainty":
-                score = uncertainty
-            elif strategy == "diversity":
-                score = diversity
-            elif strategy == "representative":
-                score = representativeness
-            else:  # hybrid
-                score = (
-                    uncertainty * uncertainty_weight
-                    + diversity * diversity_weight
-                    + representativeness * representativeness_weight
-                )
-
-            return SampleScore(
-                image_path=image_path,
-                score=score,
-                uncertainty=uncertainty,
-                diversity=diversity,
-                representativeness=representativeness,
-                metadata={},
-            )
-
-        except Exception as e:
-            self.logger.warning(f"计算样本评分失败 {image_path}: {e}")
-            return None
-
-    def _calculate_uncertainty(self, image_path: str) -> float:
-        """
-        计算样本不确定性（基于模型预测的熵）
-
-        Args:
-            image_path: 图像路径
-
-        Returns:
-            不确定性得分 [0, 1]，越高越不确定
-        """
-        try:
-            results = self.model.predict(image_path, verbose=False)
-
-            if not results or len(results) == 0:
-                return 1.0
-
-            result = results[0]
-            if result.boxes is None or len(result.boxes) == 0:
-                return 1.0
-
-            # ✅ 增强：使用熵 (Entropy) 来衡量不确定性
-            # 获取所有框的平均置信度作为基础，并考虑预测的离散度
-            confidences = result.boxes.conf.cpu().numpy()
-            if len(confidences) == 0:
-                return 1.0
-            
-            avg_confidence = np.mean(confidences)
-            
-            # 使用简单的熵公式改进不确定性：-p*log(p) - (1-p)*log(1-p)
-            # 这里简化为基于置信度偏离 0.5 的程度
-            uncertainties = 1.0 - np.abs(confidences - 0.5) * 2.0
-            uncertainty = np.mean(uncertainties)
-
-            # 考虑检测框数量：数量异常多通常也意味着模型困惑
-            num_detections = len(confidences)
-            if num_detections > 50: # 太密集的检测通常是误检
-                uncertainty = min(1.0, uncertainty + 0.2)
-
-            return float(uncertainty)
-
-        except Exception as e:
-            self.logger.warning(f"计算不确定性失败 {image_path}: {e}")
-            return 0.5
-
-    def _get_image_feature(self, image_path: str) -> Optional[np.ndarray]:
-        """获取并缓存图像特征"""
-        if image_path in self.sample_features:
-            return self.sample_features[image_path]
-
-        try:
-            img = cv2.imread(image_path)
-            if img is None:
-                return None
-            
-            # 使用颜色直方图作为特征
-            hist = cv2.calcHist([img], [0, 1, 2], None, [8, 8, 8], [0, 256, 0, 256, 0, 256])
-            hist = hist.flatten()
-            hist = hist / (hist.sum() + 1e-6)
-            
-            self.sample_features[image_path] = hist
-            return hist
-        except Exception:
-            return None
-
-    def _calculate_diversity(self, image_path: str) -> float:
-        """
-        计算样本多样性（与已标注样本的差异，使用缓存）
-        """
-        try:
-            hist = self._get_image_feature(image_path)
-            if hist is None:
-                return 0.5
-
-            if not self.labeled_samples:
-                return 1.0
-
-            max_similarity = 0.0
-            # 抽样对比以提升效率
-            check_samples = self.labeled_samples if len(self.labeled_samples) < 50 else np.random.choice(self.labeled_samples, 50, replace=False)
-
-            for labeled_path in check_samples:
-                labeled_hist = self._get_image_feature(labeled_path)
-                if labeled_hist is None:
-                    continue
-
-                similarity = np.dot(hist, labeled_hist) / (
-                    np.linalg.norm(hist) * np.linalg.norm(labeled_hist) + 1e-6
-                )
-                max_similarity = max(max_similarity, similarity)
-
-            return float(1.0 - max_similarity)
-
-        except Exception as e:
-            self.logger.warning(f"计算多样性失败 {image_path}: {e}")
-            return 0.5
-
-    def _calculate_representativeness(self, image_path: str) -> float:
-        """
-        计算样本代表性（在未标注池中的代表性）
-
-        Args:
-            image_path: 图像路径
-
-        Returns:
-            代表性得分 [0, 1]，越高越有代表性
-        """
-        try:
-            # 提取图像特征
-            img = cv2.imread(image_path)
-            if img is None:
-                return 0.5
-
-            hist = cv2.calcHist([img], [0, 1, 2], None, [8, 8, 8], [0, 256, 0, 256, 0, 256])
-            hist = hist.flatten()
-            hist = hist / (hist.sum() + 1e-6)
-
-            # 与未标注池中的其他样本比较
-            if len(self.unlabeled_pool) < 2:
-                return 1.0
-
-            similarities = []
-            for other_path in self.unlabeled_pool[:100]:  # 只比较前100个
-                if other_path == image_path:
-                    continue
-
-                try:
-                    other_img = cv2.imread(other_path)
-                    if other_img is None:
-                        continue
-
-                    other_hist = cv2.calcHist([other_img], [0, 1, 2], None, [8, 8, 8], [0, 256, 0, 256, 0, 256])
-                    other_hist = other_hist.flatten()
-                    other_hist = other_hist / (other_hist.sum() + 1e-6)
-
-                    similarity = np.dot(hist, other_hist) / (np.linalg.norm(hist) * np.linalg.norm(other_hist) + 1e-6)
-                    similarities.append(similarity)
-                except Exception:
-                    continue
-
-            if not similarities:
-                return 0.5
-
-            # 代表性 = 平均相似度（与未标注池相似度高，说明有代表性）
-            representativeness = np.mean(similarities)
-
-            return float(representativeness)
-
-        except Exception as e:
-            self.logger.warning(f"计算代表性失败 {image_path}: {e}")
-            return 0.5
-
-    def update_labeled_samples(self, image_paths: List[str]):
-        """
-        更新已标注样本列表
-
-        Args:
-            image_paths: 新标注的图像路径列表
-        """
-        for img_path in image_paths:
-            if img_path in self.unlabeled_pool:
-                self.unlabeled_pool.remove(img_path)
-            if img_path not in self.labeled_samples:
-                self.labeled_samples.append(img_path)
-
-        self.logger.info(f"已更新标注状态: {len(image_paths)} 个样本")
-
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取统计信息
-
-        Returns:
-            统计字典
-        """
+    def get_statistics(self) -> dict[str, Any]:
+        total = len(self.labeled_samples) + len(self.unlabeled_pool)
         return {
             "total_selections": self._total_selections,
             "total_rounds": self._total_rounds,
             "labeled_samples_count": len(self.labeled_samples),
             "unlabeled_pool_count": len(self.unlabeled_pool),
             "labeling_progress": (
-                len(self.labeled_samples) / (len(self.labeled_samples) + len(self.unlabeled_pool)) * 100
-                if (len(self.labeled_samples) + len(self.unlabeled_pool)) > 0
-                else 0.0
+                len(self.labeled_samples) / total * 100.0 if total else 0.0
             ),
+            "last_failure_count": len(self.last_failures),
         }
 
-    def export_selection_report(self, selected_samples: List[SampleScore], output_path: str):
-        """
-        导出选择报告
-
-        Args:
-            selected_samples: 选中的样本列表
-            output_path: 输出路径
-        """
-        import json
-
+    def export_selection_report(
+        self,
+        selected_samples: list[SampleScore],
+        output_path: str,
+    ) -> None:
         data = {
             "selection_round": self._total_rounds,
             "num_selected": len(selected_samples),
             "samples": [
                 {
-                    "image_path": s.image_path,
-                    "score": s.score,
-                    "uncertainty": s.uncertainty,
-                    "diversity": s.diversity,
-                    "representativeness": s.representativeness,
+                    "image_path": sample.image_path,
+                    "score": sample.score,
+                    "uncertainty": sample.uncertainty,
+                    "diversity": sample.diversity,
+                    "representativeness": sample.representativeness,
+                    "metadata": sample.metadata,
                 }
-                for s in selected_samples
+                for sample in selected_samples
             ],
+            "failures": self.last_failures,
             "statistics": self.get_statistics(),
         }
+        target = Path(output_path)
+        payload = json.dumps(data, indent=2, ensure_ascii=False)
+        if not atomic_write(target, payload + "\n", encoding="utf-8"):
+            raise OSError(f"无法原子写入选择报告: {target}")
 
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
 
-        self.logger.info(f"选择报告已导出: {output_path}")
-
-
-def create_active_learning_selector(model_path: str, logger: Optional[logging.Logger] = None) -> ActiveLearningSelector:
-    """
-    创建主动学习选择器实例
-
-    Args:
-        model_path: 模型路径
-        logger: 日志记录器
-
-    Returns:
-        ActiveLearningSelector实例
-    """
+def create_active_learning_selector(
+    model_path: str,
+    logger: Optional[logging.Logger] = None,
+) -> ActiveLearningSelector:
     return ActiveLearningSelector(model_path, logger)
+
+
+__all__ = [
+    "ActiveLearningConfig",
+    "ActiveLearningSelector",
+    "SampleScore",
+    "create_active_learning_selector",
+]

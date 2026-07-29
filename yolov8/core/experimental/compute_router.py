@@ -114,5 +114,24 @@ class ComputeRouter:
                 )
                 logger.debug(f"[Router] 任务释放 <- {device} (剩余负载: {self._device_loads[device]})")
 
-# 全局单例
-compute_router = ComputeRouter()
+_compute_router_instance: ComputeRouter | None = None
+_compute_router_lock = threading.Lock()
+
+
+def get_compute_router() -> ComputeRouter:
+    """Return the shared router, creating its hardware topology on first use."""
+
+    global _compute_router_instance
+    if _compute_router_instance is None:
+        with _compute_router_lock:
+            if _compute_router_instance is None:
+                _compute_router_instance = ComputeRouter()
+    return _compute_router_instance
+
+
+def __getattr__(name: str):
+    """Preserve the legacy module-level singleton as a lazy attribute."""
+
+    if name == "compute_router":
+        return get_compute_router()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

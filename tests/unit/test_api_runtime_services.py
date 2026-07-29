@@ -1,6 +1,9 @@
 import logging
 import sys
 import types
+from types import SimpleNamespace
+
+import pytest
 
 from yolov8.api.detection_service import DetectionService
 from yolov8.api.runtime import ApiRuntime
@@ -12,6 +15,127 @@ class DummyConfig:
 
     def get(self, key, default=None):
         return self._values.get(key, default)
+
+
+def _bootstrap_config(**overrides):
+    values = {
+        "api.auth_enabled": True,
+        "api.auth_method": "api_key",
+        "api.rate_limit_enabled": False,
+        "api.bootstrap_key_id": "default",
+        "api.bootstrap_key_env": "YOLOV8_API_KEY",
+        "api.bootstrap_key_permissions": ["*"],
+        "api.bootstrap_key_min_length": 32,
+        "api.allow_ephemeral_bootstrap_key": True,
+    }
+    values.update(overrides)
+    return DummyConfig(values)
+
+
+class _BootstrapAuthenticator:
+    auth_method = "api_key"
+
+    def __init__(self):
+        self.registered = []
+
+    def create_api_key(self, key_id, permissions, expires_in=None):
+        self.registered.append(("generated", key_id, permissions, expires_in))
+        return "ephemeral-bootstrap-secret-0123456789"
+
+    def register_api_key(
+        self,
+        key_id,
+        api_key,
+        permissions,
+        expires_in=None,
+    ):
+        self.registered.append(("configured", key_id, api_key, permissions, expires_in))
+
+
+def _bootstrap_runtime(config, logger):
+    authenticator = _BootstrapAuthenticator()
+    middleware = SimpleNamespace(auth_enabled=True, authenticator=authenticator)
+    app = SimpleNamespace(state=SimpleNamespace())
+    runtime = ApiRuntime(
+        config=config,
+        logger=logger,
+        fastapi_available=True,
+        app=app,
+        create_api_middleware=lambda **_kwargs: middleware,
+        auth_method_enum=SimpleNamespace(
+            API_KEY="api_key",
+            JWT="jwt",
+            SESSION="session",
+            NONE="none",
+        ),
+    )
+    return runtime, authenticator
+
+
+def test_api_runtime_keeps_generated_bootstrap_key_out_of_logs(
+    monkeypatch,
+    caplog,
+):
+    monkeypatch.delenv("YOLOV8_API_KEY", raising=False)
+    logger = logging.getLogger("test-api-bootstrap-generated")
+    runtime, authenticator = _bootstrap_runtime(_bootstrap_config(), logger)
+
+    with caplog.at_level("INFO", logger=logger.name):
+        runtime.refresh()
+
+    bootstrap_key = runtime.consume_bootstrap_api_key()
+    assert bootstrap_key == "ephemeral-bootstrap-secret-0123456789"
+    assert runtime.consume_bootstrap_api_key() is None
+    assert authenticator.registered == [("generated", "default", ["*"], None)]
+    assert bootstrap_key not in caplog.text
+    assert ApiRuntime._key_fingerprint(bootstrap_key) in caplog.text
+
+
+def test_api_runtime_registers_bootstrap_key_from_configured_environment(
+    monkeypatch,
+    caplog,
+):
+    configured_key = "configured-bootstrap-secret-0123456789"
+    monkeypatch.setenv("YOLOV8_API_KEY", configured_key)
+    logger = logging.getLogger("test-api-bootstrap-configured")
+    runtime, authenticator = _bootstrap_runtime(_bootstrap_config(), logger)
+
+    with caplog.at_level("INFO", logger=logger.name):
+        runtime.refresh()
+
+    assert runtime.consume_bootstrap_api_key() is None
+    assert authenticator.registered == [
+        ("configured", "default", configured_key, ["*"], None)
+    ]
+    assert configured_key not in caplog.text
+    assert ApiRuntime._key_fingerprint(configured_key) in caplog.text
+
+
+def test_api_runtime_can_require_explicit_bootstrap_environment(monkeypatch):
+    monkeypatch.delenv("YOLOV8_API_KEY", raising=False)
+    runtime, _authenticator = _bootstrap_runtime(
+        _bootstrap_config(**{"api.allow_ephemeral_bootstrap_key": False}),
+        logging.getLogger("test-api-bootstrap-required"),
+    )
+
+    with pytest.raises(RuntimeError, match="YOLOV8_API_KEY"):
+        runtime.refresh()
+
+
+def test_api_runtime_rejects_bootstrap_environment_with_surrounding_whitespace(
+    monkeypatch,
+):
+    monkeypatch.setenv(
+        "YOLOV8_API_KEY",
+        " configured-bootstrap-secret-0123456789 ",
+    )
+    runtime, _authenticator = _bootstrap_runtime(
+        _bootstrap_config(),
+        logging.getLogger("test-api-bootstrap-whitespace"),
+    )
+
+    with pytest.raises(ValueError, match="whitespace"):
+        runtime.refresh()
 
 
 def test_api_runtime_refresh_clears_cache_and_resets_semaphore():
@@ -44,7 +168,13 @@ def test_api_runtime_refresh_clears_cache_and_resets_semaphore():
 
 def test_detection_service_process_image_returns_structured_result():
     runtime = ApiRuntime(
-        config=DummyConfig({"prediction.device": "cpu", "prediction.half_precision": False}),
+        config=DummyConfig(
+            {
+                "prediction.device": "cpu",
+                "prediction.half_precision": False,
+                "api.max_detection_upload_bytes": 1024,
+            }
+        ),
         logger=logging.getLogger("test-api-detect"),
         fastapi_available=False,
     )
@@ -136,7 +266,9 @@ def test_detection_service_get_model_reuses_cached_engine(monkeypatch):
             self.path = path
 
     fake_module.InferenceEngine = FakeEngine
-    monkeypatch.setitem(sys.modules, "yolov8.core.inference.inference_engine", fake_module)
+    monkeypatch.setitem(
+        sys.modules, "yolov8.core.inference.inference_engine", fake_module
+    )
 
     first = service.get_model("weights.pt")
     second = service.get_model("weights.pt")
@@ -145,3 +277,217 @@ def test_detection_service_get_model_reuses_cached_engine(monkeypatch):
     assert runtime.current_model_path == "weights.pt"
     assert runtime.is_model_cached("weights.pt") is True
     assert FakeEngine.created == 1
+
+
+def test_detection_service_releases_partially_loaded_engine(monkeypatch):
+    runtime = ApiRuntime(
+        config=DummyConfig(),
+        logger=logging.getLogger("test-api-load-failure"),
+        fastapi_available=False,
+    )
+    service = DetectionService(
+        runtime=runtime,
+        logger=logging.getLogger("test-api-load-failure"),
+        http_exception_cls=RuntimeError,
+        inference_deps_available=True,
+        cv2_module=None,
+        np_module=None,
+    )
+    fake_module = types.ModuleType("yolov8.core.inference.inference_engine")
+
+    class FakeEngine:
+        instance = None
+
+        def __init__(self, _cfg):
+            self.closed = False
+            type(self).instance = self
+
+        def load(self, _path):
+            raise OSError("broken weights")
+
+        def close(self):
+            self.closed = True
+
+    fake_module.InferenceEngine = FakeEngine
+    monkeypatch.setitem(
+        sys.modules,
+        "yolov8.core.inference.inference_engine",
+        fake_module,
+    )
+
+    with pytest.raises(RuntimeError, match="模型加载失败"):
+        service.get_model("broken.pt")
+
+    assert FakeEngine.instance is not None
+    assert FakeEngine.instance.closed is True
+    assert runtime.model_cache == {}
+
+
+def test_detection_service_reports_path_for_the_model_being_used():
+    config = DummyConfig(
+        {
+            "prediction.device": "cpu",
+            "prediction.half_precision": False,
+            "api.max_detection_upload_bytes": 1024,
+        }
+    )
+    runtime = ApiRuntime(
+        config=config,
+        logger=logging.getLogger("test-api-model-identity"),
+        fastapi_available=False,
+    )
+
+    class FakeNp:
+        uint8 = object()
+
+        @staticmethod
+        def frombuffer(data, _dtype):
+            return data
+
+    class FakeImage:
+        shape = (16, 24, 3)
+
+    class FakeCv2:
+        IMREAD_COLOR = 1
+
+        @staticmethod
+        def imdecode(_data, _flag):
+            return FakeImage()
+
+    class FakeModel:
+        def predict(self, **_kwargs):
+            return SimpleNamespace(detections=[])
+
+    model_a = FakeModel()
+    model_b = FakeModel()
+    runtime.model_cache.update(
+        {
+            "a.pt": model_a,
+            "b.pt": model_b,
+        }
+    )
+    runtime.current_model_path = "b.pt"
+    service = DetectionService(
+        runtime=runtime,
+        logger=logging.getLogger("test-api-model-identity"),
+        http_exception_cls=RuntimeError,
+        inference_deps_available=True,
+        cv2_module=FakeCv2,
+        np_module=FakeNp,
+    )
+
+    result = service.process_image(
+        b"image",
+        model_a,
+        0.25,
+        0.45,
+        640,
+    )
+
+    assert result["model_path"] == "a.pt"
+
+
+def test_detection_service_stops_plugins_after_processing_failure(monkeypatch):
+    config = DummyConfig(
+        {
+            "prediction.device": "cpu",
+            "prediction.half_precision": False,
+            "api.max_detection_upload_bytes": 1024,
+            "plugins.ocr.enabled": True,
+            "plugins.anomaly_detector.enabled": True,
+            "plugins.anomaly_detector.roi_classes": [],
+        }
+    )
+    runtime = ApiRuntime(
+        config=config,
+        logger=logging.getLogger("test-api-plugin-cleanup"),
+        fastapi_available=False,
+    )
+
+    class FakeNp:
+        uint8 = object()
+
+        @staticmethod
+        def frombuffer(data, _dtype):
+            return data
+
+    class FakeImage:
+        shape = (16, 24, 3)
+
+    class FakeCv2:
+        IMREAD_COLOR = 1
+
+        @staticmethod
+        def imdecode(_data, _flag):
+            return FakeImage()
+
+    class FakeModel:
+        def predict(self, **_kwargs):
+            return SimpleNamespace(detections=[])
+
+    class FailingOcr:
+        instances = []
+
+        def __init__(self, _config):
+            self.stopped = False
+            type(self).instances.append(self)
+
+        def start(self):
+            return None
+
+        def recognize(self, _image, _detections):
+            raise RuntimeError("ocr failed")
+
+        def stop(self):
+            self.stopped = True
+
+    class FailingAnomaly:
+        instances = []
+
+        def __init__(self, _config):
+            self.stopped = False
+            type(self).instances.append(self)
+
+        def start(self):
+            return None
+
+        def detect(self, _image):
+            raise RuntimeError("anomaly failed")
+
+        def stop(self):
+            self.stopped = True
+
+    ocr_module = types.ModuleType("yolov8.plugins.ocr_engine")
+    ocr_module.OCRPlugin = FailingOcr
+    anomaly_module = types.ModuleType("yolov8.plugins.anomaly_detector")
+    anomaly_module.AnomalyDetectorPlugin = FailingAnomaly
+    monkeypatch.setitem(
+        sys.modules,
+        "yolov8.plugins.ocr_engine",
+        ocr_module,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "yolov8.plugins.anomaly_detector",
+        anomaly_module,
+    )
+    service = DetectionService(
+        runtime=runtime,
+        logger=logging.getLogger("test-api-plugin-cleanup"),
+        http_exception_cls=RuntimeError,
+        inference_deps_available=True,
+        cv2_module=FakeCv2,
+        np_module=FakeNp,
+    )
+
+    result = service.process_image(
+        b"image",
+        FakeModel(),
+        0.25,
+        0.45,
+        640,
+    )
+
+    assert result["success"] is True
+    assert FailingOcr.instances[0].stopped is True
+    assert FailingAnomaly.instances[0].stopped is True

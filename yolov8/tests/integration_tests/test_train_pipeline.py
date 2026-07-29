@@ -145,7 +145,7 @@ class TestTrainingPipeline(unittest.TestCase):
     def test_config_validation(self):
         from yolov8.core.workflow import AutoWorkflow
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             AutoWorkflow({})
 
 

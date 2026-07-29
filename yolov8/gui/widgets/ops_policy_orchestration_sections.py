@@ -22,6 +22,7 @@ from yolov8.gui.widgets.ui_components import (
     primary_button,
     secondary_button,
 )
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 
 def _action_button(text: str, callback, *, primary: bool = False):
@@ -35,7 +36,6 @@ def _build_ui(self) -> None:
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
 
-    header = QHBoxLayout()
     title_box = QVBoxLayout()
     title = QLabel("运维自动策略编排")
     title.setObjectName("PageTitle")
@@ -44,7 +44,8 @@ def _build_ui(self) -> None:
     subtitle.setObjectName("MutedText")
     subtitle.setWordWrap(True)
     title_box.addWidget(subtitle)
-    header.addLayout(title_box, 1)
+    root.addLayout(title_box)
+    header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
     for text, callback, primary in (
         ("执行策略编排", self._run_orchestration, True),
@@ -117,7 +118,7 @@ def _build_schedule_panel(self, root: QVBoxLayout) -> None:
     title.setObjectName("SectionTitle")
     layout.addWidget(title)
 
-    controls = QHBoxLayout()
+    controls = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._schedule_enabled_check = QCheckBox("启用定时自动运行")
     self._schedule_enabled_check.setChecked(True)
     self._schedule_dry_run_check = QCheckBox("仅预演不执行动作")
@@ -147,7 +148,6 @@ def _build_schedule_panel(self, root: QVBoxLayout) -> None:
         ("回滚选中执行", self._rollback_selected_execution, False),
     ):
         controls.addWidget(_action_button(text, callback, primary=primary))
-    controls.addStretch(1)
     layout.addLayout(controls)
 
     self._schedule_table = create_data_table(
@@ -163,7 +163,7 @@ def _build_schedule_panel(self, root: QVBoxLayout) -> None:
     digest_title.setObjectName("SectionTitle")
     layout.addWidget(digest_title)
 
-    digest_controls = QHBoxLayout()
+    digest_controls = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._digest_schedule_enabled_check = QCheckBox("启用报告自动排程")
     self._digest_schedule_enabled_check.setChecked(True)
     self._digest_schedule_auto_deliver_check = QCheckBox("自动投递到消息中心")
@@ -227,7 +227,6 @@ def _build_schedule_panel(self, root: QVBoxLayout) -> None:
         ("立即执行报告排程", self._run_due_digest_schedules, False),
     ):
         digest_controls.addWidget(_action_button(text, callback, primary=primary))
-    digest_controls.addStretch(1)
     layout.addLayout(digest_controls)
 
     self._digest_schedule_table = create_data_table(
@@ -251,7 +250,7 @@ def _build_dashboard_panel(self, root: QVBoxLayout) -> None:
     title.setObjectName("SectionTitle")
     layout.addWidget(title)
 
-    actions = QHBoxLayout()
+    actions = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     for text, callback, primary in (
         ("审批前预演", self._preview_for_approval, True),
         ("预演转审批", self._create_approval_from_preview, False),
@@ -263,7 +262,6 @@ def _build_dashboard_panel(self, root: QVBoxLayout) -> None:
         ("刷新效果排行榜", self._refresh_page, False),
     ):
         actions.addWidget(_action_button(text, callback, primary=primary))
-    actions.addStretch(1)
     layout.addLayout(actions)
 
     approval_form = QHBoxLayout()
@@ -410,7 +408,7 @@ def _build_rule_editor(self, parent_layout: QVBoxLayout) -> None:
         layout.addWidget(QLabel(label), row, 0)
         layout.addWidget(widget, row, 1)
 
-    button_row = QHBoxLayout()
+    button_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     for text, callback, primary in (
         ("保存当前策略", self._save_current_rule, True),
         ("另存为新策略", self._save_as_new_rule, False),
@@ -418,7 +416,6 @@ def _build_rule_editor(self, parent_layout: QVBoxLayout) -> None:
         ("刷新流程预演", self._refresh_flow_snapshot, False),
     ):
         button_row.addWidget(_action_button(text, callback, primary=primary))
-    button_row.addStretch(1)
     layout.addLayout(button_row, len(fields), 1)
     parent_layout.addWidget(editor)
 
@@ -439,7 +436,7 @@ def _build_flow_panel(self, parent_layout: QVBoxLayout) -> None:
     self._flow_summary_lbl.setWordWrap(True)
     layout.addWidget(self._flow_summary_lbl)
 
-    template_row = QHBoxLayout()
+    template_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     template_row.addWidget(QLabel("流程模板"))
     self._flow_template_combo = QComboBox()
     self._flow_template_combo.addItem("不使用模板", "")

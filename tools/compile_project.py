@@ -18,6 +18,7 @@ EXCLUDED_DIR_NAMES = {
     "__pycache__",
     "htmlcov",
 }
+EXCLUDED_DIR_PREFIXES = (".pytest_basetemp", ".pytest_tmp", "pytest_tmp")
 EXCLUDED_PREFIXES = (
     "tests/.pytest_basetemp",
     "tests/.pytest_tmp",
@@ -26,6 +27,7 @@ EXCLUDED_PREFIXES = (
     "tests/.tmp_doctor_smoke",
     "yolov8/test_assets",
     "yolov8/test_data",
+    "yolov8/weights/hub",
 )
 
 
@@ -41,6 +43,12 @@ def is_excluded_python_source(path: Path, project_root: str | Path) -> bool:
     relative = _relative_posix(path, root)
     parts = set(Path(relative).parts)
     if parts & EXCLUDED_DIR_NAMES:
+        return True
+    if any(
+        part.startswith(prefix)
+        for part in Path(relative).parts[:-1]
+        for prefix in EXCLUDED_DIR_PREFIXES
+    ):
         return True
     return any(relative == prefix or relative.startswith(f"{prefix}/") for prefix in EXCLUDED_PREFIXES)
 

@@ -6,6 +6,14 @@ from yolov8.utils.inference_config import (
 )
 
 
+class _Config:
+    def __init__(self, values):
+        self.values = values
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+
 def test_inference_helpers_read_legacy_keys_through_migration_layer():
     cfg = {
         "model": {
@@ -60,5 +68,39 @@ def test_inference_helpers_prefer_canonical_prediction_keys():
     }
 
 
+def test_inference_helpers_read_legacy_keys_from_config_objects():
+    cfg = _Config(
+        {
+            "inference.conf_threshold": 0.61,
+            "inference.iou_threshold": 0.39,
+            "inference.device": "cpu",
+            "inference.img_size": 704,
+            "inference.half_precision": True,
+        }
+    )
+
+    assert build_inference_params(cfg) == {
+        "conf": 0.61,
+        "iou": 0.39,
+        "device": "cpu",
+        "imgsz": 704,
+        "half": True,
+    }
+
+
 def test_inference_helpers_expose_single_default_model_path():
     assert get_inference_model_path({}) == DEFAULT_MODEL_PATH
+
+
+def test_installed_inference_resolves_packaged_default_model(tmp_path, monkeypatch):
+    from yolov8.utils.common import runtime_paths
+
+    package_root = tmp_path / "site-packages" / "yolov8"
+    model_path = package_root / "weights" / "yolov8n.pt"
+    model_path.parent.mkdir(parents=True)
+    (package_root / "__init__.py").write_text("", encoding="utf-8")
+    model_path.write_bytes(b"model")
+    monkeypatch.setattr(runtime_paths, "PACKAGE_ROOT", package_root)
+    monkeypatch.setenv(runtime_paths.RUNTIME_HOME_ENV, str(tmp_path / "runtime"))
+
+    assert get_inference_model_path({}) == str(model_path.resolve())

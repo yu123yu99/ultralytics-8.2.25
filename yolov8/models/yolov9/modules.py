@@ -11,10 +11,8 @@ import torch.nn as nn
 # 从layers导入基础组件
 try:
     from ..layers.conv import Conv
-    from ..layers.pooling import SPP
 except ImportError:
     from yolov8.models.layers.conv import Conv
-    from yolov8.models.layers.pooling import SPP
 
 
 # ==================== YOLOv9特定模块 ====================

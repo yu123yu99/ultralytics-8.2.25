@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -11,6 +12,10 @@ from yolov8.utils.ops_feature_hub_records import (
     OpsConfigApprovalSlaReminderRecord,
     OpsConfigChangeApprovalRecord,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
+
+
+logger = logging.getLogger(__name__)
 
 
 class _LazyOpsFeatureHub:
@@ -149,7 +154,7 @@ def _approve_ops_config_change_approval_impl(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
     execute: bool = False,
 ) -> OpsConfigChangeApprovalRecord:
@@ -157,12 +162,13 @@ def _approve_ops_config_change_approval_impl(
     record = next((item for item in _list_ops_config_change_approvals_impl(project_root=root) if item.approval_id == approval_id), None)
     if record is None:
         raise KeyError(f"未找到配置变更审批单：{approval_id}")
+    resolved_operator = resolve_ops_operator(operator)
     record.status = "已批准"
     record.updated_at = _hub._now_text()
-    record.decision_log.append(f"{record.updated_at} {operator} 批准审批单。{note}".strip())
+    record.decision_log.append(f"{record.updated_at} {resolved_operator} 批准审批单。{note}".strip())
     if execute:
         _hub._write_ops_config_change_approval_record(root, record)
-        return _execute_ops_config_change_approval_impl(approval_id, project_root=root, operator=operator, note=note)
+        return _execute_ops_config_change_approval_impl(approval_id, project_root=root, operator=resolved_operator, note=note)
     return _hub._write_ops_config_change_approval_record(root, record)
 
 
@@ -170,13 +176,14 @@ def _execute_ops_config_change_approval_impl(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     note: str = "",
 ) -> OpsConfigChangeApprovalRecord:
     root = _hub._get_project_root(project_root)
     record = next((item for item in _list_ops_config_change_approvals_impl(project_root=root) if item.approval_id == approval_id), None)
     if record is None:
         raise KeyError(f"未找到配置变更审批单：{approval_id}")
+    resolved_operator = resolve_ops_operator(operator)
     review_id = ""
     execution_summary = "已记录执行留痕；实际配置变更仍由对应业务页面执行。"
     if record.change_type in {"model_default_switch", "model_publish", "模型默认切换", "模型发布"}:
@@ -198,7 +205,7 @@ def _execute_ops_config_change_approval_impl(
     record.updated_at = _hub._now_text()
     record.execution_summary = execution_summary
     record.review_report_id = review_id
-    record.decision_log.append(f"{record.updated_at} {operator} 记录执行复盘。{note}".strip())
+    record.decision_log.append(f"{record.updated_at} {resolved_operator} 记录执行复盘。{note}".strip())
     return _hub._write_ops_config_change_approval_record(root, record)
 
 
@@ -206,16 +213,17 @@ def _reject_ops_config_change_approval_impl(
     approval_id: str,
     *,
     project_root: str | Path | None = None,
-    operator: str = "系统",
+    operator: str | None = None,
     reason: str = "",
 ) -> OpsConfigChangeApprovalRecord:
     root = _hub._get_project_root(project_root)
     record = next((item for item in _list_ops_config_change_approvals_impl(project_root=root) if item.approval_id == approval_id), None)
     if record is None:
         raise KeyError(f"未找到配置变更审批单：{approval_id}")
+    resolved_operator = resolve_ops_operator(operator)
     record.status = "已驳回"
     record.updated_at = _hub._now_text()
-    record.decision_log.append(f"{record.updated_at} {operator} 驳回审批单。原因：{reason or '未填写'}")
+    record.decision_log.append(f"{record.updated_at} {resolved_operator} 驳回审批单。原因：{reason or '未填写'}")
     return _hub._write_ops_config_change_approval_record(root, record)
 
 
@@ -295,8 +303,8 @@ def _generate_ops_config_approval_sla_reminders_impl(
     if reminders:
         try:
             _hub.sync_ops_message_inbox(project_root=root)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to synchronize config approval reminders to inbox: %s", exc)
     return reminders
 
 

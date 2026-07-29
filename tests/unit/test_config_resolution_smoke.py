@@ -6,6 +6,7 @@ import yaml
 
 
 WORKSPACE_TMP_ROOT = Path(__file__).resolve().parents[2] / "tests" / ".tmp_config_resolution"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _write_yaml(path: Path, data: dict) -> None:
@@ -156,3 +157,27 @@ def test_config_manager_mirrors_canonical_prediction_keys_to_legacy_getters(monk
         assert cfg.get("paths.output") == "runs/root"
     finally:
         shutil.rmtree(project_dir, ignore_errors=True)
+
+
+def test_config_manager_uses_packaged_defaults_from_clean_working_directory(
+    monkeypatch,
+):
+    working_dir = _make_project_dir()
+    runtime_home = _make_project_dir()
+    monkeypatch.delenv("YOLOV8_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("YOLOV8_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("YOLOV8_PROJECT_ROOT", raising=False)
+    monkeypatch.setenv("YOLOV8_HOME", str(runtime_home))
+    monkeypatch.chdir(working_dir)
+
+    try:
+        from yolov8.utils.common.env_config import ConfigManager
+
+        cfg = ConfigManager("config.yaml")
+
+        assert cfg._defaults_file == (PROJECT_ROOT / "yolov8" / "config.yaml").resolve()
+        assert Path(cfg.config_path) == (runtime_home / "config.yaml").resolve()
+        assert cfg.get("prediction.model_path") == "yolov8/weights/yolov8n.pt"
+    finally:
+        shutil.rmtree(working_dir, ignore_errors=True)
+        shutil.rmtree(runtime_home, ignore_errors=True)

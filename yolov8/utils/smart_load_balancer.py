@@ -6,7 +6,9 @@
 """
 
 import logging
-from typing import Optional, Dict, Any, List, Tuple
+import math
+import threading
+from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
 from collections import deque
 
@@ -42,6 +44,7 @@ class SmartLoadBalancer:
         # GPU负载历史
         self.gpu_load_history: Dict[int, deque] = {}
         self.gpu_performance_history: Dict[int, deque] = {}
+        self._lock = threading.RLock()
 
         # 负载均衡策略
         self.strategy = "performance_based"  # 'round_robin', 'least_loaded', 'performance_based'
@@ -58,12 +61,13 @@ class SmartLoadBalancer:
             gpu_id: GPU ID
             load_info: 负载信息
         """
-        if gpu_id not in self.gpu_load_history:
-            self.gpu_load_history[gpu_id] = deque(maxlen=100)
-            self.gpu_performance_history[gpu_id] = deque(maxlen=100)
-
-        self.gpu_load_history[gpu_id].append(load_info)
-        self.gpu_performance_history[gpu_id].append(load_info.performance_score)
+        with self._lock:
+            load_history = self.gpu_load_history.setdefault(gpu_id, deque(maxlen=100))
+            performance_history = self.gpu_performance_history.setdefault(
+                gpu_id, deque(maxlen=100)
+            )
+            load_history.append(load_info)
+            performance_history.append(load_info.performance_score)
 
     def calculate_performance_score(self, load_info: GPULoadInfo) -> float:
         """
@@ -115,17 +119,27 @@ class SmartLoadBalancer:
         Returns:
             选中的GPU ID
         """
-        self._total_assignments += 1
-
         if not available_gpus:
             raise ValueError("没有可用的GPU")
+
+        with self._lock:
+            self._total_assignments += 1
+            assignment_number = self._total_assignments
+            load_histories = {
+                gpu_id: list(self.gpu_load_history.get(gpu_id, ()))
+                for gpu_id in available_gpus
+            }
+            performance_histories = {
+                gpu_id: list(self.gpu_performance_history.get(gpu_id, ()))
+                for gpu_id in available_gpus
+            }
 
         if len(available_gpus) == 1:
             return available_gpus[0]
 
         if self.strategy == "round_robin":
             # 轮询策略
-            return available_gpus[self._total_assignments % len(available_gpus)]
+            return available_gpus[(assignment_number - 1) % len(available_gpus)]
 
         elif self.strategy == "least_loaded":
             # 选择负载最低的GPU
@@ -133,10 +147,13 @@ class SmartLoadBalancer:
             min_load = float("inf")
 
             for gpu_id in available_gpus:
-                if gpu_id in self.gpu_load_history and self.gpu_load_history[gpu_id]:
-                    latest_load = self.gpu_load_history[gpu_id][-1]
+                history = load_histories[gpu_id]
+                if history:
+                    latest_load = history[-1]
                     total_load = latest_load.utilization + (
-                        latest_load.memory_used_mb / latest_load.memory_total_mb * 100
+                        latest_load.memory_used_mb
+                        / max(latest_load.memory_total_mb, 1)
+                        * 100
                     )
                     if total_load < min_load:
                         min_load = total_load
@@ -150,9 +167,10 @@ class SmartLoadBalancer:
             best_score = -1.0
 
             for gpu_id in available_gpus:
-                if gpu_id in self.gpu_performance_history and self.gpu_performance_history[gpu_id]:
+                history = performance_histories[gpu_id]
+                if history:
                     # 使用最近的平均性能评分
-                    recent_scores = list(self.gpu_performance_history[gpu_id])[-10:]
+                    recent_scores = history[-10:]
                     avg_score = sum(recent_scores) / len(recent_scores)
 
                     if avg_score > best_score:
@@ -179,39 +197,50 @@ class SmartLoadBalancer:
         if not available_gpus:
             return {}
 
+        if total_batch_size < 0:
+            raise ValueError("total_batch_size must be non-negative")
+
         if len(available_gpus) == 1:
             return {available_gpus[0]: total_batch_size}
 
-        # 根据GPU性能分配批次大小
+        with self._lock:
+            performance_histories = {
+                gpu_id: list(self.gpu_performance_history.get(gpu_id, ()))
+                for gpu_id in available_gpus
+            }
+
         gpu_scores = {}
-        total_score = 0.0
-
         for gpu_id in available_gpus:
-            if gpu_id in self.gpu_performance_history and self.gpu_performance_history[gpu_id]:
-                recent_scores = list(self.gpu_performance_history[gpu_id])[-10:]
-                avg_score = sum(recent_scores) / len(recent_scores)
-            else:
-                avg_score = 1.0  # 默认评分
+            recent_scores = performance_histories[gpu_id][-10:]
+            avg_score = (
+                sum(recent_scores) / len(recent_scores) if recent_scores else 1.0
+            )
+            gpu_scores[gpu_id] = (
+                avg_score if math.isfinite(avg_score) and avg_score > 0 else 0.0
+            )
 
-            gpu_scores[gpu_id] = avg_score
-            total_score += avg_score
+        total_score = sum(gpu_scores.values())
+        if total_score == 0:
+            gpu_scores = dict.fromkeys(available_gpus, 1.0)
+            total_score = float(len(available_gpus))
 
-        # 按比例分配批次大小
-        batch_distribution = {}
-        remaining = total_batch_size
+        exact_allocations = {
+            gpu_id: total_batch_size * gpu_scores[gpu_id] / total_score
+            for gpu_id in available_gpus
+        }
+        batch_distribution = {
+            gpu_id: int(exact_allocations[gpu_id]) for gpu_id in available_gpus
+        }
+        remaining = total_batch_size - sum(batch_distribution.values())
+        allocation_order = sorted(
+            enumerate(available_gpus),
+            key=lambda item: (-(exact_allocations[item[1]] % 1), item[0]),
+        )
+        for _, gpu_id in allocation_order[:remaining]:
+            batch_distribution[gpu_id] += 1
 
-        for i, gpu_id in enumerate(available_gpus):
-            if i == len(available_gpus) - 1:
-                # 最后一个GPU分配剩余部分
-                batch_distribution[gpu_id] = remaining
-            else:
-                # 按比例分配
-                ratio = gpu_scores[gpu_id] / total_score
-                allocated = max(1, int(total_batch_size * ratio))
-                batch_distribution[gpu_id] = allocated
-                remaining -= allocated
-
-        self._load_balance_adjustments += 1
+        with self._lock:
+            self._load_balance_adjustments += 1
 
         if self.logger:
             self.logger.debug(
@@ -227,12 +256,13 @@ class SmartLoadBalancer:
         Returns:
             统计字典
         """
-        return {
-            "total_assignments": self._total_assignments,
-            "load_balance_adjustments": self._load_balance_adjustments,
-            "strategy": self.strategy,
-            "monitored_gpus": len(self.gpu_load_history),
-        }
+        with self._lock:
+            return {
+                "total_assignments": self._total_assignments,
+                "load_balance_adjustments": self._load_balance_adjustments,
+                "strategy": self.strategy,
+                "monitored_gpus": len(self.gpu_load_history),
+            }
 
 
 def create_smart_load_balancer(logger: Optional[logging.Logger] = None) -> SmartLoadBalancer:

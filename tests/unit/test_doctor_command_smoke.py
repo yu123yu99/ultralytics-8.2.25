@@ -69,7 +69,21 @@ def test_doctor_command_outputs_json_and_warns_on_legacy_keys(monkeypatch, capsy
             defaults_file,
         )
         module = _load_doctor_module(monkeypatch, cfg)
-        monkeypatch.setattr(module.importlib.util, "find_spec", lambda _name: object())
+        monkeypatch.setattr(
+            module,
+            "_append_python_check",
+            lambda add: add("python", "pass", "Python contract satisfied"),
+        )
+        monkeypatch.setattr(
+            module,
+            "_append_dependency_checks",
+            lambda add, **_kwargs: add("dependency:core:demo", "pass", "demo satisfied"),
+        )
+        monkeypatch.setattr(
+            module,
+            "_append_path_checks",
+            lambda _cfg, add: add("configured_paths", "pass", "paths writable"),
+        )
 
         command = module.DoctorCommand()
         exit_code = command.execute(argparse.Namespace(config="config.yaml", json=True, strict=False))
@@ -82,3 +96,71 @@ def test_doctor_command_outputs_json_and_warns_on_legacy_keys(monkeypatch, capsy
     assert payload["summary"]["failed"] == 0
     assert any(item["name"] == "model_path" and item["status"] == "pass" for item in payload["checks"])
     assert any(item["name"] == "legacy_config_keys" and item["status"] == "warn" for item in payload["checks"])
+
+
+def test_installed_doctor_accepts_lazy_runtime_directories(monkeypatch, tmp_path):
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    package_models = tmp_path / "package" / "yolov8" / "weights"
+    package_models.mkdir(parents=True)
+    cfg = DummyConfig({}, runtime_root / "config.yaml", tmp_path / "defaults.yaml")
+    module = _load_doctor_module(monkeypatch, cfg)
+    helper = types.SimpleNamespace(
+        base_dir=runtime_root,
+        get_model_dir=lambda: runtime_root / "yolov8" / "weights",
+        get_output_root=lambda **_kwargs: runtime_root / "runs",
+        get_log_root=lambda **_kwargs: runtime_root / "logs",
+        get_report_dir=lambda **_kwargs: runtime_root / "runs" / "reports",
+    )
+    monkeypatch.setattr(module, "PathHelper", lambda _cfg: helper)
+    monkeypatch.setattr(module, "is_source_checkout", lambda: False)
+    monkeypatch.setattr(module, "resolve_runtime_path", lambda *_args, **_kwargs: package_models)
+    checks = []
+
+    module._append_path_checks(
+        cfg,
+        lambda name, status, detail: checks.append((name, status, detail)),
+    )
+
+    assert {name: status for name, status, _detail in checks} == {
+        "model_directory": "pass",
+        "output_directory": "pass",
+        "log_directory": "pass",
+        "report_directory": "pass",
+    }
+    assert all("按需创建" in detail for _name, _status, detail in checks)
+    assert not (runtime_root / "runs").exists()
+    assert not (runtime_root / "logs").exists()
+
+
+def test_installed_doctor_warns_for_missing_directory_outside_runtime_root(
+    monkeypatch,
+    tmp_path,
+):
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    model_dir = runtime_root / "models"
+    model_dir.mkdir()
+    cfg = DummyConfig({}, runtime_root / "config.yaml", tmp_path / "defaults.yaml")
+    module = _load_doctor_module(monkeypatch, cfg)
+    helper = types.SimpleNamespace(
+        base_dir=runtime_root,
+        get_model_dir=lambda: model_dir,
+        get_output_root=lambda **_kwargs: tmp_path / "external-output",
+        get_log_root=lambda **_kwargs: runtime_root,
+        get_report_dir=lambda **_kwargs: runtime_root,
+    )
+    monkeypatch.setattr(module, "PathHelper", lambda _cfg: helper)
+    monkeypatch.setattr(module, "is_source_checkout", lambda: False)
+    checks = []
+
+    module._append_path_checks(
+        cfg,
+        lambda name, status, detail: checks.append((name, status, detail)),
+    )
+
+    output_check = next(item for item in checks if item[0] == "output_directory")
+    assert output_check[1:] == (
+        "warn",
+        f"目录尚未创建: {tmp_path / 'external-output'}",
+    )

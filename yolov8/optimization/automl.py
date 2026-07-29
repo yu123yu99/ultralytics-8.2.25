@@ -7,9 +7,8 @@
 
 import logging
 import time
-from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
-import json
+from typing import Any, Dict, List, Optional
 
 try:
     from ultralytics import YOLO
@@ -119,8 +118,8 @@ class AutoMLTuner:
                                 break
                         if curr is not None:
                             return curr
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.logger.debug("Failed to read AutoML defaults from %s: %s", path, exc)
         return default
 
     def _get_cfg_val(self, key: str, default: Any = None) -> Any:
@@ -181,7 +180,7 @@ class AutoMLTuner:
             if trials >= max_trials:
                 break
             
-            params = dict(zip(grid_params, item))
+            params = dict(zip(grid_params, item, strict=True))
             params['epochs'] = epochs_per_trial
             
             try:
@@ -310,7 +309,7 @@ class AutoMLTuner:
         
         # 动态提取最佳参数，杜绝硬编码键索引和位置映射错误
         best_params = {}
-        for dim, val in zip(dimensions, result.x):
+        for dim, val in zip(dimensions, result.x, strict=True):
             name = dim.name
             if name in integer_params:
                 best_params[name] = int(val)
@@ -565,9 +564,8 @@ class AutoMLTuner:
     
     def cleanup(self):
         """清理资源（增强版：新增功能）"""
-        # 清理搜索结果（可选，保留最佳结果）
-        # self.search_results.clear()
-        pass
+        self._search_start_time = None
+        return None
     
     def __enter__(self):
         """上下文管理器入口（增强版：新增功能）"""

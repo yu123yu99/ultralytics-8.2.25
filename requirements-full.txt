@@ -21,6 +21,9 @@ anthropic>=0.18.0  # Claude
 google-generativeai>=0.3.0  # Gemini
 openai>=1.0.0  # OpenAI
 
+# 开放词汇检测文本编码器
+clip @ git+https://github.com/ultralytics/CLIP.git@a57ec09a1668b6a5905ff323d734701f8d11d0e2
+
 # ==================== 高级训练功能 ====================
 # 分布式训练 (PyTorch内置,无需额外安装)
 # torch.distributed 已包含在 torch>=1.13.0 中
@@ -35,9 +38,9 @@ onnx==1.15.0
 onnxruntime>=1.15.0
 onnxsim>=0.4.0
 
-# TensorRT (需要NVIDIA GPU)
-# 注意: TensorRT需要手动安装,请访问 https://developer.nvidia.com/tensorrt
-# nvidia-tensorrt>=8.6.0
+# TensorRT (需要 NVIDIA GPU；CUDA 11.x 环境)
+# TensorRT 11 与当前固定的 ultralytics==8.4.19 导出器不兼容
+# tensorrt-cu11>=10.0,<11
 
 # OpenVINO
 openvino>=2024.0.0
@@ -53,6 +56,19 @@ imgaug>=0.4.0
 # 数据集格式转换
 pycocotools>=2.0.6
 lxml>=4.9.0
+
+# 文件MIME安全检查
+python-magic-bin==0.4.14; platform_system == "Windows"
+python-magic>=0.4.27; platform_system != "Windows"
+
+# ==================== 交互插件 ====================
+# 本地文字转语音与 MediaPipe 手势识别
+pyttsx3>=2.90,<3.0.0
+mediapipe==0.10.35
+# 语音助手：麦克风输入、本地 Whisper 与 PocketSphinx 后端
+SpeechRecognition[audio,whisper-local,pocketsphinx]>=3.10.0,<4.0.0
+# 与当前 data-gradients/coverage 及 Python 3.10 环境保持兼容
+numba==0.58.1
 
 # ==================== 开发和测试 ====================
 # 代码格式化
@@ -91,3 +107,4 @@ pydantic>=2.0.0
 # 系统工具
 psutil>=5.8.0
 GPUtil>=1.4.0
+nvidia-ml-py>=12.0.0

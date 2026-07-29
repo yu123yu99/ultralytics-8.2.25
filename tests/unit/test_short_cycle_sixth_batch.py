@@ -170,7 +170,7 @@ def test_deployer_ignores_stale_export_metadata_when_artifact_is_missing(monkeyp
 
     class FakeOptimizer:
         def __init__(self, *_args, **_kwargs) -> None:
-            pass
+            return None
 
         def export(self, format: str):
             export_calls.append(format)

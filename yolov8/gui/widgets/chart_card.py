@@ -6,9 +6,11 @@
 使用 pyqtgraph 绘制训练过程中的 Loss / Accuracy 双曲线，支持实时追加数据点。
 若 pyqtgraph 未安装，则显示降级占位提示。
 """
+
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -18,11 +20,13 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QVBoxLayout,
 )
+from yolov8.config.config_utils import GUIConfigManager
 
 logger = logging.getLogger(__name__)
 
 try:
     import pyqtgraph as pg
+
     _PG_AVAILABLE = True
 except ImportError:
     _PG_AVAILABLE = False
@@ -36,15 +40,37 @@ class ChartCard(QFrame):
     外部按 epoch 调用 append_point(train_loss, val_loss) 追加数据。
     """
 
-    def __init__(self, title: str = "训练进度", parent=None) -> None:
+    def __init__(
+        self,
+        title: str = "训练进度",
+        parent=None,
+        *,
+        config: Any | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
         self.setMinimumHeight(200)
         self._train_data: list[float] = []
-        self._val_data:   list[float] = []
-        from yolov8.config.config_utils import GUIConfigManager
-        self._config = GUIConfigManager()
+        self._val_data: list[float] = []
+        self._config = config or GUIConfigManager()
+        self._chart_palette = self._load_chart_palette()
         self._build_ui(title)
+
+    def _load_chart_palette(self) -> dict[str, str]:
+        theme = "light" if self._config.get_theme() == "light" else "dark"
+        palette: dict[str, str] = {}
+        for key in (
+            "train_loss_color",
+            "val_loss_color",
+            "plot_bg_color",
+            "text_color",
+        ):
+            config_key = f"gui.chart.{theme}.{key}"
+            value = self._config.get(config_key, None)
+            if value in (None, ""):
+                raise KeyError(f"缺少图表主题配置: {config_key}")
+            palette[key] = str(value)
+        return palette
 
     def _build_ui(self, title: str) -> None:
         root = QVBoxLayout(self)
@@ -58,11 +84,10 @@ class ChartCard(QFrame):
         title_row.addWidget(title_lbl)
         title_row.addStretch()
 
-        # 读取配置颜色
-        train_color = self._config.get("gui.chart.train_loss_color", "#00E5FF")
-        val_color = self._config.get("gui.chart.val_loss_color", "#39FF14")
-        bg_color = self._config.get("gui.chart.bg_color", "#080B14")
-        foreground_color = self._config.get("gui.chart.text_color", "#4B5563")
+        train_color = self._chart_palette["train_loss_color"]
+        val_color = self._chart_palette["val_loss_color"]
+        bg_color = self._chart_palette["plot_bg_color"]
+        foreground_color = self._chart_palette["text_color"]
 
         # 图例
         if _PG_AVAILABLE:
@@ -83,16 +108,17 @@ class ChartCard(QFrame):
         root.addLayout(title_row)
 
         if _PG_AVAILABLE:
-            # pyqtgraph 全局外观配置
-            pg.setConfigOption("background", bg_color)
-            pg.setConfigOption("foreground", foreground_color)
-            pg.setConfigOption("antialias",  True)
+            pg.setConfigOption("antialias", True)
 
             self._plot_widget = pg.PlotWidget()
+            self._plot_widget.setBackground(bg_color)
             self._plot_widget.setMinimumHeight(160)
             self._plot_widget.showGrid(x=True, y=True, alpha=0.15)
-            self._plot_widget.getAxis("bottom").setLabel("课次",  color=foreground_color)
-            self._plot_widget.getAxis("left").setLabel("损失值", color=foreground_color)
+            for axis_name, label in (("bottom", "课次"), ("left", "损失值")):
+                axis = self._plot_widget.getAxis(axis_name)
+                axis.setLabel(label, color=foreground_color)
+                axis.setPen(pg.mkPen(foreground_color))
+                axis.setTextPen(pg.mkPen(foreground_color))
 
             self._curve_train = self._plot_widget.plot(
                 pen=pg.mkPen(color=train_color, width=2), name="训练损失"

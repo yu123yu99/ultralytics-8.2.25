@@ -29,6 +29,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import torch
 
+from yolov8.attention_modules.attention_utils import track_attention_hook
+
 
 def _discover_attention_modules() -> Dict[str, str]:
     """动态扫描目录下的 attention_*.py 模块"""
@@ -134,9 +136,6 @@ def _register_combined_attention(
     # 使用传入的自定义层位置
     candidate_indices = layer_indices
 
-    if not hasattr(model, "_attention_hooks"):
-        model._attention_hooks = []  # type: ignore[attr-defined]
-
     for idx in candidate_indices:
         if idx >= len(layers):
             continue
@@ -161,24 +160,31 @@ def _register_combined_attention(
         if combined_att is None:
             continue
 
-        setattr(block, "combined_attention", combined_att)
+        block.combined_attention = combined_att
 
         def _hook_fn(m, inputs, output, att=combined_att):
             if isinstance(output, torch.Tensor):
                 return att(output)
             return output
 
-        import torch.nn as nn
-
         handle = block.register_forward_hook(_hook_fn)
-        model._attention_hooks.append(handle)  # type: ignore[attr-defined]
+        track_attention_hook(
+            model,
+            handle,
+            layer_index=idx,
+            attribute_name="combined_attention",
+        )
 
-        logger.debug(f"组合注意力：已在 backbone 层索引 {idx} 挂载（类型: {combination_type}, channels={channels}）")
+        logger.debug(
+            f"组合注意力：已在 backbone 层索引 {idx} 挂载（类型: {combination_type}, channels={channels}）"
+        )
 
     logger.info(f"组合注意力机制已注册（类型: {combination_type}）")
 
 
-def _parse_layer_indices(layer_cfg: Any, default_indices: List[int], logger: logging.Logger) -> List[int]:
+def _parse_layer_indices(
+    layer_cfg: Any, default_indices: List[int], logger: logging.Logger
+) -> List[int]:
     """解析层索引配置"""
     if layer_cfg is None:
         return default_indices
@@ -247,12 +253,18 @@ def validate_attention_config(
             return False, f"嵌套模式需要恰好2个注意力模块，当前有{len(modules)}个"
 
         if combination_type not in ["serial", "parallel", "nested"]:
-            return False, f"未知的组合类型: {combination_type}，支持: serial, parallel, nested"
+            return (
+                False,
+                f"未知的组合类型: {combination_type}，支持: serial, parallel, nested",
+            )
 
         # 验证模块名称
         for module in modules:
             if module.lower() not in _AVAILABLE_MODULES:
-                return False, f"未知的注意力模块: {module}，可用模块: {', '.join(_AVAILABLE_MODULES.keys())}"
+                return (
+                    False,
+                    f"未知的注意力模块: {module}，可用模块: {', '.join(_AVAILABLE_MODULES.keys())}",
+                )
 
     # 单独模式验证
     elif isinstance(attention_cfg, list):
@@ -309,8 +321,6 @@ def apply_attention_from_config(
         layers: [4, 6, 8]  # 自定义位置
         fusion: add
     """
-    import torch.nn as nn
-
     logger = _ensure_logger(logger)
 
     try:
@@ -336,9 +346,15 @@ def apply_attention_from_config(
         fusion = attention_cfg.get("fusion", "add").lower()
 
         # 解析自定义层位置
-        default_layers = {"serial": [4, 6, 8], "parallel": [5, 7, 9], "nested": [6, 8, 10]}
+        default_layers = {
+            "serial": [4, 6, 8],
+            "parallel": [5, 7, 9],
+            "nested": [6, 8, 10],
+        }
         layer_indices = _parse_layer_indices(
-            attention_cfg.get("layers"), default_layers.get(combination_type, [5, 7, 9]), logger
+            attention_cfg.get("layers"),
+            default_layers.get(combination_type, [5, 7, 9]),
+            logger,
         )
 
         attention_list = _normalize_attention_list(attention_list)
@@ -351,8 +367,12 @@ def apply_attention_from_config(
             logger.warning(f"未知的组合类型: {combination_type}，使用串行堆叠")
             combination_type = "serial"
 
-        logger.info(f"使用组合模式: {combination_type}, 模块: {', '.join(attention_list)}, 层位置: {layer_indices}")
-        _register_combined_attention(model, attention_list, combination_type, fusion, layer_indices, logger)
+        logger.info(
+            f"使用组合模式: {combination_type}, 模块: {', '.join(attention_list)}, 层位置: {layer_indices}"
+        )
+        _register_combined_attention(
+            model, attention_list, combination_type, fusion, layer_indices, logger
+        )
         return
 
     # 单独模式
@@ -410,7 +430,9 @@ def apply_attention_from_config(
     for i, name in enumerate(attention_list):
         module_name = _AVAILABLE_MODULES.get(name)
         if not module_name:
-            logger.warning(f"未知的注意力机制: {name}（可选: {', '.join(_AVAILABLE_MODULES.keys())}）")
+            logger.warning(
+                f"未知的注意力机制: {name}（可选: {', '.join(_AVAILABLE_MODULES.keys())}）"
+            )
             continue
 
         # 解析层位置
@@ -425,7 +447,9 @@ def apply_attention_from_config(
             continue
 
         if not hasattr(mod, "register_attention"):
-            logger.warning(f"模块 {module_name} 中未找到 register_attention 函数，已跳过")
+            logger.warning(
+                f"模块 {module_name} 中未找到 register_attention 函数，已跳过"
+            )
             continue
 
         try:
@@ -434,12 +458,16 @@ def apply_attention_from_config(
 
             sig = inspect.signature(mod.register_attention)
             if "layer_indices" in sig.parameters:
-                mod.register_attention(model, layer_indices=layer_indices, logger=logger)
+                mod.register_attention(
+                    model, layer_indices=layer_indices, logger=logger
+                )
             else:
                 # 旧版本不支持自定义位置，使用默认方式
                 mod.register_attention(model, logger=logger)
                 if layer_indices != default_layers:
-                    logger.warning(f"{name} 模块不支持自定义层位置，使用默认位置: {default_layers}")
+                    logger.warning(
+                        f"{name} 模块不支持自定义层位置，使用默认位置: {default_layers}"
+                    )
 
             logger.info(f"✓ 已为模型注册注意力机制: {name} (层位置: {layer_indices})")
         except Exception as e:

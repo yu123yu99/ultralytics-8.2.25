@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.experiments.industrial_service import IndustrialExperimentService
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.ui_components import (
     card_frame,
@@ -43,8 +45,44 @@ from yolov8.gui.widgets.ui_components import (
 from yolov8.utils.config import get_config_manager
 
 
+logger = logging.getLogger(__name__)
+
+
 ActionCallable = Callable[[], Any]
 SuccessCallable = Callable[[Any], None]
+
+
+def _industrial_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_industrial.{key}")
+
+
+def _industrial_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _industrial_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _industrial_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_industrial_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_industrial_default_int(
+            f"toast_{duration_name or _industrial_duration_name(level)}_duration_ms"
+        ),
+    )
 
 
 class _IndustrialExperimentWorker(QThread):
@@ -124,15 +162,15 @@ def _configured_report_dirs() -> list[Path]:
     directories: list[Path] = []
     try:
         directories.append(Path(_industrial_service().settings.reports_dir))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Industrial service report directory is unavailable: %s", exc)
     try:
         config = _gui_config()
         smoke_reports_dir = config.get("experiments.industrial_defect.smoke.reports_dir", "")
         if smoke_reports_dir:
             directories.append(_resolve_configured_path(smoke_reports_dir, config))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Configured industrial report directory is unavailable: %s", exc)
 
     unique: list[Path] = []
     seen: set[str] = set()
@@ -208,7 +246,7 @@ def _start_industrial_action(
 ) -> None:
     worker = getattr(self, "_industrial_worker", None)
     if worker is not None and worker.isRunning():
-        ToastNotification.show_message("已有工业实验任务正在执行。", level="WARN")
+        _show_industrial_toast("已有工业实验任务正在执行。", "WARN")
         return
 
     _append_industrial_log(self, f"{title}开始")
@@ -232,12 +270,13 @@ def _industrial_action_succeeded(
     _append_industrial_log(self, f"{title}完成")
     if result is not None:
         _append_industrial_log(self, _as_json(result))
-    ToastNotification.show_message(f"{title}完成", level="OK")
+    _show_industrial_toast(f"{title}完成", "OK")
 
 
 def _industrial_action_failed(self, title: str, message: str) -> None:
     _append_industrial_log(self, f"{title}失败：{message}")
-    ToastNotification.show_message(f"{title}失败：{message[:40]}", level="ERROR")
+    preview = _industrial_preview(message, "toast_error_message_max_chars")
+    _show_industrial_toast(f"{title}失败：{preview}", "ERROR")
 
 
 def _industrial_action_finished(self, worker: _IndustrialExperimentWorker) -> None:
@@ -542,7 +581,7 @@ def _industrial_send_to_train_page(self) -> None:
     data_config = self._industrial_data_edit.text().strip()
     model_path = self._industrial_model_edit.text().strip()
     if not data_config:
-        ToastNotification.show_message("请先选择工业实验 data.yaml。", level="WARN")
+        _show_industrial_toast("请先选择工业实验 data.yaml。", "WARN")
         return
 
     try:
@@ -569,12 +608,12 @@ def _industrial_send_to_train_page(self) -> None:
             layout_manager.switch_page("train")
             if hasattr(widget, "nav_bar"):
                 widget.nav_bar.set_page("train")
-            ToastNotification.show_message("已切换到训练页，并填入工业实验数据集。", level="OK")
+            _show_industrial_toast("已切换到训练页，并填入工业实验数据集。", "OK")
             return
     except Exception as exc:
         _append_industrial_log(self, f"发送到训练页失败：{exc}")
 
-    ToastNotification.show_message(f"训练页未就绪，data.yaml：{data_config}", level="INFO")
+    _show_industrial_toast(f"训练页未就绪，data.yaml：{data_config}", "INFO")
 
 
 def _industrial_report_candidates(self, preferred_csv: str | None = None) -> list[Path]:
@@ -644,7 +683,7 @@ def _industrial_open_reports(self) -> None:
     reports_dir = _industrial_service().settings.reports_dir
     reports_dir.mkdir(parents=True, exist_ok=True)
     if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(reports_dir).resolve()))):
-        ToastNotification.show_message(f"报告目录：{reports_dir}", level="INFO")
+        _show_industrial_toast(f"报告目录：{reports_dir}", "INFO")
 
 
 def install_dataset_page_industrial_experiment_tab(dataset_page_cls) -> None:

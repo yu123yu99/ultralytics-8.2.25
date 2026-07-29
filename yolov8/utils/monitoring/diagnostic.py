@@ -6,7 +6,10 @@
 """
 
 import warnings
-from yolov8.utils.system.error_service import DiagnosticTool, DiagnosticIssue
+from yolov8.utils.system.error_service import DiagnosticIssue as DiagnosticIssue
+from yolov8.utils.system.error_service import DiagnosticTool as DiagnosticTool
+
+__all__ = ["DiagnosticTool", "DiagnosticIssue"]
 
 warnings.warn(
     "diagnostic.py 已废弃，请直接从 yolov8.utils.error_management 导入。",

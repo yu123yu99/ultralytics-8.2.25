@@ -10,6 +10,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     Any,
     CameraHealthRecord,
     CameraInferencePolicy,
+    DatasetQualityRecord,
     GateCheckResult,
     ModelReleaseRiskAssessment,
     Path,
@@ -52,9 +53,10 @@ from yolov8.utils.ops_feature_hub_compat import (
     shutil,
     time,
     update_alert_ticket,
+    ValidationReportRecord,
 )
 
-_COMPAT_NAMES = (
+__all__ = [
     "AcceptanceReportExportBundle",
     "ActiveLearningSample",
     "AlertReplaySimulationReport",
@@ -62,6 +64,7 @@ _COMPAT_NAMES = (
     "Any",
     "CameraHealthRecord",
     "CameraInferencePolicy",
+    "DatasetQualityRecord",
     "GateCheckResult",
     "ModelReleaseRiskAssessment",
     "Path",
@@ -104,6 +107,5 @@ _COMPAT_NAMES = (
     "shutil",
     "time",
     "update_alert_ticket",
-)
-
-__all__ = [name for name in _COMPAT_NAMES if name in globals()]
+    "ValidationReportRecord",
+]

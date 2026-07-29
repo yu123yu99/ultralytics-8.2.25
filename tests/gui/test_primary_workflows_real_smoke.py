@@ -6,8 +6,10 @@ from types import SimpleNamespace
 
 import cv2
 import pytest
-from PySide6.QtCore import QObject, QEventLoop, QTimer, Signal
+from PySide6.QtCore import QObject, Signal
 
+from yolov8.core.hardware_watchdog import HardwareWatchdog
+from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
 from yolov8.gui.core import video_thread as video_thread_module
 from yolov8.gui.dialogs import batch_process_dialog as batch_dialog_module
 from yolov8.gui.main_window import window as main_window_module
@@ -25,16 +27,19 @@ SAMPLE_IMAGE = PROJECT_ROOT / "data" / "samples" / "bus.jpg"
 SAMPLE_VIDEO = PROJECT_ROOT / "data" / "samples" / "bus.mp4"
 MODEL_PATH = PROJECT_ROOT / "yolov8" / "weights" / "yolov8n.pt"
 
-# ── 全局 Module 级别 Mock ──
-from yolov8.core.hardware_watchdog import HardwareWatchdog
-HardwareWatchdog._watch_loop = lambda self: None
-HardwareWatchdog._init_nvml = lambda self: None
-HardwareWatchdog._shutdown_nvml = lambda self: None
 
-from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
-TwinWebSocketStreamer.start = lambda self: True
-TwinWebSocketStreamer.stop = lambda self: None
-TwinWebSocketStreamer.push_frame = lambda *_, **__: None
+@pytest.fixture(autouse=True)
+def _isolate_background_services(monkeypatch):
+    monkeypatch.setattr(HardwareWatchdog, "_watch_loop", lambda self: None)
+    monkeypatch.setattr(HardwareWatchdog, "_init_nvml", lambda self: None)
+    monkeypatch.setattr(HardwareWatchdog, "_shutdown_nvml", lambda self: None)
+    monkeypatch.setattr(TwinWebSocketStreamer, "start", lambda self: True)
+    monkeypatch.setattr(TwinWebSocketStreamer, "stop", lambda self: None)
+    monkeypatch.setattr(
+        TwinWebSocketStreamer,
+        "push_frame",
+        lambda *_, **__: None,
+    )
 
 
 class _WorkflowConfig:
@@ -90,7 +95,9 @@ class _WorkflowConfig:
     def set_model_path(self, model_path: str) -> None:
         self.set("prediction.model_path", model_path)
 
-    def get_training_model_path(self, default: str = "yolov8/weights/yolov8n.pt") -> str:
+    def get_training_model_path(
+        self, default: str = "yolov8/weights/yolov8n.pt"
+    ) -> str:
         return str(self.values.get("training.model_path", default))
 
     def get_prediction_params(self, **overrides):
@@ -108,7 +115,9 @@ class _ScreenshotPathHelper:
 
 
 def _require_real_assets() -> None:
-    missing = [path for path in (SAMPLE_IMAGE, SAMPLE_VIDEO, MODEL_PATH) if not path.exists()]
+    missing = [
+        path for path in (SAMPLE_IMAGE, SAMPLE_VIDEO, MODEL_PATH) if not path.exists()
+    ]
     if missing:
         pytest.skip(f"缺少真实主流程验证资源: {missing}")
 
@@ -151,12 +160,18 @@ def _disable_main_window_background(monkeypatch) -> None:
     )
 
 
-def test_image_detection_main_window_real_result_saved_and_logged(qtbot, monkeypatch, tmp_path):
+def test_image_detection_main_window_real_result_saved_and_logged(
+    qtbot, monkeypatch, tmp_path
+):
     _require_real_assets()
     config = _WorkflowConfig(tmp_path)
     _disable_main_window_background(monkeypatch)
     monkeypatch.setattr(video_thread_module, "GUIConfigManager", lambda: config)
-    monkeypatch.setattr(main_window_module.ToastNotification, "show_message", staticmethod(lambda *_, **__: None))
+    monkeypatch.setattr(
+        main_window_module.ToastNotification,
+        "show_message",
+        staticmethod(lambda *_, **__: None),
+    )
     monkeypatch.setattr(
         main_window_module,
         "get_path_helper",
@@ -186,11 +201,15 @@ def test_image_detection_main_window_real_result_saved_and_logged(qtbot, monkeyp
     assert not thread.isRunning()
 
 
-def test_video_analysis_track_thread_real_short_video_updates_page_and_stops(qtbot, monkeypatch, tmp_path):
+def test_video_analysis_track_thread_real_short_video_updates_page_and_stops(
+    qtbot, monkeypatch, tmp_path
+):
     _require_real_assets()
     config = _WorkflowConfig(tmp_path)
     short_video = _make_short_video(tmp_path)
-    monkeypatch.setattr("yolov8.gui.widgets.track_page_helpers.GUIConfigManager", lambda: config)
+    monkeypatch.setattr(
+        "yolov8.gui.widgets.track_page_helpers.GUIConfigManager", lambda: config
+    )
 
     page = TrackPage()
     qtbot.addWidget(page)
@@ -306,10 +325,15 @@ class _FakeTrainWorker(QObject):
         self.finished.emit()
 
 
-def test_model_training_light_smoke_starts_thread_reads_params_and_updates_state(qtbot, monkeypatch, tmp_path):
+def test_model_training_light_smoke_starts_thread_reads_params_and_updates_state(
+    qtbot, monkeypatch, tmp_path
+):
     _require_real_assets()
     data_yaml = tmp_path / "data.yaml"
-    data_yaml.write_text("path: .\ntrain: images/train\nval: images/val\nnames: [object]\n", encoding="utf-8")
+    data_yaml.write_text(
+        "path: .\ntrain: images/train\nval: images/val\nnames: [object]\n",
+        encoding="utf-8",
+    )
     config = _WorkflowConfig(tmp_path)
     config.values["paths.data_config"] = str(data_yaml)
 
@@ -334,18 +358,25 @@ def test_model_training_light_smoke_starts_thread_reads_params_and_updates_state
 
     page._start_train()
 
-    qtbot.waitUntil(lambda: page._status_lbl.objectName() == "StatusDone", timeout=10000)
+    qtbot.waitUntil(
+        lambda: page._status_lbl.objectName() == "StatusDone", timeout=10000
+    )
     page._log.flush_now()
 
     assert _FakeTrainWorker.captured["data_yaml"] == str(data_yaml)
     assert _FakeTrainWorker.captured["model_pt"] == str(MODEL_PATH)
     assert page._progress_bar.value() == page._progress_bar.maximum()
-    assert ("training.model_path", "yolov8/weights/gui_smoke_best.pt") in config.set_calls
+    assert (
+        "training.model_path",
+        "yolov8/weights/gui_smoke_best.pt",
+    ) in config.set_calls
     assert config.saved is True
     assert "dry-run worker started" in page._log._log_edit.toPlainText()
 
 
-def test_performance_evaluation_thread_and_report_bundle_smoke(qtbot, monkeypatch, tmp_path):
+def test_performance_evaluation_thread_and_report_bundle_smoke(
+    qtbot, monkeypatch, tmp_path
+):
     _require_real_assets()
     config = _WorkflowConfig(tmp_path)
     result_payload = {
@@ -382,14 +413,20 @@ def test_performance_evaluation_thread_and_report_bundle_smoke(qtbot, monkeypatc
     monkeypatch.setattr(
         validate_helpers_module,
         "extract_validation_metrics",
-        lambda metrics, **kwargs: dict(result_payload, model_loader=kwargs.get("model_loader", "")),
+        lambda metrics, **kwargs: dict(
+            result_payload, model_loader=kwargs.get("model_loader", "")
+        ),
     )
 
-    thread = validate_helpers_module._ValidateThread(str(MODEL_PATH), str(tmp_path / "data.yaml"))
+    thread = validate_helpers_module._ValidateThread(
+        str(MODEL_PATH), str(tmp_path / "data.yaml")
+    )
     results = []
     progress = []
     thread.result_ready.connect(results.append)
-    thread.progress_changed.connect(lambda value, message: progress.append((value, message)))
+    thread.progress_changed.connect(
+        lambda value, message: progress.append((value, message))
+    )
     thread.run()
 
     assert results and results[-1]["Recall"] == 0.74
@@ -399,11 +436,17 @@ def test_performance_evaluation_thread_and_report_bundle_smoke(qtbot, monkeypatc
 
     saved_records = []
     monkeypatch.setattr(validate_page_module, "GUIConfigManager", lambda: config)
-    monkeypatch.setattr(validate_page_module, "find_preferred_trained_model", lambda _cfg: str(MODEL_PATH))
+    monkeypatch.setattr(
+        validate_page_module,
+        "find_preferred_trained_model",
+        lambda _cfg: str(MODEL_PATH),
+    )
     monkeypatch.setattr(
         validate_page_module,
         "record_model_validation_result",
-        lambda model_path, data_path, result: saved_records.append((model_path, data_path, result)),
+        lambda model_path, data_path, result: saved_records.append(
+            (model_path, data_path, result)
+        ),
     )
     monkeypatch.setattr(
         validate_page_module,
@@ -435,7 +478,9 @@ def test_performance_evaluation_thread_and_report_bundle_smoke(qtbot, monkeypatc
         assert path.exists() and path.stat().st_size > 0
 
 
-def test_realtime_stream_local_video_and_invalid_source_reconnect(qtbot, monkeypatch, tmp_path):
+def test_realtime_stream_local_video_and_invalid_source_reconnect(
+    qtbot, monkeypatch, tmp_path
+):
     _require_real_assets()
     short_video = _make_short_video(tmp_path)
     from yolov8.core import rtsp_stream_manager as manager_module
@@ -443,24 +488,29 @@ def test_realtime_stream_local_video_and_invalid_source_reconnect(qtbot, monkeyp
     manager = manager_module.RTSPStreamManager()
     manager.add_stream("local", str(short_video), label="Local fixture", fps_target=30)
     assert manager.start_stream("local") is True
-    qtbot.waitUntil(lambda: manager.get_frame("local") is not None, timeout=10000)
-    frame = manager.get_frame("local")
-    assert frame is not None and frame.shape[0] > 0 and frame.shape[1] > 0
-    manager.stop_stream("local")
+    startup_timeout_ms = int((manager.rtsp_startup_timeout_sec + 5.0) * 1000)
+    try:
+        qtbot.waitUntil(
+            lambda: manager.get_frame("local") is not None,
+            timeout=startup_timeout_ms,
+        )
+        frame = manager.get_frame("local")
+        assert frame is not None and frame.shape[0] > 0 and frame.shape[1] > 0
+    finally:
+        manager.stop_stream("local")
     assert manager.get_status()[0]["is_running"] is False
 
     monkeypatch.setattr(manager_module, "_BACKOFF_BASE_SEC", 0.05)
     monkeypatch.setattr(manager_module, "_BACKOFF_MAX_SEC", 0.05)
     invalid_manager = manager_module.RTSPStreamManager()
-    invalid_manager.add_stream("bad", str(tmp_path / "missing.mp4"), label="Broken source", fps_target=30)
-    assert invalid_manager.start_stream("bad") is True
-    qtbot.waitUntil(
-        lambda: invalid_manager.get_status()[0]["reconnect_count"] >= 1
-        or bool(invalid_manager.get_status()[0]["error_msg"]),
-        timeout=10000,
+    invalid_manager.add_stream(
+        "bad", str(tmp_path / "missing.mp4"), label="Broken source", fps_target=30
     )
+    assert invalid_manager.start_stream("bad") is False
     bad_status = invalid_manager.get_status()[0]
-    assert bad_status["error_msg"] or bad_status["is_reconnecting"]
+    assert "本地源文件不存在" in bad_status["error_msg"]
+    assert bad_status["is_reconnecting"] is False
+    assert bad_status["reconnect_count"] == 0
     invalid_manager.stop_stream("bad")
 
     monkeypatch.setattr(

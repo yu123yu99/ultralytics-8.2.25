@@ -16,10 +16,44 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 
 
 logger = logging.getLogger(__name__)
+
+
+def _dataset_advanced_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_advanced.{key}")
+
+
+def _dataset_advanced_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _dataset_advanced_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _dataset_advanced_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_dataset_advanced_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_dataset_advanced_default_int(
+            f"toast_{duration_name or _dataset_advanced_duration_name(level)}_duration_ms"
+        ),
+    )
 
 
 def _build_advanced_analytics_tab(self) -> QWidget:
@@ -30,11 +64,14 @@ def _build_advanced_analytics_tab(self) -> QWidget:
     layout.setContentsMargins(12, 12, 12, 12)
 
     title = QLabel("🔬 高级数据集分析工具集")
-    title.setStyleSheet("color:#A78BFA; font-size:15px; font-weight:bold;")
+    title.setObjectName("PageTitle")
     layout.addWidget(title)
 
     desc_lines = [
-        ("🌐 语义嵌入可视化", "提取图像特征，用 UMAP/t-SNE 展示样本分布，帮助发现离群样本。"),
+        (
+            "🌐 语义嵌入可视化",
+            "提取图像特征，用 UMAP/t-SNE 展示样本分布，帮助发现离群样本。",
+        ),
         ("🧹 语义去重", "结合 pHash 与相似度分析，识别并清理重复或冗余图像。"),
         ("🛰 主动学习采样", "从未标注样本中挑出最有代表性或最有信息量的图片。"),
         ("🗺️ 标注热力图", "分析标注框空间分布，识别中心偏置、尺度偏置等问题。"),
@@ -44,10 +81,10 @@ def _build_advanced_analytics_tab(self) -> QWidget:
     for icon_title, feat_desc in desc_lines:
         row = QHBoxLayout()
         lbl_title = QLabel(icon_title)
-        lbl_title.setStyleSheet("color:#00E5FF; font-size:12px; font-weight:bold;")
+        lbl_title.setObjectName("SectionTitle")
         lbl_title.setFixedWidth(200)
         lbl_desc = QLabel(feat_desc)
-        lbl_desc.setStyleSheet("color:#9CA3AF; font-size:11px;")
+        lbl_desc.setObjectName("MutedText")
         lbl_desc.setWordWrap(True)
         row.addWidget(lbl_title)
         row.addWidget(lbl_desc, 1)
@@ -70,7 +107,10 @@ def _build_advanced_analytics_tab(self) -> QWidget:
             dialog.exec()
         except Exception as exc:
             logger.exception("打开高级分析工具失败: %s", exc)
-            ToastNotification.show_message(f"启动失败: {exc}", level="ERROR")
+            _show_dataset_advanced_toast(
+                f"启动失败: {_dataset_advanced_preview(exc, 'toast_error_message_max_chars')}",
+                "ERROR",
+            )
 
     btn_open.clicked.connect(_open_dialog)
     return widget
@@ -82,14 +122,13 @@ def _build_pseudo_label_tab(self) -> QWidget:
     layout = QVBoxLayout(widget)
 
     title = QLabel("🏷️ 半监督大批量伪标签生成器")
-    title.setStyleSheet("color:#10B981; font-size:15px; font-weight:bold;")
+    title.setObjectName("PageTitle")
     layout.addWidget(title)
 
     desc = QLabel(
-        "利用教师模型为未标注图像自动生成高质量伪标签，"
-        "并可直接输出标准 YOLO 训练文本。"
+        "利用教师模型为未标注图像自动生成高质量伪标签，并可直接输出标准 YOLO 训练文本。"
     )
-    desc.setStyleSheet("color:#9CA3AF; font-size:12px; margin-bottom: 20px;")
+    desc.setObjectName("MutedText")
     desc.setWordWrap(True)
     layout.addWidget(desc)
 
@@ -107,7 +146,10 @@ def _build_pseudo_label_tab(self) -> QWidget:
             dialog.exec()
         except Exception as exc:
             logger.exception("启动伪标签引擎失败: %s", exc)
-            ToastNotification.show_message(f"启动失败: {exc}", level="ERROR")
+            _show_dataset_advanced_toast(
+                f"启动失败: {_dataset_advanced_preview(exc, 'toast_error_message_max_chars')}",
+                "ERROR",
+            )
 
     btn.clicked.connect(_open_dialog)
     layout.addWidget(btn)
@@ -127,11 +169,11 @@ def _build_simple_tab(
     layout = QVBoxLayout(widget)
 
     title = QLabel(icon_title)
-    title.setStyleSheet("color:#10B981; font-size:15px; font-weight:bold;")
+    title.setObjectName("PageTitle")
     layout.addWidget(title)
 
     desc = QLabel(desc_text)
-    desc.setStyleSheet("color:#9CA3AF; font-size:12px; margin-bottom: 20px;")
+    desc.setObjectName("MutedText")
     desc.setWordWrap(True)
     layout.addWidget(desc)
 
@@ -148,7 +190,10 @@ def _build_simple_tab(
             dialog = dialog_cls(parent=self)
             dialog.exec()
         except Exception as exc:
-            ToastNotification.show_message(f"加载插件面板失败: {exc}", level="ERROR")
+            _show_dataset_advanced_toast(
+                f"加载插件面板失败: {_dataset_advanced_preview(exc, 'toast_error_message_max_chars')}",
+                "ERROR",
+            )
 
     btn.clicked.connect(_open_dialog)
     layout.addWidget(btn)
@@ -158,10 +203,9 @@ def _build_simple_tab(
 def _build_drift_tracker_tab(self) -> QWidget:
     return _build_simple_tab(
         self,
-        "📉 数据集分布一致性与漂移感知引擎",
-        "利用 KL 散度测量生产集与训练集的色彩、亮度、宽高比等分布差异，"
-        "提前预警模型退化与数据漂移。",
-        "⚖️ 打开数据分布漂移追踪器",
+        "数据集分布一致性与漂移感知",
+        "比较训练集与生产回流集的色彩、亮度和宽高比分布，查看证据覆盖率与校准阈值。",
+        "打开数据分布漂移监测",
         "yolov8.gui.dialogs.drift_tracker_dialog",
         "DriftTrackerDialog",
     )

@@ -4,7 +4,6 @@
 tests/unit/test_concurrency_stress.py - 多通道视频推理并发压力与反向流控降载自愈测试
 """
 import time
-import pytest
 import numpy as np
 from unittest.mock import MagicMock, patch
 from PySide6.QtWidgets import QApplication

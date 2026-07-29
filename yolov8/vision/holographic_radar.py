@@ -178,7 +178,7 @@ class HolographicRadar:
 
     def _draw_afterglow_trails(self, canvas: np.ndarray) -> None:
         """为所有目标绘制折线及粒子渐变的运动余晖轨迹。"""
-        for tid, trail in self.history.items():
+        for trail in self.history.values():
             if len(trail) < 2:
                 continue
 

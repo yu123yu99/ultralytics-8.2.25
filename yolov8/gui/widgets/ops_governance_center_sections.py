@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.ops_governance_center_tables import build_table_card, setup_table
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.gui.widgets.ui_components import create_log_text_edit
 
 
@@ -25,7 +25,6 @@ def _build_ui(self) -> None:
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
 
-    header = QHBoxLayout()
     title_box = QVBoxLayout()
     title = QLabel("运维治理中心")
     title.setObjectName("PageTitle")
@@ -34,7 +33,8 @@ def _build_ui(self) -> None:
     subtitle.setObjectName("MutedText")
     subtitle.setWordWrap(True)
     title_box.addWidget(subtitle)
-    header.addLayout(title_box, 1)
+    root.addLayout(title_box)
+    actions = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     for text, callback, primary in (
         ("增量同步 SQLite 台账", self._sync_ledger, True),
         ("全局搜索", self._run_search, False),
@@ -51,8 +51,8 @@ def _build_ui(self) -> None:
         btn = QPushButton(text)
         btn.setObjectName("BtnPrimary" if primary else "BtnSecondary")
         btn.clicked.connect(callback)
-        header.addWidget(btn)
-    root.addLayout(header)
+        actions.addWidget(btn)
+    root.addLayout(actions)
 
     dashboard = QFrame()
     dashboard.setObjectName("Card")
@@ -84,9 +84,12 @@ def _build_ui(self) -> None:
 
     controls = QFrame()
     controls.setObjectName("Card")
-    grid = QGridLayout(controls)
+    grid = ResponsiveFlowLayout(
+        controls,
+        horizontal_spacing=8,
+        vertical_spacing=8,
+    )
     grid.setContentsMargins(10, 10, 10, 10)
-    grid.setHorizontalSpacing(8)
 
     grid.addWidget(QLabel("搜索关键字"), 0, 0)
     self._search_edit = QLineEdit()

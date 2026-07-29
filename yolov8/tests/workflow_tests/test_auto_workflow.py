@@ -5,7 +5,6 @@
 测试完整的自动化工作流功能
 """
 import unittest
-import os
 import sys
 from pathlib import Path
 import logging

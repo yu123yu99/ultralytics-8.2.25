@@ -31,7 +31,7 @@
 
 所以训练结果默认目录通常是：
 
-- [../runs/traffic_intersection/yolov8m_rtx4060_first_round](../runs/traffic_intersection/yolov8m_rtx4060_first_round)
+- `../runs/traffic_intersection/yolov8m_rtx4060_first_round`
 
 如果你改过实验名，就去：
 

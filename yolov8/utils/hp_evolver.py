@@ -24,9 +24,9 @@ def file_transaction_lock(lock_file: str, timeout: int = 10):
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
             os.close(fd)
             break
-        except FileExistsError:
+        except FileExistsError as exc:
             if time.time() - start_time > timeout:
-                raise TimeoutError(f"无法获取配置事务锁: {lock_path}")
+                raise TimeoutError(f"无法获取配置事务锁: {lock_path}") from exc
             time.sleep(0.1)
     try:
         yield
@@ -68,7 +68,7 @@ class HPEvolver:
         child_cfg = parent_cfg.copy()
 
         for key, (vmin, vmax, prob) in self.meta.items():
-            if random.random() < prob:
+            if random.random() < prob:  # noqa: S311 - hyperparameter mutation
                 mutation = np.random.normal(1.0, 0.1)
                 new_val = child_cfg.get(key, (vmin + vmax) / 2) * mutation
                 child_cfg[key] = float(np.clip(new_val, vmin, vmax))
@@ -105,7 +105,7 @@ class HPEvolver:
         new_generation.append(elite)
 
         while len(new_generation) < pop_size:
-            parent = random.choice(winners)[0]
+            parent = random.choice(winners)[0]  # noqa: S311 - population selection
             new_generation.append(self.mutate(parent))
 
         return new_generation

@@ -12,7 +12,7 @@ import logging
 # 添加项目根目录到路径
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from yolov8.utils.common.error_management import ErrorHandler, error_handler, safe_import
+from yolov8.utils.common.error_management import ErrorHandler, safe_import
 
 
 class TestErrorHandler(unittest.TestCase):

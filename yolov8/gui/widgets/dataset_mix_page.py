@@ -7,7 +7,6 @@ import logging
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
@@ -67,7 +66,10 @@ class DatasetMixPage(QWidget):
             self._output_dir = directory
             self._out_lbl.setText(Path(directory).name)
             self._out_lbl.setToolTip(directory)
-            self._out_lbl.setStyleSheet("color: #E2E8F0; font-size: 11px;")
+            self._out_lbl.setStyleSheet("")
+            self._out_lbl.setObjectName("StatusSuccessLabel")
+            self._out_lbl.style().unpolish(self._out_lbl)
+            self._out_lbl.style().polish(self._out_lbl)
 
     def _collect_valid_sources(self) -> list[tuple[str, float]]:
         return [(row.yaml_path, row.weight) for row in self._rows if row.yaml_path]

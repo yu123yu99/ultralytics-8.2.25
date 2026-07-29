@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional, TYPE_CHECKING
+from typing import ClassVar, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QWidget
@@ -25,7 +25,7 @@ class DialogFactory:
     """
 
     # 映射表：对话框名称 -> (module_path, class_name)
-    _REGISTRY: dict[str, tuple[str, str]] = {
+    _REGISTRY: ClassVar[dict[str, tuple[str, str]]] = {
         "train":             ("yolov8.gui.dialogs.train_dialog",            "TrainDialog"),
         "dataset":           ("yolov8.gui.dialogs.dataset_dialog",          "DatasetDialog"),
         "batch_process":     ("yolov8.gui.dialogs.batch_process_dialog",    "BatchProcessDialog"),

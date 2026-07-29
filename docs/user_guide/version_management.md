@@ -304,4 +304,4 @@ opencv-python==4.8.0
 
 - [语义化版本规范](https://semver.org/)
 - [Keep a Changelog](https://keepachangelog.com/)
-- [版本管理 API](../api/version.rst)
+- [版本工具源码](../../yolov8/version.py)

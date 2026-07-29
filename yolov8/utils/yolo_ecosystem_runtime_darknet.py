@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from typing import Callable
 
+from yolov8.utils.common.process_utils import prepare_subprocess_command
 from yolov8.utils.common.runtime_paths import split_config_path_list
 from yolov8.utils.yolo_ecosystem_runtime_constants import (
     _DARKNET_MSBUILD_PATHS_ENV,
@@ -31,8 +32,8 @@ def _configured_vswhere_path() -> Path | None:
 
 def _query_vswhere_msbuild_paths(vswhere: Path) -> list[Path]:
     try:
-        result = subprocess.run(
-            [
+        command = prepare_subprocess_command(
+            (
                 str(vswhere),
                 "-latest",
                 "-products",
@@ -41,7 +42,10 @@ def _query_vswhere_msbuild_paths(vswhere: Path) -> list[Path]:
                 "Microsoft.Component.MSBuild",
                 "-find",
                 r"MSBuild\**\Bin\MSBuild.exe",
-            ],
+            )
+        )
+        result = subprocess.run(  # noqa: S603 - executable resolved above
+            command,
             capture_output=True,
             text=True,
             check=False,
@@ -127,8 +131,8 @@ def _msbuild_has_cpp_targets(msbuild_path: Path) -> bool:
             try:
                 if any(vc_root.rglob("Microsoft.Cpp.Default.props")):
                     return True
-            except Exception:
-                continue
+            except OSError:
+                continue  # noqa: S112 - inaccessible Visual Studio installations are ignored during discovery
     return False
 
 
@@ -193,8 +197,8 @@ def _detect_latest_platform_toolset(msbuild_path: Path) -> str:
                 for toolset_dir in platform_dir.iterdir():
                     if toolset_dir.is_dir() and re.match(r"^v\d+$", toolset_dir.name):
                         candidates.append(toolset_dir.name)
-            except Exception:
-                continue
+            except OSError:
+                continue  # noqa: S112 - inaccessible toolset directories are ignored during discovery
     candidates = sorted(set(candidates), reverse=True)
     return candidates[0] if candidates else ""
 

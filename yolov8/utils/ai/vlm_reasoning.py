@@ -15,10 +15,11 @@ from PIL import Image
 import cv2
 import time
 import logging
-from pathlib import Path
-from typing import Optional, Union, List
+from typing import Optional, List
 import base64
 import io
+
+from yolov8.utils.common.hashing import hash_text
 
 logger = logging.getLogger(__name__)
 
@@ -299,9 +300,8 @@ class VLMReasoner:
             "🚨 预警提示:画面右侧出现不明烟雾,结合 YOLO 检测到的异常阴影,不排除火灾初期隐患。",
             "ℹ️ 正常状态:当前画面显示正常工作场景,所有人员均佩戴安全装备,无异常行为。",
         ]
-        import random
-
-        return random.choice(responses)
+        response_index = int(hash_text(prompt)[:8], 16) % len(responses)
+        return responses[response_index]
 
     def generate_incident_report(self, frames: List[np.ndarray]) -> str:
         """

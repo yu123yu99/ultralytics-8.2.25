@@ -12,11 +12,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 try:
-    from .conv import Conv, autopad
-    from .bottleneck import Bottleneck
+    from .conv import Conv
 except ImportError:
-    from yolov8.models.layers.conv import Conv, autopad
-    from yolov8.models.layers.bottleneck import Bottleneck
+    from yolov8.models.layers.conv import Conv
 
 
 # ==================== RepVGG系列 ====================
@@ -25,7 +23,8 @@ class RepConv(nn.Module):
     """RepVGG卷积块"""
     def __init__(self, c1, c2, k=3, s=1, p=1, g=1, act=True, bn=False, deploy=False):
         super().__init__()
-        assert k == 3 and p == 1
+        if k != 3 or p != 1:
+            raise ValueError("RepConv requires kernel size 3 and padding 1")
         self.g = g
         self.c1 = c1
         self.c2 = c2

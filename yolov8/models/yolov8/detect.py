@@ -3,16 +3,16 @@
 This module contains the DetectionModel class for YOLOv8 object detection.
 Migrated from yolov8.models.tasks to improve code organization.
 """
+
 import torch
-import torch.nn as nn
 from copy import deepcopy
 
-from ultralytics.nn.modules import Detect, Segment, Pose, OBB, WorldDetect
+from ultralytics.nn.modules import Detect, Segment, Pose, OBB
 from ultralytics.utils import LOGGER
 from ultralytics.utils.loss import v8DetectionLoss
 from ultralytics.utils.torch_utils import initialize_weights, scale_img
 
-from yolov8.utils.compatibility_shim import yaml_load as yaml_model_load
+from yolov8.models.yolov8.model_config import load_model_config
 
 try:
     from yolocode.yolov10.nn.modules import v10Detect
@@ -22,10 +22,12 @@ except ImportError:
 # Import BaseModel from base.py (migrated to break circular dependency)
 from yolov8.models.yolov8.base import BaseModel
 
+
 # Import parse_model from tasks.py using lazy import to avoid circular dependency
 def _get_parse_model():
     """Lazy import parse_model to avoid circular dependency."""
     from yolov8.models.tasks import parse_model
+
     return parse_model
 
 
@@ -35,7 +37,7 @@ class DetectionModel(BaseModel):
     def __init__(self, cfg="yolov8n.yaml", ch=3, nc=None, verbose=True):
         """Initialize the YOLOv8 detection model with the given config and parameters."""
         super().__init__()
-        self.yaml = cfg if isinstance(cfg, dict) else yaml_model_load(cfg)  # cfg dict
+        self.yaml = load_model_config(cfg)
 
         # Define model
         ch = self.yaml["ch"] = self.yaml.get("ch", ch)  # input channels
@@ -43,19 +45,41 @@ class DetectionModel(BaseModel):
             LOGGER.info(f"Overriding model.yaml nc={self.yaml['nc']} with nc={nc}")
             self.yaml["nc"] = nc  # override YAML value
         parse_model = _get_parse_model()
-        self.model, self.save = parse_model(deepcopy(self.yaml), ch=ch, verbose=verbose)  # model, savelist
+        self.model, self.save = parse_model(
+            deepcopy(self.yaml), ch=ch, verbose=verbose
+        )  # model, savelist
         self.names = {i: f"{i}" for i in range(self.yaml["nc"])}  # default names dict
         self.inplace = self.yaml.get("inplace", True)
 
         # Build strides
         m = self.model[-1]  # Detect()
-        if isinstance(m, Detect):  # includes all Detect subclasses like Segment, Pose, OBB, WorldDetect
+        if isinstance(
+            m, Detect
+        ):  # includes all Detect subclasses like Segment, Pose, OBB, WorldDetect
             s = 256  # 2x min stride
             m.inplace = self.inplace
-            forward = lambda x: self.forward(x)[0] if isinstance(m, (Segment, Pose, OBB)) else self.forward(x)
-            if v10Detect and isinstance(m, v10Detect):
-                forward = lambda x: self.forward(x)["one2many"]
-            m.stride = torch.tensor([s / x.shape[-2] for x in forward(torch.zeros(1, ch, s, s))])  # forward
+
+            def forward(x):
+                output = self.forward(x)
+                if isinstance(output, dict):
+                    if v10Detect and isinstance(m, v10Detect):
+                        output = output["one2many"]
+                    if isinstance(output, dict):
+                        output = output["feats"]
+                if isinstance(m, (Segment, Pose, OBB)) and isinstance(output, tuple):
+                    output = output[0]
+                return output
+
+            was_training = self.model.training
+            self.model.eval()
+            m.training = True
+            try:
+                stride_features = forward(torch.zeros(1, ch, s, s))
+                m.stride = torch.tensor(
+                    [s / feature.shape[-2] for feature in stride_features]
+                )
+            finally:
+                self.model.train(was_training)
             self.stride = m.stride
             m.bias_init()  # only run once
         else:
@@ -73,7 +97,7 @@ class DetectionModel(BaseModel):
         s = [1, 0.83, 0.67]  # scales
         f = [None, 3, None]  # flips (2-ud, 3-lr)
         y = []  # outputs
-        for si, fi in zip(s, f):
+        for si, fi in zip(s, f, strict=True):
             xi = scale_img(x.flip(fi) if fi else x, si, gs=int(self.stride.max()))
             yi = super().predict(xi)[0]  # forward
             yi = self._descale_pred(yi, fi, si, img_size)
@@ -95,6 +119,7 @@ class DetectionModel(BaseModel):
     def _clip_augmented(self, y):
         """Clip YOLO augmented inference tails."""
         from yolov8.models.yolov8.helpers import clip_augmented_predictions
+
         nl = self.model[-1].nl  # number of detection layers (P3-P5)
         return clip_augmented_predictions(y, nl, dim=-1)
 

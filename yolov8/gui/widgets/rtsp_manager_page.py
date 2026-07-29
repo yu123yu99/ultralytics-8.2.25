@@ -126,7 +126,14 @@ class RTSPManagerPage(QWidget):
         if dialog.exec() != QDialog.DialogCode.Accepted or not self._manager:
             return
         params = dialog.get_params()
-        self._manager.add_stream(**params)
+        try:
+            self._manager.add_stream(**params)
+        except Exception as exc:
+            self._status.setText(f"添加通道失败：{exc}")
+            self._status.setStyleSheet(
+                f"color: {_ERROR}; font-size: 10px; padding: 4px 8px;"
+            )
+            return
         self._rebuild_preview_grid()
         self._refresh_status_table()
 

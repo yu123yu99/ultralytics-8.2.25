@@ -7,8 +7,6 @@
 
 import sys
 import os
-import time
-import logging
 from pathlib import Path
 
 # 添加项目根目录到路径
@@ -123,7 +121,7 @@ def test_retry_mechanism():
         if result == "成功" and attempt_count[0] == 2:
             print("  [OK] retry_call测试通过")
         else:
-            print(f"  [FAIL] retry_call测试失败")
+            print("  [FAIL] retry_call测试失败")
             return False
         
         return True

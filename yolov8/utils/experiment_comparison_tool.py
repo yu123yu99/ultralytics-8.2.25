@@ -1,299 +1,235 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-实验对比工具
-对比多个训练实验的结果，找出最佳配置
-无需联网
-"""
+"""Deterministic, offline comparison of local experiment results."""
+
+from __future__ import annotations
 
 import logging
-import json
-from typing import Dict, List, Optional, Any, Tuple
+import math
 from pathlib import Path
-from dataclasses import dataclass, field
-from datetime import datetime
-import re
+from typing import Any, Dict, List, Optional, Sequence
 
-
-@dataclass
-class ExperimentResult:
-    """实验结果"""
-
-    experiment_id: str
-    experiment_name: str
-    config: Dict[str, Any]
-    metrics: Dict[str, float]
-    training_time: float
-    timestamp: str
-    model_path: Optional[str] = None
-
-
-@dataclass
-class ComparisonResult:
-    """对比结果"""
-
-    experiments: List[ExperimentResult]
-    best_by_metric: Dict[str, ExperimentResult]
-    best_overall: Optional[ExperimentResult]
-    comparison_table: List[Dict[str, Any]]
-    recommendations: List[str]
+from yolov8.utils.common.file import atomic_write
+from yolov8.utils.experiment_comparison_config import ExperimentComparisonSettings
+from yolov8.utils.experiment_comparison_models import ComparisonResult, ExperimentResult
+from yolov8.utils.experiment_comparison_reporting import render_comparison_report
+from yolov8.utils.experiment_comparison_storage import ExperimentResultLoader
 
 
 class ExperimentComparisonTool:
-    """
-    实验对比工具
-    对比多个实验的结果
-    """
+    """Load and compare experiments without network dependencies."""
 
-    def __init__(self, experiments_dir: str = "runs/experiments", logger: Optional[logging.Logger] = None):
-        """
-        初始化对比工具
-
-        Args:
-            experiments_dir: 实验目录
-            logger: 日志记录器
-        """
-        self.experiments_dir = Path(experiments_dir)
+    def __init__(
+        self,
+        experiments_dir: Optional[str] = None,
+        logger: Optional[logging.Logger] = None,
+        *,
+        config: Any = None,
+    ) -> None:
         self.logger = logger or logging.getLogger(__name__)
+        self.settings = ExperimentComparisonSettings.from_config(config)
+        configured_dir = experiments_dir if experiments_dir is not None else self.settings.experiments_dir
+        if not isinstance(configured_dir, (str, Path)) or not str(configured_dir).strip():
+            raise ValueError("experiments_dir is required")
+        self.experiments_dir = Path(configured_dir).expanduser().resolve()
+        self._loader = ExperimentResultLoader(self.settings, self.logger)
 
-    def load_experiments(self, experiment_ids: Optional[List[str]] = None) -> List[ExperimentResult]:
-        """
-        加载实验数据
+    def load_experiments(
+        self,
+        experiment_ids: Optional[Sequence[str]] = None,
+    ) -> List[ExperimentResult]:
+        """Load canonical and legacy experiment records."""
 
-        Args:
-            experiment_ids: 实验ID列表（None则加载所有）
-
-        Returns:
-            实验结果列表
-        """
-        experiments = []
-
-        if not self.experiments_dir.exists():
-            self.logger.warning(f"实验目录不存在: {self.experiments_dir}")
-            return experiments
-
-        # 查找所有实验目录
-        for exp_dir in self.experiments_dir.iterdir():
-            if not exp_dir.is_dir():
-                continue
-
-            exp_id = exp_dir.name
-            if experiment_ids and exp_id not in experiment_ids:
-                continue
-
-            # 读取实验元数据
-            metadata_file = exp_dir / "experiment_metadata.json"
-            if not metadata_file.exists():
-                continue
-
-            try:
-                with open(metadata_file, "r", encoding="utf-8") as f:
-                    metadata = json.load(f)
-
-                # 读取训练结果
-                results_file = exp_dir / "results.json"
-                metrics = {}
-                if results_file.exists():
-                    with open(results_file, "r", encoding="utf-8") as f:
-                        results = json.load(f)
-                        metrics = results.get("metrics", {})
-
-                # 查找模型文件
-                model_path = None
-                for model_file in exp_dir.glob("*.pt"):
-                    if "best" in model_file.name.lower():
-                        model_path = str(model_file)
-                        break
-
-                experiment = ExperimentResult(
-                    experiment_id=exp_id,
-                    experiment_name=metadata.get("name", exp_id),
-                    config=metadata.get("config", {}),
-                    metrics=metrics,
-                    training_time=metadata.get("training_time", 0),
-                    timestamp=metadata.get("timestamp", ""),
-                    model_path=model_path,
-                )
-
-                experiments.append(experiment)
-
-            except Exception as e:
-                self.logger.warning(f"加载实验 {exp_id} 失败: {e}")
-
-        return experiments
+        return self._loader.load(self.experiments_dir, experiment_ids)
 
     def compare_experiments(
-        self, experiments: List[ExperimentResult], primary_metric: str = "map50"
+        self,
+        experiments: Sequence[ExperimentResult],
+        primary_metric: Optional[str] = None,
     ) -> ComparisonResult:
-        """
-        对比实验
+        """Compare experiments using configured per-metric optimization directions."""
 
-        Args:
-            experiments: 实验结果列表
-            primary_metric: 主要评估指标
+        normalized = self._validate_experiments(experiments)
+        metric_name = self._primary_metric(primary_metric)
+        if not normalized:
+            return ComparisonResult([], {}, None, [], [])
 
-        Returns:
-            对比结果
-        """
-        if not experiments:
-            return ComparisonResult(
-                experiments=[], best_by_metric={}, best_overall=None, comparison_table=[], recommendations=[]
+        metric_names = sorted({name for experiment in normalized for name in experiment.metrics})
+        best_by_metric = {
+            name: self._best_experiment(
+                [experiment for experiment in normalized if name in experiment.metrics],
+                name,
             )
-
-        # 找出各指标的最佳实验
-        best_by_metric = {}
-        all_metrics = set()
-        for exp in experiments:
-            all_metrics.update(exp.metrics.keys())
-
-        for metric in all_metrics:
-            best_exp = max(experiments, key=lambda x: x.metrics.get(metric, 0))
-            best_by_metric[metric] = best_exp
-
-        # 找出总体最佳实验（基于主要指标）
-        best_overall = None
-        if primary_metric in all_metrics:
-            best_overall = max(experiments, key=lambda x: x.metrics.get(primary_metric, 0))
-
-        # 生成对比表
-        comparison_table = []
-        for exp in experiments:
-            row = {
-                "experiment_id": exp.experiment_id,
-                "experiment_name": exp.experiment_name,
-                "training_time": exp.training_time,
-                **{metric: exp.metrics.get(metric, 0) for metric in all_metrics},
-            }
-            comparison_table.append(row)
-
-        # 生成建议
-        recommendations = self._generate_recommendations(experiments, best_by_metric, best_overall)
-
-        return ComparisonResult(
-            experiments=experiments,
-            best_by_metric=best_by_metric,
-            best_overall=best_overall,
-            comparison_table=comparison_table,
-            recommendations=recommendations,
+            for name in metric_names
+        }
+        primary_candidates = [
+            experiment for experiment in normalized if metric_name in experiment.metrics
+        ]
+        best_overall = (
+            self._best_experiment(primary_candidates, metric_name)
+            if primary_candidates
+            else None
         )
+        table = [
+            {
+                "experiment_id": experiment.experiment_id,
+                "experiment_name": experiment.experiment_name,
+                "training_time": experiment.training_time,
+                **{
+                    name: experiment.metrics[name] if name in experiment.metrics else None
+                    for name in metric_names
+                },
+            }
+            for experiment in normalized
+        ]
+        recommendations = self._generate_recommendations(
+            normalized,
+            best_by_metric,
+            best_overall,
+            metric_name,
+        )
+        return ComparisonResult(
+            normalized,
+            best_by_metric,
+            best_overall,
+            table,
+            recommendations,
+        )
+
+    def _best_experiment(
+        self,
+        experiments: Sequence[ExperimentResult],
+        metric: str,
+    ) -> ExperimentResult:
+        direction = self.settings.direction_for(metric)
+
+        def ranking_key(experiment: ExperimentResult) -> tuple[float, float, str]:
+            value = experiment.metrics[metric]
+            ranked_value = value if direction == "minimize" else -value
+            training_time = (
+                experiment.training_time
+                if experiment.training_time > 0
+                else math.inf
+            )
+            return ranked_value, training_time, experiment.experiment_id
+
+        return min(experiments, key=ranking_key)
 
     def _generate_recommendations(
         self,
-        experiments: List[ExperimentResult],
+        experiments: Sequence[ExperimentResult],
         best_by_metric: Dict[str, ExperimentResult],
         best_overall: Optional[ExperimentResult],
+        primary_metric: Optional[str] = None,
     ) -> List[str]:
-        """生成建议"""
-        recommendations = []
+        """Generate recommendations only from available, validated values."""
 
         if not experiments:
-            return recommendations
+            return []
 
-        # 分析配置差异
-        configs = [exp.config for exp in experiments]
+        recommendations: List[str] = []
+        resolved_primary = primary_metric or self.settings.primary_metric
+        if best_overall is None:
+            recommendations.append(f"未找到主指标 {resolved_primary}，无法选出总体最佳实验")
+        else:
+            learning_rate = self._first_config_value(
+                best_overall.config,
+                ("lr0", "learning_rate"),
+            )
+            if learning_rate is not None:
+                recommendations.append(
+                    f"最佳学习率: {learning_rate} (来自实验 {best_overall.experiment_name})"
+                )
+            batch_size = self._first_config_value(
+                best_overall.config,
+                ("batch", "batch_size"),
+            )
+            if batch_size is not None:
+                recommendations.append(
+                    f"最佳批次大小: {batch_size} (来自实验 {best_overall.experiment_name})"
+                )
 
-        # 学习率分析
-        lrs = [c.get("lr0") or c.get("learning_rate") for c in configs if c.get("lr0") or c.get("learning_rate")]
-        if lrs and best_overall:
-            best_lr = best_overall.config.get("lr0") or best_overall.config.get("learning_rate")
-            if best_lr:
-                recommendations.append(f"最佳学习率: {best_lr} (来自实验 {best_overall.experiment_name})")
+        timed = [experiment for experiment in experiments if experiment.training_time > 0]
+        if len(timed) > 1:
+            fastest = min(
+                timed,
+                key=lambda experiment: (
+                    experiment.training_time,
+                    experiment.experiment_id,
+                ),
+            )
+            if fastest.experiment_id != getattr(best_overall, "experiment_id", None):
+                recommendations.append(
+                    f"最快训练: {fastest.experiment_name} ({fastest.training_time:.1f}小时)"
+                )
 
-        # 批次大小分析
-        batch_sizes = [c.get("batch") or c.get("batch_size") for c in configs if c.get("batch") or c.get("batch_size")]
-        if batch_sizes and best_overall:
-            best_batch = best_overall.config.get("batch") or best_overall.config.get("batch_size")
-            if best_batch:
-                recommendations.append(f"最佳批次大小: {best_batch} (来自实验 {best_overall.experiment_name})")
-
-        # 训练时间分析
-        if len(experiments) > 1:
-            fastest = min(experiments, key=lambda x: x.training_time)
-            if fastest != best_overall:
-                recommendations.append(f"最快训练: {fastest.experiment_name} ({fastest.training_time:.1f}小时)")
-
-        # 多指标分析
-        if len(best_by_metric) > 1:
-            different_bests = len(set(best_by_metric.values()))
-            if different_bests > 1:
-                recommendations.append(f"不同指标的最佳实验不同，建议根据应用场景选择")
-
+        if len({experiment.experiment_id for experiment in best_by_metric.values()}) > 1:
+            recommendations.append("不同指标的最佳实验不同，建议根据应用场景选择")
         return recommendations
 
-    def generate_comparison_report(self, comparison: ComparisonResult, output_path: Optional[str] = None) -> str:
-        """生成对比报告"""
-        report_lines = []
-        report_lines.append("=" * 60)
-        report_lines.append("实验对比报告")
-        report_lines.append("=" * 60)
-        report_lines.append("")
+    def generate_comparison_report(
+        self,
+        comparison: ComparisonResult,
+        output_path: Optional[str] = None,
+    ) -> str:
+        """Render a deterministic report and optionally write it atomically."""
 
-        report_lines.append(f"对比实验数: {len(comparison.experiments)}")
-        report_lines.append("")
-
-        if comparison.best_overall:
-            report_lines.append(f"总体最佳实验: {comparison.best_overall.experiment_name}")
-            report_lines.append(f"  实验ID: {comparison.best_overall.experiment_id}")
-            report_lines.append(f"  训练时间: {comparison.best_overall.training_time:.2f} 小时")
-            report_lines.append("  主要指标:")
-            for metric, value in comparison.best_overall.metrics.items():
-                report_lines.append(f"    {metric}: {value:.4f}")
-            report_lines.append("")
-
-        report_lines.append("各指标最佳实验:")
-        for metric, best_exp in comparison.best_by_metric.items():
-            value = best_exp.metrics.get(metric, 0)
-            report_lines.append(f"  {metric}: {best_exp.experiment_name} ({value:.4f})")
-        report_lines.append("")
-
-        report_lines.append("对比表:")
-        report_lines.append(
-            "  实验名称 | 训练时间 | "
-            + " | ".join(set(m for exp in comparison.experiments for m in exp.metrics.keys()))
+        report_text = render_comparison_report(
+            comparison,
+            precision=self.settings.report_precision,
         )
-        report_lines.append("  " + "-" * 60)
-        for row in comparison.comparison_table:
-            exp_name = row["experiment_name"]
-            train_time = row["training_time"]
-            metrics_str = " | ".join(
-                [
-                    f"{row.get(m, 0):.4f}"
-                    for m in row.keys()
-                    # ✅ 性能优化：使用set替代list
-                    if m not in {"experiment_id", "experiment_name", "training_time"}
-                ]
-            )
-            report_lines.append(f"  {exp_name} | {train_time:.2f}h | {metrics_str}")
-        report_lines.append("")
-
-        if comparison.recommendations:
-            report_lines.append("建议:")
-            for rec in comparison.recommendations:
-                report_lines.append(f"  💡 {rec}")
-            report_lines.append("")
-
-        report_text = "\n".join(report_lines)
-
-        if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            with open(output_path, "w", encoding="utf-8") as f:
-                f.write(report_text)
-            self.logger.info(f"对比报告已保存: {output_path}")
-
+        if output_path is not None:
+            if not isinstance(output_path, (str, Path)) or not str(output_path).strip():
+                raise ValueError("output_path must be a non-empty path")
+            destination = Path(output_path).expanduser()
+            if destination.exists() and destination.is_dir():
+                raise IsADirectoryError(f"Report output path is a directory: {destination}")
+            if not atomic_write(destination, report_text, encoding="utf-8"):
+                raise OSError(f"Unable to atomically write comparison report: {destination}")
+            self.logger.info("Comparison report saved: %s", destination)
         return report_text
+
+    @staticmethod
+    def _validate_experiments(
+        experiments: Sequence[ExperimentResult],
+    ) -> List[ExperimentResult]:
+        if isinstance(experiments, (str, bytes)) or not isinstance(experiments, Sequence):
+            raise TypeError("experiments must be a sequence of ExperimentResult")
+        normalized = list(experiments)
+        if any(not isinstance(experiment, ExperimentResult) for experiment in normalized):
+            raise TypeError("experiments must contain only ExperimentResult values")
+        identifiers = [experiment.experiment_id for experiment in normalized]
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError("experiment identifiers must be unique")
+        return normalized
+
+    def _primary_metric(self, value: Optional[str]) -> str:
+        candidate = self.settings.primary_metric if value is None else value
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise ValueError("primary_metric must be a non-empty string")
+        return candidate.strip()
+
+    @staticmethod
+    def _first_config_value(config: Dict[str, Any], names: Sequence[str]) -> Any:
+        for name in names:
+            if name in config and config[name] is not None:
+                return config[name]
+        return None
 
 
 def create_experiment_comparison_tool(
-    experiments_dir: str = "runs/experiments", logger: Optional[logging.Logger] = None
+    experiments_dir: Optional[str] = None,
+    logger: Optional[logging.Logger] = None,
+    *,
+    config: Any = None,
 ) -> ExperimentComparisonTool:
-    """
-    创建实验对比工具
+    """Create an experiment comparison tool."""
 
-    Args:
-        experiments_dir: 实验目录
-        logger: 日志记录器
+    return ExperimentComparisonTool(experiments_dir, logger, config=config)
 
-    Returns:
-        对比工具实例
-    """
-    return ExperimentComparisonTool(experiments_dir, logger)
+
+__all__ = [
+    "ComparisonResult",
+    "ExperimentComparisonTool",
+    "ExperimentResult",
+    "create_experiment_comparison_tool",
+]

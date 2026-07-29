@@ -92,7 +92,7 @@ class _HudOverlay(QWidget):
         corners = [(margin, margin), (w - margin, margin),
                    (w - margin, h - margin), (margin, h - margin)]
         dirs    = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
-        for (cx, cy), (dx, dy) in zip(corners, dirs):
+        for (cx, cy), (dx, dy) in zip(corners, dirs, strict=True):
             painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
             painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
 
@@ -164,6 +164,7 @@ class VideoCard(QFrame):
         self._btn_shot.setIcon(_make_svg_icon(_SVG_CAMERA, gray_color, 14))
         self._btn_shot.setIconSize(QSize(14, 14))
         self._btn_shot.setToolTip("截取当前帧 (快捷键: S)")
+        self._btn_shot.setAccessibleName("保存当前帧")
         apply_action_button_metrics(self._btn_shot, fixed_width=34)
         self._btn_shot.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_shot.setObjectName("BtnSecondary")
@@ -174,6 +175,7 @@ class VideoCard(QFrame):
         self._btn_full.setIcon(_make_svg_icon(_SVG_FULLSCREEN, gray_color, 14))
         self._btn_full.setIconSize(QSize(14, 14))
         self._btn_full.setToolTip("全屏显示 (快捷键: F / 双击画面)")
+        self._btn_full.setAccessibleName("全屏显示")
         apply_action_button_metrics(self._btn_full, fixed_width=34)
         self._btn_full.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_full.setObjectName("BtnSecondary")

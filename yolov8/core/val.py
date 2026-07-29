@@ -71,7 +71,7 @@ def build_validation_params(config: Any, eval_data: str, **kwargs) -> dict[str, 
         "prediction.device",
         "system.device",
     )
-    return {
+    params = {
         "data": eval_data,
         "imgsz": _override_or_config(kwargs, "imgsz", config, "validation.imgsz", "training.imgsz"),
         "batch": _override_or_config(kwargs, "batch", config, "validation.batch", "training.batch_size", "training.batch"),
@@ -89,6 +89,30 @@ def build_validation_params(config: Any, eval_data: str, **kwargs) -> dict[str, 
             else bool(_get_first_config_value(config, "validation.save_json"))
         ),
     }
+    optional_keys = {
+        "workers": ("validation.workers", "training.workers"),
+        "project": ("validation.project",),
+        "name": ("validation.name",),
+        "exist_ok": ("validation.exist_ok",),
+    }
+    for output_key, config_keys in optional_keys.items():
+        value = kwargs.get(output_key)
+        if value is None:
+            for config_key in config_keys:
+                try:
+                    value = config.get(config_key, None)
+                except TypeError:
+                    value = None
+                if value is not None:
+                    break
+        if value is None:
+            continue
+        if output_key == "workers":
+            value = int(value)
+        elif output_key == "exist_ok":
+            value = bool(value)
+        params[output_key] = value
+    return params
 
 
 class YOLOValidator(AbstractEvaluator):

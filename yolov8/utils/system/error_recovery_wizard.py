@@ -5,11 +5,10 @@
 失败后提供修复建议和自动修复选项
 """
 
-import json
 import os
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Any, Tuple
 from datetime import datetime
 
 
@@ -275,11 +274,25 @@ class ErrorRecoveryWizard:
     def _auto_fix_permissions(self) -> Tuple[bool, str]:
         """自动修复：修复权限"""
         try:
-            # 尝试修复常见目录的权限
-            common_dirs = ["runs", "logs", "data", "config"]
-            for dir_name in common_dirs:
-                if os.path.exists(dir_name):
-                    os.chmod(dir_name, 0o755)
+            from yolov8.utils.config import ConfigManager
+
+            config = ConfigManager()
+            configured = config.get(
+                "error_recovery.permission_directories", default=[]
+            )
+            if not isinstance(configured, (list, tuple)) or not configured:
+                raise ValueError("未配置权限修复目录")
+            mode = int(config.get("error_recovery.directory_mode", default=0))
+            if mode <= 0 or mode > 0o777 or mode & 0o022:
+                raise ValueError(f"目录权限模式不安全: {mode:#o}")
+            repaired = 0
+            for configured_path in configured:
+                directory = Path(str(configured_path)).expanduser()
+                if directory.is_dir() and not directory.is_symlink():
+                    directory.chmod(mode)
+                    repaired += 1
+            if repaired == 0:
+                raise FileNotFoundError("未找到可修复的普通目录")
             return True, "已修复常见目录权限"
         except Exception as e:
             return False, f"修复权限失败: {str(e)}"
@@ -360,7 +373,6 @@ class ErrorRecoveryWizard:
     def _auto_fix_install_dependencies(self) -> Tuple[bool, str]:
         """自动修复：安装依赖"""
         try:
-            import subprocess
 
             # 尝试从错误消息中提取缺失的模块名
             if "no module named" in self.error_message.lower():
@@ -375,7 +387,7 @@ class ErrorRecoveryWizard:
         try:
             from yolov8.utils.system_diagnostics import collect_diagnostics
 
-            diag = collect_diagnostics()
+            collect_diagnostics()
             return True, "诊断信息已收集，请查看logs/diagnostics.log"
         except Exception as e:
             return False, f"运行诊断失败: {str(e)}"

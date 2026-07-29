@@ -56,7 +56,7 @@ class GUIConfigManager:
 
     def save(self):
         """持久化保存当前配置到磁盘（委托给 ConfigManager）。"""
-        self._manager.save()
+        return self._manager.save()
 
     def get_model_path(self, default: str = DEFAULT_MODEL_PATH) -> str:
         """Return the preferred inference model path with legacy fallbacks."""

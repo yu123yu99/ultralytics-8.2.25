@@ -5,12 +5,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from yolov8.utils.data.image_extensions import iter_image_files
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -65,8 +69,8 @@ def _count_images(train_dir: Path, data_yaml_path: Path) -> int:
             train_count = int(images.get("train", 0))
             if train_count > 0:
                 return train_count
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Unable to read dataset validation summary %s: %s", summary_path, exc)
     return len(iter_image_files(train_dir, recursive=True))
 
 

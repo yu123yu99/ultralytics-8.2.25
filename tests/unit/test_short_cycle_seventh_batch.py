@@ -56,7 +56,10 @@ def test_async_vlm_processor_and_concurrency_reject_invalid_inputs() -> None:
 
     async def fake_batch(images, prompts):
         calls.append((len(images), list(images), list(prompts)))
-        return [f"{image}:{prompt}" for image, prompt in zip(images, prompts)]
+        return [
+            f"{image}:{prompt}"
+            for image, prompt in zip(images, prompts, strict=True)
+        ]
 
     manager.set_max_concurrent = lambda value: calls.append(("max", [str(value)], []))
     manager.analyze_batch_async = fake_batch

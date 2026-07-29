@@ -6,21 +6,25 @@
 用户只需修改配置文件，无需修改任何代码
 """
 import os
+import json
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Dict, Any, Union
+from typing import Any, Dict, Optional
 
 
 # ✅ 统一初始化通用模块（惰性初始化，避免 import 即触发副作用）
+from yolov8.core.workflow_utils import check_file_exists, create_directory, run_command
 from yolov8.utils.common.env_config import ConfigManager
+from yolov8.utils.common.file import atomic_write
+from yolov8.utils.common.filesystem_retry import load_filesystem_retry_settings
+from yolov8.utils.common.hashing import hash_text, infer_digest_algorithm
 from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.common.standardized_logger import get_logger
-from yolov8.utils.common.event_bus import event_bus
-from yolov8.utils.common.error_management import UnifiedErrorHandler, ErrorCategory
 from yolov8.utils.dataset_registry import resolve_active_dataset_config
 
 _CTX = None
+_CURRENT_PYTHON_TOKEN = "sys.executable"  # noqa: S105 - portable path token
 
 
 def _get_ctx():
@@ -49,8 +53,15 @@ def _get_path_helper():
     return path_helper
 
 
-# ✅ 工具函数抽离（兼容保留同名函数）
-from yolov8.core.workflow_utils import run_command, create_directory, check_file_exists
+def _resolve_python_executable(value: Any) -> str:
+    """Resolve the portable config token to the active Python interpreter."""
+    if value is None:
+        return sys.executable
+    try:
+        text = os.fspath(value).strip() if isinstance(value, os.PathLike) else str(value).strip()
+    except (TypeError, ValueError):
+        return sys.executable
+    return sys.executable if not text or text == _CURRENT_PYTHON_TOKEN else text
 
 
 class _WorkflowConfigAdapter:
@@ -111,6 +122,7 @@ class AutoWorkflow:
 
         # 加载配置
         self.config = _WorkflowConfigAdapter(_get_config(), config)
+        self._filesystem_retry_settings = load_filesystem_retry_settings(self.config)
         path_helper = _get_path_helper()
         self.data_config = (
             resolve_active_dataset_config(config=self.config)
@@ -141,6 +153,13 @@ class AutoWorkflow:
         self._total_workflow_time = 0.0
         self._step_times = {}  # 记录每个步骤的执行时间
 
+    def _state_retry_settings(self):
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings(getattr(self, "config", None))
+            self._filesystem_retry_settings = settings
+        return settings
+
     def _create_directories(self) -> None:
         """
         创建必要的目录
@@ -159,150 +178,39 @@ class AutoWorkflow:
             create_directory(package_dir)
 
     def run_data_preparation(self) -> bool:
-        """
-        数据准备步骤（增强版）
-        - 自动检测数据格式（VOC/COCO/YOLO）
-        - 自动执行格式转换（如需要）
-        - 自动执行数据集划分（如需要）
+        """Run configured annotation conversion and dataset splitting."""
 
-        Returns:
-            是否成功
-        """
         if not self.config.get("workflow.auto_data_prep", default=False):
-            self.logger.info("数据准备已跳过（未启用）")
+            self.logger.info("Data preparation is disabled")
             return True
 
-        self.logger.info("=" * 50)
-        self.logger.info("开始数据准备（自动检测与转换）")
-        self.logger.info("=" * 50)
+        self.logger.info("Starting automated data preparation")
+        from yolov8.core.workflow_data_conversion import (
+            WorkflowDataConversionRunner,
+        )
+        from yolov8.core.workflow_dataset_split import (
+            WorkflowDatasetSplitRunner,
+        )
 
-        success = True
+        success = WorkflowDataConversionRunner(
+            self.config,
+            self.logger,
+        ).run()
+        success = (
+            WorkflowDatasetSplitRunner(self.config, self.logger).run()
+            and success
+        )
 
-        # 1. 检测并转换VOC格式
-        voc_input_dir = self.config.get("data_convert.voc.input_dir", default=None)
-        voc_output_dir = self.config.get("data_convert.voc.output_dir", default=None)
-
-        if voc_input_dir and Path(voc_input_dir).exists():
-            xml_files = list(Path(voc_input_dir).glob("*.xml"))
-            if xml_files:
-                self.logger.info(f"检测到VOC格式数据: {len(xml_files)} 个XML文件")
-                self.logger.info("开始VOC转YOLO格式转换...")
-
-                try:
-                    from yolov8.data.voc_converter import VOCToYOLOConverter, load_classes_from_txt, load_classes_from_yaml
-
-                    # 加载类别
-                    classes_file = self.config.get("data_convert.voc.classes_file", default=None)
-                    if classes_file and Path(classes_file).exists():
-                        if classes_file.endswith(".yaml"):
-                            classes = load_classes_from_yaml(classes_file)
-                        elif classes_file.endswith(".txt"):
-                            classes = load_classes_from_txt(classes_file)
-                        else:
-                            classes = self.config.get(
-                                "data_convert.voc.default_classes", default=["person", "car", "dog", "cat"]
-                            )
-                            self.logger.warning(f"类别文件格式不支持，使用默认类别")
-                    else:
-                        classes = self.config.get(
-                            "data_convert.voc.default_classes", default=["person", "car", "dog", "cat"]
-                        )
-                        self.logger.info(f"使用默认类别: {classes}")
-
-                    # 执行转换
-                    converter = VOCToYOLOConverter(classes)
-                    converter.convert_dir(voc_input_dir, voc_output_dir or str(_get_path_helper().get_labels_dir(create=True)))
-
-                    # 创建classes.txt
-                    if voc_output_dir:
-                        classes_txt_path = Path(voc_output_dir).parent / "classes.txt"
-                        converter.create_classes_txt(str(classes_txt_path))
-
-                    self.logger.info("✓ VOC转YOLO格式转换完成")
-                except Exception as e:
-                    self.logger.error(f"✗ VOC转YOLO格式转换失败: {e}")
-                    success = False
-
-        # 2. 检测并转换COCO格式
-        coco_input_json = self.config.get("data_convert.coco.input_json", default=None)
-        coco_output_dir = self.config.get("data_convert.coco.output_dir", default=None)
-
-        if coco_input_json and Path(coco_input_json).exists():
-            self.logger.info(f"检测到COCO格式数据: {coco_input_json}")
-            self.logger.info("开始COCO转YOLO格式转换...")
-
-            try:
-                from yolov8.data.coco_converter import COCOToYOLOConverter
-
-                converter = COCOToYOLOConverter(coco_input_json)
-                copy_images = self.config.get("data_convert.coco.copy_images", default=True)
-
-                if copy_images:
-                    images_dir = self.config.get("paths.images", default=None) or str(_get_path_helper().get_images_dir(create=False))
-                    converter.convert_all(coco_output_dir or "data/yolo_output", images_dir)
-                else:
-                    converter.convert_all(coco_output_dir or "data/yolo_output", None)
-
-                # 创建数据配置文件
-                if coco_output_dir:
-                    data_yaml_path = Path(coco_output_dir).parent / "data.yaml"
-                    converter.create_data_yaml(str(data_yaml_path), coco_output_dir)
-
-                self.logger.info("✓ COCO转YOLO格式转换完成")
-            except Exception as e:
-                self.logger.error(f"✗ COCO转YOLO格式转换失败: {e}")
-                success = False
-
-        # 3. 自动执行数据集划分（如果配置了）
-        images_dir = self.config.get("data_split.images_dir", default=None)
-        labels_dir = self.config.get("data_split.labels_dir", default=None)
-        output_dir = self.config.get("data_split.output_dir", default=None)
-
-        if images_dir and labels_dir and output_dir:
-            if Path(images_dir).exists() and Path(labels_dir).exists():
-                # 检查是否已经划分过
-                output_path = Path(output_dir)
-                if not (output_path / "train" / "images").exists():
-                    self.logger.info("开始数据集划分...")
-
-                    try:
-                        from yolov8.data.splitter import split_data
-
-                        train_rate = self.config.get("data_split.train_rate", default=None)
-                        val_rate = self.config.get("data_split.val_rate", default=None)
-                        test_rate = self.config.get("data_split.test_rate", default=None)
-                        random_seed = self.config.get("data_split.random_seed", default=None)
-                        use_hardlinks = self.config.get("data_split.use_hardlinks", default=None)
-
-                        split_data(
-                            file_path=images_dir,
-                            label_path=labels_dir,
-                            new_file_path=output_dir,
-                            train_rate=train_rate,
-                            val_rate=val_rate,
-                            test_rate=test_rate,
-                            random_seed=random_seed,
-                            use_hardlinks=use_hardlinks,
-                        )
-
-                        self.logger.info("✓ 数据集划分完成")
-                    except Exception as e:
-                        self.logger.error(f"✗ 数据集划分失败: {e}")
-                        success = False
-                else:
-                    self.logger.info("数据集已划分，跳过")
-
-        # 4. 检查数据集配置文件
         if not check_file_exists(self.data_config):
-            self.logger.warning(f"数据集配置文件不存在: {self.data_config}")
+            self.logger.warning(
+                "Dataset configuration file does not exist: %s",
+                self.data_config,
+            )
 
-        self.logger.info("=" * 50)
         if success:
-            self.logger.info("✓ 数据准备完成")
+            self.logger.info("Data preparation completed")
         else:
-            self.logger.warning("⚠ 数据准备完成，但有部分步骤失败")
-        self.logger.info("=" * 50)
-
+            self.logger.warning("Data preparation completed with failures")
         return success
 
     def run_training(self) -> bool:
@@ -324,7 +232,9 @@ class AutoWorkflow:
         try:
             # 优先使用main.py调用训练功能，而不是直接调用训练脚本
             # 这样可以确保使用统一的配置和初始化
-            python_cmd = self.config.get("workflow.scripts.python", default=None)
+            python_cmd = _resolve_python_executable(
+                self.config.get("workflow.scripts.python", default=None)
+            )
             main_script = self.config.get("workflow.scripts.main", default=None)
             command_runner = run_command
             try:
@@ -335,11 +245,14 @@ class AutoWorkflow:
                 self.logger.debug(f"workflow bridge command runner unavailable: {exc}", exc_info=True)
 
             # 使用main.py --train 而不是直接调用训练脚本
-            if main_script and python_cmd and Path(main_script).exists():
-                success = command_runner(f"{python_cmd} {main_script} --train")
+            if main_script and Path(main_script).exists():
+                success = command_runner(
+                    [python_cmd, os.fspath(main_script), "--train"],
+                    shell=False,
+                )
             else:
                 # 如果main.py不存在，尝试直接调用训练模块
-                self.logger.warning(f"main.py 或 python 解释器配置不存在，尝试直接调用训练模块")
+                self.logger.warning("main.py 或 python 解释器配置不存在，尝试直接调用训练模块")
                 from yolov8.core.train import main as train_main
 
                 train_main()
@@ -391,17 +304,20 @@ class AutoWorkflow:
             except Exception as e:
                 self.logger.error(f"通过统一YOLO入口导出ONNX失败: {e}")
                 # 回退到旧的子进程方式，保持兼容性
-                onnx_path = model_path.replace(".pt", ".onnx")
                 timeout = self.config.get("workflow.timeout.optimization", default=None)
-                export_cmd = [
+                export_script = (
+                    "import json, sys; from ultralytics import YOLO; "
+                    "YOLO(sys.argv[1]).export(format='onnx', "
+                    "imgsz=json.loads(sys.argv[2]))"
+                )
+                cmd = [
                     sys.executable,
                     "-c",
-                    f"from ultralytics import YOLO; "
-                    f"model = YOLO('{model_path}'); "
-                    f"model.export(format='onnx', imgsz={imgsz})",
+                    export_script,
+                    model_path,
+                    json.dumps(imgsz),
                 ]
-                cmd = " ".join(export_cmd)
-                success = run_command(cmd, timeout=timeout)
+                success = run_command(cmd, shell=False, timeout=timeout)
 
             if success:
                 self.logger.info("模型优化完成")
@@ -490,9 +406,6 @@ class AutoWorkflow:
             是否成功
         """
         try:
-            import json
-            import hashlib
-
             state = {
                 "current_step": self.current_step,
                 "completed_steps": self.completed_steps,
@@ -504,20 +417,16 @@ class AutoWorkflow:
 
             # ✅ 改进：添加状态校验和
             state_json = json.dumps(state, sort_keys=True)
-            state_hash = hashlib.md5(state_json.encode()).hexdigest()
+            state_hash = hash_text(state_json)
             state["checksum"] = state_hash
 
-            self.state_file.parent.mkdir(parents=True, exist_ok=True)
-
-            # ✅ 改进：先写入临时文件，再重命名（原子操作）
-            temp_file = self.state_file.with_suffix(".tmp")
-            with open(temp_file, "w", encoding="utf-8") as f:
-                json.dump(state, f, indent=2, ensure_ascii=False)
-
-            # 原子性重命名
-            temp_file.replace(self.state_file)
-
-            return True
+            payload = json.dumps(state, indent=2, ensure_ascii=False) + "\n"
+            return atomic_write(
+                self.state_file,
+                payload,
+                encoding="utf-8",
+                filesystem_retry_settings=self._state_retry_settings(),
+            )
         except Exception as e:
             self.logger.warning(f"保存工作流状态失败: {e}")
             return False
@@ -530,9 +439,6 @@ class AutoWorkflow:
             是否成功
         """
         try:
-            import json
-            import hashlib
-
             if not self.state_file.exists():
                 return False
 
@@ -541,9 +447,14 @@ class AutoWorkflow:
 
             # ✅ 改进：验证状态文件完整性
             if "checksum" in state:
-                saved_checksum = state.pop("checksum")
+                saved_checksum = str(state.pop("checksum") or "").strip().lower()
                 state_json = json.dumps(state, sort_keys=True)
-                calculated_checksum = hashlib.md5(state_json.encode()).hexdigest()
+                algorithm = infer_digest_algorithm(saved_checksum)
+                calculated_checksum = hash_text(
+                    state_json,
+                    algorithm,
+                    used_for_security=algorithm not in {"md5", "sha1"},
+                )
 
                 if saved_checksum != calculated_checksum:
                     self.logger.warning("工作流状态文件校验失败，可能已损坏")

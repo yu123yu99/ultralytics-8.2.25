@@ -7,7 +7,6 @@
 
 import unittest
 import torch
-import numpy as np
 import tempfile
 from pathlib import Path
 import shutil
@@ -103,15 +102,37 @@ class TestFederatedClient(unittest.TestCase):
         """测试全局更新应用"""
         # 创建全局梯度
         global_gradients = {
-            'model.layer1.weight': torch.randn(10, 5) * 0.01,
-            'model.layer1.bias': torch.randn(10) * 0.01,
+            'layer1.weight': torch.randn(10, 5) * 0.01,
+            'layer1.bias': torch.randn(10) * 0.01,
         }
+        before = torch.load(
+            self.model_path,
+            map_location="cpu",
+            weights_only=True,
+        )["model"]
         
         # 应用更新
         result = self.client.apply_global_update(global_gradients, learning_rate=0.1)
         
         # 验证更新成功
         self.assertTrue(result)
+        after = torch.load(
+            self.model_path,
+            map_location="cpu",
+            weights_only=True,
+        )["model"]
+        self.assertTrue(
+            torch.allclose(
+                after["layer1.weight"],
+                before["layer1.weight"] + 0.1 * global_gradients["layer1.weight"],
+            )
+        )
+        self.assertTrue(
+            torch.allclose(
+                after["layer1.bias"],
+                before["layer1.bias"] + 0.1 * global_gradients["layer1.bias"],
+            )
+        )
     
     def test_prepare_update_package(self):
         """测试更新包准备"""

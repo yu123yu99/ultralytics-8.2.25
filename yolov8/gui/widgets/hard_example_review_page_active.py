@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QMessageBox
 
 from yolov8.utils.ops_feature_hub import (
     ACTIVE_LEARNING_STATUS_ACCEPTED,

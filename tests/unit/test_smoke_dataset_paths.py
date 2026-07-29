@@ -12,6 +12,6 @@ def test_smoke_dataset_configs_are_portable_relative_paths():
     assert data_yamls
     for data_yaml in data_yamls:
         config = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))
-        assert config["path"] == ".", data_yaml
+        assert "path" not in config, data_yaml
         assert config["train"] == "images/train", data_yaml
         assert config["val"] == "images/val", data_yaml

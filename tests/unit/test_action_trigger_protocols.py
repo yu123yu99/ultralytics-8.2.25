@@ -104,6 +104,80 @@ def test_action_trigger_mqtt_uses_config_defaults_and_current_client_api(monkeyp
     assert instances[0].disconnected is True
 
 
+def test_action_trigger_mqtt_publish_failure_evicts_and_closes_client(
+    monkeypatch,
+) -> None:
+    instances = []
+
+    class MQTTStub:
+        def __init__(self, cfg):
+            self.cfg = cfg
+            self.is_connected = False
+            self.disconnected = False
+            instances.append(self)
+
+        def connect(self) -> bool:
+            self.is_connected = True
+            return True
+
+        def publish(self, *_args, **_kwargs) -> bool:
+            return False
+
+        def disconnect(self) -> None:
+            self.disconnected = True
+            self.is_connected = False
+
+    monkeypatch.setattr(
+        "yolov8.core.protocols.mqtt_client.MQTTClient",
+        MQTTStub,
+    )
+    trigger = ActionTrigger(
+        DictConfig(
+            {
+                "gui.protocol_hub.mqtt_host": "broker.local",
+                "gui.protocol_hub.mqtt_port": 1883,
+                "gui.protocol_hub.mqtt_publish_topic": "factory/alerts",
+            }
+        )
+    )
+
+    assert trigger.dispatch_mqtt(MQTTAction(payload="alert")) is False
+    assert instances[0].disconnected is True
+    assert trigger._mqtt_pool == {}
+
+
+def test_action_trigger_mqtt_connect_failure_closes_client(monkeypatch) -> None:
+    instances = []
+
+    class MQTTStub:
+        def __init__(self, _cfg):
+            self.disconnected = False
+            instances.append(self)
+
+        def connect(self) -> bool:
+            return False
+
+        def disconnect(self) -> None:
+            self.disconnected = True
+
+    monkeypatch.setattr(
+        "yolov8.core.protocols.mqtt_client.MQTTClient",
+        MQTTStub,
+    )
+    trigger = ActionTrigger(
+        DictConfig(
+            {
+                "gui.protocol_hub.mqtt_host": "broker.local",
+                "gui.protocol_hub.mqtt_port": 1883,
+                "gui.protocol_hub.mqtt_publish_topic": "factory/alerts",
+            }
+        )
+    )
+
+    assert trigger.dispatch_mqtt(MQTTAction()) is False
+    assert instances[0].disconnected is True
+
+
 def test_modbus_raw_multiple_coils_encodes_fc15_frame() -> None:
     client = ModbusTCPClient(host="unused", port=1)
     sent: list[bytes] = []

@@ -7,13 +7,11 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QGroupBox,
-    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -21,18 +19,33 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QSpinBox,
-    QTableWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel
 
 
 def _build_ui(self) -> None:
-    root = QVBoxLayout(self)
+    outer = QVBoxLayout(self)
+    outer.setContentsMargins(0, 0, 0, 0)
+
+    self._content_scroll = QScrollArea()
+    self._content_scroll.setObjectName("ValidatePageScrollArea")
+    self._content_scroll.setWidgetResizable(True)
+    self._content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    self._content_scroll.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+
+    content = QWidget()
+    content.setObjectName("ValidatePageScrollContent")
+    root = QVBoxLayout(content)
     root.setContentsMargins(16, 16, 16, 16)
     root.setSpacing(12)
 
@@ -159,10 +172,17 @@ def _build_ui(self) -> None:
 
     form = QFormLayout()
     form.setSpacing(6)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
     out_row = QHBoxLayout()
     self._exp_out_lbl = QLabel("（与 data.yaml 同级 mined_hard_samples/）")
     self._exp_out_lbl.setObjectName("MutedText")
+    self._exp_out_lbl.setWordWrap(True)
+    self._exp_out_lbl.setMinimumWidth(0)
+    self._exp_out_lbl.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
     out_row.addWidget(self._exp_out_lbl, 1)
     btn_out = QPushButton("选择目录")
     btn_out.setObjectName("BtnSecondary")
@@ -216,7 +236,12 @@ def _build_ui(self) -> None:
     ep_row.addWidget(self._exp_progress, 1)
     self._exp_log_lbl = QLabel("就绪")
     self._exp_log_lbl.setObjectName("MutedText")
-    self._exp_log_lbl.setFixedWidth(320)
+    self._exp_log_lbl.setMinimumWidth(140)
+    self._exp_log_lbl.setMaximumWidth(260)
+    self._exp_log_lbl.setSizePolicy(
+        QSizePolicy.Policy.Preferred,
+        QSizePolicy.Policy.Preferred,
+    )
     ep_row.addWidget(self._exp_log_lbl)
     self._btn_export = QPushButton("导出漏检图片")
     self._btn_export.setObjectName("BtnExportHard")
@@ -228,39 +253,17 @@ def _build_ui(self) -> None:
     self._export_output_dir = None
     root.addWidget(export_box)
 
-    support_box = QGroupBox("YOLO 支持矩阵")
-    support_box.setObjectName("YoloSupportBox")
-    support_root = QVBoxLayout(support_box)
-    support_root.setSpacing(8)
-
-    support_row = QHBoxLayout()
-    self._support_summary_lbl = QLabel("正在加载当前验证工作流支持情况...")
-    self._support_summary_lbl.setObjectName("MutedText")
-    self._support_summary_lbl.setWordWrap(True)
-    support_row.addWidget(self._support_summary_lbl, 1)
-    self._support_refresh_btn = QPushButton("刷新支持矩阵")
-    self._support_refresh_btn.setObjectName("BtnSecondary")
-    apply_action_button_metrics(self._support_refresh_btn)
-    self._support_refresh_btn.clicked.connect(self._refresh_support_panel)
-    support_row.addWidget(self._support_refresh_btn)
-    support_root.addLayout(support_row)
-
-    self._support_table = QTableWidget(0, 12)
-    self._support_table.setHorizontalHeaderLabels(
-        ["家族", "任务", "训练", "验证", "推理", "跟踪", "导出", "报告", "排行", "A/B", "发布", "说明"]
+    support_panel = create_yolo_support_panel(
+        self,
+        self._refresh_support_panel,
+        table_min_height=220,
+        summary_text="正在加载当前验证工作流支持情况...",
     )
-    self._support_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    self._support_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    self._support_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    self._support_table.verticalHeader().setVisible(False)
-    self._support_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-    self._support_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-    for column in range(2, 11):
-        self._support_table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-    self._support_table.horizontalHeader().setSectionResizeMode(11, QHeaderView.ResizeMode.Stretch)
-    support_root.addWidget(self._support_table)
-    root.addWidget(support_box)
+    root.addWidget(support_panel)
     root.addStretch()
+
+    self._content_scroll.setWidget(content)
+    outer.addWidget(self._content_scroll, 1)
 
 
 def _create_report_center_dialog(self):
@@ -317,6 +320,10 @@ def _create_report_center_dialog(self):
     splitter.setStretchFactor(0, 2)
     splitter.setStretchFactor(1, 5)
     root.addWidget(splitter, 1)
+
+    self._report_status_lbl = QLabel("等待刷新验证报告中心。")
+    self._report_status_lbl.setObjectName("MutedText")
+    root.addWidget(self._report_status_lbl)
 
     bottom_row = QHBoxLayout()
     bottom_row.addStretch()

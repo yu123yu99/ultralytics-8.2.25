@@ -8,14 +8,18 @@
 import logging
 import shutil
 import threading
-import time
-import hashlib
 from typing import Dict, List, Optional, Any
 from pathlib import Path
 from datetime import datetime
 import json
 import gzip
 
+from yolov8.utils.common.hashing import (
+    create_hasher,
+    hash_file,
+    hash_text,
+    update_hasher_from_stream,
+)
 from yolov8.utils.common.standardized_logger import get_logger
 
 # ✅ 统一错误处理导入
@@ -99,7 +103,7 @@ class BackupManager:
         # 🔴 新增：多版本滚动配置
         self.max_backup_count = 10
         self.max_backup_size_gb = 2.0
-        
+
         # 从磁盘加载已存在的备份元数据
         self._load_metadata()
 
@@ -124,7 +128,11 @@ class BackupManager:
 
     @handle_file_errors
     def create_backup(
-        self, source: str, backup_name: Optional[str] = None, compress: bool = False, description: str = ""
+        self,
+        source: str,
+        backup_name: Optional[str] = None,
+        compress: bool = False,
+        description: str = "",
     ) -> str:
         """
         创建备份
@@ -154,7 +162,7 @@ class BackupManager:
 
             # 🔴 原子性保护：先写入 .tmp 后缀
             temp_path = backup_path.with_suffix(backup_path.suffix + ".tmp")
-            
+
             if source_path.is_file():
                 if compress:
                     with open(source_path, "rb") as f_in:
@@ -164,7 +172,9 @@ class BackupManager:
                     shutil.copy2(source_path, temp_path)
             else:
                 if compress:
-                    shutil.make_archive(str(temp_path.with_suffix("")), "zip", source_path)
+                    shutil.make_archive(
+                        str(temp_path.with_suffix("")), "zip", source_path
+                    )
                     # make_archive 会自动加 .zip，我们需要处理一致性
                     shutil.move(str(temp_path.with_suffix("")) + ".zip", temp_path)
                 else:
@@ -172,8 +182,10 @@ class BackupManager:
 
             # 备份成功后重命名
             if backup_path.exists():
-                if backup_path.is_dir(): shutil.rmtree(backup_path)
-                else: backup_path.unlink()
+                if backup_path.is_dir():
+                    shutil.rmtree(backup_path)
+                else:
+                    backup_path.unlink()
             temp_path.rename(backup_path)
 
             # 记录备份信息
@@ -186,7 +198,7 @@ class BackupManager:
                 "description": description,
             }
             self._save_metadata()
-            
+
             # 🔴 执行滚动清理
             self._purge_old_backups()
 
@@ -227,7 +239,7 @@ class BackupManager:
             if backup_name is None:
                 backup_name = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
-            backup_id = hashlib.md5(backup_name.encode()).hexdigest()[:16]
+            backup_id = hash_text(backup_name)[:16]
             backup_path = self.backup_dir / backup_name
 
             # 创建备份
@@ -268,7 +280,10 @@ class BackupManager:
             size_mb = (
                 backup_path.stat().st_size / (1024**2)
                 if backup_path.is_file()
-                else sum(f.stat().st_size for f in backup_path.rglob("*") if f.is_file()) / (1024**2)
+                else sum(
+                    f.stat().st_size for f in backup_path.rglob("*") if f.is_file()
+                )
+                / (1024**2)
             )
 
             info = BackupInfo(
@@ -287,7 +302,9 @@ class BackupManager:
                 "backup_path": info.backup_path,
                 "source_paths": info.source_paths,
                 "created_at": (
-                    info.created_at.isoformat() if hasattr(info.created_at, "isoformat") else str(info.created_at)
+                    info.created_at.isoformat()
+                    if hasattr(info.created_at, "isoformat")
+                    else str(info.created_at)
                 ),
                 "size_mb": info.size_mb,
                 "backup_type": info.backup_type,
@@ -334,10 +351,13 @@ class BackupManager:
             if target_dir is None:
                 try:
                     from yolov8.utils.path import get_path_helper
+
                     base = get_path_helper().base_dir
                 except ImportError:
                     base = Path(".")
-                target_dirs = [Path(p).parent for p in source_paths] if source_paths else [base]
+                target_dirs = (
+                    [Path(p).parent for p in source_paths] if source_paths else [base]
+                )
             else:
                 target_dirs = [Path(target_dir)]
 
@@ -348,6 +368,7 @@ class BackupManager:
                     for member in zipf.namelist():
                         try:
                             from yolov8.utils.path import get_path_helper
+
                             base = get_path_helper().base_dir
                         except ImportError:
                             base = Path(".")
@@ -362,7 +383,9 @@ class BackupManager:
                     source_name = Path(sp).name
                     source_backup = backup_path / source_name
                     if source_backup.exists():
-                        target = (target_dirs[0] / source_name) if target_dirs else Path(sp)
+                        target = (
+                            (target_dirs[0] / source_name) if target_dirs else Path(sp)
+                        )
                         if target.exists() and not overwrite:
                             continue
                         if source_backup.is_file():
@@ -488,9 +511,13 @@ class BackupManager:
             "total_restores": self._total_restores,
             "successful_restores": self._successful_restores,
             "failed_restores": self._failed_restores,
-            "backup_success_rate": self._successful_backups / self._total_backups if self._total_backups > 0 else 0.0,
+            "backup_success_rate": self._successful_backups / self._total_backups
+            if self._total_backups > 0
+            else 0.0,
             "restore_success_rate": (
-                self._successful_restores / self._total_restores if self._total_restores > 0 else 0.0
+                self._successful_restores / self._total_restores
+                if self._total_restores > 0
+                else 0.0
             ),
             "total_backups_stored": len(self.backups),
         }
@@ -526,7 +553,9 @@ class BackupManager:
                     self.logger.error(f"自动备份失败: {e}")
                     self._stop_auto_backup.wait(60.0)  # 出错后等待1分钟再重试
 
-        self._auto_backup_thread = threading.Thread(target=auto_backup_loop, daemon=True)
+        self._auto_backup_thread = threading.Thread(
+            target=auto_backup_loop, daemon=True
+        )
         self._auto_backup_thread.start()
         self.logger.info(f"自动备份已启动: {len(sources)} 个源, 间隔 {interval} 秒")
 
@@ -573,16 +602,30 @@ class BackupManager:
     def _calculate_file_hash(self, path: Path) -> str:
         """计算文件或目录的哈希值"""
         if path.is_file():
-            with open(path, "rb") as f:
-                return hashlib.md5(f.read()).hexdigest()
-        else:
-            # 对于目录，计算所有文件的哈希
-            hashes = []
-            for file_path in sorted(path.rglob("*")):
-                if file_path.is_file():
-                    with open(file_path, "rb") as f:
-                        hashes.append(hashlib.md5(f.read()).hexdigest())
-            return hashlib.md5("".join(hashes).encode()).hexdigest()
+            return hash_file(path)
+        if not path.is_dir():
+            raise ValueError(f"无法计算不存在或不受支持路径的哈希: {path}")
+
+        digest = create_hasher()
+        entries = sorted(
+            path.rglob("*"),
+            key=lambda item: item.relative_to(path).as_posix(),
+        )
+        for entry in entries:
+            relative_path = entry.relative_to(path).as_posix().encode("utf-8")
+            if entry.is_symlink():
+                digest.update(b"L\0" + relative_path + b"\0")
+                digest.update(str(entry.readlink()).encode("utf-8", errors="ignore"))
+                digest.update(b"\0")
+            if entry.is_dir():
+                digest.update(b"D\0" + relative_path + b"\0")
+            elif entry.is_file():
+                digest.update(b"F\0" + relative_path + b"\0")
+                with entry.open("rb") as stream:
+                    update_hasher_from_stream(digest, stream)
+            else:
+                digest.update(b"O\0" + relative_path + b"\0")
+        return digest.hexdigest()
 
     def enable_incremental_backup(self, enabled: bool = True):
         """启用/禁用增量备份"""
@@ -602,15 +645,13 @@ class BackupManager:
     def _purge_old_backups(self):
         """🔴 执行滚动清理：防止备份目录爆炸"""
         sorted_backups = sorted(
-            self.backups.items(), 
-            key=lambda x: x[1].get('created_at', ''), 
-            reverse=True
+            self.backups.items(), key=lambda x: x[1].get("created_at", ""), reverse=True
         )
-        
+
         # 数量超限清理
         if len(sorted_backups) > self.max_backup_count:
-            to_delete = sorted_backups[self.max_backup_count:]
-            for name, info in to_delete:
+            to_delete = sorted_backups[self.max_backup_count :]
+            for name, _info in to_delete:
                 self.logger.info(f"清理过期备份 (数量限制): {name}")
                 self.delete_backup(name)
 
@@ -626,7 +667,9 @@ class BackupManager:
         return False
 
 
-def create_backup_manager(backup_dir: str = "backups", logger: Optional[logging.Logger] = None) -> BackupManager:
+def create_backup_manager(
+    backup_dir: str = "backups", logger: Optional[logging.Logger] = None
+) -> BackupManager:
     """
     创建备份管理器实例
 
@@ -638,5 +681,3 @@ def create_backup_manager(backup_dir: str = "backups", logger: Optional[logging.
         BackupManager实例
     """
     return BackupManager(backup_dir, logger)
-
-

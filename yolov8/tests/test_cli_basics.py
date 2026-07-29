@@ -3,7 +3,7 @@
 测试CLI模块的基本功能
 """
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from click.testing import CliRunner
 
 
@@ -51,7 +51,7 @@ class TestCommandBase:
             
             @classmethod
             def add_arguments(cls, parser):
-                pass
+                return None
         
         cmd = TestCommand()
         # 默认应该返回True
@@ -74,7 +74,7 @@ class TestCommandBase:
             
             @classmethod
             def add_arguments(cls, parser):
-                pass
+                return None
         
         cmd = TestCommand()
         cmd.run(test=True)

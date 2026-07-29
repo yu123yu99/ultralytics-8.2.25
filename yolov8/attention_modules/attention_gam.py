@@ -16,11 +16,11 @@ import logging
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 class ChannelAttention(nn.Module):
     """通道注意力模块"""
+
     def __init__(self, channels: int, reduction: int = 16) -> None:
         super().__init__()
         reduction = max(1, min(reduction, channels // 4))
@@ -42,6 +42,7 @@ class ChannelAttention(nn.Module):
 
 class SpatialAttention(nn.Module):
     """空间注意力模块"""
+
     def __init__(self, kernel_size: int = 7) -> None:
         super().__init__()
         padding = (kernel_size - 1) // 2
@@ -58,7 +59,10 @@ class SpatialAttention(nn.Module):
 
 class GAMBlock(nn.Module):
     """GAM 注意力模块"""
-    def __init__(self, channels: int, reduction: int = 16, spatial_kernel: int = 7) -> None:
+
+    def __init__(
+        self, channels: int, reduction: int = 16, spatial_kernel: int = 7
+    ) -> None:
         super().__init__()
         self.channel_attention = ChannelAttention(channels, reduction)
         self.spatial_attention = SpatialAttention(spatial_kernel)
@@ -74,25 +78,25 @@ class GAMBlock(nn.Module):
 def register_attention(
     model: Any,
     layer_indices: Optional[List[int]] = None,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
 ) -> None:
     """
     为 YOLO 模型注册 GAM 注意力模块
-    
+
     Args:
         model: YOLO 模型实例
         layer_indices: 自定义层索引列表，如 [6, 8, 10]。如果为None，使用默认值 [6, 8, 10]
         logger: 日志记录器
     """
     from yolov8.attention_modules.attention_utils import register_attention_to_layers
-    
+
     register_attention_to_layers(
         model=model,
         attention_block_class=GAMBlock,
         attention_name="GAM",
         default_indices=[6, 8, 10],
         layer_indices=layer_indices,
-        logger=logger
+        logger=logger,
     )
 
 

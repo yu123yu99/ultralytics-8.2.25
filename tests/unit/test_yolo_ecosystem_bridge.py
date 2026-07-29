@@ -407,6 +407,12 @@ def test_run_ecosystem_export_supports_ppyoloe_onnx(tmp_path, monkeypatch):
     assert result.output_path.endswith(".onnx")
     assert Path(result.output_path).exists()
     assert "ppyoloe_export.py" in " ".join(result.command)
+    runner_source = Path(result.command[-1]).read_text(encoding="utf-8")
+    assert "FLAGS_enable_pir_api" in runner_source
+    assert "_legacy_safe_sigmoid" in runner_source
+    assert "_OnnxExportWrapper" in runner_source
+    assert "InputSpec([1, 2], 'float32', 'scale_factor')" in runner_source
+    assert "InputSpec([1, 2], 'float32', 'im_shape')" not in runner_source
 
 
 def test_ecosystem_export_bridge_ready_enables_darknet_native_bundle(tmp_path):
@@ -1138,6 +1144,28 @@ def test_create_ecosystem_predict_adapter_track_assigns_stable_ids(tmp_path, mon
 
     assert tracked_once[0].boxes.id.tolist() == [1]
     assert tracked_twice[0].boxes.id.tolist() == [1]
+
+
+def test_ecosystem_adapter_rejects_failed_temporary_frame_write(monkeypatch):
+    import cv2
+    import numpy as np
+
+    from yolov8.adapters.yolo_ecosystem_bridge_adapter import (
+        EcosystemPredictAdapterBase,
+    )
+
+    adapter = EcosystemPredictAdapterBase(
+        runtime=object(),
+        weights="weights/model.pt",
+        predict_runner=lambda: None,
+        export_runner=lambda: None,
+    )
+    monkeypatch.setattr(cv2, "imwrite", lambda *_args, **_kwargs: False)
+
+    with pytest.raises(OSError, match="Failed to write temporary prediction frame"):
+        adapter._coerce_source_to_predictable_input(
+            np.zeros((8, 8, 3), dtype=np.uint8)
+        )
 
 
 def test_normalize_external_training_outputs_for_yolo_nas_writes_variant_metadata(tmp_path):

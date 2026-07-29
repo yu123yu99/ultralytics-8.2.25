@@ -20,13 +20,12 @@
 import logging
 import time
 from pathlib import Path
-from typing import Iterator, List
+from typing import ClassVar, Iterator, List
 
 import cv2
-import numpy as np
 
 from yolov8.core.interfaces import AbstractDataLoader
-from yolov8.utils.config import ConfigManager, get_config
+from yolov8.utils.config import ConfigManager
 from yolov8.utils.data.image_extensions import get_configured_image_extensions
 
 logger = logging.getLogger(__name__)
@@ -140,7 +139,7 @@ class VideoLoader(AbstractDataLoader):
     帧字典格式与 ImageLoader 相同。
     """
 
-    _SUPPORTED_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv"}
+    _SUPPORTED_EXTS: ClassVar[set[str]] = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv"}
 
     def __init__(self, cfg: ConfigManager, video_path: str) -> None:
         """
@@ -323,8 +322,8 @@ class CameraLoader(AbstractDataLoader):
         return result
 
     def __len__(self) -> int:
-        """摄像头为无限流，返回 -1。"""
-        return -1
+        """返回当前已产出的帧数。"""
+        return self._frame_id
 
     def release(self) -> None:
         """释放摄像头资源，必须调用。"""

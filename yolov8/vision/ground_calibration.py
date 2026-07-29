@@ -13,7 +13,7 @@ yolov8/vision/ground_calibration.py — 地平面自适应外参标定模块
 
 import logging
 import random
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional, Tuple
 import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -128,8 +128,8 @@ class AutoGroundCalibrator:
         # 随机采样 300 个有效的深度像素点，避免全图点云大算力卡死
         num_samples = 400
         for _ in range(num_samples):
-            u = random.randint(u_min, u_max - 1)
-            v = random.randint(v_min, v_max - 1)
+            u = random.randint(u_min, u_max - 1)  # noqa: S311 - RANSAC sampling
+            v = random.randint(v_min, v_max - 1)  # noqa: S311 - RANSAC sampling
             d = float(depth_map[v, u])
             if d > 0.1 and np.isfinite(d):
                 pt_3d = self.project_pixel_to_3d(u, v, d, fx, fy, cx, cy)

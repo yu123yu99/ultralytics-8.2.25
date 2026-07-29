@@ -437,12 +437,16 @@ class MLOpsPage(QWidget):
     def feed_stats(self, stats: dict, cam_id: int = 0) -> None:
         """接收推理统计信息，用于后续漂移联动扩展。"""
         try:
-            _ = stats.get("class_counts", {})
+            confidences = stats.get("confidences", [])
+            if not isinstance(confidences, (list, tuple)) or not confidences:
+                return
             mlops = self._get_mlops()
             if mlops:
-                pass
-        except Exception:
-            pass
+                mlops.record_batch_conf([float(conf) for conf in confidences])
+        except (TypeError, ValueError) as exc:
+            logger.warning("[MLOpsPage] Ignoring invalid inference confidence payload: %s", exc)
+        except Exception as exc:
+            logger.error("[MLOpsPage] Failed to feed inference statistics: %s", exc, exc_info=True)
 
 
     def closeEvent(self, event) -> None:

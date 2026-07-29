@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from yolov8.utils.vision.vision_blackbox import VisionBlackbox
 

@@ -6,7 +6,6 @@ GUI对话框使用情况分析工具
 分析yolov8 GUI中所有对话框的使用情况，识别冗余和未使用的对话框
 """
 
-import os
 import re
 from pathlib import Path
 from collections import defaultdict

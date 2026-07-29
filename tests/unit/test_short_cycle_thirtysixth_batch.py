@@ -18,7 +18,7 @@ class OverflowFloat:
 
 class Logger:
     def debug(self, *_args, **_kwargs) -> None:
-        pass
+        return None
 
 
 def test_deployment_validator_invalid_model_paths_return_structured_failure():

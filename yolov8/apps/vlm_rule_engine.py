@@ -28,6 +28,7 @@ yolov8/core/vlm_rule_engine.py — VLM 视觉推理联动引擎
     ))
     engine.evaluate(frame_path="snap.jpg", detections=[...], cam_id=0)
 """
+
 from __future__ import annotations
 
 import logging
@@ -43,13 +44,13 @@ from yolov8.core.protocol_runtime_config import (
     modbus_defaults,
     mqtt_defaults,
 )
+from yolov8.utils.common.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
 
-from yolov8.utils.common.event_bus import event_bus
-
 
 # ── VLM 规则数据结构 ──────────────────────────────────────────────────────────
+
 
 @dataclass
 class VLMRule:
@@ -60,12 +61,12 @@ class VLMRule:
     enabled: bool = True
 
     # ── 第一道门：基础 YOLO 检测条件 ─────────────────────────────
-    base_class: str = ""          # 触发类名关键字（空 = 任意检测到目标即触发）
-    base_min_conf: float = 0.40   # 最低置信度
+    base_class: str = ""  # 触发类名关键字（空 = 任意检测到目标即触发）
+    base_min_conf: float = 0.40  # 最低置信度
 
     # ── 第二道门：VLM 语义核验 ────────────────────────────────────
     vlm_prompt: str = "描述图中的异常情况。"
-    expected_keyword: str = "是"   # VLM 回答中必须包含的关键词（大小写不敏感）
+    expected_keyword: str = "是"  # VLM 回答中必须包含的关键词（大小写不敏感）
 
     # ── 提示词动态参数 ──────────────────────────────────────────────
     prompt_kwargs: Dict[str, Any] = field(default_factory=dict)
@@ -84,22 +85,23 @@ class VLMRule:
 
     def to_dict(self) -> dict:
         return {
-            "rule_id":            self.rule_id,
-            "name":               self.name,
-            "enabled":            self.enabled,
-            "base_class":         self.base_class,
-            "base_min_conf":      self.base_min_conf,
-            "vlm_prompt":         self.vlm_prompt,
-            "prompt_kwargs":      self.prompt_kwargs,
-            "expected_keyword":   self.expected_keyword,
+            "rule_id": self.rule_id,
+            "name": self.name,
+            "enabled": self.enabled,
+            "base_class": self.base_class,
+            "base_min_conf": self.base_min_conf,
+            "vlm_prompt": self.vlm_prompt,
+            "prompt_kwargs": self.prompt_kwargs,
+            "expected_keyword": self.expected_keyword,
             "industrial_actions": self.industrial_actions,
-            "cooldown_sec":       self.cooldown_sec,
+            "cooldown_sec": self.cooldown_sec,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "VLMRule":
         try:
             from yolov8.utils.config import get_config
+
             cfg = get_config()
         except Exception:
             cfg = None
@@ -123,7 +125,9 @@ class VLMRule:
                 return default
 
         default_min_conf = float(g("vlm_rule_engine.default_min_conf", 0.40))
-        default_prompt = str(g("vlm_rule_engine.default_prompt", "描述图中的异常情况。"))
+        default_prompt = str(
+            g("vlm_rule_engine.default_prompt", "描述图中的异常情况。")
+        )
         default_keyword = str(g("vlm_rule_engine.default_keyword", "是"))
         default_cooldown = float(g("vlm_rule_engine.default_cooldown_sec", 30.0))
 
@@ -143,9 +147,11 @@ class VLMRule:
 
 # ── VLM 评估结果 ──────────────────────────────────────────────────────────────
 
+
 @dataclass
 class VLMEvalResult:
     """VLM 规则评估结果（供日志/GUI 消费）。"""
+
     rule_id: str
     rule_name: str
     triggered_at: float
@@ -156,6 +162,7 @@ class VLMEvalResult:
 
 
 # ── VLM 规则引擎 ──────────────────────────────────────────────────────────────
+
 
 class VLMRuleEngine:
     """
@@ -183,9 +190,10 @@ class VLMRuleEngine:
         if self._cfg is None:
             try:
                 from yolov8.utils.config import get_config
+
                 self._cfg = get_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to load VLM configuration: %s", exc)
         self._modbus_defaults = modbus_defaults(self._cfg)
         self._mqtt_defaults = mqtt_defaults(self._cfg)
         self._rules: List[VLMRule] = []
@@ -240,14 +248,19 @@ class VLMRuleEngine:
         with self._executor_lock:
             if self._executor is None:
                 from concurrent.futures import ThreadPoolExecutor
+
                 max_workers = 3
                 if self._cfg:
                     try:
                         max_workers = int(self._cfg.get("vlm.max_workers", 3))
-                    except Exception:
-                        pass
-                self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="VLMVerify")
-                logger.info(f"[VLMRuleEngine] 已初始化并发线程池，最大并发数: {max_workers}")
+                    except Exception as exc:
+                        logger.warning("Invalid VLM worker count; using default: %s", exc)
+                self._executor = ThreadPoolExecutor(
+                    max_workers=max_workers, thread_name_prefix="VLMVerify"
+                )
+                logger.info(
+                    f"[VLMRuleEngine] 已初始化并发线程池，最大并发数: {max_workers}"
+                )
             return self._executor
 
     # ------------------------------------------------------------------
@@ -293,8 +306,8 @@ class VLMRuleEngine:
         if self._cfg:
             try:
                 max_pending = int(self._cfg.get("vlm.max_pending_tasks", 3))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Invalid VLM pending-task limit; using default: %s", exc)
 
         with self._pending_tasks_lock:
             if self._pending_tasks_count >= max_pending:
@@ -317,16 +330,14 @@ class VLMRuleEngine:
             try:
                 executor = self._get_executor()
                 executor.submit(
-                    self._vlm_verify_and_act,
-                    rule,
-                    frame_path,
-                    cam_id,
-                    copied_image
+                    self._vlm_verify_and_act, rule, frame_path, cam_id, copied_image
                 )
             except Exception as e:
                 with self._pending_tasks_lock:
                     self._pending_tasks_count = max(0, self._pending_tasks_count - 1)
-                logger.error(f"[VLMRuleEngine] 提交 VLM 异步核验任务失败: {e}", exc_info=True)
+                logger.error(
+                    f"[VLMRuleEngine] 提交 VLM 异步核验任务失败: {e}", exc_info=True
+                )
 
     # ------------------------------------------------------------------
     # 内部：两道门逻辑
@@ -335,7 +346,7 @@ class VLMRuleEngine:
     def _first_gate(self, rule: VLMRule, detections: List[dict]) -> bool:
         """第一道门：基础 YOLO 类名 + 置信度过滤。"""
         for d in detections:
-            cls  = d.get("class_name", "").lower()
+            cls = d.get("class_name", "").lower()
             conf = float(d.get("conf", 0.0) or d.get("confidence", 0.0))
             if conf < rule.base_min_conf:
                 continue
@@ -362,8 +373,8 @@ class VLMRuleEngine:
         if self._cfg:
             try:
                 dedup_sec = float(self._cfg.get("vlm.deduplication_cooldown_sec", 5.0))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Invalid VLM deduplication cooldown; using default: %s", exc)
 
         with self._cache_lock:
             if cache_key in self._decision_cache:
@@ -378,7 +389,9 @@ class VLMRuleEngine:
 
                     # 释放挂起任务数
                     with self._pending_tasks_lock:
-                        self._pending_tasks_count = max(0, self._pending_tasks_count - 1)
+                        self._pending_tasks_count = max(
+                            0, self._pending_tasks_count - 1
+                        )
 
                     if keyword_matched:
                         actions_done = self._execute_industrial_actions(rule)
@@ -398,8 +411,8 @@ class VLMRuleEngine:
                     for cb in listeners_copy:
                         try:
                             cb(result)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.exception("VLM verification callback failed: %s", exc)
                     return
 
         conservative_fallback = True
@@ -410,12 +423,18 @@ class VLMRuleEngine:
 
         if self._cfg:
             try:
-                conservative_fallback = bool(self._cfg.get("vlm.conservative_fallback_on_failure", True))
+                conservative_fallback = bool(
+                    self._cfg.get("vlm.conservative_fallback_on_failure", True)
+                )
                 retry_max_attempts = int(self._cfg.get("vlm.retry_max_attempts", 3))
-                retry_initial_delay_sec = float(self._cfg.get("vlm.retry_initial_delay_sec", 0.5))
-                retry_backoff_factor = float(self._cfg.get("vlm.retry_backoff_factor", 2.0))
-            except Exception:
-                pass
+                retry_initial_delay_sec = float(
+                    self._cfg.get("vlm.retry_initial_delay_sec", 0.5)
+                )
+                retry_backoff_factor = float(
+                    self._cfg.get("vlm.retry_backoff_factor", 2.0)
+                )
+            except Exception as exc:
+                logger.warning("Invalid VLM retry configuration; using defaults: %s", exc)
 
         is_temp_file = False
         target_path = frame_path
@@ -425,6 +444,7 @@ class VLMRuleEngine:
             if frame_image is not None:
                 import uuid
                 import cv2
+
                 temp_dir = Path("temp")
                 temp_dir.mkdir(parents=True, exist_ok=True)
                 unique_name = f"vlm_verify_{uuid.uuid4().hex}.jpg"
@@ -441,6 +461,7 @@ class VLMRuleEngine:
 
             # 引入并使用 VLM 提示词模板管理器渲染 Prompt
             from yolov8.vlm.prompt_templates import VLMPromptTemplateManager
+
             rendered_prompt = VLMPromptTemplateManager.instance(self._cfg).render(
                 rule.vlm_prompt, **rule.prompt_kwargs
             )
@@ -449,12 +470,20 @@ class VLMRuleEngine:
                 f"[VLMRuleEngine] 规则 {rule.rule_id} 触发 VLM 核验: "
                 f"prompt='{rendered_prompt[:40]}...'"
             )
-            event_bus.publish("SYSTEM_OP", {
-                "action": "VLM_TRIGGER",
-                "status": "triggered",
-                "message": f"VLM: Rule {rule.rule_id} triggered. Prompt: {rendered_prompt[:40]}...",
-                "params": {"rule_id": rule.rule_id, "prompt": rendered_prompt, "cam_id": cam_id}
-            }, sender="VLMRuleEngine")
+            event_bus.publish(
+                "SYSTEM_OP",
+                {
+                    "action": "VLM_TRIGGER",
+                    "status": "triggered",
+                    "message": f"VLM: Rule {rule.rule_id} triggered. Prompt: {rendered_prompt[:40]}...",
+                    "params": {
+                        "rule_id": rule.rule_id,
+                        "prompt": rendered_prompt,
+                        "cam_id": cam_id,
+                    },
+                },
+                sender="VLMRuleEngine",
+            )
 
             # 懒加载 VLM 管理器
             vlm = self._get_vlm()
@@ -462,6 +491,7 @@ class VLMRuleEngine:
                 raise RuntimeError("VLM 懒加载返回 None")
 
             from yolov8.vlm.vlm_manager import MockBackend
+
             is_mock = isinstance(vlm.backend, MockBackend)
 
             if is_mock and conservative_fallback:
@@ -476,26 +506,38 @@ class VLMRuleEngine:
                         vlm_response = vlm.analyze(target_path, rendered_prompt)
 
                         # 判断返回结果中是否包含失败标识
-                        is_failed = "API 调用失败" in vlm_response or "Error" in vlm_response or "[Mock]" in vlm_response
+                        is_failed = (
+                            "API 调用失败" in vlm_response
+                            or "Error" in vlm_response
+                            or "[Mock]" in vlm_response
+                        )
                         if is_failed:
                             raise RuntimeError(vlm_response)
                         break
                     except Exception as e:
                         last_err_msg = str(e)
                         if attempt < retry_max_attempts - 1:
-                            delay = retry_initial_delay_sec * (retry_backoff_factor ** attempt)
+                            delay = retry_initial_delay_sec * (
+                                retry_backoff_factor**attempt
+                            )
                             logger.warning(
                                 f"[VLMRuleEngine] 规则 {rule.rule_id} 第 {attempt + 1} 次核验失败: {e}。将在 {delay:.2f}s 后进行指数退避重试..."
                             )
                             time.sleep(delay)
                         else:
-                            raise RuntimeError(f"VLM 请求在重试 {retry_max_attempts} 次后依然失败。最后一次错误: {last_err_msg}")
+                            raise RuntimeError(
+                                f"VLM 请求在重试 {retry_max_attempts} 次后依然失败。最后一次错误: {last_err_msg}"
+                            ) from e
 
                 keyword_matched = rule.expected_keyword.lower() in vlm_response.lower()
 
             # 写入决策缓存
             with self._cache_lock:
-                self._decision_cache[f"{cam_id}_{rule.rule_id}"] = (time.time(), keyword_matched, vlm_response)
+                self._decision_cache[f"{cam_id}_{rule.rule_id}"] = (
+                    time.time(),
+                    keyword_matched,
+                    vlm_response,
+                )
 
             logger.info(
                 f"[VLMRuleEngine] 规则 {rule.rule_id} VLM 结果: "
@@ -507,21 +549,28 @@ class VLMRuleEngine:
                 else:
                     actions_done = self._execute_industrial_actions(rule)
 
-            event_bus.publish("DETECTION_OP", {
-                "action": "VLM_DECISION",
-                "status": "success",
-                "message": f"VLM: Rule {rule.rule_id} evaluated. Response: {vlm_response[:40]}... Matched={keyword_matched}.",
-                "params": {
-                    "rule_id": rule.rule_id,
-                    "response": vlm_response,
-                    "keyword_matched": keyword_matched,
-                    "actions_executed": actions_done,
-                    "cam_id": cam_id
-                }
-            }, sender="VLMRuleEngine")
+            event_bus.publish(
+                "DETECTION_OP",
+                {
+                    "action": "VLM_DECISION",
+                    "status": "success",
+                    "message": f"VLM: Rule {rule.rule_id} evaluated. Response: {vlm_response[:40]}... Matched={keyword_matched}.",
+                    "params": {
+                        "rule_id": rule.rule_id,
+                        "response": vlm_response,
+                        "keyword_matched": keyword_matched,
+                        "actions_executed": actions_done,
+                        "cam_id": cam_id,
+                    },
+                },
+                sender="VLMRuleEngine",
+            )
 
         except Exception as exc:
-            logger.error(f"[VLMRuleEngine] 规则 {rule.rule_id} VLM 核验异常: {exc}", exc_info=True)
+            logger.error(
+                f"[VLMRuleEngine] 规则 {rule.rule_id} VLM 核验异常: {exc}",
+                exc_info=True,
+            )
             if conservative_fallback:
                 vlm_response = f"[网络与模型异常/VLM核验崩溃] 触发保守型安全报警兜底。异常信息: {exc}"
                 keyword_matched = True
@@ -530,12 +579,20 @@ class VLMRuleEngine:
                     actions_done = self._execute_fallback_actions(rule)
                 except Exception as act_exc:
                     logger.error(f"[VLMRuleEngine] 兜底报警动作执行失败: {act_exc}")
-                event_bus.publish("SECURITY_ALERT", {
-                    "action": "VLM_FALLBACK_TRIGGERED",
-                    "severity": "CRITICAL",
-                    "message": f"VLM: Rule {rule.rule_id} fallback triggered. Error: {exc}",
-                    "params": {"rule_id": rule.rule_id, "error": str(exc), "actions_executed": actions_done}
-                }, sender="VLMRuleEngine")
+                event_bus.publish(
+                    "SECURITY_ALERT",
+                    {
+                        "action": "VLM_FALLBACK_TRIGGERED",
+                        "severity": "CRITICAL",
+                        "message": f"VLM: Rule {rule.rule_id} fallback triggered. Error: {exc}",
+                        "params": {
+                            "rule_id": rule.rule_id,
+                            "error": str(exc),
+                            "actions_executed": actions_done,
+                        },
+                    },
+                    sender="VLMRuleEngine",
+                )
 
         finally:
             # 释放挂起任务数
@@ -546,8 +603,11 @@ class VLMRuleEngine:
             if is_temp_file and target_path and Path(target_path).exists():
                 try:
                     import os
+
                     os.remove(target_path)
-                    logger.debug(f"[VLMRuleEngine] 已物理清理临时核验截图: {target_path}")
+                    logger.debug(
+                        f"[VLMRuleEngine] 已物理清理临时核验截图: {target_path}"
+                    )
                 except Exception as cleanup_exc:
                     logger.debug(f"[VLMRuleEngine] 清理临时核验截图失败: {cleanup_exc}")
 
@@ -636,6 +696,7 @@ class VLMRuleEngine:
     def _do_modbus(self, action: dict) -> None:
         try:
             from yolov8.core.action_trigger import ActionTrigger, ModbusAction
+
             act = ModbusAction.from_dict(action, self._modbus_defaults)
             ActionTrigger.instance().dispatch_modbus(act)
         except Exception as exc:
@@ -644,6 +705,7 @@ class VLMRuleEngine:
     def _do_mqtt(self, action: dict) -> None:
         try:
             from yolov8.core.action_trigger import ActionTrigger, MQTTAction
+
             act = MQTTAction.from_dict(action, self._mqtt_defaults)
             ActionTrigger.instance().dispatch_mqtt(act)
         except Exception as exc:
@@ -652,6 +714,7 @@ class VLMRuleEngine:
     def _do_tts(self, text: str) -> None:
         try:
             from yolov8.plugins.tts import TTSPlugin
+
             tts = TTSPlugin(cfg=self._cfg)
             threading.Thread(target=tts.speak, args=(text,), daemon=True).start()
         except Exception as exc:
@@ -663,33 +726,36 @@ class VLMRuleEngine:
             target=self._execute_webhook_async,
             args=(action, rule),
             daemon=True,
-            name=f"vlm-webhook-{rule.rule_id}"
+            name=f"vlm-webhook-{rule.rule_id}",
         ).start()
 
     def _execute_webhook_async(self, action: dict, rule: VLMRule) -> None:
-        import urllib.request
         import json
+
+        from yolov8.utils.common.http_utils import build_http_request, open_http_url
+
         url = action.get("url", "")
         if not url:
             return
-        payload = json.dumps({
-            "rule_id":  rule.rule_id,
-            "rule_name": rule.name,
-            "ts":       time.time(),
-            "source":   "vlm_rule_engine",
-        }).encode()
-        req = urllib.request.Request(
-            url, data=payload,
-            headers={"Content-Type": "application/json"}
+        payload = json.dumps(
+            {
+                "rule_id": rule.rule_id,
+                "rule_name": rule.name,
+                "ts": time.time(),
+                "source": "vlm_rule_engine",
+            }
+        ).encode()
+        req = build_http_request(
+            url, data=payload, headers={"Content-Type": "application/json"}
         )
         timeout = 5.0
         if self._cfg:
             try:
                 timeout = float(self._cfg.get("vlm.webhook_timeout_sec", 5.0))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Invalid VLM webhook timeout; using default: %s", exc)
         try:
-            urllib.request.urlopen(req, timeout=timeout)
+            open_http_url(req, timeout=timeout)
             logger.info(f"[VLMRuleEngine] 成功异步发送 Webhook 至: {url}")
         except Exception as exc:
             logger.debug(f"[VLMRuleEngine] Webhook 请求失败: {exc}")
@@ -704,6 +770,7 @@ class VLMRuleEngine:
                 return self._vlm
             try:
                 from yolov8.vlm.vlm_manager import VLMManager
+
                 self._vlm = VLMManager(backend="auto", logger=logger)
                 logger.info("[VLMRuleEngine] VLM 管理器已懒加载")
             except Exception as exc:
@@ -718,12 +785,14 @@ class VLMRuleEngine:
         if self._cfg:
             try:
                 dedup_sec = float(self._cfg.get("vlm.deduplication_cooldown_sec", 5.0))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Invalid VLM cache cooldown; using default: %s", exc)
 
         with self._cache_lock:
             # 清理两倍去重周期以上的过期缓存
-            expired = [k for k, v in self._decision_cache.items() if now - v[0] > dedup_sec * 2]
+            expired = [
+                k for k, v in self._decision_cache.items() if now - v[0] > dedup_sec * 2
+            ]
             for k in expired:
                 self._decision_cache.pop(k, None)
 

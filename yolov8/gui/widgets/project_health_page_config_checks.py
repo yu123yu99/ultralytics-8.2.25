@@ -7,6 +7,7 @@ from pathlib import Path
 
 from yolov8.gui.widgets.project_health_page_check_models import (
     CONFIG_PATH_ENTRIES,
+    OPTIONAL_CONFIG_PATH_KEYS,
     STATUS_FAIL,
     STATUS_OK,
     STATUS_WARN,
@@ -14,6 +15,7 @@ from yolov8.gui.widgets.project_health_page_check_models import (
     HealthCheckResult,
     get_project_root,
 )
+from yolov8.utils.inference_config import get_inference_model_path
 
 def find_missing_config_paths(
     project_root: Path | None = None,
@@ -134,10 +136,20 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
             "请先修复 config.yaml。",
         )
 
-    valid: list[str] = []
+    valid_required: list[str] = []
+    valid_optional: list[str] = []
     skipped: list[str] = []
     missing_issues = find_missing_config_paths(root)
-    missing = [f"{issue.label}={issue.raw_path}" for issue in missing_issues]
+    missing_required = [
+        issue
+        for issue in missing_issues
+        if issue.dotted_key not in OPTIONAL_CONFIG_PATH_KEYS
+    ]
+    missing_optional = [
+        issue
+        for issue in missing_issues
+        if issue.dotted_key in OPTIONAL_CONFIG_PATH_KEYS
+    ]
     ignored = set(_get_nested(cfg, "project_health.ignored_config_paths") or [])
 
     for label, dotted_key in CONFIG_PATH_ENTRIES:
@@ -150,12 +162,41 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
             continue
         resolved = _resolve_config_path(root, str(raw_path))
         if resolved.exists():
-            valid.append(f"{label}={raw_path}")
+            if dotted_key in OPTIONAL_CONFIG_PATH_KEYS:
+                valid_optional.append(label)
+            else:
+                valid_required.append(f"{label}={raw_path}")
 
-    if missing:
+    if not valid_required:
+        runtime_model_path = _resolve_config_path(
+            root,
+            get_inference_model_path(cfg),
+        )
+        if runtime_model_path.is_file():
+            valid_required.append(f"运行时默认模型={runtime_model_path}")
+
+    optional_note = ""
+    if missing_optional:
+        optional_labels = "、".join(issue.label for issue in missing_optional)
+        optional_note = (
+            f"；可选能力未启用：{optional_labels}"
+            "（不影响目标检测、训练与评估）"
+        )
+    optional_ready_note = ""
+    if valid_optional:
+        optional_ready_note = (
+            f"；已启用可选能力："
+            f"{'、'.join(valid_optional)}"
+        )
+
+    if missing_required:
+        missing = [
+            f"{issue.label}={issue.raw_path}" for issue in missing_required
+        ]
         detail = "；".join(missing[:5])
         if len(missing) > 5:
             detail += f"；另有 {len(missing) - 5} 项"
+        detail += optional_note
         return HealthCheckResult(
             "配置路径",
             STATUS_WARN,
@@ -163,17 +204,23 @@ def _check_config_paths(root: Path) -> HealthCheckResult:
             "请确认 config.yaml 中的模型、数据集或深度模型路径是否仍然有效。",
         )
 
-    if valid:
+    if valid_required:
         return HealthCheckResult(
             "配置路径",
             STATUS_OK,
-            f"已验证 {len(valid)} 项配置路径有效",
+            (
+                f"已验证 {len(valid_required)} 项核心配置路径有效"
+                f"{optional_ready_note}{optional_note}"
+            ),
         )
 
     return HealthCheckResult(
         "配置路径",
         STATUS_WARN,
-        f"未发现可验证的配置路径，已跳过: {', '.join(skipped) or '无'}",
+        (
+            f"未发现可验证的配置路径，已跳过: "
+            f"{', '.join(skipped) or '无'}{optional_ready_note}{optional_note}"
+        ),
         "建议至少配置默认模型路径和数据集 YAML 路径。",
     )
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """API 服务控制页面。"""
+
 from __future__ import annotations
 
 import logging
 from typing import Optional
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.api_server_page_helpers import _GrpcThread, _UvicornThread
@@ -18,6 +19,11 @@ from yolov8.gui.widgets.gui_defaults import (
     get_gui_default,
     get_gui_float_default,
     get_gui_int_default,
+)
+from yolov8.gui.widgets.operation_status import (
+    STATUS_ERROR,
+    STATUS_SUCCESS,
+    set_status_label,
 )
 from yolov8.gui.widgets.toast_notification import ToastNotification
 
@@ -32,16 +38,20 @@ class ApiServerPage(QWidget):
         self._config = GUIConfigManager()
         self._uv_thread: Optional[_UvicornThread] = None
         self._grpc_thread: Optional[_GrpcThread] = None
+        self._last_start_error = ""
         self._build_ui()
 
         self._health_timer = QTimer(self)
-        self._health_timer.setInterval(get_gui_int_default("api_server.health_check_interval_ms"))
+        self._health_timer.setInterval(
+            get_gui_int_default("api_server.health_check_interval_ms")
+        )
         self._health_timer.timeout.connect(self._check_health)
 
     def _on_start(self) -> None:
         if self._uv_thread and self._uv_thread.isRunning():
             return
 
+        self._last_start_error = ""
         port = self._port_spin.value()
         grpc_enabled = self._grpc_chk.isChecked()
         self._config.set("api.port", port)
@@ -49,17 +59,20 @@ class ApiServerPage(QWidget):
         self._config.save()
 
         self._log_edit.clear()
+        self._bootstrap_key_edit.clear()
+        self._bootstrap_key_panel.hide()
         self._btn_start.setEnabled(False)
         self._btn_stop.setEnabled(True)
         self._port_spin.setEnabled(False)
         self._grpc_chk.setEnabled(False)
-        self._health_lbl.setText("等待服务健康检查...")
-        self._health_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
+        set_status_label(self._health_lbl, "等待服务健康检查...", "MutedText")
 
         host = str(get_gui_default("api_server.host"))
         self._uv_thread = _UvicornThread(host, port, parent=self)
         self._uv_thread.log_line.connect(self._append_log)
+        self._uv_thread.bootstrap_key_ready.connect(self._on_bootstrap_key)
         self._uv_thread.started_ok.connect(self._on_started)
+        self._uv_thread.error_occurred.connect(self._on_start_error)
         self._uv_thread.stopped.connect(self._on_stopped)
         self._uv_thread.start()
 
@@ -79,8 +92,8 @@ class ApiServerPage(QWidget):
         self._health_timer.stop()
 
     def _on_started(self, port: int) -> None:
-        self._status_dot.setStyleSheet("color:#10B981; font-size:16px;")
-        self._status_lbl.setText("运行中")
+        set_status_label(self._status_dot, "●", "StatusDot")
+        set_status_label(self._status_lbl, "运行中", STATUS_SUCCESS)
         url = f"http://{get_gui_default('api_server.host')}:{port}"
         self._url_lbl.setText(url)
         self._health_timer.start()
@@ -89,11 +102,43 @@ class ApiServerPage(QWidget):
             level="OK",
         )
 
+    def _restore_idle_controls(self) -> None:
+        set_status_label(self._status_dot, "●", "StatusDotIdle")
+        self._bootstrap_key_edit.clear()
+        self._bootstrap_key_panel.hide()
+        self._btn_start.setEnabled(True)
+        self._btn_stop.setEnabled(False)
+        self._port_spin.setEnabled(True)
+        self._grpc_chk.setEnabled(True)
+        self._health_timer.stop()
+
+    def _on_start_error(self, error: str) -> None:
+        self._last_start_error = str(error or "unknown error")
+        self._restore_idle_controls()
+        set_status_label(self._status_lbl, "启动失败", STATUS_ERROR)
+        self._url_lbl.setText("")
+        set_status_label(
+            self._health_lbl,
+            f"启动失败: {self._last_start_error}",
+            STATUS_ERROR,
+        )
+        self._append_log(f"[错误] API 服务启动失败: {self._last_start_error}")
+        ToastNotification.show_message(
+            f"API 服务启动失败: {self._last_start_error}",
+            level="ERROR",
+        )
+
     def _on_stopped(self) -> None:
-        self._status_dot.setStyleSheet("color:#374151; font-size:16px;")
-        self._status_lbl.setText("已停止")
+        if self._last_start_error:
+            self._restore_idle_controls()
+            self._last_start_error = ""
+            return
+        set_status_label(self._status_dot, "●", "StatusDotIdle")
+        set_status_label(self._status_lbl, "已停止", "MutedText")
         self._url_lbl.setText("")
         self._health_lbl.setText("")
+        self._bootstrap_key_edit.clear()
+        self._bootstrap_key_panel.hide()
         self._btn_start.setEnabled(True)
         self._btn_stop.setEnabled(False)
         self._port_spin.setEnabled(True)
@@ -102,6 +147,34 @@ class ApiServerPage(QWidget):
         ToastNotification.show_message(
             "API 服务已停止。",
             level="INFO",
+        )
+
+    def _on_bootstrap_key(self, api_key: str) -> None:
+        if not api_key:
+            return
+        self._bootstrap_key_edit.setText(api_key)
+        self._bootstrap_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._bootstrap_key_visibility_btn.setChecked(False)
+        self._bootstrap_key_visibility_btn.setText("显示")
+        self._bootstrap_key_panel.show()
+        self._append_log(
+            "[安全] 已生成临时 API 密钥，请复制保存；密钥内容不会写入日志。"
+        )
+
+    def _toggle_bootstrap_key_visibility(self, visible: bool) -> None:
+        self._bootstrap_key_edit.setEchoMode(
+            QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        )
+        self._bootstrap_key_visibility_btn.setText("隐藏" if visible else "显示")
+
+    def _copy_bootstrap_key(self) -> None:
+        api_key = self._bootstrap_key_edit.text()
+        if not api_key:
+            return
+        QApplication.clipboard().setText(api_key)
+        ToastNotification.show_message(
+            "临时 API 密钥已复制。",
+            level="OK",
         )
 
     def _append_log(self, line: str) -> None:
@@ -120,15 +193,16 @@ class ApiServerPage(QWidget):
                 timeout=get_gui_float_default("api_server.health_timeout_sec"),
             ) as response:
                 if response.status == 200:
-                    self._health_lbl.setText("健康检查通过: /health 可用")
-                    self._health_lbl.setStyleSheet("color:#10B981; font-size:11px;")
+                    set_status_label(
+                        self._health_lbl,
+                        "健康检查通过: /health 可用",
+                        STATUS_SUCCESS,
+                    )
                     return
         except Exception:
             logger.debug("健康检查失败。", exc_info=True)
 
-        self._health_lbl.setText("健康检查超时。")
-        self._health_lbl.setStyleSheet("color:#EF4444; font-size:11px;")
-
+        set_status_label(self._health_lbl, "健康检查超时。", STATUS_ERROR)
 
     def closeEvent(self, event) -> None:
         self._health_timer.stop()

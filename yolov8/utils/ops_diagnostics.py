@@ -135,16 +135,16 @@ def _redact_package_text_files(package_dir: Path, project_root: Path) -> int:
     for path in package_dir.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in _SENSITIVE_TEXT_EXTS:
             continue
+        if path.stat().st_size > 5 * 1024 * 1024:
+            continue
         try:
-            if path.stat().st_size > 5 * 1024 * 1024:
-                continue
             text = path.read_text(encoding="utf-8", errors="ignore")
             redacted, count = _redact_sensitive_text(text, project_root=project_root)
             if count:
                 path.write_text(redacted, encoding="utf-8")
                 redaction_count += count
-        except Exception:
-            continue
+        except Exception as exc:
+            raise RuntimeError(f"Failed to redact diagnostic file: {path}") from exc
     return redaction_count
 
 def _dataclass_list_payload(records: list[Any]) -> list[dict[str, Any]]:

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 插件管理面板 (PluginPanel)
@@ -8,15 +8,22 @@
   - 手势识别（mediapipe，依赖检测）
 提供独立开关、参数配置和测试按钮。
 """
+
 from __future__ import annotations
 
 import logging
 from typing import Optional
 
-from PySide6.QtCore    import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QFrame, QCheckBox, QSlider, QSpinBox, QSizePolicy
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QFrame,
+    QCheckBox,
+    QSlider,
 )
 
 from yolov8.config.config_utils import GUIConfigManager
@@ -33,13 +40,14 @@ class _TtsTestThread(QThread):
 
     def __init__(self, text: str, rate: int, volume: float, parent=None) -> None:
         super().__init__(parent)
-        self.text   = text
-        self.rate   = rate
+        self.text = text
+        self.rate = rate
         self.volume = volume
 
     def run(self) -> None:
         try:
             import pyttsx3
+
             engine = pyttsx3.init()
             engine.setProperty("rate", self.rate)
             engine.setProperty("volume", self.volume)
@@ -57,11 +65,12 @@ class _TtsTestThread(QThread):
 class PluginPanel(QWidget):
     """可收纳式插件管理面板，展示 TTS / 手势识别 开关和参数。"""
 
-    tts_enabled_changed     = Signal(bool)   # True=启用
+    tts_enabled_changed = Signal(bool)  # True=启用
     gesture_enabled_changed = Signal(bool)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("PluginPanel")
         self._config = GUIConfigManager()
         self._tts_thread: Optional[_TtsTestThread] = None
         self._build_ui()
@@ -86,7 +95,7 @@ class PluginPanel(QWidget):
         hdr_tts.addWidget(lbl_tts)
         hdr_tts.addStretch()
         self._tts_cb = QCheckBox("启用")
-        self._tts_cb.setStyleSheet("color:#D1D5DB;")
+        self._tts_cb.setObjectName("PluginToggle")
         self._tts_cb.toggled.connect(self._on_tts_toggle)
         hdr_tts.addWidget(self._tts_cb)
         tl.addLayout(hdr_tts)
@@ -98,13 +107,14 @@ class PluginPanel(QWidget):
         row_rate.addWidget(self._sublbl("语速:"))
         self._tts_rate_lbl = QLabel("150")
         self._tts_rate_lbl.setFixedWidth(28)
-        self._tts_rate_lbl.setStyleSheet("color:#00E5FF; font-size:11px;")
+        self._tts_rate_lbl.setObjectName("ParamValue")
         self._tts_rate = QSlider(Qt.Orientation.Horizontal)
         self._tts_rate.setRange(80, 300)
         self._tts_rate.setValue(150)
         self._tts_rate.setFixedWidth(120)
         self._tts_rate.valueChanged.connect(
-            lambda v: self._tts_rate_lbl.setText(str(v)))
+            lambda v: self._tts_rate_lbl.setText(str(v))
+        )
         row_rate.addWidget(self._tts_rate)
         row_rate.addWidget(self._tts_rate_lbl)
         row_rate.addStretch()
@@ -115,13 +125,12 @@ class PluginPanel(QWidget):
         row_vol.addWidget(self._sublbl("音量:"))
         self._tts_vol_lbl = QLabel("90%")
         self._tts_vol_lbl.setFixedWidth(30)
-        self._tts_vol_lbl.setStyleSheet("color:#00E5FF; font-size:11px;")
+        self._tts_vol_lbl.setObjectName("ParamValue")
         self._tts_vol = QSlider(Qt.Orientation.Horizontal)
         self._tts_vol.setRange(10, 100)
         self._tts_vol.setValue(90)
         self._tts_vol.setFixedWidth(120)
-        self._tts_vol.valueChanged.connect(
-            lambda v: self._tts_vol_lbl.setText(f"{v}%"))
+        self._tts_vol.valueChanged.connect(lambda v: self._tts_vol_lbl.setText(f"{v}%"))
         row_vol.addWidget(self._tts_vol)
         row_vol.addWidget(self._tts_vol_lbl)
         row_vol.addStretch()
@@ -147,7 +156,7 @@ class PluginPanel(QWidget):
         hdr_gest.addWidget(lbl_gest)
         hdr_gest.addStretch()
         self._gest_cb = QCheckBox("启用")
-        self._gest_cb.setStyleSheet("color:#D1D5DB;")
+        self._gest_cb.setObjectName("PluginToggle")
         self._gest_cb.toggled.connect(self._on_gesture_toggle)
         hdr_gest.addWidget(self._gest_cb)
         gl.addLayout(hdr_gest)
@@ -159,24 +168,22 @@ class PluginPanel(QWidget):
         row_sens.addWidget(self._sublbl("灵敏度:"))
         self._gest_sens_lbl = QLabel("70%")
         self._gest_sens_lbl.setFixedWidth(30)
-        self._gest_sens_lbl.setStyleSheet("color:#00E5FF; font-size:11px;")
+        self._gest_sens_lbl.setObjectName("ParamValue")
         self._gest_sens = QSlider(Qt.Orientation.Horizontal)
         self._gest_sens.setRange(30, 95)
         self._gest_sens.setValue(70)
         self._gest_sens.setFixedWidth(120)
         self._gest_sens.valueChanged.connect(
-            lambda v: self._gest_sens_lbl.setText(f"{v}%"))
+            lambda v: self._gest_sens_lbl.setText(f"{v}%")
+        )
         row_sens.addWidget(self._gest_sens)
         row_sens.addWidget(self._gest_sens_lbl)
         row_sens.addStretch()
         gl.addLayout(row_sens)
 
         # 手势动作映射说明
-        note = QLabel(
-            "支持手势：<br>"
-            "👍 thumbs_up → 开始推理<br>"
-            "🖐 open_palm → 停止推理")
-        note.setStyleSheet("color:#6B7280; font-size:10px;")
+        note = QLabel("支持手势：<br>👍 thumbs_up → 开始推理<br>🖐 open_palm → 停止推理")
+        note.setObjectName("MutedText")
         note.setWordWrap(True)
         gl.addWidget(note)
 
@@ -198,9 +205,9 @@ class PluginPanel(QWidget):
 
     @staticmethod
     def _sublbl(text: str) -> QLabel:
-        l = QLabel(text)
-        l.setStyleSheet("color:#6B7280; font-size:11px;")
-        return l
+        label = QLabel(text)
+        label.setObjectName("SecondaryText")
+        return label
 
     # ------------------------------------------------------------------
 
@@ -208,7 +215,8 @@ class PluginPanel(QWidget):
         self.tts_enabled_changed.emit(enabled)
         ToastNotification.show_message(
             f"TTS 语音播报已{'启用' if enabled else '禁用'}",
-            level="OK" if enabled else "INFO")
+            level="OK" if enabled else "INFO",
+        )
 
     def _on_tts_test(self) -> None:
         if self._tts_thread and self._tts_thread.isRunning():
@@ -220,7 +228,10 @@ class PluginPanel(QWidget):
             parent=self,
         )
         self._tts_thread.error_occurred.connect(
-            lambda m: ToastNotification.show_message(f"TTS 错误: {m[:50]}", level="ERROR"))
+            lambda m: ToastNotification.show_message(
+                f"TTS 错误: {m[:50]}", level="ERROR"
+            )
+        )
         self._tts_thread.start()
         ToastNotification.show_message("TTS 测试中…", level="INFO")
 
@@ -230,16 +241,18 @@ class PluginPanel(QWidget):
             self._on_check_mediapipe()
         ToastNotification.show_message(
             f"手势识别已{'启用' if enabled else '禁用'}",
-            level="OK" if enabled else "INFO")
+            level="OK" if enabled else "INFO",
+        )
 
     def _on_check_mediapipe(self) -> None:
         try:
             import mediapipe  # noqa
+
             ToastNotification.show_message("mediapipe 已安装，手势识别可用", level="OK")
         except ImportError:
             ToastNotification.show_message(
-                "mediapipe 未安装！请执行: pip install mediapipe",
-                level="ERROR")
+                "mediapipe 未安装！请执行: pip install mediapipe", level="ERROR"
+            )
 
     # ------------------------------------------------------------------
     # 外部接口

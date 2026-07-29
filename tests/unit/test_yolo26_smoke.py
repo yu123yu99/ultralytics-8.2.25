@@ -25,6 +25,9 @@ def test_prepare_yolo26_smoke_datasets_creates_all_task_layouts(tmp_path):
 
     detect_yaml = Path(datasets["detect"])
     detect_payload = yaml.safe_load(detect_yaml.read_text(encoding="utf-8"))
+    assert "path" not in detect_payload
+    assert detect_payload["train"] == "images/train"
+    assert detect_payload["val"] == "images/val"
     assert detect_payload["nc"] == 1
     assert detect_payload["names"] == ["target"]
     assert (detect_yaml.parent / "labels" / "train" / "bus.txt").read_text(encoding="utf-8").strip() == (

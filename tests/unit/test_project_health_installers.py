@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from yolov8.gui.widgets import project_health_page_installers as installer_module
 from yolov8.gui.widgets.project_health_page_installers import install_depth_model
 
 
@@ -61,3 +64,83 @@ vision:
     assert created_configs[0].get("vision.depth.device") == "cpu"
     assert installed_model.read_bytes() == b"downloaded-depth-model"
     assert result.stored_path == "yolov8/weights/midas_v21_small_256.pt"
+
+
+def test_depth_model_installer_replaces_zero_byte_target_atomically(tmp_path):
+    target = tmp_path / "yolov8" / "weights" / "midas_v21_small_256.pt"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"")
+    (tmp_path / "config.yaml").write_text(
+        "vision:\n  depth:\n    model_path: yolov8/weights/midas_v21_small_256.pt\n",
+        encoding="utf-8",
+    )
+    checkpoint_dir = target.parent / "hub" / "checkpoints"
+    checkpoint_dir.mkdir(parents=True)
+    cached_model = checkpoint_dir / target.name
+    cached_model.write_bytes(b"valid-checkpoint")
+
+    result = install_depth_model(project_root=tmp_path)
+
+    assert result.success is True
+    assert target.read_bytes() == b"valid-checkpoint"
+    assert not list(target.parent.glob(f".{target.name}.staging-*"))
+
+
+def test_depth_model_installer_ignores_zero_byte_cache(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "vision:\n  depth:\n    model_path: models/missing.pt\n",
+        encoding="utf-8",
+    )
+    checkpoint_dir = tmp_path / "yolov8" / "weights" / "hub" / "checkpoints"
+    checkpoint_dir.mkdir(parents=True)
+    checkpoint = checkpoint_dir / "midas_v21_small_256.pt"
+    checkpoint.write_bytes(b"")
+    load_calls = []
+
+    class FakeDepthEstimator:
+        def __init__(self, config):
+            self.config = config
+
+        def load(self):
+            load_calls.append(True)
+            checkpoint.write_bytes(b"downloaded-checkpoint")
+
+    result = install_depth_model(
+        project_root=tmp_path,
+        loader_cls=FakeDepthEstimator,
+    )
+
+    assert result.success is True
+    assert load_calls == [True]
+    assert result.target_path.read_bytes() == b"downloaded-checkpoint"
+
+
+def test_depth_model_installer_cleans_partial_copy_on_failure(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "config.yaml").write_text(
+        "vision:\n  depth:\n    model_path: models/missing.pt\n",
+        encoding="utf-8",
+    )
+    checkpoint_dir = tmp_path / "yolov8" / "weights" / "hub" / "checkpoints"
+    checkpoint_dir.mkdir(parents=True)
+    cached_model = checkpoint_dir / "midas_v21_small_256.pt"
+    cached_model.write_bytes(b"valid-checkpoint")
+
+    def fail_after_partial_copy(source, target):
+        Path(target).write_bytes(b"partial")
+        raise OSError("copy interrupted")
+
+    monkeypatch.setattr(installer_module.shutil, "copy2", fail_after_partial_copy)
+
+    result = install_depth_model(project_root=tmp_path)
+
+    install_target = tmp_path / "yolov8" / "weights" / cached_model.name
+    assert result.success is False
+    assert "copy interrupted" in result.message
+    assert install_target.exists() is False
+    assert not list(install_target.parent.glob(f".{install_target.name}.staging-*"))
+    assert "model_path: models/missing.pt" in (
+        tmp_path / "config.yaml"
+    ).read_text(encoding="utf-8")

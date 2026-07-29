@@ -1,360 +1,363 @@
-"""
-模型剪枝模块
-负责模型剪枝(结构化剪枝、非结构化剪枝等)
-"""
-import os
-import logging
-import torch
-import torch.nn as nn
-import torch.optim as optim
-import torch.nn.utils.prune as prune
-from pathlib import Path
-from typing import Optional, Any, Dict
-from torch.utils.data import DataLoader
+"""Verified structural-pruning facade for Ultralytics checkpoints."""
 
-from .base import BaseOptimizer, load_yolo_model, get_config_value
+from __future__ import annotations
+
+import copy
+import logging
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import torch
+from torch import nn
+
+from yolov8.optimization.base import BaseOptimizer, load_yolo_model
+from yolov8.optimization.pruning_artifact import (
+    PrunedCheckpointArtifact,
+    save_pruned_checkpoint_atomically,
+)
+from yolov8.optimization.pruning_config import (
+    StructuralPruningConfig,
+    load_structural_pruning_config,
+)
+from yolov8.optimization.pruning_quality import (
+    PruningQualityMetrics,
+    evaluate_pruning_quality,
+)
+from yolov8.optimization.structural_pruning import (
+    StructuralPruningMetrics,
+    prune_structural_channels,
+)
+from yolov8.utils.common.env_config import get_config_manager
+from yolov8.utils.common.filesystem_retry import load_filesystem_retry_settings
 
 
 class ModelPruner(BaseOptimizer):
-    """
-    模型剪枝器
-    支持结构化剪枝、非结构化剪枝等
-    """
-    
+    """Physically remove coupled channels and publish a verified checkpoint."""
+
     def __init__(
         self,
         model_path: str,
         logger: Optional[logging.Logger] = None,
         config_manager: Optional[Any] = None,
-        yolo_class: Optional[Any] = None
-    ):
-        """初始化模型剪枝器"""
-        super().__init__(model_path, logger, config_manager)
-        self.model = load_yolo_model(model_path, logger, yolo_class)
+        yolo_class: Optional[Any] = None,
+        model_instance: Optional[Any] = None,
+    ) -> None:
+        source = Path(model_path).expanduser()
+        if not source.is_file():
+            raise FileNotFoundError(f"模型文件不存在: {source}")
+        if source.stat().st_size <= 0:
+            raise ValueError(f"模型文件为空: {source}")
+
+        config = (
+            config_manager
+            if config_manager is not None
+            else get_config_manager()
+        )
+        super().__init__(str(source.resolve()), logger, config)
+        self._filesystem_retry_settings = load_filesystem_retry_settings(config)
+        self.runtime_config = load_structural_pruning_config(config)
+        self._yolo_class = yolo_class
+        self.model = (
+            model_instance
+            if model_instance is not None
+            else load_yolo_model(
+                self.model_path,
+                logger=self.logger,
+                yolo_class=yolo_class,
+            )
+        )
         self._total_prunings = 0
-    
+        self._last_metrics: StructuralPruningMetrics | None = None
+        self._last_artifact: PrunedCheckpointArtifact | None = None
+        self._last_quality: PruningQualityMetrics | None = None
+
+    def _persistence_retry_settings(self):
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings(getattr(self, "config", None))
+            self._filesystem_retry_settings = settings
+        return settings
+
+    @property
+    def last_metrics(self) -> StructuralPruningMetrics | None:
+        """Return metrics from the last successful physical pruning."""
+        return self._last_metrics
+
+    @property
+    def last_artifact(self) -> PrunedCheckpointArtifact | None:
+        """Return metadata from the last successfully published checkpoint."""
+        return self._last_artifact
+
+    @property
+    def last_quality(self) -> PruningQualityMetrics | None:
+        """Return dataset-backed quality metrics from the last operation."""
+        return self._last_quality
+
     def optimize(
         self,
         pruning_ratio: Optional[float] = None,
         prune_type: Optional[str] = None,
-        **kwargs
+        **kwargs: Any,
     ) -> str:
-        """
-        执行剪枝操作
-        
-        Args:
-            pruning_ratio: 剪枝比例
-            prune_type: 剪枝类型
-            **kwargs: 其他参数
-            
-        Returns:
-            剪枝后的模型路径
-        """
-        if pruning_ratio is None:
-            pruning_ratio = get_config_value(self.config, "optimization.pruning.sparsity", default=0.3)
-        if prune_type is None:
-            prune_type = get_config_value(self.config, "optimization.pruning.method", default='structured')
-            if 'unstructured' in str(prune_type):
-                prune_type = 'unstructured'
-        
-        return self.prune_model(
-            pruning_ratio=pruning_ratio,
-            prune_type=prune_type,
-            **kwargs
+        """Run the configured structural-pruning operation."""
+        ratio = (
+            self.runtime_config.default_ratio
+            if pruning_ratio is None
+            else pruning_ratio
         )
-    
+        normalized_type = "structured" if prune_type is None else prune_type
+        return self.prune_model(
+            pruning_ratio=ratio,
+            prune_type=normalized_type,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _default_output_path(source_path: str | Path) -> Path:
+        source = Path(source_path)
+        return source.with_name(f"{source.stem}_pruned_structured.pt")
+
+    def _loader_factory(self) -> Any:
+        return self._yolo_class
+
+    def _working_copy(self) -> Any:
+        try:
+            return copy.deepcopy(self.model)
+        except Exception:
+            self.logger.warning(
+                "无法复制模型实例，将从源检查点重新加载",
+                exc_info=True,
+            )
+            return load_yolo_model(
+                self.model_path,
+                logger=self.logger,
+                yolo_class=self._yolo_class,
+            )
+
     def prune_model(
         self,
-        pruning_ratio: float = 0.3,
-        prune_type: str = 'structured',
-        pruning_method: str = 'l1',
+        pruning_ratio: Optional[float] = None,
+        prune_type: str = "structured",
+        pruning_method: str = "l1",
         save_path: Optional[str] = None,
         fine_tune: bool = False,
-        fine_tune_epochs: int = 5
+        fine_tune_epochs: int = 5,
+        data_config: str | Path | None = None,
     ) -> str:
-        """
-        执行模型剪枝
-        
-        Args:
-            pruning_ratio: 剪枝比例 (0-1)
-            prune_type: 剪枝类型 ('structured' 或 'unstructured')
-            pruning_method: 剪枝方法 ('l1', 'l2', 'random')
-            save_path: 保存路径
-            fine_tune: 是否微调
-            fine_tune_epochs: 微调轮数
-            
-        Returns:
-            剪枝后的模型路径
-        """
-        self.logger.info(f"开始模型剪枝 (比例: {pruning_ratio}, 类型: {prune_type})...")
-        
-        try:
-            model = self.model.model
-            
-            # 执行剪枝
-            if prune_type == 'structured':
-                self._structured_pruning(model, pruning_ratio, pruning_method)
-            else:
-                self._unstructured_pruning(model, pruning_ratio, pruning_method)
-            
-            # 保存剪枝后的模型
-            if save_path is None:
-                save_path = self.model_path.replace('.pt', f'_pruned_{prune_type}.pt')
-            
-            torch.save(model.state_dict(), save_path)
-            self.logger.info(f"剪枝后的模型已保存到: {save_path}")
-            self.logger.info(f"剪枝后模型大小: {self.get_model_size(save_path):.2f} MB")
-            
-            self._total_prunings += 1
-            return save_path
-        
-        except Exception as e:
-            self.logger.error(f"模型剪枝失败: {e}", exc_info=True)
-            return self.model_path
-    
-    def _structured_pruning(
-        self,
-        model: nn.Module,
-        pruning_ratio: float,
-        method: str = 'l1'
-    ):
-        """
-        结构化剪枝
-        
-        Args:
-            model: 模型
-            pruning_ratio: 剪枝比例
-            method: 剪枝方法
-        """
-        self.logger.info("执行结构化剪枝...")
-        
-        for name, module in model.named_modules():
-            if isinstance(module, nn.Conv2d):
-                if method == 'l1':
-                    prune.ln_structured(
-                        module,
-                        name='weight',
-                        amount=pruning_ratio,
-                        n=1,
-                        dim=0
-                    )
-                elif method == 'l2':
-                    prune.ln_structured(
-                        module,
-                        name='weight',
-                        amount=pruning_ratio,
-                        n=2,
-                        dim=0
-                    )
-                else:
-                    prune.random_structured(
-                        module,
-                        name='weight',
-                        amount=pruning_ratio,
-                        dim=0
-                    )
-                
-                # 使剪枝永久化
-                prune.remove(module, 'weight')
-    
-    def _unstructured_pruning(
-        self,
-        model: nn.Module,
-        pruning_ratio: float,
-        method: str = 'l1'
-    ):
-        """
-        非结构化剪枝
-        
-        Args:
-            model: 模型
-            pruning_ratio: 剪枝比例
-            method: 剪枝方法
-        """
-        self.logger.info("执行非结构化剪枝...")
-        
-        parameters_to_prune = []
-        for name, module in model.named_modules():
-            if isinstance(module, (nn.Conv2d, nn.Linear)):
-                parameters_to_prune.append((module, 'weight'))
-        
-        if method == 'l1':
-            prune.global_unstructured(
-                parameters_to_prune,
-                pruning_method=prune.L1Unstructured,
-                amount=pruning_ratio
+        """Physically prune channels, atomically save, reload, and verify."""
+        if str(prune_type).strip().lower() != "structured":
+            raise ValueError(
+                "非结构化掩码不会减小标准 .pt 模型，压缩产物仅支持 structured"
             )
-        else:
-            prune.global_unstructured(
-                parameters_to_prune,
-                pruning_method=prune.RandomUnstructured,
-                amount=pruning_ratio
+        if fine_tune:
+            raise ValueError(
+                "剪枝后微调必须通过独立训练流程执行，不能在产物保存阶段隐式运行"
             )
-        
-        # 使剪枝永久化
-        for module, name in parameters_to_prune:
-            prune.remove(module, name)
-    
-    def fine_tune_pruned_model(
-        self,
-        data_loader: DataLoader,
-        epochs: int = 5,
-        learning_rate: float = 1e-4
-    ) -> torch.nn.Module:
-        """
-        对剪枝后的模型进行微调
-        
-        Args:
-            data_loader: 微调数据加载器
-            epochs: 微调轮数
-            learning_rate: 学习率
-            
-        Returns:
-            微调后的模型
-        """
-        self.logger.info(f"开始剪枝后模型微调,共{epochs}轮")
-        
-        # 设置设备
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.model.model.to(device)
-        
-        # 定义损失函数和优化器
-        criterion = nn.CrossEntropyLoss()
-        optimizer = optim.Adam(self.model.model.parameters(), lr=learning_rate)
-        
-        # 开始微调
-        for epoch in range(epochs):
-            self.model.model.train()
-            running_loss = 0.0
-            correct = 0
-            total = 0
-            
-            for i, data in enumerate(data_loader, 0):
-                inputs, labels = data
-                inputs, labels = inputs.to(device), labels.to(device)
-                
-                optimizer.zero_grad()
-                outputs = self.model.model(inputs)
-                loss = criterion(outputs, labels)
-                loss.backward()
-                optimizer.step()
-                
-                running_loss += loss.item()
-                _, predicted = torch.max(outputs.data, 1)
-                total += labels.size(0)
-                correct += (predicted == labels).sum().item()
-            
-            epoch_loss = running_loss / len(data_loader) if len(data_loader) > 0 else 0.0
-            epoch_acc = 100 * correct / total if total > 0 else 0.0
-            self.logger.info(f"微调轮次 [{epoch+1}/{epochs}]")
-            self.logger.info(f"  损失: {epoch_loss:.4f}")
-            self.logger.info(f"  准确率: {epoch_acc:.2f}%")
-        
-        self.logger.info("模型微调完成")
-        return self.model.model
-    
+        if isinstance(fine_tune_epochs, bool) or not isinstance(
+            fine_tune_epochs,
+            int,
+        ):
+            raise ValueError("fine_tune_epochs must be an integer")
+        if fine_tune_epochs <= 0:
+            raise ValueError("fine_tune_epochs must be positive")
+
+        ratio = self.runtime_config.validate_ratio(
+            self.runtime_config.default_ratio
+            if pruning_ratio is None
+            else pruning_ratio
+        )
+        method = str(pruning_method).strip().lower()
+        destination = (
+            self._default_output_path(self.model_path)
+            if save_path is None
+            else Path(save_path).expanduser()
+        )
+        working_wrapper = self._working_copy()
+        working_module = getattr(working_wrapper, "model", None)
+        if not isinstance(working_module, nn.Module):
+            raise RuntimeError("YOLO 包装器未包含可剪枝的 PyTorch 模型")
+
+        self.logger.info(
+            "开始真实结构化通道剪枝: ratio=%.2f method=%s",
+            ratio,
+            method,
+        )
+        started_at = time.monotonic()
+        metrics = prune_structural_channels(
+            working_module,
+            ratio,
+            method,
+            self.runtime_config,
+        )
+        quality_holder: dict[str, PruningQualityMetrics] = {}
+
+        def validate_quality(temporary_path: Path) -> None:
+            if data_config is None:
+                return
+            quality_holder["metrics"] = evaluate_pruning_quality(
+                self.model_path,
+                temporary_path,
+                data_config,
+                self.runtime_config,
+                loader_factory=self._loader_factory(),
+            )
+
+        artifact = save_pruned_checkpoint_atomically(
+            working_wrapper,
+            destination,
+            self.model_path,
+            original_parameters=metrics.original_parameters,
+            expected_pruned_parameters=metrics.pruned_parameters,
+            image_size=self.runtime_config.image_size,
+            minimum_file_reduction=(
+                self.runtime_config.minimum_file_reduction
+            ),
+            loader_factory=self._loader_factory(),
+            additional_validator=validate_quality,
+            filesystem_retry_settings=self._persistence_retry_settings(),
+        )
+
+        elapsed = time.monotonic() - started_at
+        self.model = working_wrapper
+        self._last_metrics = metrics
+        self._last_artifact = artifact
+        self._last_quality = quality_holder.get("metrics")
+        self._total_prunings += 1
+        self._total_operations += 1
+        self._total_operation_time += elapsed
+        self.logger.info(
+            "结构化剪枝完成: params %.2f%%, MACs %.2f%%, file %.2f%%, path=%s",
+            metrics.parameter_reduction_ratio * 100.0,
+            metrics.macs_reduction_ratio * 100.0,
+            artifact.file_reduction_ratio * 100.0,
+            artifact.path,
+        )
+        return str(artifact.path)
+
     def pruning_pipeline(
         self,
-        pruning_ratio: float = 0.3,
-        pruning_type: str = 'unstructured',
-        output_path: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """
-        完整的剪枝流水线
-        
-        Args:
-            pruning_ratio: 剪枝比例
-            pruning_type: 剪枝类型
-            output_path: 输出路径
-            
-        Returns:
-            剪枝结果字典
-        """
-        self.logger.info("=" * 60)
-        self.logger.info("开始完整剪枝流水线")
-        self.logger.info("=" * 60)
-        
-        # 1. 获取原始模型大小
-        original_size = self.get_model_size()
-        
-        # 2. 执行剪枝
-        if output_path is None:
-            output_path = self.model_path.replace('.pt', '_pruned.pt')
-        
+        pruning_ratio: Optional[float] = None,
+        pruning_type: str = "structured",
+        output_path: Optional[str] = None,
+        pruning_method: str = "l1",
+        data_config: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Run structural pruning and return measured, validated reductions."""
         pruned_path = self.prune_model(
             pruning_ratio=pruning_ratio,
             prune_type=pruning_type,
-            pruning_method='l1',
+            pruning_method=pruning_method,
             save_path=output_path,
-            fine_tune=False
+            data_config=data_config,
         )
-        
-        # 3. 获取剪枝后的模型大小
-        pruned_size = self.get_model_size(pruned_path)
-        
-        # 4. 计算压缩率
-        compression_ratio = (original_size - pruned_size) / original_size * 100
-        
-        result = {
-            'original_size_mb': original_size,
-            'pruned_size_mb': pruned_size,
-            'compression_ratio': compression_ratio,
-            'pruned_model_path': pruned_path,
-            'pruning_ratio': pruning_ratio,
-            'pruning_type': pruning_type
+        metrics = self._last_metrics
+        artifact = self._last_artifact
+        if metrics is None or artifact is None:
+            raise RuntimeError("剪枝完成但缺少验证指标")
+
+        original_size_mb = artifact.original_bytes / (1024 * 1024)
+        pruned_size_mb = artifact.pruned_bytes / (1024 * 1024)
+        quality = self._last_quality
+        return {
+            "original_size_mb": original_size_mb,
+            "pruned_size_mb": pruned_size_mb,
+            "compression_ratio": artifact.file_reduction_ratio * 100.0,
+            "file_reduction_ratio": artifact.file_reduction_ratio,
+            "original_parameters": metrics.original_parameters,
+            "pruned_parameters": metrics.pruned_parameters,
+            "parameter_reduction_ratio": metrics.parameter_reduction_ratio,
+            "original_macs": metrics.original_macs,
+            "pruned_macs": metrics.pruned_macs,
+            "macs_reduction_ratio": metrics.macs_reduction_ratio,
+            "dependency_groups": metrics.dependency_groups,
+            "replaced_c2f_modules": metrics.replaced_c2f_modules,
+            "pruned_model_path": pruned_path,
+            "pruning_ratio": (
+                self.runtime_config.default_ratio
+                if pruning_ratio is None
+                else float(pruning_ratio)
+            ),
+            "pruning_type": "structured",
+            "pruning_method": str(pruning_method).strip().lower(),
+            "verified": True,
+            "quality_verified": quality is not None,
+            "baseline_map50": (
+                quality.baseline_map50 if quality is not None else None
+            ),
+            "pruned_map50": (
+                quality.pruned_map50 if quality is not None else None
+            ),
+            "map50_retention": (
+                quality.map50_retention if quality is not None else None
+            ),
+            "map50_drop": (
+                quality.map50_drop if quality is not None else None
+            ),
         }
-        
-        self.logger.info("=" * 60)
-        self.logger.info("剪枝流水线完成")
-        self.logger.info(f"原始模型大小: {original_size:.2f} MB")
-        self.logger.info(f"剪枝后模型大小: {pruned_size:.2f} MB")
-        self.logger.info(f"压缩率: {compression_ratio:.2f}%")
-        self.logger.info("=" * 60)
-        
-        return result
-    
-    def get_statistics(self) -> dict:
-        """获取剪枝器统计信息"""
+
+    def get_statistics(self) -> dict[str, Any]:
+        """Return cumulative and last-operation pruning statistics."""
         stats = super().get_statistics()
-        stats['total_prunings'] = self._total_prunings
+        stats["total_prunings"] = self._total_prunings
+        if self._last_metrics is not None:
+            stats["last_parameter_reduction_ratio"] = (
+                self._last_metrics.parameter_reduction_ratio
+            )
+            stats["last_macs_reduction_ratio"] = (
+                self._last_metrics.macs_reduction_ratio
+            )
+        if self._last_artifact is not None:
+            stats["last_file_reduction_ratio"] = (
+                self._last_artifact.file_reduction_ratio
+            )
+            stats["last_output_path"] = str(self._last_artifact.path)
+        if self._last_quality is not None:
+            stats["last_baseline_map50"] = self._last_quality.baseline_map50
+            stats["last_pruned_map50"] = self._last_quality.pruned_map50
+            stats["last_map50_retention"] = self._last_quality.map50_retention
         return stats
 
 
-# 保留原有的ChannelPruner类以保持向后兼容
 class ChannelPruner:
-    """通道剪枝器(已废弃,请使用ModelPruner)"""
-    
-    def __init__(self, model: nn.Module):
+    """Compatibility adapter for callers that own a raw PyTorch module."""
+
+    def __init__(
+        self,
+        model: nn.Module,
+        config: StructuralPruningConfig,
+    ) -> None:
+        if not isinstance(model, nn.Module):
+            raise TypeError("model must be a torch.nn.Module")
         self.model = model
+        self.config = config
+        self.last_metrics: StructuralPruningMetrics | None = None
 
-    def get_layer_scores(self, layer: nn.Module) -> torch.Tensor:
-        """计算卷积层通道的重要性得分 (L1 范数)"""
-        if isinstance(layer, nn.Conv2d):
-            return torch.norm(layer.weight.data, p=1, dim=(1, 2, 3))
-        return None
+    def get_layer_scores(self, layer: nn.Module) -> torch.Tensor | None:
+        """Return L1 output-channel scores without mutating dependencies."""
+        if not isinstance(layer, nn.Conv2d):
+            return None
+        return torch.norm(layer.weight.detach(), p=1, dim=(1, 2, 3))
 
-    def prune_layer(self, layer: nn.Module, amount: float = 0.3):
-        """对单个层进行剪枝"""
-        scores = self.get_layer_scores(layer)
-        if scores is None:
-            return
-        
-        num_prune = int(len(scores) * amount)
-        _, indices = torch.topk(scores, num_prune, largest=False)
-        
-        mask = torch.ones_like(scores)
-        mask[indices] = 0
-        
-        layer.weight.data *= mask.view(-1, 1, 1, 1)
-        if layer.bias is not None:
-             layer.bias.data *= mask
+    def prune_layer(self, _layer: nn.Module, _amount: float = 0.3) -> None:
+        """Reject unsafe single-layer pruning that would break graph coupling."""
+        raise RuntimeError(
+            "单层通道不能脱离依赖图独立剪枝，请调用 global_pruning"
+        )
 
-    def global_pruning(self, amount: float = 0.2):
-        """全局剪枝逻辑控制"""
-        for name, module in self.model.named_modules():
-            if isinstance(module, nn.Conv2d):
-                self.prune_layer(module, amount)
-        print(f"✓ 已完成全局剪枝,目标比例: {amount:.1%}")
+    def global_pruning(
+        self,
+        amount: float = 0.2,
+        method: str = "l1",
+    ) -> StructuralPruningMetrics:
+        """Physically prune the complete dependency graph."""
+        self.last_metrics = prune_structural_channels(
+            self.model,
+            amount,
+            method,
+            self.config,
+        )
+        return self.last_metrics
 
 
 Pruner = ModelPruner

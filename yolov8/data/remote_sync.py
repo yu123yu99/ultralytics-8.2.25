@@ -14,9 +14,16 @@ import math
 import os
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
+
+CancelCheck = Callable[[], bool]
+
+
+class RemoteSyncCancelled(RuntimeError):
+    """Raised when a remote transfer is cooperatively cancelled."""
 
 
 def _positive_int(value: Any, default: int) -> int:
@@ -104,7 +111,19 @@ class RemoteSyncEngine:
         except Exception as exc:
             logger.warning("[RemoteSync] Progress callback failed: %s", exc)
 
-    def pull_dataset(self, remote_path: str, local_dir: str, progress_callback=None):
+    @staticmethod
+    def _check_cancelled(should_cancel: CancelCheck | None) -> None:
+        if should_cancel is not None and should_cancel():
+            raise RemoteSyncCancelled("Remote sync was cancelled")
+
+    def pull_dataset(
+        self,
+        remote_path: str,
+        local_dir: str,
+        progress_callback=None,
+        *,
+        should_cancel: CancelCheck | None = None,
+    ):
         """Pull a remote file into ``local_dir`` or simulate progress if Paramiko is unavailable."""
         remote_path = str(remote_path or "").strip()
         local_dir = str(local_dir or "").strip()
@@ -115,6 +134,7 @@ class RemoteSyncEngine:
         remote_name = os.path.basename(remote_path.rstrip("/\\"))
         if not remote_name:
             raise ValueError("remote_path must reference a file name")
+        self._check_cancelled(should_cancel)
 
         try:
             import paramiko
@@ -133,8 +153,10 @@ class RemoteSyncEngine:
             logger.warning("[RemoteSync] Paramiko is unavailable; using mock transfer mode.")
             current = 0
             while current < self.mock_total_size:
+                self._check_cancelled(should_cancel)
                 if self.mock_sleep_sec:
                     time.sleep(self.mock_sleep_sec)
+                self._check_cancelled(should_cancel)
                 current = min(self.mock_total_size, current + self.mock_chunk_size)
                 self._notify_progress(progress_callback, current, self.mock_total_size)
 
@@ -147,9 +169,11 @@ class RemoteSyncEngine:
         logger.info("[RemoteSync] Opening SFTP connection to %s@%s:%s", self.username, self.host, self.port)
         ssh = paramiko.SSHClient()
         sftp = None
+        partial_save: Path | None = None
         ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
         try:
+            self._check_cancelled(should_cancel)
             if self._is_key_file():
                 ssh.connect(
                     self.host,
@@ -168,15 +192,21 @@ class RemoteSyncEngine:
                 )
 
             sftp = ssh.open_sftp()
+            self._check_cancelled(should_cancel)
             target_stat = sftp.stat(remote_path)
             total_size = target_stat.st_size
             local_save = local_p / remote_name
+            partial_save = local_save.with_name(f"{local_save.name}.part")
 
             def sftp_progress(transferred, total):
+                self._check_cancelled(should_cancel)
                 self._notify_progress(progress_callback, transferred, total)
 
             logger.info("[RemoteSync] Downloading %.2f MB from SFTP.", total_size / 1e6)
-            sftp.get(remote_path, str(local_save), callback=sftp_progress)
+            sftp.get(remote_path, str(partial_save), callback=sftp_progress)
+            self._check_cancelled(should_cancel)
+            partial_save.replace(local_save)
+            partial_save = None
 
             logger.info("[RemoteSync] Remote sync completed: %s", local_save)
             return {
@@ -184,7 +214,13 @@ class RemoteSyncEngine:
                 "msg": f"SFTP sync completed: {local_save}",
                 "protocol": "sftp",
             }
+        except RemoteSyncCancelled:
+            if partial_save is not None:
+                partial_save.unlink(missing_ok=True)
+            raise
         except Exception as exc:
+            if partial_save is not None:
+                partial_save.unlink(missing_ok=True)
             logger.error("[RemoteSync] SFTP transfer failed: %s", exc)
             raise RuntimeError(f"Remote sync channel failed: {exc}") from exc
         finally:
@@ -192,3 +228,6 @@ class RemoteSyncEngine:
                 sftp.close()
             if hasattr(ssh, "close"):
                 ssh.close()
+
+
+__all__ = ["RemoteSyncCancelled", "RemoteSyncEngine"]

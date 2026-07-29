@@ -6,9 +6,11 @@
 
 DATASET_META 协议：供 GUI DatasetFactoryDialog 自动扫描注册。
 """
+
 from __future__ import annotations
 
 import sys
+
 # Windows GBK 终端兼容
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -17,7 +19,6 @@ if hasattr(sys.stderr, "reconfigure"):
 
 import os
 import random
-from pathlib import Path
 
 # ── 数据集工厂元数据协议 ──────────────────────────────────────
 DATASET_META = {
@@ -39,16 +40,16 @@ except ImportError:
 
 
 # ── 常量定义 ──────────────────────────────────────────────────
-CLASS_NAMES = [str(d) for d in range(10)]   # ["0", "1", ..., "9"]
+CLASS_NAMES = [str(d) for d in range(10)]  # ["0", "1", ..., "9"]
 
 # 数字牌背景颜色方案 (BGR)
 _BG_PALETTES = [
-    (255, 255, 255),   # 白色
-    (240, 240, 220),   # 象牙
-    (200, 230, 200),   # 浅绿
-    (200, 210, 240),   # 浅蓝
-    (230, 200, 230),   # 浅紫
-    (30,  30,  30),    # 深黑（浅色字）
+    (255, 255, 255),  # 白色
+    (240, 240, 220),  # 象牙
+    (200, 230, 200),  # 浅绿
+    (200, 210, 240),  # 浅蓝
+    (230, 200, 230),  # 浅紫
+    (30, 30, 30),  # 深黑（浅色字）
 ]
 
 _FONTS = [
@@ -60,6 +61,7 @@ _FONTS = [
 
 
 # ── 工具函数 ──────────────────────────────────────────────────
+
 
 def _add_noise(img: np.ndarray, sigma: float = 10.0) -> np.ndarray:
     """添加高斯噪声。"""
@@ -97,8 +99,9 @@ def _draw_card(digit: int, card_w: int, card_h: int) -> np.ndarray:
 
     # 圆角矩形边框（用矩形模拟）
     border_color = tuple(max(0, c - 80) for c in bg_color)
-    cv2.rectangle(card, (4, 4), (card_w - 5, card_h - 5),
-                  border_color, max(2, card_w // 30))
+    cv2.rectangle(
+        card, (4, 4), (card_w - 5, card_h - 5), border_color, max(2, card_w // 30)
+    )
 
     # 绘制数字
     font = random.choice(_FONTS)
@@ -118,23 +121,27 @@ def _draw_card(digit: int, card_w: int, card_h: int) -> np.ndarray:
     tx += random.randint(-5, 5)
     ty += random.randint(-5, 5)
 
-    cv2.putText(card, text, (tx, ty), font, font_scale,
-                text_color, thickness, cv2.LINE_AA)
+    cv2.putText(
+        card, text, (tx, ty), font, font_scale, text_color, thickness, cv2.LINE_AA
+    )
     return card
 
 
 # ── 主生成函数 ────────────────────────────────────────────────
 
-def generate_digit_card_dataset(output_dir: str | None = None,
-                                num_images: int | None = None,
-                                img_size: int = 640) -> None:
+
+def generate_digit_card_dataset(
+    output_dir: str | None = None, num_images: int | None = None, img_size: int = 640
+) -> None:
     """
     【数字牌 0-9 v1.0】数据集生成引擎
     支持从 FACTORY_* 环境变量接收 GUI 传递参数。
     """
-    output_dir = output_dir or os.environ.get("FACTORY_OUTPUT_DIR", "datasets/digit_cards")
+    output_dir = output_dir or os.environ.get(
+        "FACTORY_OUTPUT_DIR", "datasets/digit_cards"
+    )
     num_images = int(os.environ.get("FACTORY_NUM_IMAGES", num_images or 500))
-    val_ratio  = float(os.environ.get("FACTORY_VAL_RATIO", 0.2))
+    val_ratio = float(os.environ.get("FACTORY_VAL_RATIO", 0.2))
 
     # 类别筛选：支持 GUI 传入的 FACTORY_SELECTED_CLASSES
     _sel_env = os.environ.get("FACTORY_SELECTED_CLASSES", "").strip()
@@ -149,9 +156,15 @@ def generate_digit_card_dataset(output_dir: str | None = None,
 
     # 重建 class_id 映射（局部从 0 开始）
     active_class_names = [str(d) for d in selected_digits]
-    digit_to_class_id  = {d: i for i, d in enumerate(selected_digits)}
+    digit_to_class_id = {d: i for i, d in enumerate(selected_digits)}
 
-    for sub in ["train/images", "train/labels", "val/images", "val/labels", "visualized_samples"]:
+    for sub in [
+        "train/images",
+        "train/labels",
+        "val/images",
+        "val/labels",
+        "visualized_samples",
+    ]:
         os.makedirs(f"{output_dir}/{sub}", exist_ok=True)
 
     # 真实背景图片列表
@@ -159,12 +172,15 @@ def generate_digit_card_dataset(output_dir: str | None = None,
     bg_images: list[str] = []
     if bg_dir and os.path.isdir(bg_dir):
         import glob
+
         for ext in ("*.jpg", "*.jpeg", "*.png", "*.bmp"):
             bg_images.extend(glob.glob(os.path.join(bg_dir, ext)))
         if bg_images:
             print(f"🌄 已加载 {len(bg_images)} 张真实背景图片")
 
-    print(f"🃏 正在启动【数字牌 v1.0】生成引擎… 共 {num_images} 张，将生成 {len(selected_digits)} 类")
+    print(
+        f"🃏 正在启动【数字牌 v1.0】生成引擎… 共 {num_images} 张，将生成 {len(selected_digits)} 类"
+    )
 
     for i in range(num_images):
         split = "train" if i < num_images * (1 - val_ratio) else "val"
@@ -190,10 +206,10 @@ def generate_digit_card_dataset(output_dir: str | None = None,
         labels: list[str] = []
 
         for _ in range(num_objects):
-            digit    = random.choice(selected_digits)
+            digit = random.choice(selected_digits)
             class_id = digit_to_class_id[digit]
-            card_w   = random.randint(60, 160)
-            card_h   = int(card_w * random.uniform(0.9, 1.4))
+            card_w = random.randint(60, 160)
+            card_h = int(card_w * random.uniform(0.9, 1.4))
             card_img = _draw_card(digit, card_w, card_h)
 
             # 旋转
@@ -221,7 +237,7 @@ def generate_digit_card_dataset(output_dir: str | None = None,
             # 混合（卡片非背景色区域叠加）
             region = card_img[src_y1:src_y2, src_x1:src_x2]
             gray_region = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
-            mask = gray_region != 128   # 128 为旋转填充色
+            mask = gray_region != 128  # 128 为旋转填充色
             roi = img[dst_y1:dst_y2, dst_x1:dst_x2]
             roi[mask] = region[mask]
             img[dst_y1:dst_y2, dst_x1:dst_x2] = roi
@@ -232,8 +248,8 @@ def generate_digit_card_dataset(output_dir: str | None = None,
             if actual_w > 10 and actual_h > 10:
                 cx_n = (dst_x1 + actual_w / 2) / img_size
                 cy_n = (dst_y1 + actual_h / 2) / img_size
-                w_n  = actual_w / img_size
-                h_n  = actual_h / img_size
+                w_n = actual_w / img_size
+                h_n = actual_h / img_size
                 labels.append(f"{class_id} {cx_n:.6f} {cy_n:.6f} {w_n:.6f} {h_n:.6f}")
 
         # 3. 全局轻微模糊
@@ -249,18 +265,32 @@ def generate_digit_card_dataset(output_dir: str | None = None,
                 cx_n, cy_n, w_n, h_n = map(float, parts[1:])
                 ix = int(cx_n * img_size)
                 iy = int(cy_n * img_size)
-                iw = int(w_n  * img_size)
-                ih = int(h_n  * img_size)
-                cv2.rectangle(vis, (ix - iw // 2, iy - ih // 2),
-                               (ix + iw // 2, iy + ih // 2), (0, 255, 0), 2)
-                cv2.putText(vis, active_class_names[int(parts[0])],
-                            (ix - iw // 2, iy - ih // 2 - 5),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
+                iw = int(w_n * img_size)
+                ih = int(h_n * img_size)
+                cv2.rectangle(
+                    vis,
+                    (ix - iw // 2, iy - ih // 2),
+                    (ix + iw // 2, iy + ih // 2),
+                    (0, 255, 0),
+                    2,
+                )
+                cv2.putText(
+                    vis,
+                    active_class_names[cid_v],
+                    (ix - iw // 2, iy - ih // 2 - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    (0, 255, 0),
+                    1,
+                    cv2.LINE_AA,
+                )
             cv2.imwrite(f"{output_dir}/visualized_samples/check_{i}.jpg", vis)
 
         # 5. 保存
         cv2.imwrite(f"{output_dir}/{split}/images/img_{i:05d}.jpg", img)
-        with open(f"{output_dir}/{split}/labels/img_{i:05d}.txt", "w", encoding="utf-8") as f:
+        with open(
+            f"{output_dir}/{split}/labels/img_{i:05d}.txt", "w", encoding="utf-8"
+        ) as f:
             f.write("\n".join(labels))
 
         if (i + 1) % 100 == 0:

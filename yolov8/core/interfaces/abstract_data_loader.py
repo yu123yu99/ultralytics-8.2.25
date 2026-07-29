@@ -33,7 +33,7 @@ class AbstractDataLoader(ABC):
 
     @abstractmethod
     def __len__(self) -> int:
-        """返回总帧数。无限流（摄像头）返回 -1。"""
+        """返回总帧数；实时流返回当前已产出的帧数。"""
         ...
 
     @abstractmethod

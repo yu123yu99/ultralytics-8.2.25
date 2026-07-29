@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.getcwd())
 
-from yolov8.utils.common.path import init_path_helper, get_path_helper
+from yolov8.utils.common.path import init_path_helper
 from yolov8.utils.common.env_config import ConfigManager
 
 class TestCoreIntegration(unittest.TestCase):
@@ -26,10 +26,7 @@ class TestCoreIntegration(unittest.TestCase):
     def tearDownClass(cls):
         # Clean up
         if cls.test_dir.exists():
-            try:
-                shutil.rmtree(cls.test_dir)
-            except Exception:
-                pass
+            shutil.rmtree(cls.test_dir)
 
     def test_model_loading_and_inference(self):
         """Test proper loading of YOLOv8 model and basic inference flow"""

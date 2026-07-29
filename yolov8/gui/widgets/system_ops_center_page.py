@@ -44,7 +44,7 @@ class SystemOpsCenterPage(LazyTabCenterPage):
         items = list(super()._overview_status_items())
         try:
             config = GUIConfigManager()
-            host = str(config.get("api.host", "0.0.0.0"))
+            host = str(config.get("api.host", "0.0.0.0"))  # noqa: S104 - display fallback only
             port = str(config.get("api.port", "8000"))
             api_value = f"{host}:{port}"
         except Exception:

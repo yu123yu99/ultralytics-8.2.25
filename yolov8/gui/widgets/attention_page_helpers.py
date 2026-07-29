@@ -24,15 +24,6 @@ ATTENTION_MODULES = [
     ("crisscross", "CrissCross", "水平与垂直路径的交叉注意力。"),
 ]
 
-MUTED_LABEL_STYLE = "color:#9CA3AF; font-size:11px;"
-SECONDARY_LABEL_STYLE = "color:#6B7280; font-size:11px;"
-CHECKBOX_STYLE = "color:#D1D5DB; font-size:11px;"
-INPUT_STYLE = (
-    "background:#111827; color:#D1D5DB; "
-    "font-size:11px; border:1px solid #1F2937;"
-)
-
-
 def parse_layer_expression(value: str) -> List[int]:
     """将形如 ``4,6,8`` 或 ``4-6,9`` 的层表达式解析为整数列表。"""
     if not value:
@@ -60,9 +51,5 @@ def parse_layer_expression(value: str) -> List[int]:
 
 __all__ = [
     "ATTENTION_MODULES",
-    "CHECKBOX_STYLE",
-    "INPUT_STYLE",
-    "MUTED_LABEL_STYLE",
-    "SECONDARY_LABEL_STYLE",
     "parse_layer_expression",
 ]

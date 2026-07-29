@@ -27,7 +27,7 @@ class Logger:
         self.warnings.append(str(message) % args if args else str(message))
 
     def info(self, *_args, **_kwargs) -> None:
-        pass
+        return None
 
 
 def test_deployment_report_write_failure_returns_report_text(tmp_path) -> None:

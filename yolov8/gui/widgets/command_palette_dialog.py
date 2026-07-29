@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import ClassVar
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout
@@ -54,8 +55,8 @@ class CommandPaletteDialog(QDialog):
     """Searchable launcher for visible pages and hidden center tabs."""
 
     target_selected = Signal(str)
-    _favorite_page_ids: set[str] = set()
-    _recent_page_ids: list[str] = []
+    _favorite_page_ids: ClassVar[set[str]] = set()
+    _recent_page_ids: ClassVar[list[str]] = []
     _recent_limit = 8
     _favorite_config_key = "gui.command_palette.favorites"
     _recent_config_key = "gui.command_palette.recent"

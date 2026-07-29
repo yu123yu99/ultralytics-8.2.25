@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 import html as _html
+from typing import ClassVar
 
 from PySide6.QtCore    import Qt, QTimer
 from PySide6.QtGui     import QTextCursor
@@ -27,7 +28,7 @@ from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 class LogCard(QFrame):
     """彩色日志滚动卡片组件（含空状态引导 + 流式 stdout 捕获）。"""
 
-    _LEVEL_COLORS = {
+    _LEVEL_COLORS: ClassVar[dict[str, str]] = {
         "INFO":  "#9CA3AF",
         "WARN":  "#F59E0B",
         "ERROR": "#FF4444",

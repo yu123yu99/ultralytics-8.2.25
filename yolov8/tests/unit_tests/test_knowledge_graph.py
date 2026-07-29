@@ -5,9 +5,8 @@
 测试场景时空知识图谱的核心功能
 """
 import unittest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch
 import sys
-import time
 from pathlib import Path
 
 # 添加项目根目录

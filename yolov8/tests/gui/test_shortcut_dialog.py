@@ -8,7 +8,7 @@ GUI快捷键设置对话框功能测试
 import unittest
 import sys
 from pathlib import Path
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock, patch
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
-from yolov8.gui.dialogs.shortcut_settings_dialog_enhanced import ShortcutSettingsDialogEnhanced
+from yolov8.gui.dialogs.shortcut_settings_dialog_enhanced import ShortcutSettingsDialogEnhanced  # noqa: E402
 
 
 class TestShortcutSettingsDialog(unittest.TestCase):
@@ -158,7 +158,7 @@ class TestShortcutConflictDetection(unittest.TestCase):
         # 设置验证返回冲突
         self.mock_customizer.validate_shortcut.return_value = (False, "快捷键已被占用")
         
-        with patch.object(QMessageBox, 'warning') as mock_warning:
+        with patch.object(QMessageBox, 'warning') as _mock_warning:
             # 模拟设置冲突的快捷键
             # 应该显示警告
             pass
@@ -241,9 +241,14 @@ class TestShortcutCategoryManagement(unittest.TestCase):
     
     def test_category_tabs_creation(self):
         """测试类别标签页创建"""
-        # 验证标签页数量
-        # 应该有3个类别
-        pass
+        self.assertEqual(self.dialog.tab_widget.count(), 3)
+        self.assertEqual(
+            [
+                self.dialog.tab_widget.tabText(index)
+                for index in range(self.dialog.tab_widget.count())
+            ],
+            ["文件操作", "检测控制", "视图控制"],
+        )
     
     def test_category_name_translation(self):
         """测试类别名称翻译"""

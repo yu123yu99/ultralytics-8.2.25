@@ -1,344 +1,352 @@
-# YOLO 视觉中枢（Ultralytics 8.4.19 项目增强版）
+# YOLO 视觉中枢
 
-本项目当前对齐 `Ultralytics 8.4.19` 运行环境，并在此基础上持续扩展为 **YOLO 多家族统一训练 / 验证 / 推理 / 跟踪 / 导出 / 发布 / 运维 GUI 平台**。
-当前重点目标是：**在 `YOLOv4` 以上范围内，尽可能统一各家族能力，并通过 GUI 按真实能力开放功能，而不是点了按钮才报错。**
+基于 `Ultralytics 8.4.19`，面向训练、验证、推理、跟踪、导出、部署和工业运维的一体化 YOLO 平台。
 
-## 1. 项目定位
+| 项目 | 当前值 |
+|---|---|
+| 项目包 | `yolov8-industrial 1.0.0` |
+| Ultralytics 运行时 | `8.4.19` |
+| GUI | `PySide6`（Qt 官方 Python 绑定） |
+| Python | `>=3.10` |
+| 当前交付状态 | 2026-07-29 稳定验收通过 |
 
-本项目不仅支持标准 Ultralytics 主线模型，还补充了：
+> PySide6 是 Qt 框架的 Python 绑定。本项目使用 PySide6 编写桌面 GUI，不使用 PyQt。
 
-- `YOLOv5 / YOLOv6 / YOLOv7 / YOLOv9` legacy runtime 桥接
-- `YOLOv4 / YOLOX / YOLOR / YOLO-NAS / PP-YOLOE` 外部生态 detect 桥接
-- 模型验证历史、排行榜、A/B、灰度发布、回滚、运维治理、健康巡检、多站点运维
-- GUI 中统一可见的 **YOLO 支持矩阵** 与 **外部生态真实 smoke 证明**
+## 项目定位
 
-当前项目默认模型目录为：
+本项目在 Ultralytics 主线能力之上，提供：
 
-- [yolov8/weights](yolov8/weights)
+- YOLO 多家族统一训练、验证、推理、跟踪与导出。
+- `YOLOv5 / YOLOv6 / YOLOv7 / YOLOv9` legacy runtime 桥接。
+- `YOLOv4 / YOLOX / YOLOR / YOLO-NAS / PP-YOLOE` 外部生态桥接。
+- 数据治理、自动标注、困难样本、增量训练、AutoML 和模型优化。
+- ONNX、OpenVINO、TensorRT 导出及事务化部署包。
+- 模型验证历史、A/B、灰度发布、回滚和多站点运维。
+- API、RTSP、多摄像头、工业协议、告警、审计和运行守护。
+- 无硬件仿真验收、项目健康检查和依赖诊断。
 
-当前主配置文件为：
+GUI 按运行时真实能力开放功能：可用能力正常显示，不可用能力灰置并说明原因。
 
-- [config.yaml](config.yaml)
+## 架构
 
-版本与变更记录：
-
-- [CHANGELOG.md](CHANGELOG.md)
-
-## 2. 当前状态结论
-
-截至当前修订，项目已经达到：
-
-- `YOLO26 / YOLO12 / YOLO11 / YOLOv8`：多任务高覆盖支持
-- `YOLO10`：detect 强支持
-- `YOLOv5 / YOLOv9`：detect 强支持，`classify / segment` 也已经接入深链路
-- `YOLOv6 / YOLOv7`：detect 已完整接通；`classify / segment` 改为 **按本机 runtime 分支条件自动接通**
-- `YOLOv4 / YOLOX / YOLOR / YOLO-NAS / PP-YOLOE`：detect 生态桥已接通，并已进入 GUI 能力矩阵与 smoke 台账
-
-同时也要如实说明：
-
-- 本项目对 `YOLOv4` 以上模型已经是 **高覆盖支持**
-- 但还不能机械地理解成“所有家族、所有任务、所有格式、所有深链路都完全等价”
-- GUI 的设计原则是：**能做的放开，不能做的灰置，并明确原因**
-
-### 2.1 2026-06-30 合并后的新增重点
-
-本轮合并把项目从“模型与运维平台”继续推进到更完整的工业缺陷实验闭环：
-
-- 新增 `yolov8 experiment` / `main.py experiment` 工业实验命令，覆盖 MVTec 数据导入、实验 manifest、smoke 执行、错误分析与报告生成。
-- 数据集页面新增“工业实验”工作流入口，工业安全页面新增系统 watchdog 面板，方便从 GUI 内直接触达实验与守护能力。
-- API 服务改为按需创建 FastAPI app，避免导入时副作用；watchdog daemon、端口清理和健康检查链路同步补强。
-- 新增 OCR、异常检测、VLM prompt 模板、共享内存回退、全局状态适配器与缓存边界测试，降低长期运行时的隐藏状态风险。
-- 仓库审计与编译检查工具已重写为可复用 CLI，避免依赖临时清单文件，并减少抽象类、协议类和模型权重路径的误报。
-
-## 3. 快速启动
-
-### 3.1 GUI 启动
-
-```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py gui
+```text
+main.py / yolov8 CLI
+        |
+        +-- yolov8/gui          PySide6 桌面界面与页面工作流
+        +-- yolov8/core         训练、推理、跟踪及核心业务编排
+        +-- yolov8/data         数据导入、清洗、标注和治理
+        +-- yolov8/deployment   导出、部署、验证和隔离安装
+        +-- yolov8/api          REST、gRPC、流式推理和运行时服务
+        +-- yolov8/governance   运维治理、台账、备份与多站点协同
+        +-- yolov8/vlm          视觉语言模型与语义能力
+        +-- yolov8/utils        配置、安全、诊断、设备及通用基础设施
 ```
 
-### 3.2 训练
+架构约束：
+
+- 业务参数统一从 `config.yaml`、环境变量或配置管理层读取。
+- GUI 长任务通过线程或子进程运行，关闭窗口时执行协作取消和资源回收。
+- 导出、部署、备份和恢复采用暂存、校验、原子发布及失败回滚。
+- 外部模型家族通过能力描述与适配器接入，不在页面中伪造支持状态。
+
+主要文件：
+
+- [config.yaml](config.yaml)：当前运行配置。
+- [yolov8/config/default_config.yaml](yolov8/config/default_config.yaml)：完整默认配置。
+- [pyproject.toml](pyproject.toml)：包、入口和构建配置。
+- [CHANGELOG.md](CHANGELOG.md)：版本变更记录。
+- [requirements.txt](requirements.txt)：核心依赖。
+- [requirements-gui.txt](requirements-gui.txt)：GUI 依赖。
+- [requirements-full.txt](requirements-full.txt)：完整功能依赖。
+
+## 安装
+
+### 已验证环境
+
+本项目当前完整验收使用：
 
 ```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py train
+$Python = "D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe"
+& $Python --version
 ```
 
-### 3.3 验证
+其他 Python 3.10 及以上环境也可使用，但 CUDA、TensorRT、Paddle 等能力取决于本机运行时。
+
+### 源码安装
+
+核心功能：
 
 ```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py val
+& $Python -m pip install -r requirements.txt
 ```
 
-### 3.4 推理
+桌面 GUI：
 
 ```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py infer
+& $Python -m pip install -r requirements.txt
+& $Python -m pip install -r requirements-gui.txt
 ```
 
-### 3.5 API
+包含 VLM、导出后端和开发测试工具的完整安装：
 
 ```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py api
+& $Python -m pip install -r requirements-full.txt
 ```
 
-### 3.6 工业缺陷实验
+也可以按 Python 包安装：
 
 ```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py experiment --help
+& $Python -m pip install .
+& $Python -m pip install ".[gui]"
 ```
 
-### 3.7 系统诊断与工具
+## 启动
+
+### 源码入口
+
+GUI：
 
 ```powershell
-D:\Anaconda3\envs\yolov8_paddle_cu118\python.exe main.py system --help
+& $Python main.py gui
 ```
 
-## 4. 模型与 Runtime 目录约定
+训练、验证、推理和 API：
 
-### 4.1 统一模型目录
+```powershell
+& $Python main.py train
+& $Python main.py val
+& $Python main.py infer
+& $Python main.py api
+```
+
+工业实验和系统诊断：
+
+```powershell
+& $Python main.py experiment --help
+& $Python main.py system --help
+& $Python main.py doctor
+```
+
+完整 CLI 命令：
+
+```powershell
+& $Python main.py --help
+```
+
+### 安装后入口
+
+```powershell
+yolov8-industrial
+yolov8 --help
+```
+
+`yolov8-industrial` 启动 PySide6 GUI，`yolov8` 提供命令行工作流。
+
+## 配置与目录
+
+### 配置
+
+运行参数以 `config.yaml` 为入口。不要直接在 Python 文件中写死模型路径、端口、阈值或设备编号。
+
+常用配置域包括：
+
+- `paths`：模型、数据、输出和临时目录。
+- `training`：训练数据、轮数、批次和设备。
+- `inference` / `prediction`：推理来源、阈值和后端。
+- `deployment` / `optimization`：导出格式、精度、部署与验证。
+- `gui`：主题、布局、页面默认值和交互参数。
+- `simulation_acceptance`：无硬件仿真套件与验收边界。
+- `legacy_runtime` / `ecosystem_runtime`：外部模型家族运行时。
+
+### 模型与 Runtime
 
 - 默认模型目录：`yolov8/weights`
-- 建议把常用主线模型、导出模型、训练产物统一放在这里
-- 外部生态训练产物会尽量被归一化回统一模型库
+- Legacy runtime 默认根目录：`legacy_runtimes`
+- 外部生态 runtime 默认根目录：`ecosystem_runtimes`
 
-### 4.2 Legacy runtime 目录
+Legacy runtime 配置：
 
-配置位于 `config.yaml -> legacy_runtime`
+- `legacy_runtime.yolov5.root`
+- `legacy_runtime.yolov6.root`
+- `legacy_runtime.yolov7.root`
+- `legacy_runtime.yolov9.root`
 
-- `yolov5.root`
-- `yolov6.root`
-- `yolov7.root`
-- `yolov9.root`
+外部生态配置：
 
-默认已使用：
+- `ecosystem_runtime.yolov4.root`
+- `ecosystem_runtime.yolox.root`
+- `ecosystem_runtime.yolor.root`
+- `ecosystem_runtime.yolo_nas.root`
+- `ecosystem_runtime.ppyoloe.root`
+- `ecosystem_runtime.ppyoloe.export_python`
 
-- [legacy_runtimes](legacy_runtimes)
+## 模型支持
 
-### 4.3 外部生态 runtime 目录
+最终可用状态以 GUI 支持矩阵和当前机器的 runtime 检测结果为准。
 
-配置位于 `config.yaml -> ecosystem_runtime`
+### Ultralytics 主线
 
-- `yolov4.root`
-- `yolox.root`
-- `yolor.root`
-- `yolo_nas.root`
-- `ppyoloe.root`
-- `ppyoloe.export_python`
-
-默认目录：
-
-- [ecosystem_runtimes](ecosystem_runtimes)
-
-## 5. YOLOv4 以上模型支持概览
-
-> 说明  
-> 1. 下表是**当前工程能力的真实总结**。  
-> 2. 最终是否放开，以 GUI 中的支持矩阵和本机 runtime 检测结果为准。  
-> 3. 某些家族是“条件接通”：如果本机存在兼容分支布局，GUI 会自动放开；否则继续灰置。
-
-### 5.1 现代 Ultralytics 主线
-
-| 家族 | 任务 | 当前状态 |
+| 家族 | 任务 | 状态 |
 |---|---|---|
 | YOLO26 | detect / segment / classify / pose / obb | 高覆盖支持 |
 | YOLO12 | detect / segment / classify / pose / obb | 高覆盖支持 |
 | YOLO11 | detect / segment / classify / pose / obb | 高覆盖支持 |
 | YOLOv8 | detect / segment / classify / pose / obb | 高覆盖支持 |
-| YOLO10 | detect | detect 强支持 |
+| YOLO10 | detect | detect 主链支持 |
 
-现代主线当前已经统一支持到主业务链：
+主线能力覆盖训练、验证、推理、跟踪、导出、报告、A/B 和发布。
 
-- 训练
-- 验证
-- 推理
-- 跟踪（分类默认不放开）
-- 导出
-- 报告
-- 排行
-- A/B
-- 发布
-
-### 5.2 Legacy 家族
+### Legacy 家族
 
 | 家族 | detect | classify | segment | 说明 |
 |---|---|---|---|---|
-| YOLOv5 | 已完整接通 | 已接通 | 已接通 | `segment track` 已接通 |
-| YOLOv6 | 已完整接通 | 条件接通 | 条件接通 | 需要本机存在兼容 `cls/classify` 或 `yolov6-seg` 分支布局 |
-| YOLOv7 | 已完整接通 | 条件接通 | 条件接通 | 需要本机存在兼容 `u7/cls`、`mask` 或 `u7/seg` 分支布局 |
-| YOLOv9 | 已完整接通 | 已接通 | 已接通 | `segment track` 已接通 |
+| YOLOv5 | 已接通 | 已接通 | 已接通 | 包含 segment track |
+| YOLOv6 | 已接通 | 条件接通 | 条件接通 | 取决于本机兼容分支 |
+| YOLOv7 | 已接通 | 条件接通 | 条件接通 | 取决于本机兼容分支 |
+| YOLOv9 | 已接通 | 已接通 | 已接通 | 包含 segment track |
 
-当前这台机器上的实际情况：
+### 外部 detect 生态
 
-- `YOLOv6 detect export`：已接通
-- `YOLOv7 detect export`：已接通
-- `YOLOv6 classify / segment`：如果本机 runtime 没有对应分支，会继续诚实灰置
-- `YOLOv7 classify / segment`：如果本机 runtime 没有对应分支，也会继续诚实灰置
+| 家族 | train | validate | predict | track | export |
+|---|---|---|---|---|---|
+| YOLOv4 | 支持 | 支持 | 支持 | 支持 | 支持 |
+| YOLOX | 支持 | 支持 | 支持 | 支持 | 支持 |
+| YOLOR | 支持 | 支持 | 支持 | 支持 | 支持 |
+| YOLO-NAS | 支持 | 支持 | 支持 | 支持 | 支持 |
+| PP-YOLOE | 支持 | 支持 | 支持 | 支持 | 支持 |
 
-### 5.3 YOLOv4 以上外部 detect 生态
+外部生态整体以 detect 为优先能力，不等同于现代主线的全部多任务覆盖。
 
-| 家族 | train | validate | predict | track | export | 备注 |
-|---|---|---|---|---|---|---|
-| YOLOv4 | 支持 | 支持 | 支持 | 支持 | 支持 | 导出优先 `native_bundle` |
-| YOLOX | 支持 | 支持 | 支持 | 支持 | 支持 | 已接统一桥 |
-| YOLOR | 支持 | 支持 | 支持 | 支持 | 支持 | 已接统一桥 |
-| YOLO-NAS | 支持 | 支持 | 支持 | 支持 | 支持 | 已有真实 smoke |
-| PP-YOLOE | 支持 | 支持 | 支持 | 支持 | 支持 | Windows 下建议优先 `native_bundle` |
+PP-YOLOE 在 Windows 下优先使用 `native_bundle`。ONNX 路径受 Paddle、Paddle2ONNX 和本机 ABI 兼容性影响；不可用时 GUI 会显示原因或回退到可用格式。
 
-## 6. PP-YOLOE 导出说明
+## GUI
 
-`PP-YOLOE` 当前已经进入 GUI 导出主链，但 Windows 下请注意：
+GUI 使用 PySide6，并提供深色、浅色命令中心主题。主要工作区包括：
 
-- **最稳路径**：`native_bundle`
-- **可选路径**：`onnx`
-- `onnx` 路径仍可能受到 `paddle2onnx` 与 `paddle` 的 ABI 兼容性影响
+- 数据集、训练、验证、推理、跟踪、导出和部署。
+- 模型库、模型评估、发布联动、AutoML 和增量训练。
+- 项目健康、运行守护、审计、告警、通知和工业安全。
+- 多摄像头、协议中心、多站点治理和运维闭环。
+- 困难样本审核、无硬件仿真验收和验收报告中心。
 
-因此项目当前的处理方式是：
+界面验收覆盖响应式布局、主题对比度、图标可用性、文本溢出、后台线程关闭和主要页面导航。
 
-- 若 `onnx` 不可用，GUI 会自动回退到可用的导出格式
-- 不会把“理论支持但本机不可用”的格式伪装成可点状态
+## 无硬件运行
 
-## 7. GUI 中哪些页面已经接入支持矩阵
+没有摄像头、PLC、传感器或现场设备时，可以使用项目健康页中的仿真验收功能验证：
 
-当前支持矩阵已经接入这些主业务页：
+- 图像、视频与 RTSP 工作流。
+- 多流重连、进程清理和资源保护。
+- 工业协议配置与故障降级。
+- 训练、推理、导出和部署的替身后端。
+- 后台线程取消、窗口关闭和残留进程检查。
 
-- 设置页
-- 健康中心
-- 模型库
-- 验证页
-- 模型发布联动页
-- 训练页
-- 增量训练页
-- 跟踪页
-- 导出页
-- 比较评估页
-- MLOps 页
-- 多站点效果对比页
-- 生产驾驶舱
-- 批量任务中心
-- 批量报告页
-- 健康趋势页
-- 多站点拓扑页
-- 运行守护页
-- 运维闭环页
+仿真通过不代表特定现场设备已经完成兼容认证；实际交付仍应使用目标硬件执行现场验收。
 
-也就是说，当前项目已经不是“点了再报错”，而是：
+## 测试
 
-- **先在页面里显示当前模型家族/任务的可用能力**
-- **不支持的能力直接灰置**
-- **必要时显示原因**
+### 全量单元与 GUI 回归
 
-## 8. 真实 smoke 证明
-
-项目不只做“静态支持矩阵”，还补了真实 smoke 证明：
-
-- legacy 导出 smoke
-- legacy 跟踪 smoke
-- 外部生态 detect 能力 smoke
-- 外部生态 `predict / track / export` 能力台账
-
-这些证明目前已经接到：
-
-- 健康中心
-- 模型库
-
-因此可以直接看到某个外部家族当前到底是：
-
-- 真跑通过
-- 条件满足才可用
-- 还是继续灰置
-
-## 9. 当前已知边界
-
-项目已经很强，但仍然需要诚实说明这些边界：
-
-1. `YOLOv6 / YOLOv7 classify / segment`
-   - 现在是 **runtime 条件接通**
-   - 没有兼容分支时不会强行伪装支持
-
-2. `PP-YOLOE onnx`
-   - Windows 下不保证总是和现代 Ultralytics 主线一样稳定
-   - 推荐优先 `native_bundle`
-
-3. 外部生态整体仍然是 **detect 优先**
-   - 它们不是 `YOLO26 / YOLO12 / YOLO11 / YOLOv8` 这种多任务全覆盖家族
-
-## 10. 推荐使用方式
-
-如果你的目标是稳定高效地在 GUI 里完成训练、验证、推理、导出和发布，推荐优先顺序如下：
-
-### 第一优先级
-
-- `YOLO26`
-- `YOLO12`
-- `YOLO11`
-- `YOLOv8`
-
-这些家族最适合：
-
-- 多任务训练
-- 验证与报告
-- 模型库管理
-- A/B
-- 发布联动
-
-### 第二优先级
-
-- `YOLOv5`
-- `YOLOv9`
-
-适合：
-
-- legacy detect 主链
-- legacy classify / segment 的统一接入
-- 老项目迁移
-
-### 第三优先级
-
-- `YOLOv6`
-- `YOLOv7`
-
-适合：
-
-- detect 主链
-- 已经具备对应 `cls/seg` 分支 runtime 的场景
-
-### 第四优先级
-
-- `YOLOv4`
-- `YOLOX`
-- `YOLOR`
-- `YOLO-NAS`
-- `PP-YOLOE`
-
-适合：
-
-- detect 外部生态桥接
-- 需要保留原家族训练验证能力的场景
-
-## 11. 当前回归状态
-
-截至本 README 更新时，项目最新验证结果为：
-
-```text
-本地全量 pytest：1987 passed, 6 warnings
-目标回归套件：42 passed, 1 warning
-合并后 main 远端 CI：Static Import Safety / Focused Smoke Tests 均通过
+```powershell
+& $Python -m pytest tests/unit tests/gui -q -rs `
+  -p no:cacheprovider `
+  --basetemp=tests/pytest_tmp/readme_full
 ```
 
-这说明当前支持矩阵、GUI 能力门禁、工业实验闭环、API/watchdog 加固和 VLM/插件边界已经过本轮验证。
+2026-07-29 当前结果：
 
-## 12. 结论
+```text
+6615 passed
+0 failed
+0 skipped
+```
 
-如果只看 `YOLOv4` 以上模型，当前项目可以概括成：
+### ONNX、OpenVINO、TensorRT 真实集成
 
-- **现代主线：高覆盖支持**
-- **YOLOv5 / YOLOv9：高覆盖支持**
-- **YOLOv6 / YOLOv7：detect 完整、非 detect 条件接通**
-- **YOLOv4 以上外部 detect 生态：统一桥已打通**
-- **GUI：主操作链已大范围接入支持矩阵与真实 smoke 证明**
+以下命令会实际导出模型、运行推理、创建部署包并验证 GUI 取消清理：
 
-最准确的一句话是：
+```powershell
+$env:YOLO_RUN_REAL_EXPORT_SMOKE = "1"
+$env:YOLO_RUN_PACKAGE_SCRIPT_SMOKE = "1"
+$env:YOLO_RUN_GUI_DEPLOY_THREAD_SMOKE = "1"
+$env:YOLO_RUN_GUI_DEPLOY_CANCEL_SMOKE = "1"
+$env:YOLO_RUN_OPENVINO_EXPORT_SMOKE = "1"
+$env:YOLO_RUN_TENSORRT_EXPORT_SMOKE = "1"
+$env:YOLO_RUN_DEPLOY_AUX_TRT_CANCEL_SMOKE = "1"
 
-> 本项目已经很好地支持了 `YOLOv4` 以上的大部分主流 YOLO 模型和主操作链，  
-> 但仍然坚持“按真实能力开放”，不会把本机条件不满足的链路伪装成已完全支持。
+& $Python -m pytest tests/integration/test_real_export_deploy_smoke.py `
+  -q -rs -p no:cacheprovider `
+  --basetemp=tests/pytest_tmp/readme_real_export
+```
+
+当前已验证环境结果：
+
+```text
+20 passed
+```
+
+TensorRT 测试需要兼容的 NVIDIA GPU、CUDA 和 TensorRT。未满足条件时应保持对应环境变量关闭。
+
+### 静态检查
+
+```powershell
+& $Python -m ruff check yolov8 tests tests/integration
+& $Python -m tools.compile_project --quiet
+git diff --check
+```
+
+当前验收结果：
+
+- Ruff 全仓通过。
+- 2265 个有效 Python 源文件编译通过。
+- YAML、JSON、TOML 配置完整性测试通过。
+- 补丁空白与结构检查通过。
+
+## 构建与隔离安装
+
+构建 wheel：
+
+```powershell
+& $Python -m build --wheel --outdir dist
+```
+
+隔离验证目标目录必须为空或尚未创建：
+
+```powershell
+& $Python dev_tools/verify_isolated_install.py `
+  --wheel dist/yolov8_industrial-1.0.0-py3-none-any.whl `
+  --python $Python `
+  --target tests/pytest_tmp/readme_isolated_install
+```
+
+隔离探针会验证：
+
+- 从安装目录导入，而不是从源码工作区导入。
+- `yolov8-industrial` GUI 入口存在且目标正确。
+- 配置和主题资源完整。
+- PySide6 主窗口能够显示并关闭。
+- 项目健康页能够加载。
+- 关闭后没有非守护线程或残留子进程。
+
+当前 wheel 验收结果：
+
+- 1484 个包条目。
+- 测试模块、`__pycache__`、`.pyc` 和运行缓存未进入发行包。
+- 隔离安装、主窗口生命周期和资源清理全部通过。
+
+## 已知边界
+
+1. `YOLOv6 / YOLOv7 classify / segment` 依赖兼容的本地 runtime 分支。
+2. PP-YOLOE ONNX 在 Windows 下受 Paddle 生态 ABI 影响，优先使用 `native_bundle`。
+3. TensorRT 引擎与 GPU 架构、CUDA 和 TensorRT 版本相关，不应跨不兼容机器复用。
+4. 外部生态以 detect 为优先能力，不承诺与现代主线所有任务完全等价。
+5. 仿真验收不能替代目标摄像头、协议设备和现场网络的最终验证。
+6. 支持矩阵是运行时事实；本机依赖变化后应重新执行项目健康检查。
+
+## 交付结论
+
+在上述支持矩阵和运行时边界内，当前版本已经完成架构审查、逻辑修复、UI 验收、全量回归、全后端真实导出、wheel 构建和隔离安装验证，可以作为稳定交付基线。
+
+项目仍坚持同一原则：
+
+> 按真实能力开放功能，不把依赖、runtime 或硬件条件不满足的链路伪装成完全支持。

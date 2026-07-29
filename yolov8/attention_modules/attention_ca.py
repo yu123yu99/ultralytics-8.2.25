@@ -16,7 +16,6 @@ import logging
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 class CABlock(nn.Module):
@@ -63,27 +62,27 @@ class CABlock(nn.Module):
 def register_attention(
     model: Any,
     layer_indices: Optional[List[int]] = None,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
 ) -> None:
     """
     为 YOLO 模型注册 CA 注意力模块。
 
     - 默认对高层特征层（例如 8, 10, 12）挂载 CA；
-    
+
     Args:
         model: YOLO 模型实例
         layer_indices: 自定义层索引列表，如 [8, 10, 12]。如果为None，使用默认值 [8, 10, 12]
         logger: 日志记录器
     """
     from yolov8.attention_modules.attention_utils import register_attention_to_layers
-    
+
     register_attention_to_layers(
         model=model,
         attention_block_class=CABlock,
         attention_name="CA",
         default_indices=[8, 10, 12],
         layer_indices=layer_indices,
-        logger=logger
+        logger=logger,
     )
 
 

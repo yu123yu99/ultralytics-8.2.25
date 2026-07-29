@@ -22,8 +22,8 @@ Phase 1 — Helpers & Utilities (1-2 days) ✅ COMPLETED
   - ✅ detection conversion (`convert_detections`) — DONE (eliminated 4 duplicates)
   - ✅ prediction descaling (`descale_predictions`) — DONE (eliminated 2 duplicates)
   - ✅ augmented clipping (`clip_augmented_predictions`) — DONE (eliminated 2 duplicates)
-  - ⏳ parsing helpers (parse_model can be moved to `models/parse.py`) — TODO
-  - ⏳ model info helpers (model_info wrappers) — TODO
+  - Deferred candidate: parsing helpers (`parse_model` can move to `models/parse.py`).
+  - Deferred candidate: model info helpers (`model_info` wrappers).
 - ✅ Created `yolov8/models/utils.py` with comprehensive tests (17 test cases)
 - **Progress**: 4 utility functions extracted, ~60+ lines of duplicate code eliminated
 
@@ -104,4 +104,3 @@ yolov8/models/
 - **向后兼容**: `from yolov8.models.tasks import DetectionModel` 仍然有效
 
 详细文档请参考 `docs/REFACTORING_COMPLETE.md`
-

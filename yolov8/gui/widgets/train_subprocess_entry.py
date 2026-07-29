@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import sys
 import threading
 import time
@@ -15,11 +17,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
+from yolov8.utils.common.runtime_stdio import configure_utf8_standard_streams  # noqa: E402
+
+
+configure_utf8_standard_streams()
 
 
 def _emit_log(level: str, message: str) -> None:
@@ -51,6 +52,10 @@ def _emit_artifacts(payload: dict) -> None:
 
 def _emit_error(message: str) -> None:
     print(f"__CODEX_ERROR__|{message}", flush=True)
+
+
+def _emit_stopped() -> None:
+    print("__CODEX_STOPPED__", flush=True)
 
 
 def _emit_runtime(workers: int, cache_mode) -> None:
@@ -87,6 +92,21 @@ def _normalize_training_cache(value):
     return "disk"
 
 
+def _optional_path(value) -> Path | None:
+    text = str(value or "").strip()
+    return Path(text).expanduser() if text else None
+
+
+def _require_explicit_model_file(model_path: Path) -> Path:
+    if model_path.is_file():
+        return model_path
+    raise FileNotFoundError(
+        errno.ENOENT,
+        os.strerror(errno.ENOENT),
+        str(model_path),
+    )
+
+
 def _callback_owner(state_obj):
     trainer = getattr(state_obj, "trainer", None)
     return trainer if trainer is not None else state_obj
@@ -118,10 +138,17 @@ def main() -> int:
 
     payload_path = Path(args.payload)
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    artifact_project_root = Path(
+        str(payload.get("project_root", "") or PROJECT_ROOT)
+    ).expanduser().resolve()
     _emit_log("INFO", "训练子进程已启动，正在初始化环境...")
 
     from yolov8.config.config_utils import GUIConfigManager
-    from yolov8.core.train import build_training_params
+    from yolov8.core.train import (
+        apply_training_stop_request,
+        build_training_params,
+        build_ultralytics_training_kwargs,
+    )
     from yolov8.utils.common.path import get_path_helper
     from yolov8.utils.model_artifacts import sync_training_run_models
     from yolov8.utils.training_amp_guard import (
@@ -142,7 +169,8 @@ def main() -> int:
     model_pt = str(payload.get("model_pt", "")).strip()
     resume = bool(payload.get("resume", False))
     aug_params = dict(payload.get("aug_params", {}) or {})
-    stop_flag_path = Path(str(payload.get("stop_flag_path", "")).strip())
+    stop_flag_path = _optional_path(payload.get("stop_flag_path"))
+    progress = {"running": False}
 
     try:
         _emit_log("INFO", "训练环境导入完成，正在准备训练参数...")
@@ -159,11 +187,7 @@ def main() -> int:
             device=config.get("training.device", "auto"),
         )
         epochs = int(train_params["epochs"])
-        batch = int(train_params["batch"])
-        lr0 = train_params.get("lr0")
-        imgsz = int(train_params["imgsz"])
         device = train_params["device"]
-        optimizer = str(train_params["optimizer"])
         amp = bool(train_params["amp"])
         workers = int(train_params["workers"])
         cache_mode = _normalize_training_cache(config.get("training.cache", "disk"))
@@ -209,6 +233,8 @@ def main() -> int:
             if not resume_state.resumable:
                 raise RuntimeError(format_non_resumable_reason(resume_state))
 
+        if model_pt:
+            model_path = _require_explicit_model_file(model_path)
         _emit_log("INFO", f"加载模型元信息: {model_path}")
         model, profile = load_yolo_family_model(str(model_path))
         if not profile.supports_train:
@@ -232,7 +258,10 @@ def main() -> int:
         stop_requested = {"value": False}
 
         def _should_stop() -> bool:
-            return bool(stop_flag_path and stop_flag_path.exists())
+            return stop_flag_path is not None and stop_flag_path.exists()
+
+        def _apply_stop_request(state_obj) -> bool:
+            return apply_training_stop_request(_should_stop, stop_requested, state_obj)
 
         def _start_progress_watchdog() -> None:
             def _watchdog():
@@ -282,8 +311,8 @@ def main() -> int:
                         return float(tloss.mean())
                     if isinstance(tloss, (list, tuple)) and tloss:
                         return float(sum(float(v) for v in tloss) / len(tloss))
-                except Exception:
-                    pass
+                except (TypeError, ValueError) as exc:
+                    _emit_log("DEBUG", f"Unable to derive current training loss from tloss: {exc}")
             return _safe_float(getattr(trainer, "loss", 0.0), 0.0)
 
         def on_pretrain_routine_end(trainer):
@@ -298,6 +327,7 @@ def main() -> int:
                 _emit_log("INFO", "数据集扫描完成，准备进入正式训练。")
 
         def on_train_start(trainer):
+            _apply_stop_request(trainer)
             total_batches = progress["total_batches"]
             progress["last_progress_ts"] = time.time()
             _emit_log(
@@ -307,6 +337,7 @@ def main() -> int:
             )
 
         def on_train_epoch_start(trainer):
+            _apply_stop_request(trainer)
             current_epoch = _callback_epoch(trainer, progress)
             progress["epoch"] = current_epoch
             progress["batch"] = 0
@@ -323,6 +354,7 @@ def main() -> int:
             _emit_log("INFO", f"第 {current_epoch}/{progress['epochs']} 轮开始...")
 
         def on_train_batch_start(trainer):
+            _apply_stop_request(trainer)
             progress["last_progress_ts"] = time.time()
             total_batches = progress["total_batches"]
             upcoming_batch = progress["batch"] + 1
@@ -340,6 +372,7 @@ def main() -> int:
                     )
 
         def on_val_start(trainer):
+            _apply_stop_request(trainer)
             current_epoch = _callback_epoch(trainer, progress)
             _emit_batch(
                 current_epoch,
@@ -353,9 +386,7 @@ def main() -> int:
             _emit_log("INFO", f"第 {current_epoch}/{progress['epochs']} 轮训练批次结束，正在验证...")
 
         def on_train_epoch_end(trainer):
-            if _should_stop():
-                stop_requested["value"] = True
-                trainer.stop = True
+            _apply_stop_request(trainer)
             current_epoch = _callback_epoch(trainer, progress)
             metrics = getattr(trainer, "metrics", {}) if hasattr(trainer, "metrics") else {}
             train_loss = _loss_snapshot(trainer)
@@ -385,9 +416,7 @@ def main() -> int:
                 )
 
         def on_train_batch_end(trainer):
-            if _should_stop():
-                stop_requested["value"] = True
-                trainer.stop = True
+            _apply_stop_request(trainer)
             progress["batch"] += 1
             progress["last_progress_ts"] = time.time()
             total_batches = progress["total_batches"]
@@ -424,6 +453,7 @@ def main() -> int:
                     )
 
         def on_fit_epoch_end(trainer):
+            _apply_stop_request(trainer)
             progress["last_progress_ts"] = time.time()
             current_epoch = _callback_epoch(trainer, progress)
             metrics = getattr(trainer, "metrics", {}) if hasattr(trainer, "metrics") else {}
@@ -483,21 +513,16 @@ def main() -> int:
         model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
         _start_progress_watchdog()
 
-        train_kwargs: dict = {
-            "data": data_yaml,
-            "epochs": epochs,
-            "batch": batch,
-            "imgsz": imgsz,
-            "device": device,
-            "optimizer": optimizer,
-            "amp": amp,
-            "workers": workers,
-            "cache": effective_cache_mode,
-            "resume": resume,
-            "verbose": True,
-        }
-        if lr0 is not None:
-            train_kwargs["lr0"] = lr0
+        train_params["amp"] = amp
+        train_kwargs = build_ultralytics_training_kwargs(
+            train_params,
+            data_config=data_yaml,
+            device=device,
+            workers=workers,
+            cache=effective_cache_mode,
+            resume=resume,
+            verbose=True,
+        )
         for key in (
             "mosaic",
             "mixup",
@@ -529,12 +554,20 @@ def main() -> int:
 
         train_result = model.train(**train_kwargs)
         progress["running"] = False
-        _emit_log("OK", "训练完成")
+        stopped = stop_requested["value"] or _should_stop()
+        if stopped:
+            _emit_stopped()
+            _emit_log("WARN", "训练已按用户请求停止")
+        else:
+            _emit_log("OK", "训练完成")
 
         save_dir = getattr(train_result, "save_dir", None)
         if not save_dir:
             save_dir = getattr(getattr(model, "trainer", None), "save_dir", None)
-        sync_result = sync_training_run_models(save_dir)
+        sync_result = sync_training_run_models(
+            save_dir,
+            project_root=artifact_project_root,
+        )
         if sync_result.has_models:
             _emit_artifacts(
                 {
@@ -545,10 +578,7 @@ def main() -> int:
             )
         return 0
     except Exception as exc:
-        try:
-            progress["running"] = False
-        except Exception:
-            pass
+        progress["running"] = False
         traceback.print_exc()
         _emit_error(str(exc))
         return 1

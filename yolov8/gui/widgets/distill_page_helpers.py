@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DistillPage 的辅助线程与样式。"""
+"""DistillPage 的后台训练线程。"""
+
 from __future__ import annotations
 
 import logging
@@ -9,11 +10,6 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 logger = logging.getLogger(__name__)
-
-MUTED_LABEL_STYLE = "color:#9CA3AF; font-size:11px;"
-SECONDARY_LABEL_STYLE = "color:#6B7280; font-size:11px;"
-ACCENT_LABEL_STYLE = "color:#00E5FF; font-size:11px; font-weight:bold;"
-LOG_STYLE = "background:#0A0E1A; color:#D1D5DB; font-size:11px; border:none;"
 
 
 class _DistillThread(QThread):
@@ -51,27 +47,7 @@ class _DistillThread(QThread):
             use_intermediate = getattr(self, "_use_intermediate", False)
 
             if use_intermediate:
-                self.log_msg.emit(
-                    "模式：已启用中间特征蒸馏。"
-                )
-                try:
-                    from yolov8.core.intermediate_distillation import (
-                        create_layer_pairs_preset,
-                    )
-
-                    layer_pairs = create_layer_pairs_preset("yolov8")
-                    self.log_msg.emit(
-                        f"层配对预设已加载：{len(layer_pairs)} 对。"
-                    )
-                    self.log_msg.emit(
-                        "将附加中间层对齐元数据，"
-                        "当前运行时仍会回退到输出蒸馏。"
-                    )
-                except Exception as exc:
-                    self.log_msg.emit(
-                        f"[警告] 加载层配对预设失败: {exc}。"
-                        "已回退到输出蒸馏。"
-                    )
+                self.log_msg.emit("模式：输出蒸馏 + 多尺度检测特征注意力蒸馏。")
 
             from yolov8.core.knowledge_distillation import (
                 DistillationConfig,
@@ -101,6 +77,8 @@ class _DistillThread(QThread):
                 batch_size=self.batch,
                 learning_rate=self.lr,
             )
+            if not result.get("success"):
+                raise RuntimeError(result.get("error") or "知识蒸馏训练失败")
             stats = trainer.get_statistics()
             self.log_msg.emit(
                 "蒸馏完成。"
@@ -115,8 +93,4 @@ class _DistillThread(QThread):
 
 __all__ = [
     "_DistillThread",
-    "ACCENT_LABEL_STYLE",
-    "LOG_STYLE",
-    "MUTED_LABEL_STYLE",
-    "SECONDARY_LABEL_STYLE",
 ]

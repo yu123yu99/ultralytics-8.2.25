@@ -37,7 +37,11 @@ jobs:
 
       - name: Check unresolved Python symbols
         run: |
-          python -m flake8 yolov8 tests --exclude=tests/pytest_tmp --select=F821,F822,F824 --count --statistics
+          python -m flake8 yolov8 tests tools \
+            --exclude="tests/pytest_tmp*,tests/.pytest_tmp*,tests/.pytest_basetemp*" \
+            --select=F821,F822,F824 \
+            --count \
+            --statistics
 
   smoke:
     name: Focused Smoke Tests

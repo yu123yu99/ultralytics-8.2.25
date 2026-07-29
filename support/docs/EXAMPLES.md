@@ -677,12 +677,10 @@ wget https://github.com/ultralytics/assets/releases/download/v0.0.0/yolov8n.pt
 
 ## 更多资源
 
-- [配置管理指南](docs/CONFIG_GUIDE.md)
-- [README](README.md)
-- [功能状态](FEATURE_STATUS.md)
-- [TODO 清单](TODO.md)
+- [配置管理指南](CONFIG_GUIDE.md)
+- 项目根目录 `README.md`
 
 ---
 
-**更新时间**: 2026-01-24  
+**更新时间**: 2026-01-24
 **版本**: v8.2.25

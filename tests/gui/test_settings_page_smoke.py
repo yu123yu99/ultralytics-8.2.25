@@ -1,3 +1,5 @@
+from PySide6.QtWidgets import QWidget
+
 from yolov8.gui.widgets import settings_page as settings_page_module
 
 
@@ -25,8 +27,41 @@ def test_settings_page_uses_extracted_helpers_and_sections(qtbot, monkeypatch):
     assert hasattr(page, "_ecosystem_install_status")
     assert hasattr(page, "_yolo_support_table")
     assert hasattr(page, "_ppyoloe_export_python_edit")
+    assert page._ecosystem_install_buttons["ppyoloe"].text() == "准备/修复"
+    assert page._ppyoloe_cancel_btn.text() == "取消"
+    assert page._ppyoloe_cancel_btn.isEnabled() is False
     assert page._yolo_support_table.rowCount() > 0
     assert page._yolo_support_table.columnCount() == 12
+    assert page.findChild(QWidget, "SettingsScrollBody") is not None
+
+
+def test_settings_page_can_request_ppyoloe_prepare_cancellation(qtbot, monkeypatch):
+    monkeypatch.setattr(settings_page_module.SettingsPage, "_load_backup_cfg", lambda self: None)
+    monkeypatch.setattr(settings_page_module.SettingsPage, "_refresh_backup_list", lambda self: None)
+
+    class _Thread:
+        stopped = False
+        running = True
+
+        def isRunning(self):
+            return self.running
+
+        def request_stop(self):
+            self.stopped = True
+
+        def wait(self, timeout_ms):
+            self.running = False
+            return True
+
+    page = settings_page_module.SettingsPage()
+    qtbot.addWidget(page)
+    thread = _Thread()
+    page._ecosystem_install_thread = thread
+
+    page._cancel_ppyoloe_runtime_prepare()
+
+    assert thread.stopped is True
+    assert "正在取消" in page._ecosystem_install_status.text()
 
 
 def test_settings_page_save_values_updates_config(qtbot, monkeypatch):

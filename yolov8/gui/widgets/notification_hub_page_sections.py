@@ -6,6 +6,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
@@ -26,52 +27,38 @@ from yolov8.gui.widgets.gui_defaults import (
     get_gui_float_default,
     get_gui_int_default,
 )
-from yolov8.gui.widgets.notification_hub_page_helpers import (
-    _ACCENT,
-    _BG,
-    _BORDER,
-    _GROUP_STYLE,
-    _MUTED,
-    _TEXT,
-)
-
-
 def _make_group(title: str) -> QGroupBox:
     group = QGroupBox(title)
-    group.setStyleSheet(_GROUP_STYLE)
+    group.setObjectName("NotificationGroup")
     return group
 
 
 def _build_ui(self) -> None:
-    self.setStyleSheet(f"background: {_BG}; color: {_TEXT};")
+    self.setObjectName("NotificationHubPage")
     root = QVBoxLayout(self)
     root.setContentsMargins(20, 16, 20, 16)
     root.setSpacing(0)
 
     title = QLabel("通知中心")
     title.setObjectName("PageTitle")
-    title.setStyleSheet(
-        f"color: {_TEXT}; font-size: 18px; font-weight: 700; margin-bottom: 4px;"
-    )
     root.addWidget(title)
 
     subtitle = QLabel(
         "配置告警和状态通知使用的通道。每个通道都可以独立启用。"
     )
-    subtitle.setStyleSheet(f"color: {_MUTED}; font-size: 11px; margin-bottom: 12px;")
+    subtitle.setObjectName("MutedText")
     root.addWidget(subtitle)
 
+    self._runtime_status_lbl = QLabel("")
+    self._runtime_status_lbl.setObjectName("MutedText")
+    root.addWidget(self._runtime_status_lbl)
+
     scroll = QScrollArea()
+    scroll.setObjectName("NotificationScrollArea")
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    scroll.setStyleSheet(
-        "QScrollArea { border: none; background: transparent; }"
-        "QScrollBar:vertical { width: 4px; background: transparent; }"
-        "QScrollBar::handle:vertical { background: #21262D; border-radius: 2px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-    )
     body = QWidget()
-    body.setStyleSheet("background: transparent;")
+    body.setObjectName("NotificationScrollContent")
     body_layout = QVBoxLayout(body)
     body_layout.setSpacing(10)
     body_layout.setContentsMargins(0, 0, 6, 0)
@@ -112,17 +99,42 @@ def _build_ui(self) -> None:
     self._smtp_port = QSpinBox()
     self._smtp_port.setRange(1, 65535)
     self._smtp_port.setValue(get_gui_int_default("notification_hub.smtp_port"))
+    self._smtp_security = QComboBox()
+    self._smtp_security.addItem("SSL/TLS", userData="ssl")
+    self._smtp_security.addItem("STARTTLS", userData="starttls")
+    self._smtp_security.addItem("无加密（内网中继）", userData="plain")
+    self._smtp_auth_enabled = QCheckBox("需要 SMTP 身份认证")
+    self._smtp_auth_enabled.setChecked(True)
+    self._smtp_verify_tls = QCheckBox("验证 TLS 服务器证书")
+    self._smtp_verify_tls.setChecked(True)
+    self._smtp_timeout = QDoubleSpinBox()
+    self._smtp_timeout.setRange(0.1, 120.0)
+    self._smtp_timeout.setDecimals(1)
+    self._smtp_timeout.setSuffix(" s")
+    self._smtp_timeout.setValue(
+        get_gui_float_default("notification_hub.smtp.timeout_sec")
+    )
     self._smtp_user = QLineEdit()
     self._smtp_user.setPlaceholderText(str(get_gui_default("notification_hub.smtp_user_placeholder")))
     self._smtp_pass = QLineEdit()
     self._smtp_pass.setEchoMode(QLineEdit.EchoMode.Password)
     self._smtp_pass.setPlaceholderText("SMTP 授权码")
+    self._smtp_auth_enabled.toggled.connect(self._smtp_pass.setEnabled)
+    self._smtp_security.currentIndexChanged.connect(
+        lambda _index: self._smtp_verify_tls.setEnabled(
+            self._smtp_security.currentData() != "plain"
+        )
+    )
     self._smtp_to = QLineEdit()
     self._smtp_to.setPlaceholderText(str(get_gui_default("notification_hub.smtp_to_placeholder")))
     form_smtp.addRow("", self._smtp_enabled)
     form_smtp.addRow("SMTP 主机:", self._smtp_host)
     form_smtp.addRow("端口:", self._smtp_port)
-    form_smtp.addRow("发件人:", self._smtp_user)
+    form_smtp.addRow("传输安全:", self._smtp_security)
+    form_smtp.addRow("连接超时:", self._smtp_timeout)
+    form_smtp.addRow("", self._smtp_auth_enabled)
+    form_smtp.addRow("", self._smtp_verify_tls)
+    form_smtp.addRow("发件人 / 用户名:", self._smtp_user)
     form_smtp.addRow("密码:", self._smtp_pass)
     form_smtp.addRow("收件人:", self._smtp_to)
     body_layout.addWidget(self._grp_smtp)
@@ -154,11 +166,11 @@ def _build_ui(self) -> None:
 
     separator = QFrame()
     separator.setFrameShape(QFrame.Shape.HLine)
-    separator.setStyleSheet(f"background: {_BORDER};")
+    separator.setObjectName("SeparatorLine")
     root.addWidget(separator)
 
     self._status_lbl = QLabel("")
-    self._status_lbl.setStyleSheet(f"color: {_MUTED}; font-size: 11px;")
+    self._status_lbl.setObjectName("MutedText")
 
     btn_row = QHBoxLayout()
     btn_row.setContentsMargins(0, 10, 0, 0)

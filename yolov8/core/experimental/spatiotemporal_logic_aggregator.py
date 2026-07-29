@@ -7,7 +7,7 @@
 
 import time
 import uuid
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any
 from yolov8.utils.common.event_bus import event_bus
 
 class SpatiotemporalLogicAggregator:
@@ -26,7 +26,7 @@ class SpatiotemporalLogicAggregator:
         
         # 简单时空关联逻辑：寻找 5 秒内且 3D 距离相近的行为链
         found = False
-        for chain_id, chain in self.active_narratives.items():
+        for chain in self.active_narratives.values():
             if ts - chain["last_update"] < 5.0:
                  # 假设同场景即关联 (实际会计算 3D 欧式距离)
                  chain["events"].append(event)

@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QHeaderView,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -41,6 +41,8 @@ from yolov8.gui.widgets.protocol_hub_page_helpers import (
     _TEXT_PRIMARY,
     _WARN,
 )
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
+from yolov8.core.protocol_runtime_config import mqtt_defaults
 
 def _make_modbus_tab(self) -> QWidget:
     w = QWidget()
@@ -51,16 +53,25 @@ def _make_modbus_tab(self) -> QWidget:
     # 连接配置
     conn_box = QGroupBox("连接配置")
     conn_box.setStyleSheet(self._group_style())
-    cf = QHBoxLayout(conn_box)
+    cf = ResponsiveFlowLayout(conn_box, horizontal_spacing=10, vertical_spacing=8)
+    cf.setContentsMargins(12, 12, 12, 12)
     cf.setSpacing(10)
 
     self._mb_host = QLineEdit(str(get_gui_default("protocol_hub.modbus_host")))
     self._mb_host.setFixedWidth(130)
-    self._mb_port = QSpinBox(); self._mb_port.setRange(1, 65535); self._mb_port.setValue(get_gui_int_default("protocol_hub.modbus_port"))
+    self._mb_port = QSpinBox()
+    self._mb_port.setRange(1, 65535)
+    self._mb_port.setValue(get_gui_int_default("protocol_hub.modbus_port"))
     self._mb_port.setFixedWidth(70)
-    self._mb_unit = QSpinBox(); self._mb_unit.setRange(1, 247); self._mb_unit.setValue(get_gui_int_default("protocol_hub.modbus_unit_id"))
+    self._mb_unit = QSpinBox()
+    self._mb_unit.setRange(1, 247)
+    self._mb_unit.setValue(get_gui_int_default("protocol_hub.modbus_unit_id"))
     self._mb_unit.setFixedWidth(60)
-    self._mb_timeout = QDoubleSpinBox(); self._mb_timeout.setRange(0.5, 30); self._mb_timeout.setValue(get_gui_float_default("protocol_hub.modbus_timeout_sec"))
+    self._mb_timeout = QDoubleSpinBox()
+    self._mb_timeout.setRange(0.5, 30)
+    self._mb_timeout.setValue(
+        get_gui_float_default("protocol_hub.modbus_timeout_sec")
+    )
     self._mb_timeout.setFixedWidth(60)
 
     for label, w_ in [("主机:", self._mb_host), ("端口:", self._mb_port),
@@ -80,7 +91,6 @@ def _make_modbus_tab(self) -> QWidget:
     cf.addWidget(self._mb_connect_btn)
     cf.addWidget(self._mb_disconnect_btn)
     cf.addWidget(self._mb_status_lbl)
-    cf.addStretch()
     layout.addWidget(conn_box)
 
     splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -91,16 +101,21 @@ def _make_modbus_tab(self) -> QWidget:
     read_panel = QGroupBox("读取寄存器")
     read_panel.setStyleSheet(self._group_style())
     rl = QVBoxLayout(read_panel)
-    rh = QHBoxLayout(); rh.setSpacing(8)
+    rh = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._mb_fc_sel = QComboBox()
     self._mb_fc_sel.addItems(["FC03 保持寄存器", "FC04 输入寄存器",
                                "FC01 线圈状态", "FC02 离散量输入"])
     self._mb_fc_sel.setFixedWidth(160)
     self._apply_input_style(self._mb_fc_sel)
-    self._mb_read_addr = QSpinBox(); self._mb_read_addr.setRange(0, 65535)
+    self._mb_read_addr = QSpinBox()
+    self._mb_read_addr.setRange(0, 65535)
     self._mb_read_addr.setFixedWidth(70)
     self._apply_input_style(self._mb_read_addr)
-    self._mb_read_cnt = QSpinBox(); self._mb_read_cnt.setRange(1, 125); self._mb_read_cnt.setValue(get_gui_int_default("protocol_hub.modbus_read_count"))
+    self._mb_read_cnt = QSpinBox()
+    self._mb_read_cnt.setRange(1, 125)
+    self._mb_read_cnt.setValue(
+        get_gui_int_default("protocol_hub.modbus_read_count")
+    )
     self._mb_read_cnt.setFixedWidth(60)
     self._apply_input_style(self._mb_read_cnt)
     read_btn = self._btn("读取一次", _CYAN)
@@ -109,8 +124,12 @@ def _make_modbus_tab(self) -> QWidget:
     self._poll_cb = QCheckBox("自动轮询")
     self._poll_cb.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 11px;")
     self._poll_cb.toggled.connect(self._on_poll_toggle)
-    self._poll_interval = QSpinBox(); self._poll_interval.setRange(500, 60000)
-    self._poll_interval.setValue(get_gui_int_default("protocol_hub.modbus_poll_interval_ms")); self._poll_interval.setSuffix(" ms")
+    self._poll_interval = QSpinBox()
+    self._poll_interval.setRange(500, 60000)
+    self._poll_interval.setValue(
+        get_gui_int_default("protocol_hub.modbus_poll_interval_ms")
+    )
+    self._poll_interval.setSuffix(" ms")
     self._poll_interval.setFixedWidth(90)
     self._apply_input_style(self._poll_interval)
 
@@ -121,7 +140,6 @@ def _make_modbus_tab(self) -> QWidget:
     rh.addWidget(read_btn)
     rh.addWidget(self._poll_cb)
     rh.addWidget(self._poll_interval)
-    rh.addStretch()
     rl.addLayout(rh)
 
     # 结果表格
@@ -151,7 +169,8 @@ def _make_modbus_tab(self) -> QWidget:
     self._mb_write_fc = QComboBox()
     self._mb_write_fc.addItems(["FC06 写单个寄存器", "FC16 写多个寄存器", "FC05 写单个线圈"])
     self._apply_input_style(self._mb_write_fc)
-    self._mb_write_addr = QSpinBox(); self._mb_write_addr.setRange(0, 65535)
+    self._mb_write_addr = QSpinBox()
+    self._mb_write_addr.setRange(0, 65535)
     self._apply_input_style(self._mb_write_addr)
     self._mb_write_val = QLineEdit(str(get_gui_default("protocol_hub.modbus_write_value")))
     self._mb_write_val.setPlaceholderText("单个值，或多值用逗号分隔（如 100,200,300）")
@@ -187,26 +206,44 @@ def _make_mqtt_tab(self) -> QWidget:
     # 连接配置
     conn_box = QGroupBox("MQTT 连接配置")
     conn_box.setStyleSheet(self._group_style())
-    ch = QHBoxLayout(conn_box)
+    ch = ResponsiveFlowLayout(conn_box, horizontal_spacing=10, vertical_spacing=8)
+    ch.setContentsMargins(12, 12, 12, 12)
 
     self._mq_host = QLineEdit(str(get_gui_default("protocol_hub.mqtt_host")))
     self._mq_host.setFixedWidth(130)
-    self._mq_port = QSpinBox(); self._mq_port.setRange(1, 65535); self._mq_port.setValue(get_gui_int_default("protocol_hub.mqtt_port"))
+    self._mq_port = QSpinBox()
+    self._mq_port.setRange(1, 65535)
+    self._mq_port.setValue(get_gui_int_default("protocol_hub.mqtt_port"))
     self._mq_port.setFixedWidth(70)
     self._mq_client_id = QLineEdit(str(get_gui_default("protocol_hub.mqtt_client_id")))
     self._mq_client_id.setFixedWidth(120)
-    self._mq_user = QLineEdit(); self._mq_user.setPlaceholderText("用户名（可选）")
+    self._mq_user = QLineEdit()
+    self._mq_user.setPlaceholderText("用户名（可选）")
     self._mq_user.setFixedWidth(100)
-    self._mq_pass = QLineEdit(); self._mq_pass.setEchoMode(QLineEdit.EchoMode.Password)
+    self._mq_pass = QLineEdit()
+    self._mq_pass.setEchoMode(QLineEdit.EchoMode.Password)
     self._mq_pass.setPlaceholderText("密码（可选）")
     self._mq_pass.setFixedWidth(100)
+    self._mq_tls = QCheckBox("TLS")
+    self._mq_tls.setChecked(bool(mqtt_defaults().get("use_tls", False)))
 
-    for label, w_ in [("Broker 地址:", self._mq_host), ("端口:", self._mq_port),
-                       ("客户端 ID:", self._mq_client_id),
-                       ("用户名:", self._mq_user), ("密码:", self._mq_pass)]:
-        ch.addWidget(QLabel(label))
-        ch.addWidget(w_)
+    for label, w_ in [
+        ("Broker 地址:", self._mq_host),
+        ("端口:", self._mq_port),
+        ("客户端 ID:", self._mq_client_id),
+        ("用户名:", self._mq_user),
+        ("密码:", self._mq_pass),
+    ]:
+        field = QWidget()
+        field.setObjectName("MQTTConnectionField")
+        field_layout = QHBoxLayout(field)
+        field_layout.setContentsMargins(0, 0, 0, 0)
+        field_layout.setSpacing(5)
+        field_layout.addWidget(QLabel(label))
+        field_layout.addWidget(w_)
+        ch.addWidget(field)
         self._apply_input_style(w_)
+    ch.addWidget(self._mq_tls)
 
     self._mq_connect_btn = self._btn("连接", _SUCCESS)
     self._mq_connect_btn.setFixedWidth(70)
@@ -219,7 +256,6 @@ def _make_mqtt_tab(self) -> QWidget:
     ch.addWidget(self._mq_connect_btn)
     ch.addWidget(self._mq_disconnect_btn)
     ch.addWidget(self._mq_status_lbl)
-    ch.addStretch()
     layout.addWidget(conn_box)
 
     # 订阅/发布 并排
@@ -252,12 +288,13 @@ def _make_mqtt_tab(self) -> QWidget:
             font-size: 11px; font-family: 'Cascadia Code', 'Consolas', 'Courier New'; }}
     """)
     pl.addWidget(self._mq_pub_payload)
-    pub_row = QHBoxLayout()
+    pub_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     fmt_btn = self._btn("格式化 JSON", _INDIGO)
     fmt_btn.clicked.connect(self._on_format_json)
     send_btn = self._btn("▶ 发布", _ORANGE)
     send_btn.clicked.connect(self._on_mqtt_publish)
-    pub_row.addWidget(fmt_btn); pub_row.addWidget(send_btn); pub_row.addStretch()
+    pub_row.addWidget(fmt_btn)
+    pub_row.addWidget(send_btn)
     pl.addLayout(pub_row)
     pl.addWidget(QLabel("发布历史:"))
     self._mq_pub_log = QTextEdit()
@@ -274,7 +311,7 @@ def _make_mqtt_tab(self) -> QWidget:
     sub_box = QGroupBox("订阅 & 消息接收")
     sub_box.setStyleSheet(self._group_style())
     sl = QVBoxLayout(sub_box)
-    sh = QHBoxLayout()
+    sh = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._mq_sub_topic = QLineEdit(str(get_gui_default("protocol_hub.mqtt_subscribe_topic")))
     self._apply_input_style(self._mq_sub_topic)
     sub_btn = self._btn("订阅", _SUCCESS)

@@ -113,7 +113,10 @@ def test_dataset_splitter_validates_sources_and_rates_without_mutation(
     splitter.logger = logger
 
     assert splitter.load_and_match_files() == ([], [], [])
-    assert any("图片目录不存在" in message for message in logger.error_messages)
+    assert any(
+        "Image directory does not exist" in message
+        for message in logger.error_messages
+    )
 
     matched = [
         ("a", "a.jpg", "a.txt"),
@@ -129,7 +132,7 @@ def test_dataset_splitter_validates_sources_and_rates_without_mutation(
         splitter.split_data(matched, float("nan"), 0.5, 0.5)
     with pytest.raises(ValueError, match="non-negative"):
         splitter.split_data(matched, -0.1, 0.6, 0.5)
-    with pytest.raises(ValueError, match="1.0"):
+    with pytest.raises(ValueError, match=r"1\.0"):
         splitter.split_data(matched, 0.6, 0.6, 0.0)
 
     train, val, test = splitter.split_data(

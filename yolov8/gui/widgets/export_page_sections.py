@@ -98,6 +98,11 @@ def _build_ui(self) -> None:
     header.setObjectName("SubHeader")
     result_layout.addWidget(header)
 
+    self._result_status_lbl = QLabel("Ready")
+    self._result_status_lbl.setObjectName("MutedText")
+    self._result_status_lbl.setWordWrap(True)
+    result_layout.addWidget(self._result_status_lbl)
+
     self._result_path_lbl = QLabel("—")
     self._result_path_lbl.setObjectName("NormalText")
     self._result_path_lbl.setWordWrap(True)

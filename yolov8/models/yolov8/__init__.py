@@ -32,6 +32,10 @@ __all__ = [
     "PoseModel",
     "ClassificationModel",
     "BaseModel",
+    "OBBModel",
+    "RTDETRDetectionModel",
+    "WorldModel",
+    "YOLOv10DetectionModel",
     # Modules
     "Detect",
     "Segment",

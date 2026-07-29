@@ -24,6 +24,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Any, Optional
 
+from yolov8.utils.common.process_utils import resolve_executable
 from yolov8.utils.inference_config import DEFAULT_MODEL_PATH, get_inference_model_path
 
 logger = logging.getLogger(__name__)
@@ -35,21 +36,35 @@ def _get_gpu_utilization() -> float:
     具备多重降级兜底设计，保证在无 nvml 或 CPU 模式下亦能安全运行。
     """
     # 1. 优先尝试 NVIDIA nvml
+    pynvml = None
+    nvml_initialized = False
     try:
         import pynvml
         pynvml.nvmlInit()
+        nvml_initialized = True
         handle = pynvml.nvmlDeviceGetHandleByIndex(0)
         rates = pynvml.nvmlDeviceGetUtilizationRates(handle)
-        pynvml.nvmlShutdown()
         return float(rates.gpu)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[AutoFinetune] NVML GPU utilization probe failed: %s", exc)
+    finally:
+        if nvml_initialized and pynvml is not None:
+            try:
+                pynvml.nvmlShutdown()
+            except Exception as exc:
+                logger.debug("[AutoFinetune] NVML shutdown failed: %s", exc)
 
     # 2. 降级尝试 nvidia-smi 命令行
     try:
         # 仅查询 GPU 使用率数值，去除了 header 和 units
-        res = subprocess.run(
-            ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
+        nvidia_smi = resolve_executable("nvidia-smi")
+        res = subprocess.run(  # noqa: S603 - resolved executable, fixed arguments
+            [
+                nvidia_smi,
+                "--query-gpu=utilization.gpu",
+                "--format=csv,noheader,nounits",
+                "--id=0",
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -58,8 +73,8 @@ def _get_gpu_utilization() -> float:
         val = res.stdout.strip()
         if val.isdigit():
             return float(val)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[AutoFinetune] nvidia-smi GPU utilization probe failed: %s", exc)
 
     # 3. 兜底返回 0.0%（如 CPU 或不支持 CUDA 设备），免去闪退风险，保护生产环境
     return 0.0
@@ -284,7 +299,9 @@ class AutoFinetuneExecutor:
         
         try:
             self._is_running_train = True
-            process_res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            process_res = subprocess.run(  # noqa: S603 - sys.executable and fixed module
+                cmd, capture_output=True, text=True, check=False
+            )
             self._is_running_train = False
 
             if process_res.returncode != 0:

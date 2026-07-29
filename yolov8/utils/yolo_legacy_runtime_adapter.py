@@ -3,11 +3,15 @@
 """Ultralytics-style adapter for legacy YOLO runtimes."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import sys
 from typing import Any
 
 from yolov8.utils.yolo_legacy_runtime_results import LegacyRuntimeInfo
+
+
+logger = logging.getLogger(__name__)
 
 
 def _facade():
@@ -21,24 +25,38 @@ class LegacyPredictAdapter:
         self._next_track_id = 1
         self._track_state: dict[int, tuple[float, float]] = {}
 
-    def _coerce_source(self, source: Any) -> Any:
+    def _coerce_source(self, source: Any) -> tuple[Any, Path | None]:
         if isinstance(source, (str, Path, list, tuple, set)):
-            return source
+            return source, None
+
+        import numpy as np
+
+        if not isinstance(source, np.ndarray):
+            return source, None
+
+        temp_path: Path | None = None
         try:
             import cv2
-            import numpy as np
             import tempfile
             from uuid import uuid4
 
-            if isinstance(source, np.ndarray):
-                temp_dir = Path(tempfile.gettempdir()) / "yolov8_legacy_predict_frames"
-                temp_dir.mkdir(parents=True, exist_ok=True)
-                temp_path = temp_dir / f"{uuid4().hex}.jpg"
-                cv2.imwrite(str(temp_path), source)
-                return str(temp_path)
+            temp_dir = Path(tempfile.gettempdir()) / "yolov8_legacy_predict_frames"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            temp_path = temp_dir / f"{uuid4().hex}.jpg"
+            if not cv2.imwrite(str(temp_path), source):
+                raise OSError(f"Failed to encode legacy prediction frame: {temp_path}")
+            return str(temp_path), temp_path
         except Exception:
-            pass
-        return source
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning(
+                        "Unable to remove failed legacy prediction frame %s",
+                        temp_path,
+                        exc_info=True,
+                    )
+            raise
 
     def predict(
         self,
@@ -56,18 +74,30 @@ class LegacyPredictAdapter:
             if verbose:
                 print(line)
 
-        result = _facade().run_legacy_prediction(
-            self.runtime,
-            weights=self.weights,
-            source=self._coerce_source(source),
-            imgsz=imgsz,
-            conf=conf,
-            iou=iou,
-            device=device,
-            save=save,
-            on_line=_forward if verbose else None,
-        )
-        return result.results
+        coerced_source, temp_path = self._coerce_source(source)
+        try:
+            result = _facade().run_legacy_prediction(
+                self.runtime,
+                weights=self.weights,
+                source=coerced_source,
+                imgsz=imgsz,
+                conf=conf,
+                iou=iou,
+                device=device,
+                save=save,
+                on_line=_forward if verbose else None,
+            )
+            return result.results
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning(
+                        "Unable to remove legacy prediction frame %s",
+                        temp_path,
+                        exc_info=True,
+                    )
 
     def _assign_track_ids(self, result: Any, *, persist: bool) -> None:
         if getattr(result, "task_type", "") == "classify":
@@ -149,6 +179,8 @@ class LegacyPredictAdapter:
             export_format=format,
             device=device,
             half=half,
+            run_name=str(_.get("run_name") or ""),
+            project_dir=str(_.get("project_dir") or ""),
             on_line=_forward if verbose else None,
         )
         return result.path

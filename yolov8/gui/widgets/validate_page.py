@@ -9,6 +9,8 @@
     将 IoU 低于阈值（漏检/误检）的图片复制到指定目录，
     供难例复核页和气象增强面板继续处理。
 """
+# Split modules resolve injected dependencies through this host module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import logging
@@ -16,12 +18,11 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFileDialog,
     QLabel,
     QPushButton,
-    QTableWidgetItem,
     QWidget,
 )
 
@@ -39,6 +40,7 @@ from yolov8.gui.widgets.validate_page_mixins import ValidatePageBehaviorMixin
 from yolov8.utils.model_artifacts import (
     find_preferred_trained_model,
     record_model_validation_result,
+    resolve_available_model_path,
     resolve_unified_model_dir,
 )
 from yolov8.utils.yolo_family_adapter import (
@@ -47,6 +49,7 @@ from yolov8.utils.yolo_family_adapter import (
     build_model_profile,
     default_validation_metric_cards,
     format_validation_summary,
+    infer_model_family,
     infer_model_task_type,
     profile_from_metrics,
     task_prefers_directory_dataset,

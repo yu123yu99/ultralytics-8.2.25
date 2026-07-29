@@ -19,6 +19,7 @@ import threading
 from typing import Dict, Any, Optional
 
 from yolov8.utils.common.event_bus import event_bus, SystemEvent
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
 from yolov8.utils.config import get_config_manager
 
 logger = logging.getLogger(__name__)
@@ -137,14 +138,14 @@ class AlertNotifier:
         """发送 JSON POST Webhook 请求"""
         try:
             req_data = json.dumps(data).encode("utf-8")
-            req = urllib.request.Request(
+            req = build_http_request(
                 url,
                 data=req_data,
                 headers={"Content-Type": "application/json"}
             )
             # 设置从配置中读取的超时值，防止阻塞线程
             timeout = float(self._cfg_get("self_healing.alert.webhook_timeout_sec", 3.0))
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            with open_http_url(req, timeout=timeout) as response:
                 status = response.getcode()
                 logger.debug(f"[AlertNotifier] Webhook 发送成功，状态码: {status}")
         except urllib.error.URLError as e:
@@ -155,5 +156,15 @@ class AlertNotifier:
             logger.error(f"[AlertNotifier] 发送 Webhook 出现未知错误: {e}")
 
 
-# 全局单例
-alert_notifier = AlertNotifier()
+def get_alert_notifier() -> AlertNotifier:
+    """Return the notifier singleton without initializing it at module import."""
+
+    return AlertNotifier()
+
+
+def __getattr__(name: str):
+    """Preserve the legacy module-level singleton as a lazy attribute."""
+
+    if name == "alert_notifier":
+        return get_alert_notifier()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

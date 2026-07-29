@@ -1,5 +1,6 @@
 import torch
 import yaml
+from packaging.version import InvalidVersion, Version
 
 
 def yaml_load(file="data.yaml", append_filename=False):
@@ -23,19 +24,29 @@ def yaml_load(file="data.yaml", append_filename=False):
     return {}
 
 
+def is_torch_version_at_least(
+    required: str,
+    *,
+    installed: str | None = None,
+) -> bool:
+    """Compare Torch versions using PEP 440 semantics, including local CUDA tags."""
+    try:
+        return Version(installed or torch.__version__) >= Version(required)
+    except InvalidVersion:
+        return False
+
+
 # Torch version check
-TORCH_1_10 = torch.__version__ >= "1.10.0"
+TORCH_1_10 = is_torch_version_at_least("1.10.0")
 
 
-def yaml_save(file="data.yaml", data={}):
+def yaml_save(file="data.yaml", data=None):
     """
     Save YAML data to a file.
     Args:
         file (str, optional): File name. Default is 'data.yaml'.
         data (dict): Data to save in YAML format.
     """
-    import os
-
     if data is None:
         data = {}
     file = str(file)
@@ -50,7 +61,8 @@ def events(args=None):
     """
     No-op placeholder for ultralytics.hub.utils.events
     """
-    pass
+    del args
+    return None
 
 
 class Silence(torch.nn.Module):

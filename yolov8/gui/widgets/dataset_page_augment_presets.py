@@ -74,7 +74,7 @@ def _save_augmentation_preset(self) -> None:
     payload = self._current_augmentation_preset_payload()
     name = self._a_preset_name_edit.text().strip() or self._a_preset_combo.currentText().strip()
     if not name or name == "请选择预设":
-        _augment_tabs_facade().ToastNotification.show_message("请先填写预设名称。", level="WARN")
+        _augment_tabs_facade()._show_dataset_augment_toast("请先填写预设名称。", "WARN")
         return
     record = _augment_tabs_facade().save_dataset_augmentation_preset(
         name,
@@ -98,18 +98,18 @@ def _save_augmentation_preset(self) -> None:
             ]
         )
     )
-    _augment_tabs_facade().ToastNotification.show_message("增强预设已保存。", level="OK")
+    _augment_tabs_facade()._show_dataset_augment_toast("增强预设已保存。", "OK")
 
 
 def _apply_augmentation_preset(self) -> None:
     preset_id = str(self._a_preset_combo.currentData() or "")
     if not preset_id:
-        _augment_tabs_facade().ToastNotification.show_message("请先选择一个增强预设。", level="WARN")
+        _augment_tabs_facade()._show_dataset_augment_toast("请先选择一个增强预设。", "WARN")
         return
     presets = {item.preset_id: item for item in _augment_tabs_facade().list_dataset_augmentation_presets()}
     record = presets.get(preset_id)
     if record is None:
-        _augment_tabs_facade().ToastNotification.show_message("未找到选中的增强预设。", level="ERROR")
+        _augment_tabs_facade()._show_dataset_augment_toast("未找到选中的增强预设。", "ERROR")
         return
     task_index = self._a_task_type_combo.findData(record.task_type)
     if task_index >= 0:
@@ -133,13 +133,13 @@ def _apply_augmentation_preset(self) -> None:
             ]
         )
     )
-    _augment_tabs_facade().ToastNotification.show_message("增强预设已套用。", level="OK")
+    _augment_tabs_facade()._show_dataset_augment_toast("增强预设已套用。", "OK")
 
 
 def _compare_augmentation_preset(self) -> None:
     preset_id = str(self._a_preset_combo.currentData() or "")
     if not preset_id:
-        _augment_tabs_facade().ToastNotification.show_message("请先选择一个增强预设。", level="WARN")
+        _augment_tabs_facade()._show_dataset_augment_toast("请先选择一个增强预设。", "WARN")
         return
     payload = self._current_augmentation_preset_payload()
     result = _augment_tabs_facade().compare_dataset_augmentation_preset(

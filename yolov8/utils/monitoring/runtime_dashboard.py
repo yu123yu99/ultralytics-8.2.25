@@ -8,7 +8,7 @@ import time
 import threading
 import psutil
 from typing import Dict, List, Any, Optional, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from collections import deque
 import logging
@@ -394,7 +394,7 @@ if __name__ == "__main__":
 
     try:
         # 模拟推理
-        for i in range(30):
+        for _ in range(30):
             dashboard.record_inference(0.033)  # 30 FPS
             time.sleep(0.033)
     finally:

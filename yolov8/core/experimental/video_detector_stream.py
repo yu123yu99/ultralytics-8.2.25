@@ -1,18 +1,25 @@
-import cv2
+"""OpenCV stream and writer ownership for single-video detection."""
+
+from __future__ import annotations
+
 import os
-import time
-import threading
 import queue
+import threading
+import time
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any, Union
+from typing import Any, Optional
+
+import cv2
+
 from yolov8.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+
 class VideoStreamHandler:
-    """专门负责视频 I/O、重连和编码器管理的类"""
-    
-    def __init__(self, config_manager, path_helper):
+    """Own one capture and one optional writer."""
+
+    def __init__(self, config_manager, path_helper) -> None:
         self.config = config_manager
         self.path_helper = path_helper
         self.cap = None
@@ -20,148 +27,216 @@ class VideoStreamHandler:
         self.is_webcam = False
         self.video_name = ""
 
-    def open_source(self, video_path: str) -> Tuple[cv2.VideoCapture, str, bool]:
-        """打开视频源，支持重试机制"""
+    def open_source(self, video_path: str | None):
+        """Open a file or camera source using configured retry behavior."""
         from yolov8.utils.common.retry import retry
-        default_source = self.config.get("video.default_source", default="0")
 
-        @retry(max_attempts=3, initial_delay=1.0, backoff="exponential")
+        configured_source = self.config.get("inference.source", None)
+        if configured_source in (None, ""):
+            configured_source = self.config.get("video.default_source", "")
+        source = str(video_path if video_path not in (None, "") else configured_source).strip()
+        if not source:
+            raise ValueError("video source must not be empty")
+        max_attempts = int(self.config.get("video.open_retry_attempts"))
+        initial_delay = float(
+            self.config.get("video.open_retry_initial_delay_seconds")
+        )
+        if max_attempts < 1 or initial_delay < 0:
+            raise ValueError("video source retry configuration is invalid")
+
+        @retry(
+            max_attempts=max_attempts,
+            initial_delay=initial_delay,
+            backoff="exponential",
+        )
         def _open():
-            # 🔴 实施：引入硬件加速嗅探 (针对大规模服务器优化)
-            hw_accel = self.config.get("video.hardware_acceleration", default="auto")
+            hardware_acceleration = str(
+                self.config.get("video.hardware_acceleration")
+            ).lower()
             api_preference = cv2.CAP_ANY
-            
-            if hw_accel == "cuda" or (hw_accel == "auto" and os.name != "nt"):
-                 # Linux 下优先尝试 FFMPEG + CUDA
-                 api_preference = cv2.CAP_FFMPEG
-            
-            if video_path == "0" or video_path == default_source:
-                source_id = int(self.config.get("webcam.device_id", default=0))
-                cap = cv2.VideoCapture(source_id)
-                v_name = "webcam"
-                is_cam = True
+            if hardware_acceleration == "cuda" or (
+                hardware_acceleration == "auto" and os.name != "nt"
+            ):
+                api_preference = cv2.CAP_FFMPEG
+
+            is_camera = source.isdigit()
+            if is_camera:
+                source_id = int(source)
+                capture = cv2.VideoCapture(source_id)
+                video_name = f"webcam_{source_id}"
             else:
-                cap = cv2.VideoCapture(video_path, api_preference)
-                # 如果指定了硬件加速，尝试注入后端参数 (OpenCV 4.x+)
-                if hw_accel in ["cuda", "cuvid"]:
-                    cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY)
-                
-                v_name = Path(video_path).stem
-                is_cam = False
+                capture = cv2.VideoCapture(source, api_preference)
+                if hardware_acceleration in {"cuda", "cuvid"}:
+                    capture.set(
+                        cv2.CAP_PROP_HW_ACCELERATION,
+                        cv2.VIDEO_ACCELERATION_ANY,
+                    )
+                video_name = Path(source).stem
 
-            if not cap.isOpened():
-                raise ConnectionError(f"无法打开视频源: {video_path}")
-            return cap, v_name, is_cam
+            if not capture.isOpened():
+                capture.release()
+                raise ConnectionError(f"unable to open video source: {source}")
+            return capture, video_name, is_camera
 
+        if self.cap is not None:
+            self.cap.release()
         self.cap, self.video_name, self.is_webcam = _open()
         return self.cap, self.video_name, self.is_webcam
 
-    def get_video_info(self):
-        """获取当前视频源的元数据"""
-        if not self.cap:
+    def get_video_info(self) -> tuple[int, int, int, int]:
+        if self.cap is None:
             return 0, 0, 0, 0
         fps = int(self.cap.get(cv2.CAP_PROP_FPS))
+        if fps <= 0:
+            fps = int(self.config.get("video.fps"))
         width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
         return fps, width, height, total_frames
 
-    def setup_writer(self, output_path: str, width: int, height: int, fps: int, fourcc_str: Optional[str] = None):
-        """根据 OS 和配置设置视频写入器"""
+    def setup_writer(
+        self,
+        output_path: str,
+        width: int,
+        height: int,
+        fps: int,
+        fourcc_str: Optional[str] = None,
+    ):
+        """Create a validated writer and raise when the backend rejects it."""
         if not output_path:
             return None
+        width = int(width)
+        height = int(height)
+        if width <= 0 or height <= 0:
+            raise ValueError("video writer dimensions must be positive")
 
         if fourcc_str is None:
-            if os.name == "nt":
-                fourcc_str = self.config.get("video.encoders.windows", default="mp4v")
-            else:
-                fourcc_str = self.config.get("video.encoders.linux", default="mp4v")
-        
-        try:
-            fourcc_code = cv2.VideoWriter_fourcc(*fourcc_str)
-            webcam_fps = self.config.get("video.webcam_fps", default=30.0)
-            target_fps = fps if not self.is_webcam else webcam_fps
-            self.out = cv2.VideoWriter(output_path, fourcc_code, target_fps, (width, height))
-            return self.out
-        except Exception as e:
-            logger.warning(f"无法创建视频写入器: {e}")
-            return None
+            platform_name = "windows" if os.name == "nt" else "linux"
+            fourcc_str = self.config.get(f"video.encoders.{platform_name}", None)
+            if not fourcc_str:
+                fourcc_str = self.config.get("video.codec")
+        codec = str(fourcc_str)
+        if len(codec) != 4:
+            raise ValueError("video codec must contain exactly four characters")
 
-    def release(self):
-        """释放所有 OpenCV 资源"""
-        if self.cap:
-            self.cap.release()
-        if self.out:
+        target = Path(output_path).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target_fps = (
+            float(self.config.get("webcam.fps", self.config.get("video.fps")))
+            if self.is_webcam
+            else float(fps)
+        )
+        if target_fps <= 0:
+            raise ValueError("video writer FPS must be positive")
+
+        writer = cv2.VideoWriter(
+            str(target),
+            cv2.VideoWriter_fourcc(*codec),
+            target_fps,
+            (width, height),
+        )
+        if not writer.isOpened():
+            writer.release()
+            raise RuntimeError(f"video writer failed to open: {target}")
+        if self.out is not None:
             self.out.release()
-        cv2.destroyAllWindows()
+        self.out = writer
+        return writer
+
+    def release(self) -> None:
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        if self.out is not None:
+            self.out.release()
+            self.out = None
+        try:
+            cv2.destroyAllWindows()
+        except cv2.error as exc:
+            logger.debug("OpenCV window cleanup skipped: %s", exc)
+
 
 class QueuedVideoStreamHandler(VideoStreamHandler):
-    """
-    [高并发增强] 生产者-消费者模式视频流处理器。
-    通过后台线程预读帧到队列，解决 I/O 阻塞主推理循环的问题。
-    """
-    
-    def __init__(self, config_manager, path_helper, queue_size: int = 128):
+    """Background capture reader with bounded backpressure."""
+
+    def __init__(
+        self,
+        config_manager,
+        path_helper,
+        queue_size: int | None = None,
+    ) -> None:
         super().__init__(config_manager, path_helper)
-        self.frame_queue = queue.Queue(maxsize=queue_size)
+        configured_size = int(self.config.get("video.queue_size"))
+        resolved_size = configured_size if queue_size is None else int(queue_size)
+        if resolved_size < 1:
+            raise ValueError("video queue size must be positive")
+        self.frame_queue: queue.Queue[Any] = queue.Queue(maxsize=resolved_size)
         self.stop_event = threading.Event()
-        self.read_thread = None
+        self.read_thread: threading.Thread | None = None
         self.last_frame = None
         self.is_running = False
 
-    def start_reading(self, video_path: str):
-        """启动后台读取线程"""
+    def start_reading(self, video_path: str) -> None:
+        if self.read_thread is not None and self.read_thread.is_alive():
+            return
+        self.stop_event.clear()
         self.open_source(video_path)
         self.is_running = True
         self.read_thread = threading.Thread(target=self._read_worker, daemon=True)
         self.read_thread.start()
-        logger.info(f"[QueuedVideoStreamHandler] 异步读取线程已启动: {video_path}")
+        logger.info("Queued video reader started: %s", video_path)
 
-    def _read_worker(self):
-        """后台读取工作循环 (🔴 增强：引入自适应背压逻辑)"""
-        while not self.stop_event.is_set():
-            if self.cap and self.cap.isOpened():
-                # 背压检测：如果队列积压严重（超过 80%），则主动 Sleep 降低 CPU/内存压力
+    def _read_worker(self) -> None:
+        threshold = float(self.config.get("video.queue_backpressure_threshold"))
+        webcam_sleep = float(
+            self.config.get("video.queue_webcam_backpressure_sleep_seconds")
+        )
+        file_sleep = float(
+            self.config.get("video.queue_file_backpressure_sleep_seconds")
+        )
+        put_timeout = float(self.config.get("video.queue_put_timeout_seconds"))
+        try:
+            while not self.stop_event.is_set():
+                if self.cap is None or not self.cap.isOpened():
+                    time.sleep(file_sleep)
+                    continue
                 fill_rate = self.frame_queue.qsize() / self.frame_queue.maxsize
-                if fill_rate > 0.8:
-                    time.sleep(0.01 if self.is_webcam else 0.05) # 实时流微调，文件流重调
-                
+                if fill_rate > threshold:
+                    time.sleep(webcam_sleep if self.is_webcam else file_sleep)
                 ret, frame = self.cap.read()
                 if not ret:
-                    logger.info("视频读取结束或中断")
-                    self.is_running = False
                     break
-                
-                # 如果是实时流（摄像头/RTSP），当队列满时直接丢弃最老的一帧，保证低延迟
                 if self.is_webcam and self.frame_queue.full():
                     try:
                         self.frame_queue.get_nowait()
                     except queue.Empty:
                         pass
-                
                 try:
-                    # 对于非实时流，put 会在队列满时阻塞，天然形成反压
-                    self.frame_queue.put(frame, timeout=2.0)
+                    self.frame_queue.put(frame, timeout=put_timeout)
                 except queue.Full:
-                    logger.warning("[Backpressure] 视频帧队列溢出，跳帧中...")
-                    continue
-            else:
-                time.sleep(0.1)
+                    logger.warning("Video frame queue is full; dropping one frame")
+        finally:
+            self.is_running = False
 
-    def read_frame(self) -> Tuple[bool, Optional[Any]]:
-        """从队列中获取一帧"""
+    def read_frame(self) -> tuple[bool, Optional[Any]]:
+        timeout = float(self.config.get("video.queue_read_timeout_seconds"))
         try:
-            frame = self.frame_queue.get(timeout=2.0)
-            return True, frame
+            return True, self.frame_queue.get(timeout=timeout)
         except queue.Empty:
             return False, None
 
-    def release(self):
-        """释放资源并停止线程"""
+    def release(self) -> None:
         self.stop_event.set()
-        if self.read_thread:
-            self.read_thread.join(timeout=1.0)
+        if self.read_thread is not None:
+            timeout = float(self.config.get("video.queue_join_timeout_seconds"))
+            self.read_thread.join(timeout=timeout)
+            if self.read_thread.is_alive():
+                logger.warning("Queued video reader did not stop within %.2f seconds", timeout)
+        self.read_thread = None
         super().release()
         with self.frame_queue.mutex:
             self.frame_queue.queue.clear()
-        logger.info("[QueuedVideoStreamHandler] 异步处理器已释放")
+        self.is_running = False
+
+
+__all__ = ["QueuedVideoStreamHandler", "VideoStreamHandler"]

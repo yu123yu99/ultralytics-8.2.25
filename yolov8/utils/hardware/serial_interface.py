@@ -6,8 +6,7 @@
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional
-import time
+from typing import List, Dict, Any
 
 class AbstractSerialDevice(ABC):
     """

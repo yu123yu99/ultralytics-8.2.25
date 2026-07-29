@@ -4,7 +4,15 @@
 
 from __future__ import annotations
 
-from yolov8.gui.widgets.train_page_helpers_common import *  # noqa: F403
+from yolov8.gui.widgets.train_page_helpers_common import (
+    QEasingCurve,
+    QHBoxLayout,
+    QPropertyAnimation,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+    Qt,
+)
 
 class _CollapsibleSection(QWidget):
     """带动画的可折叠 Section 容器。"""

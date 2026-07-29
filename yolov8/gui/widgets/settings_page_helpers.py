@@ -3,14 +3,17 @@
 """Helper utilities extracted from SettingsPage."""
 from __future__ import annotations
 
+from threading import Event
+
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QGroupBox
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.utils.yolo_ecosystem_runtime import (
-    install_all_ecosystem_runtimes,
+    EXTERNAL_YOLO_FAMILIES,
     install_ecosystem_runtime,
 )
+from yolov8.utils.ppyoloe_runtime import prepare_ppyoloe_runtime
 from yolov8.utils.yolo_legacy_runtime import (
     install_all_legacy_runtimes,
     install_legacy_runtime,
@@ -18,36 +21,8 @@ from yolov8.utils.yolo_legacy_runtime import (
 
 def _make_group(title: str) -> QGroupBox:
     group = QGroupBox(title)
-    group.setStyleSheet(
-        """
-        QGroupBox {
-            border: 1px solid #30363D;
-            border-radius: 6px;
-            margin-top: 12px;
-            padding: 10px 12px;
-            color: #6B7280;
-            font-size: 11px;
-            font-weight: 600;
-        }
-        QGroupBox::title {
-            subcontrol-origin: margin;
-            subcontrol-position: top left;
-            padding: 0 8px;
-            color: #9CA3AF;
-            font-size: 12px;
-        }
-    """
-    )
+    group.setObjectName("SettingsGroup")
     return group
-
-
-def _btn_style(color: str) -> str:
-    return (
-        f"QPushButton {{ background: {color}22; color: {color}; border: 1px solid {color}44; "
-        f"border-radius: 5px; padding: 5px 14px; font-size: 12px; }}"
-        f"QPushButton:hover {{ background: {color}44; }}"
-        f"QPushButton:disabled {{ opacity: 0.5; }}"
-    )
 
 
 class _BackupThread(QThread):
@@ -120,6 +95,11 @@ class _EcosystemRuntimeInstallThread(QThread):
     def __init__(self, family: str = "", parent=None):
         super().__init__(parent)
         self._family = family
+        self._stop_event = Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+        self.requestInterruption()
 
     def run(self) -> None:
         config = GUIConfigManager()
@@ -128,7 +108,13 @@ class _EcosystemRuntimeInstallThread(QThread):
             self.progress.emit(message)
 
         try:
-            if self._family:
+            if self._family == "ppyoloe":
+                result = prepare_ppyoloe_runtime(
+                    config=config,
+                    on_step=emit_step,
+                    is_cancelled=self._stop_event.is_set,
+                )
+            elif self._family:
                 result = install_ecosystem_runtime(
                     self._family,
                     config=config,
@@ -136,11 +122,24 @@ class _EcosystemRuntimeInstallThread(QThread):
                     install_requirements=True,
                 )
             else:
-                result = install_all_ecosystem_runtimes(
-                    config=config,
-                    on_step=emit_step,
-                    install_requirements=True,
-                )
+                result = []
+                for family in EXTERNAL_YOLO_FAMILIES:
+                    if self._stop_event.is_set():
+                        break
+                    if family == "ppyoloe":
+                        item = prepare_ppyoloe_runtime(
+                            config=config,
+                            on_step=emit_step,
+                            is_cancelled=self._stop_event.is_set,
+                        )
+                    else:
+                        item = install_ecosystem_runtime(
+                            family,
+                            config=config,
+                            on_step=emit_step,
+                            install_requirements=True,
+                        )
+                    result.append(item)
             self.done.emit(result)
         except Exception as exc:
             self.done.emit(exc)
@@ -151,6 +150,5 @@ __all__ = [
     "_EcosystemRuntimeInstallThread",
     "_LegacyRuntimeInstallThread",
     "_RestoreThread",
-    "_btn_style",
     "_make_group",
 ]

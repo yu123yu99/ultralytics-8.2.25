@@ -6,11 +6,12 @@
   1. Radar3DKalmanFilter - 单点 3D 状态卡尔曼滤波器 (状态: x, y, z, vx, vy, vz)
   2. Radar3DTracker - 维护多个目标的 3D 坐标轨迹，并在帧间进行平滑与生命周期管理
 """
+
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -50,10 +51,10 @@ class Radar3DKalmanFilter:
         self.H[2, 2] = 1.0
 
         # 过程噪声协方差 Q
-        self.Q = np.eye(6, dtype=np.float32) * (process_noise_std ** 2)
+        self.Q = np.eye(6, dtype=np.float32) * (process_noise_std**2)
 
         # 测量噪声协方差 R
-        self.R = np.eye(3, dtype=np.float32) * (measurement_noise_std ** 2)
+        self.R = np.eye(3, dtype=np.float32) * (measurement_noise_std**2)
 
     def initialize(self, x: float, y: float, z: float) -> None:
         """用首次测量初始化滤波器状态"""
@@ -80,8 +81,8 @@ class Radar3DKalmanFilter:
 
         # 更新状态与协方差
         self.X = self.X + np.dot(K, Y)
-        I = np.eye(6, dtype=np.float32)
-        self.P = np.dot(I - np.dot(K, self.H), self.P)
+        identity_matrix = np.eye(6, dtype=np.float32)
+        self.P = np.dot(identity_matrix - np.dot(K, self.H), self.P)
 
         return float(self.X[0, 0]), float(self.X[1, 0]), float(self.X[2, 0])
 
@@ -89,7 +90,7 @@ class Radar3DKalmanFilter:
         """获取当前估计的位置"""
         return float(self.X[0, 0]), float(self.X[1, 0]), float(self.X[2, 0])
 
-    def adjust_measurement_noise(self, z: float, coeff: float = 0.2) -> None:
+    def adjust_measurement_noise(self, z: float, coeff: float) -> None:
         """根据当前深度动态调节 Z 轴方向的测量噪声协方差 R_zz"""
         base_var = self.R[0, 0]
         self.R[2, 2] = base_var * ((1.0 + coeff * max(0.0, z)) ** 2)
@@ -105,11 +106,24 @@ class Radar3DTracker:
         self.process_noise = cfg.get("vision.radar.process_noise", 0.1)
         self.measurement_noise = cfg.get("vision.radar.measurement_noise", 0.3)
         self.max_age = cfg.get("vision.radar.max_track_age", 10)  # 最大丢失帧数
-        self.dist_threshold = cfg.get("vision.radar.assoc_dist_m", 2.0)  # 关联距离阈值 (米)
-        
+        self.dist_threshold = cfg.get(
+            "vision.radar.assoc_dist_m", 2.0
+        )  # 关联距离阈值 (米)
+
         # 调优参数，全部从全局配置中读取
         self.adaptive_assoc = cfg.get("vision.radar.adaptive_assoc", True)
         self.assoc_depth_coeff = cfg.get("vision.radar.assoc_depth_coeff", 0.15)
+        measurement_depth_coeff = cfg.get("vision.radar.measurement_depth_coeff")
+        if isinstance(measurement_depth_coeff, bool):
+            raise ValueError("vision.radar.measurement_depth_coeff must be a non-negative number")
+        try:
+            self.measurement_depth_coeff = float(measurement_depth_coeff)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "vision.radar.measurement_depth_coeff must be a non-negative number"
+            ) from exc
+        if not np.isfinite(self.measurement_depth_coeff) or self.measurement_depth_coeff < 0:
+            raise ValueError("vision.radar.measurement_depth_coeff must be a non-negative number")
         self.weight_x = cfg.get("vision.radar.weight_x", 1.0)
         self.weight_z = cfg.get("vision.radar.weight_z", 0.5)
         self.vel_damping = cfg.get("vision.radar.vel_damping", 0.05)
@@ -154,7 +168,7 @@ class Radar3DTracker:
         """
         with self.lock:
             # 1. 对每个已有的轨迹进行预测，并增加 age
-            for tid, track in list(self.tracks.items()):
+            for _tid, track in list(self.tracks.items()):
                 track["kf"].predict()
                 track["age"] += 1
 
@@ -176,7 +190,9 @@ class Radar3DTracker:
                             vel_damping=self.vel_damping,
                         )
                         kf.initialize(pos["x_m"], pos["y_m"], pos["z_m"])
-                        kf.adjust_measurement_noise(pos["z_m"], self.assoc_depth_coeff)
+                        kf.adjust_measurement_noise(
+                            pos["z_m"], self.measurement_depth_coeff
+                        )
                         self._reserve_external_track_id(input_tid)
                         self.tracks[input_tid] = {
                             "kf": kf,
@@ -187,10 +203,18 @@ class Radar3DTracker:
                     else:
                         # 更新已有
                         pos = det["position_3d"]
-                        self.tracks[input_tid]["kf"].adjust_measurement_noise(pos["z_m"], self.assoc_depth_coeff)
-                        px, py, pz = self.tracks[input_tid]["kf"].update(pos["x_m"], pos["y_m"], pos["z_m"])
+                        self.tracks[input_tid]["kf"].adjust_measurement_noise(
+                            pos["z_m"], self.measurement_depth_coeff
+                        )
+                        px, py, pz = self.tracks[input_tid]["kf"].update(
+                            pos["x_m"], pos["y_m"], pos["z_m"]
+                        )
                         self.tracks[input_tid]["age"] = 0
-                        self.tracks[input_tid]["last_seen_pos"] = {"x_m": px, "y_m": py, "z_m": pz}
+                        self.tracks[input_tid]["last_seen_pos"] = {
+                            "x_m": px,
+                            "y_m": py,
+                            "z_m": pz,
+                        }
 
                     # 回写平滑后的坐标
                     det["position_3d"] = self.tracks[input_tid]["last_seen_pos"]
@@ -213,29 +237,37 @@ class Radar3DTracker:
                 for tid in unmatched_tracks:
                     track = self.tracks[tid]
                     tx, ty, tz = track["kf"].get_position()
-                    
+
                     # 1. 加权 3D 距离计算（对波动较大的 Z 轴给予较小权重，增强容差）
                     dist = np.sqrt(
-                        self.weight_x * (x - tx) ** 2 +
-                        self.weight_x * (y - ty) ** 2 +
-                        self.weight_z * (z - tz) ** 2
+                        self.weight_x * (x - tx) ** 2
+                        + self.weight_x * (y - ty) ** 2
+                        + self.weight_z * (z - tz) ** 2
                     )
-                    
+
                     # 2. 自适应阈值计算（随轨迹深度自适应增大关联范围，以容忍远距离测量噪点）
                     current_threshold = self.dist_threshold
                     if self.adaptive_assoc:
-                        current_threshold = self.dist_threshold * (1.0 + self.assoc_depth_coeff * max(0.0, tz))
-                        
+                        current_threshold = self.dist_threshold * (
+                            1.0 + self.assoc_depth_coeff * max(0.0, tz)
+                        )
+
                     if dist < best_dist and dist < current_threshold:
                         best_dist = dist
                         best_tid = tid
 
                 if best_tid != -1:
                     # 关联成功
-                    self.tracks[best_tid]["kf"].adjust_measurement_noise(z, self.assoc_depth_coeff)
+                    self.tracks[best_tid]["kf"].adjust_measurement_noise(
+                        z, self.measurement_depth_coeff
+                    )
                     px, py, pz = self.tracks[best_tid]["kf"].update(x, y, z)
                     self.tracks[best_tid]["age"] = 0
-                    self.tracks[best_tid]["last_seen_pos"] = {"x_m": px, "y_m": py, "z_m": pz}
+                    self.tracks[best_tid]["last_seen_pos"] = {
+                        "x_m": px,
+                        "y_m": py,
+                        "z_m": pz,
+                    }
                     det["track_id"] = best_tid
                     det["position_3d"] = self.tracks[best_tid]["last_seen_pos"]
                     unmatched_tracks.remove(best_tid)
@@ -249,7 +281,7 @@ class Radar3DTracker:
                         vel_damping=self.vel_damping,
                     )
                     kf.initialize(x, y, z)
-                    kf.adjust_measurement_noise(z, self.assoc_depth_coeff)
+                    kf.adjust_measurement_noise(z, self.measurement_depth_coeff)
                     self.tracks[new_id] = {
                         "kf": kf,
                         "class_name": det.get("class_name", "unknown"),
@@ -266,24 +298,24 @@ class Radar3DTracker:
                     del self.tracks[tid]
 
             # 4. 对于在当前帧“瞬灭”(age > 0) 的活跃轨迹，可通过“余晖”形式补齐，防止雷达点瞬闪
-            results = []
-            for det in detections_3d:
-                results.append(det)
+            results = list(detections_3d)
 
             # 把缺失但尚未被清理的活跃轨迹补齐（余晖渲染）
             for tid, track in self.tracks.items():
                 if 0 < track["age"] <= 3:  # 短期丢失，进行前推预测补齐
                     pred_pos = track["kf"].get_position()
-                    results.append({
-                        "class_name": track["class_name"],
-                        "track_id": tid,
-                        "position_3d": {
-                            "x_m": pred_pos[0],
-                            "y_m": pred_pos[1],
-                            "z_m": pred_pos[2]
-                        },
-                        "confidence": 0.5 * (0.8 ** track["age"]), # 衰减置信度
-                        "is_interpolated": True  # 标记为插值帧
-                    })
+                    results.append(
+                        {
+                            "class_name": track["class_name"],
+                            "track_id": tid,
+                            "position_3d": {
+                                "x_m": pred_pos[0],
+                                "y_m": pred_pos[1],
+                                "z_m": pred_pos[2],
+                            },
+                            "confidence": 0.5 * (0.8 ** track["age"]),  # 衰减置信度
+                            "is_interpolated": True,  # 标记为插值帧
+                        }
+                    )
 
             return results

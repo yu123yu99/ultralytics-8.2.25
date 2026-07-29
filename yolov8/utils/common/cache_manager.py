@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import pickle
 import threading
@@ -25,6 +24,9 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from yolov8.utils.common.hashing import hash_text
+from yolov8.utils.common.safe_pickle import safe_pickle_load
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -32,7 +34,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 try:
-    from yolov8.utils.config import ConfigManager, config as _global_cfg
+    from yolov8.utils.config import config as _global_cfg
 except ImportError:
     _global_cfg = None
 
@@ -209,8 +211,18 @@ class DiskCache(BaseCache):
     # ---------- 内部工具 ----------
 
     def _path_for(self, key: str) -> Path:
-        h = hashlib.md5(key.encode("utf-8")).hexdigest()
+        h = hash_text(key)
         return self._cache_dir / f"{h}.pkl"
+
+    def _remove_file(self, path: Path, *, reason: str) -> bool:
+        try:
+            path.unlink(missing_ok=True)
+            return True
+        except OSError as exc:
+            self._logger.warning(
+                "[DiskCache] Failed to remove %s while %s: %s", path, reason, exc
+            )
+            return False
 
     # ---------- 公开 API ----------
 
@@ -222,7 +234,7 @@ class DiskCache(BaseCache):
         try:
             with self._lock:
                 with open(p, "rb") as f:
-                    payload = pickle.load(f)
+                    payload = safe_pickle_load(f)
             if time.time() > payload["expire_at"]:
                 p.unlink(missing_ok=True)
                 self._misses += 1
@@ -231,10 +243,7 @@ class DiskCache(BaseCache):
             return payload["value"]
         except Exception as exc:
             self._logger.debug(f"[DiskCache] 读取失败，删除损坏文件 {p}: {exc}")
-            try:
-                p.unlink(missing_ok=True)
-            except Exception:
-                pass
+            self._remove_file(p, reason="discarding an unreadable cache entry")
             self._misses += 1
             return None
 
@@ -249,30 +258,25 @@ class DiskCache(BaseCache):
             return True
         except Exception as exc:
             self._logger.debug(f"[DiskCache] 写入失败（对象不可序列化？）: {exc}")
-            try:
-                p.unlink(missing_ok=True)
-            except Exception:
-                pass
+            self._remove_file(p, reason="rolling back a failed cache write")
             return False
 
     def delete(self, key: str) -> bool:
         p = self._path_for(key)
         if p.exists():
-            try:
-                p.unlink()
-                return True
-            except Exception:
-                pass
+            return self._remove_file(p, reason="deleting a cache entry")
         return False
 
     def clear(self) -> None:
+        failures = 0
         with self._lock:
             for f in self._cache_dir.glob("*.pkl"):
-                try:
-                    f.unlink()
-                except Exception:
-                    pass
-        self._logger.info("[DiskCache] 磁盘缓存已清空")
+                if not self._remove_file(f, reason="clearing the cache"):
+                    failures += 1
+        if failures:
+            self._logger.warning("[DiskCache] Cache clear completed with %s failure(s)", failures)
+        else:
+            self._logger.info("[DiskCache] 磁盘缓存已清空")
 
     def evict_expired(self) -> int:
         """主动清理已过期的缓存文件，返回清理数量。"""
@@ -281,16 +285,13 @@ class DiskCache(BaseCache):
         for f in list(self._cache_dir.glob("*.pkl")):
             try:
                 with open(f, "rb") as fp:
-                    payload = pickle.load(fp)
+                    payload = safe_pickle_load(fp)
                 if now > payload.get("expire_at", 0):
                     f.unlink(missing_ok=True)
                     count += 1
             except Exception:
-                try:
-                    f.unlink(missing_ok=True)
+                if self._remove_file(f, reason="discarding an invalid cache entry"):
                     count += 1
-                except Exception:
-                    pass
         self._logger.info(f"[DiskCache] 清理过期文件: {count} 个")
         return count
 

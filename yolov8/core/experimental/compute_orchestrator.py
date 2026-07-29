@@ -8,7 +8,7 @@
 import time
 import threading
 import math
-from typing import Dict, List, Any, Optional
+from typing import Dict, Any, Optional
 from yolov8.utils.performance_monitor import PerformanceMonitor
 from yolov8.utils.common.event_bus import event_bus
 

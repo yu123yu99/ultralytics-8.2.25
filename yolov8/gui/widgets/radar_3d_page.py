@@ -13,6 +13,8 @@
   - 上方：相机内参配置面板（fx/fy/cx/cy/最大距离/视场角）
   - 完全异步处理，GUI 主线程零阻塞
 """
+# Helper widgets remain visible here for split-page compatibility checks.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import logging
@@ -24,7 +26,6 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QFileDialog,
-    QLabel,
     QWidget,
 )
 from yolov8.gui.widgets.radar_3d_page_helpers import (
@@ -123,8 +124,8 @@ class Radar3DPage(QWidget):
         if hasattr(self, "_gesture_engine") and self._gesture_engine:
             try:
                 self._gesture_engine.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Gesture engine cleanup failed: %s", exc)
 
     # ------------------------------------------------------------------
     # 仿真模式
@@ -356,6 +357,9 @@ class _DummyCfg:
                 "vision.radar.filter_dt": global_config.get("vision.radar.filter_dt", 0.033),
                 "vision.radar.process_noise": global_config.get("vision.radar.process_noise", 0.1),
                 "vision.radar.measurement_noise": global_config.get("vision.radar.measurement_noise", 0.3),
+                "vision.radar.measurement_depth_coeff": global_config.get(
+                    "vision.radar.measurement_depth_coeff"
+                ),
                 "vision.radar.max_track_age": global_config.get("vision.radar.max_track_age", 10),
                 "vision.radar.assoc_dist_m": global_config.get("vision.radar.assoc_dist_m", 2.0),
                 "vision.radar.alert_distance_m": global_config.get("vision.radar.alert_distance_m", 3.0),

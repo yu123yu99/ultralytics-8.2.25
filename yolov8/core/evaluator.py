@@ -5,14 +5,9 @@
 提供模型性能评估、多模型对比和评估报告生成功能
 """
 
-# ✅ 统一导入顺序：标准库 → 第三方库 → 本地模块
-from yolov8.utils.common.standardized_logger import get_logger
-from yolov8.utils.common.env_config import ConfigManager
-import os
 import sys
-import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 # 暴露 YOLO 为顶层符号，使 patch('yolov8.core.evaluator.YOLO') 可以工作
 try:
@@ -96,6 +91,7 @@ class ModelEvaluator:
         data_config: Optional[str] = None,
         imgsz: int = 640,
         batch: int = 16,
+        workers: Optional[int] = None,
         device: str = "auto",
         conf_threshold: float = 0.001,
         iou_threshold: float = 0.6,
@@ -111,6 +107,7 @@ class ModelEvaluator:
             data_config: 数据集配置文件路径（None则从配置读取）
             imgsz: 图像尺寸
             batch: 批次大小
+            workers: 数据加载线程数（None 时读取 validation.workers）
             device: 推理设备
             conf_threshold: 置信度阈值
             iou_threshold: IoU阈值
@@ -155,9 +152,16 @@ class ModelEvaluator:
             return {}
 
         device = resolve_validation_device(device)
+        if workers is None:
+            workers = int(self.config.get("validation.workers", default=0))
+        if workers < 0:
+            raise ValueError("验证数据加载线程数不能小于 0")
         self.logger.info(f"模型路径: {model_path}")
         self.logger.info(f"数据集配置: {data_config}")
-        self.logger.info(f"评估参数: imgsz={imgsz}, batch={batch}, device={device}, conf={conf_threshold}, iou={iou_threshold}")
+        self.logger.info(
+            f"评估参数: imgsz={imgsz}, batch={batch}, workers={workers}, "
+            f"device={device}, conf={conf_threshold}, iou={iou_threshold}"
+        )
 
         import time
 
@@ -224,18 +228,21 @@ class ModelEvaluator:
         # 执行评估
         self.logger.info("开始评估...")
         try:
-            metrics = model.val(
-                data=data_config,
-                imgsz=imgsz,
-                batch=batch,
-                device=device,
-                conf=conf_threshold,
-                iou=iou_threshold,
-                save_json=save_json,
-                save_hybrid=save_hybrid,
-                plots=plots,
-                verbose=True,
-            )
+            validation_kwargs = {
+                "data": data_config,
+                "imgsz": imgsz,
+                "batch": batch,
+                "workers": workers,
+                "device": device,
+                "conf": conf_threshold,
+                "iou": iou_threshold,
+                "save_json": save_json,
+                "plots": plots,
+                "verbose": True,
+            }
+            if save_hybrid:
+                validation_kwargs["save_hybrid"] = True
+            metrics = model.val(**validation_kwargs)
             self._successful_evaluations += 1
         except Exception as e:
             self.logger.error(f"评估失败: {e}")

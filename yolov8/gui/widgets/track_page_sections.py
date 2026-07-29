@@ -21,24 +21,24 @@ from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel
 
 def _mk_stat_title(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet("color: #00E5FF; font-size: 11px; font-weight: bold;")
+    label.setObjectName("SectionTitle")
     return label
 
 
 def _mk_stat_row(key: str, value: str) -> QLabel:
     label = QLabel(f"{key}: {value}")
-    label.setStyleSheet("color: #D1D5DB; font-size: 11px;")
     label.setWordWrap(True)
     return label
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(12, 12, 12, 12)
     root.setSpacing(10)
 
     title = QLabel("目标跟踪")
-    title.setObjectName("CardTitleAccent")
+    title.setObjectName("PageTitle")
     root.addWidget(title)
 
     param_row = QHBoxLayout()
@@ -64,7 +64,7 @@ def _build_ui(self) -> None:
     param_row.addWidget(self._conf_lbl)
 
     self._src_label = QLabel("摄像头 0")
-    self._src_label.setStyleSheet("color: #6B7280; font-size: 11px;")
+    self._src_label.setObjectName("MutedText")
     param_row.addWidget(self._src_label)
 
     btn_file = QPushButton("选择文件")
@@ -126,7 +126,7 @@ def _build_ui(self) -> None:
     root.addLayout(body, 1)
 
     self._status_lbl = QLabel("空闲")
-    self._status_lbl.setStyleSheet("color: #6B7280; font-size: 11px;")
+    self._status_lbl.setObjectName("MutedText")
     root.addWidget(self._status_lbl)
 
     root.addWidget(

@@ -1,8 +1,5 @@
-import json
-import time
 import datetime
 from collections import Counter
-from pathlib import Path
 from typing import Dict, List, Any
 import numpy as np
 
@@ -27,32 +24,32 @@ class InferenceReportGenerator:
         avg_inference_ms = self._mean_metric(stats_history, 'inference_time')
         
         lines = [
-            f"# YOLOv8 推理分析报告",
-            f"\n## 1. 任务概览",
+            "# YOLOv8 推理分析报告",
+            "\n## 1. 任务概览",
             f"- **生成时间**: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"- **模型路径**: {meta_info.get('model_path', 'Unknown')}",
             f"- **处理源**: {meta_info.get('source', 'Unknown')}",
             f"- **运行设备**: {meta_info.get('device', 'Auto')}",
-            f"\n## 2. 性能统计",
+            "\n## 2. 性能统计",
             f"- **平均帧率 (FPS)**: {avg_fps:.2f}",
             f"- **平均推理耗时**: {avg_inference_ms:.2f} ms",
             f"- **峰值目标检测数**: {max_targets}",
-            f"\n## 3. 运行详情",
+            "\n## 3. 运行详情",
             f"总计处理帧数: {len(stats_history)}",
         ]
         
         class_summary = self._build_class_summary(stats_history)
         if class_summary:
             lines.extend([
-                f"\n## 4. 类别统计",
+                "\n## 4. 类别统计",
                 "| 类别 | 数量 |",
                 "| --- | ---: |",
             ])
             for class_name, count in class_summary.most_common():
                 lines.append(f"| {class_name} | {self._format_number(count)} |")
             
-        lines.append(f"\n---")
-        lines.append(f"\n*报告由 YOLOv8 工业级视觉系统自动化生成*")
+        lines.append("\n---")
+        lines.append("\n*报告由 YOLOv8 工业级视觉系统自动化生成*")
         
         with open(report_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))

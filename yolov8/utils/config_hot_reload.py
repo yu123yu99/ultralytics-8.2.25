@@ -6,13 +6,13 @@
 """
 
 import time
-import threading
 import logging
 from pathlib import Path
-from typing import Callable, Optional, Dict, Any
+from typing import Callable, Optional
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileModifiedEvent
-import hashlib
+
+from yolov8.utils.common.hashing import hash_file
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,7 @@ class ConfigFileHandler(FileSystemEventHandler):
         if not self.config_path.exists():
             return ""
         
-        with open(self.config_path, 'rb') as f:
-            return hashlib.md5(f.read()).hexdigest()
+        return hash_file(self.config_path)
     
     def on_modified(self, event):
         """文件修改事件处理"""
@@ -195,9 +194,6 @@ def validate_config(config_path: Path) -> bool:
 
 if __name__ == '__main__':
     # 使用示例
-    import sys
-    from pathlib import Path
-    
     # 配置文件路径
     config_file = Path(__file__).resolve().parents[2] / "config.yaml"
     

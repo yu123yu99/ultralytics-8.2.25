@@ -87,9 +87,10 @@ class LightConv(nn.Module):
     https://github.com/PaddlePaddle/PaddleDetection/blob/develop/ppdet/modeling/backbones/hgnet_v2.py
     """
 
-    def __init__(self, c1, c2, k=1, act=nn.ReLU()):
+    def __init__(self, c1, c2, k=1, act=None):
         """Initialize Conv layer with given arguments including activation."""
         super().__init__()
+        act = nn.ReLU() if act is None else act
         self.conv1 = Conv(c1, c2, 1, act=False)
         self.conv2 = DWConv(c2, c2, k, act=act)
 
@@ -185,7 +186,8 @@ class RepConv(nn.Module):
     def __init__(self, c1, c2, k=3, s=1, p=1, g=1, d=1, act=True, bn=False, deploy=False):
         """Initializes Light Convolution layer with inputs, outputs & optional activation function."""
         super().__init__()
-        assert k == 3 and p == 1
+        if k != 3 or p != 1:
+            raise ValueError("RepConv requires kernel size 3 and padding 1")
         self.g = g
         self.c1 = c1
         self.c2 = c2
@@ -296,7 +298,8 @@ class SpatialAttention(nn.Module):
     def __init__(self, kernel_size=7):
         """Initialize Spatial-attention module with kernel size argument."""
         super().__init__()
-        assert kernel_size in (3, 7), "kernel size must be 3 or 7"
+        if kernel_size not in (3, 7):
+            raise ValueError("kernel size must be 3 or 7")
         padding = 3 if kernel_size == 7 else 1
         self.cv1 = nn.Conv2d(2, 1, kernel_size, padding=padding, bias=False)
         self.act = nn.Sigmoid()

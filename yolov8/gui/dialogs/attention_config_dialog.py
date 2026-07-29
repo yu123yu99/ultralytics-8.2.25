@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+from typing import ClassVar
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 
 
 class AttentionConfigDialog(QDialog):
-    available_modules = ["se", "cbam", "ca", "eca"]
+    available_modules: ClassVar[list[str]] = ["se", "cbam", "ca", "eca"]
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)

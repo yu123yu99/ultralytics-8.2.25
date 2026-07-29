@@ -14,7 +14,6 @@ from typing import Optional, Dict, Any, List, Callable, Union
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-import weakref
 
 try:
     import torch
@@ -86,9 +85,9 @@ def _safe_shutdown_log(level: str, message: str) -> None:
     try:
         getattr(logger, level)(message)
     except ValueError:
-        pass
+        return
     except Exception:
-        pass
+        return
 
 
 @dataclass
@@ -320,6 +319,7 @@ class FileManager:
 
     def __init__(self):
         self.open_files: Dict[str, Any] = {}
+        self._file_handles: Dict[str, List[Any]] = {}
         self._lock = threading.Lock()
 
     @handle_file_errors
@@ -330,38 +330,37 @@ class FileManager:
         file_handle = None
 
         try:
-            # 记录打开的文件
-            with self._lock:
-                self.open_files[file_path] = {
-                    "mode": mode,
-                    "opened_at": datetime.now(),
-                    "thread_id": threading.get_ident(),
-                }
+            open_kwargs = dict(kwargs)
+            if encoding is not None:
+                open_kwargs["encoding"] = encoding
+            with open(file_path, mode, **open_kwargs) as file_handle:
+                with self._lock:
+                    handles = self._file_handles.setdefault(file_path, [])
+                    handles.append(file_handle)
+                    self.open_files[file_path] = {
+                        "mode": mode,
+                        "opened_at": datetime.now(),
+                        "thread_id": threading.get_ident(),
+                        "open_count": len(handles),
+                    }
 
-            # 打开文件
-            if encoding:
-                file_handle = open(file_path, mode, encoding=encoding, **kwargs)
-            else:
-                file_handle = open(file_path, mode, **kwargs)
-
-            logger.debug(f"Opened file: {file_path} (mode: {mode})")
-            yield file_handle
+                logger.debug(f"Opened file: {file_path} (mode: {mode})")
+                yield file_handle
+                logger.debug(f"Closed file: {file_path}")
 
         except Exception as e:
             logger.error(f"File operation failed for {file_path}: {e}")
             raise
         finally:
-            # 确保文件被关闭
-            if file_handle and not file_handle.closed:
-                try:
-                    file_handle.close()
-                    logger.debug(f"Closed file: {file_path}")
-                except Exception as e:
-                    logger.error(f"Failed to close file {file_path}: {e}")
-
-            # 从记录中移除
             with self._lock:
-                self.open_files.pop(file_path, None)
+                handles = self._file_handles.get(file_path, [])
+                if file_handle in handles:
+                    handles.remove(file_handle)
+                if handles:
+                    self.open_files[file_path]["open_count"] = len(handles)
+                else:
+                    self._file_handles.pop(file_path, None)
+                    self.open_files.pop(file_path, None)
 
     def get_open_files(self) -> Dict[str, Any]:
         """获取当前打开的文件列表"""
@@ -372,7 +371,19 @@ class FileManager:
         """强制关闭所有打开的文件（紧急情况使用）"""
         _safe_shutdown_log("warning", "Force closing all open files")
         with self._lock:
+            handles = [
+                handle
+                for path_handles in self._file_handles.values()
+                for handle in path_handles
+            ]
+            self._file_handles.clear()
             self.open_files.clear()
+        for handle in handles:
+            if not handle.closed:
+                try:
+                    handle.close()
+                except Exception as exc:
+                    logger.error(f"Failed to force-close file: {exc}")
 
 
 class GPUMemoryManager:

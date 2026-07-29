@@ -259,7 +259,12 @@ def test_deployment_packager_validates_model_artifacts_and_generated_scripts(mon
     openvino_dir.mkdir()
     (openvino_dir / "model.xml").write_text("<xml />", encoding="utf-8")
     ov_package = Path(packager.create_package(str(openvino_dir), package_name="openvino_pkg", include_dependencies=False))
-    assert (ov_package / "models" / "model" / "model.xml").exists()
+    assert (
+        ov_package
+        / "models"
+        / "model_openvino_model"
+        / "model.xml"
+    ).exists()
     assert packager.validate_package(str(ov_package))["valid"] is True
 
     empty_package = tmp_path / "empty_pkg"

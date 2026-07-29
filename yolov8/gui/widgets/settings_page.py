@@ -3,6 +3,7 @@
 """SettingsPage：系统设置与定时备份界面。"""
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.core.train import build_training_params
 from yolov8.utils.common.path import get_path_helper
+from yolov8.gui.widgets.background_thread_lifecycle import shutdown_thread
 from yolov8.gui.widgets.settings_page_helpers import (
     _BackupThread,
     _EcosystemRuntimeInstallThread,
@@ -26,8 +28,13 @@ from yolov8.gui.widgets.settings_page_helpers import (
 )
 from yolov8.gui.widgets.settings_page_sections import install_settings_page_sections
 from yolov8.utils.yolo_ecosystem_runtime import EXTERNAL_YOLO_FAMILIES, discover_ecosystem_runtime
+from yolov8.utils.ppyoloe_runtime import inspect_ppyoloe_runtime
+from yolov8.utils.ppyoloe_runtime_models import PPYOLOERuntimeState, load_ppyoloe_prepare_settings
 from yolov8.utils.yolo_family_adapter import build_yolo_support_matrix
 from yolov8.utils.yolo_legacy_runtime import LEGACY_YOLO_FAMILIES, discover_legacy_runtime
+
+
+logger = logging.getLogger(__name__)
 
 class SettingsPage(QWidget):
     """包含基础设置与定时备份的系统设置页面。"""
@@ -144,8 +151,8 @@ class SettingsPage(QWidget):
             self._bak_dir.setText(str(config.get("backup.dir", "data/backups")))
             self._bak_time.setText(str(config.get("backup.time_hhmm", "02:00")))
             self._bak_max.setValue(int(config.get("backup.max_count", 7)))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load backup settings: %s", exc)
 
     def _browse_legacy_runtime_dir(self, family: str) -> None:
         current = ""
@@ -212,6 +219,30 @@ class SettingsPage(QWidget):
         labels = getattr(self, "_ecosystem_runtime_status_labels", {})
         edits = getattr(self, "_ecosystem_runtime_edits", {})
         for family in EXTERNAL_YOLO_FAMILIES:
+            if family == "ppyoloe":
+                label = labels.get(family)
+                try:
+                    status = inspect_ppyoloe_runtime(
+                        config=self._config,
+                        run_probe=False,
+                    )
+                except Exception as exc:
+                    if label is not None:
+                        label.setText(f"PP-YOLOE 状态探测失败：{exc}")
+                        self._set_label_status(label, "danger")
+                    continue
+                if family in edits and status.root_dir and not edits[family].text().strip():
+                    edits[family].setText(status.root_dir)
+                if label is not None:
+                    label.setText(status.message)
+                    if status.state in {PPYOLOERuntimeState.READY, PPYOLOERuntimeState.REGISTERED}:
+                        label_state = "ok"
+                    elif status.state is PPYOLOERuntimeState.IMPORT_FAILED:
+                        label_state = "danger"
+                    else:
+                        label_state = "warn"
+                    self._set_label_status(label, label_state)
+                continue
             info = discover_ecosystem_runtime(family, config=self._config)
             if family in edits and info.root_dir and not edits[family].text().strip():
                 edits[family].setText(info.root_dir)
@@ -267,7 +298,7 @@ class SettingsPage(QWidget):
             for col, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if 2 <= col <= 10:
-                    enabled = values[col] == "支持"
+                    enabled = value == "支持"
                     color_green = self._config.get("gui.theme_colors.status_ok", "#3FB950")
                     color_yellow = self._config.get("gui.theme_colors.status_warn", "#D29922")
                     item.setForeground(QBrush(QColor(color_green if enabled else color_yellow)))
@@ -301,11 +332,29 @@ class SettingsPage(QWidget):
         self._ecosystem_install_thread = _EcosystemRuntimeInstallThread(family, self)
         self._ecosystem_install_thread.progress.connect(self._on_ecosystem_runtime_install_progress)
         self._ecosystem_install_thread.done.connect(self._on_ecosystem_runtime_install_done)
+        self._set_ecosystem_runtime_install_state(True, family)
         if hasattr(self, "_ecosystem_install_status"):
             target = "全部外部生态 runtime" if not family else family.upper()
             self._ecosystem_install_status.setText(f"正在安装 {target} ...")
             self._set_label_status(self._ecosystem_install_status, "warn")
         self._ecosystem_install_thread.start()
+
+    def _set_ecosystem_runtime_install_state(self, running: bool, family: str = "") -> None:
+        for button in getattr(self, "_ecosystem_install_buttons", {}).values():
+            button.setEnabled(not running)
+        if hasattr(self, "_ecosystem_install_all_btn"):
+            self._ecosystem_install_all_btn.setEnabled(not running)
+        if hasattr(self, "_ppyoloe_cancel_btn"):
+            self._ppyoloe_cancel_btn.setEnabled(running and family in {"", "ppyoloe"})
+
+    def _cancel_ppyoloe_runtime_prepare(self) -> None:
+        thread = self._ecosystem_install_thread
+        if thread is None or not thread.isRunning():
+            return
+        thread.request_stop()
+        if hasattr(self, "_ecosystem_install_status"):
+            self._ecosystem_install_status.setText("正在取消 PP-YOLOE 准备并清理本次临时改动...")
+            self._set_label_status(self._ecosystem_install_status, "warn")
 
     def _on_legacy_runtime_install_progress(self, message: str) -> None:
         if hasattr(self, "_legacy_install_status"):
@@ -339,6 +388,7 @@ class SettingsPage(QWidget):
             )
 
     def _on_ecosystem_runtime_install_done(self, payload) -> None:
+        self._set_ecosystem_runtime_install_state(False)
         if isinstance(payload, Exception):
             if hasattr(self, "_ecosystem_install_status"):
                 self._ecosystem_install_status.setText(f"外部生态 runtime 安装失败：{payload}")
@@ -353,11 +403,32 @@ class SettingsPage(QWidget):
         ok_count = sum(1 for item in results if getattr(item, "success", False))
         total = len(results)
         if hasattr(self, "_ecosystem_install_status"):
-            self._ecosystem_install_status.setText(f"外部生态 runtime 安装完成：{ok_count}/{total} 成功")
+            cancelled = any(bool(getattr(item, "cancelled", False)) for item in results)
+            if not results:
+                message = "外部生态 runtime 准备已停止，未执行任何安装项。"
+            elif cancelled:
+                message = "PP-YOLOE 准备已取消，本次受控文件改动已回滚。"
+            else:
+                message = f"外部生态 runtime 准备完成：{ok_count}/{total} 成功"
+            self._ecosystem_install_status.setText(message)
             self._set_label_status(
                 self._ecosystem_install_status,
-                "ok" if ok_count == total else "warn"
+                "ok" if total > 0 and ok_count == total and not cancelled else "warn"
             )
+
+    def shutdown_background_tasks(self, timeout_ms: int | None = None) -> bool:
+        if timeout_ms is None:
+            timeout_ms = load_ppyoloe_prepare_settings(self._config).gui_shutdown_timeout_ms
+        stopped = shutdown_thread(self._ecosystem_install_thread, timeout_ms)
+        if stopped:
+            self._ecosystem_install_thread = None
+        return stopped
+
+    def closeEvent(self, event) -> None:
+        if not self.shutdown_background_tasks():
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def _on_backup_save_cfg(self) -> None:
         try:

@@ -7,8 +7,7 @@
 
 import random
 import time
-import psutil
-from typing import Dict, Any, List, Optional
+from typing import List
 from yolov8.utils.common.event_bus import event_bus
 
 class ChaosRunner:
@@ -61,16 +60,18 @@ class ChaosRunner:
         start_time = time.time()
         
         while time.time() - start_time < duration_sec and self.is_running:
-            fault_type = random.choice(["sensor_loss", "network_lag", "memory_spike"])
+            fault_type = random.choice(  # noqa: S311 - chaos simulation
+                ["sensor_loss", "network_lag", "memory_spike"]
+            )
             
             if fault_type == "sensor_loss":
-                self.inject_sensor_loss(random.uniform(0.1, 0.3))
+                self.inject_sensor_loss(random.uniform(0.1, 0.3))  # noqa: S311 - simulation
             elif fault_type == "network_lag":
-                self.inject_network_lag(random.randint(200, 800))
+                self.inject_network_lag(random.randint(200, 800))  # noqa: S311 - simulation
             elif fault_type == "memory_spike":
-                self.inject_memory_spike(random.randint(512, 2048))
+                self.inject_memory_spike(random.randint(512, 2048))  # noqa: S311 - simulation
                 
-            time.sleep(random.uniform(5, 15))
+            time.sleep(random.uniform(5, 15))  # noqa: S311 - simulation pacing
             
         self.is_running = False
         event_bus.publish("CHAOS_STATUS", {"action": "scenario_complete"}, sender="ChaosRunner")

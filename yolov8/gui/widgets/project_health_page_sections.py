@@ -25,13 +25,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from yolov8.gui.widgets.project_health_page_helpers import PAGE_STYLE
-
-
+from yolov8.gui.widgets.project_health_page_simulation_sections import (
+    build_simulation_acceptance_panel,
+)
 
 def _build_ui(self) -> None:
     self.setObjectName("ProjectHealthPage")
-    self.setStyleSheet(PAGE_STYLE)
 
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
@@ -62,6 +61,7 @@ def _build_main_tabs(self) -> QTabWidget:
     )
     self._diagnostic_tabs.addTab(overview_page, "诊断总览")
     self._diagnostic_tabs.addTab(_make_tab_page((_build_support_panel(self), 1)), "YOLO 能力")
+    self._diagnostic_tabs.addTab(_make_tab_page((build_simulation_acceptance_panel(self), 1)), "无硬件验收")
     self._diagnostic_tabs.addTab(_make_tab_page((_build_acceptance_center_panel(self), 1)), "验收报告")
     self._diagnostic_tabs.addTab(_make_tab_page((_build_gui_fix_panel(self), 1)), "中文化修复")
     return self._diagnostic_tabs
@@ -119,7 +119,9 @@ def _build_header(self) -> QHBoxLayout:
 
     self._refresh_btn = QPushButton("重新检测")
     self._refresh_btn.setObjectName("BtnPrimary")
-    self._refresh_btn.clicked.connect(lambda: self._refresh_health(show_toast=True))
+    self._refresh_btn.clicked.connect(
+        lambda: self._start_health_refresh(show_toast=True)
+    )
     row.addWidget(self._refresh_btn)
 
     self._more_actions_btn = QPushButton("更多操作")
@@ -164,17 +166,17 @@ def _build_summary_row(self) -> QGridLayout:
     self._fail_value_lbl = QLabel("0")
 
     cards = (
-        ("检查项", self._total_value_lbl, "#00E5FF"),
-        ("正常", self._ok_value_lbl, "#10B981"),
-        ("提醒", self._warn_value_lbl, "#F59E0B"),
-        ("异常", self._fail_value_lbl, "#EF4444"),
+        ("检查项", self._total_value_lbl, "MetricValue"),
+        ("正常", self._ok_value_lbl, "MetricValueGreen"),
+        ("提醒", self._warn_value_lbl, "MetricValueWarn"),
+        ("异常", self._fail_value_lbl, "MetricValueError"),
     )
-    for col, (label, value_label, color) in enumerate(cards):
-        row.addWidget(_make_summary_card(label, value_label, color), 0, col)
+    for col, (label, value_label, object_name) in enumerate(cards):
+        row.addWidget(_make_summary_card(label, value_label, object_name), 0, col)
     return row
 
 
-def _make_summary_card(title: str, value_label: QLabel, color: str) -> QFrame:
+def _make_summary_card(title: str, value_label: QLabel, object_name: str) -> QFrame:
     card = QFrame()
     card.setObjectName("Card")
     layout = QVBoxLayout(card)
@@ -185,7 +187,7 @@ def _make_summary_card(title: str, value_label: QLabel, color: str) -> QFrame:
     title_label.setObjectName("MutedText")
     layout.addWidget(title_label)
 
-    value_label.setStyleSheet(f"color:{color}; font-size:24px; font-weight:800;")
+    value_label.setObjectName(object_name)
     layout.addWidget(value_label)
     return card
 
@@ -261,7 +263,7 @@ def _build_repair_panel(self) -> QFrame:
     self._repair_open_dir_btn.clicked.connect(self._on_open_config_path_dir)
     action_row.addWidget(self._repair_open_dir_btn)
 
-    self._repair_install_depth_btn = QPushButton("下载/安装深度模型")
+    self._repair_install_depth_btn = QPushButton("安装 MiDaS（可选）")
     self._repair_install_depth_btn.setObjectName("BtnPrimary")
     self._repair_install_depth_btn.clicked.connect(self._on_install_depth_model)
     action_row.addWidget(self._repair_install_depth_btn)
@@ -305,6 +307,35 @@ def _build_support_panel(self) -> QFrame:
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(10, 10, 10, 10)
     layout.setSpacing(8)
+
+    ppyoloe_row = QHBoxLayout()
+    ppyoloe_title = QLabel("PP-YOLOE 运行时")
+    ppyoloe_title.setObjectName("SectionTitle")
+    ppyoloe_row.addWidget(ppyoloe_title)
+    ppyoloe_row.addStretch()
+    self._ppyoloe_probe_btn = QPushButton("验证状态")
+    self._ppyoloe_probe_btn.setObjectName("BtnSecondary")
+    self._ppyoloe_probe_btn.clicked.connect(lambda: self._start_ppyoloe_runtime_task("inspect"))
+    ppyoloe_row.addWidget(self._ppyoloe_probe_btn)
+    self._ppyoloe_prepare_btn = QPushButton("准备/修复")
+    self._ppyoloe_prepare_btn.setObjectName("BtnPrimary")
+    self._ppyoloe_prepare_btn.clicked.connect(lambda: self._start_ppyoloe_runtime_task("prepare"))
+    ppyoloe_row.addWidget(self._ppyoloe_prepare_btn)
+    self._ppyoloe_cancel_btn = QPushButton("取消")
+    self._ppyoloe_cancel_btn.setObjectName("BtnSecondary")
+    self._ppyoloe_cancel_btn.setEnabled(False)
+    self._ppyoloe_cancel_btn.clicked.connect(self._cancel_ppyoloe_runtime_task)
+    ppyoloe_row.addWidget(self._ppyoloe_cancel_btn)
+    layout.addLayout(ppyoloe_row)
+
+    self._ppyoloe_status_lbl = QLabel("正在检查 PaddleDetection 源码与解释器注册状态...")
+    self._ppyoloe_status_lbl.setObjectName("MutedText")
+    self._ppyoloe_status_lbl.setWordWrap(True)
+    layout.addWidget(self._ppyoloe_status_lbl)
+
+    ppyoloe_separator = QFrame()
+    ppyoloe_separator.setFrameShape(QFrame.Shape.HLine)
+    layout.addWidget(ppyoloe_separator)
 
     row = QHBoxLayout()
     title = QLabel("YOLO 支持矩阵")

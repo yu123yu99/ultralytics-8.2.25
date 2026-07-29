@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 import time
-from typing import List, Tuple, Dict, Any, Optional
+from typing import List, Tuple, Any
 
 class FrameSkipManager:
     """智能帧跳过管理器

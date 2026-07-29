@@ -1,42 +1,60 @@
-"""
-TensorRT导出和推理支持
-提供模型转换和加速推理功能
-"""
-from typing import Optional, Tuple, List
-from pathlib import Path
+"""TensorRT export and inference support."""
+
 import logging
+import shutil
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple, Type
 
 logger = logging.getLogger(__name__)
 
 
+def _validate_engine_for_runtime(engine_path: Path, config: Any) -> None:
+    from yolov8.deployment.tensorrt_validation import (
+        load_tensorrt_validation_settings,
+        validate_tensorrt_engine,
+    )
+
+    validate_tensorrt_engine(
+        engine_path,
+        load_tensorrt_validation_settings(config),
+    )
+
+
+def _config_get(config: Any, key: str, default: Any) -> Any:
+    try:
+        return config.get(key, default=default)
+    except TypeError:
+        return config.get(key, default)
+    except Exception:
+        return default
+
+
 class TensorRTExporter:
-    """
-    TensorRT模型导出器
-    
-    使用方法:
-        >>> exporter = TensorRTExporter()
-        >>> exporter.export(
->>>     model_path="yolov8/weights/yolov8n.pt",
-        >>>     output_path="yolov8n.engine",
-        >>>     precision="fp16",
-        >>>     workspace_gb=4
-        >>> )
-    """
-    
-    def __init__(self):
-        """初始化TensorRT导出器"""
+    """Compatibility TensorRT exporter with a bool return contract."""
+
+    def __init__(self, config_manager: Optional[Any] = None, exporter_class: Optional[Type[Any]] = None) -> None:
+        from yolov8.optimization.exporter import ModelExporter
+        from yolov8.utils.config_manager import ConfigManager
+
+        self.config = config_manager if config_manager is not None else ConfigManager()
+        self.exporter_class = exporter_class or ModelExporter
         self.trt_available = self._check_tensorrt()
-    
+
     def _check_tensorrt(self) -> bool:
-        """检查TensorRT是否可用"""
+        """Return whether TensorRT can be imported by the active runtime."""
         try:
             import tensorrt as trt
-            logger.info(f"TensorRT版本: {trt.__version__}")
+
+            logger.info("TensorRT version: %s", trt.__version__)
             return True
         except ImportError:
-            logger.warning("TensorRT未安装，无法使用TensorRT加速")
+            logger.warning("TensorRT is not installed; TensorRT acceleration is unavailable")
             return False
-    
+
+    def _cfg_get(self, key: str, default: Any) -> Any:
+        value = _config_get(self.config, key, default)
+        return value if value is not None else default
+
     def export(
         self,
         model_path: str,
@@ -44,170 +62,145 @@ class TensorRTExporter:
         precision: Optional[str] = None,
         workspace_gb: Optional[int] = None,
         batch_size: Optional[int] = None,
-        img_size: Optional[Tuple[int, int]] = None
+        img_size: Optional[Tuple[int, int]] = None,
     ) -> bool:
         """
-        导出模型为TensorRT格式
-        
-        Args:
-            model_path: PyTorch模型路径
-            output_path: 输出TensorRT引擎路径
-            precision: 精度模式 ('fp32', 'fp16', 'int8')
-            workspace_gb: 工作空间大小(GB)
-            batch_size: 批大小
-            img_size: 输入图像大小(height, width)
-            
+        Export a PyTorch model to TensorRT.
+
         Returns:
-            bool: 是否成功
+            bool: True only when the requested output_path exists.
         """
-        from yolov8.utils.config_manager import ConfigManager
-        cfg = ConfigManager()
-        if precision is None:
-            precision = cfg.get("prediction.tensorrt.precision", "fp16")
-        if workspace_gb is None:
-            workspace_gb = cfg.get("prediction.tensorrt.workspace_gb", 4)
+        precision = str(precision or self._cfg_get("prediction.tensorrt.precision", "fp16")).lower()
+        workspace_gb = (
+            workspace_gb if workspace_gb is not None else self._cfg_get("prediction.tensorrt.workspace_gb", 4)
+        )
         if batch_size is None:
-            batch_size = cfg.get("prediction.batch_size", 1)
+            batch_size = self._cfg_get("prediction.batch_size", 1)
         if img_size is None:
-            imgsz = cfg.get("prediction.imgsz", 640)
-            img_size = (imgsz, imgsz)
+            imgsz = self._cfg_get("prediction.imgsz", 640)
+        else:
+            imgsz = img_size
 
         if not self.trt_available:
-            logger.error("TensorRT不可用，无法导出")
+            logger.error("TensorRT is unavailable; export skipped")
             return False
-        
+
         try:
-            import tensorrt as trt
-            from ultralytics import YOLO
-            
-            logger.info(f"开始导出TensorRT模型: {model_path} → {output_path}")
-            logger.info(f"配置: precision={precision}, workspace={workspace_gb}GB, batch={batch_size}")
-            
-            # 加载YOLO模型
-            model = YOLO(model_path)
-            
-            # 导出为TensorRT
-            # Ultralytics YOLO内置TensorRT导出支持
-            success = model.export(
-                format='engine',
-                imgsz=img_size,
-                half=(precision == 'fp16'),
-                int8=(precision == 'int8'),
-                batch=batch_size,
-                workspace=workspace_gb,
-                device=0  # 使用GPU 0
+            output = Path(output_path)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            logger.info("Exporting TensorRT model: %s -> %s", model_path, output)
+            logger.info(
+                "Config: precision=%s, workspace=%sGB, batch=%s",
+                precision,
+                workspace_gb,
+                batch_size,
             )
-            
-            if success:
-                logger.info(f"✅ TensorRT模型导出成功: {output_path}")
-                return True
-            else:
-                logger.error("❌ TensorRT模型导出失败")
-                return False
-                
-        except Exception as e:
-            logger.error(f"导出TensorRT模型时出错: {e}", exc_info=True)
+
+            exporter = self.exporter_class(
+                model_path,
+                logger=logger,
+                config_manager=self.config,
+            )
+            exported_path = Path(
+                exporter.export_tensorrt(
+                    imgsz=imgsz,
+                    fp16=(precision == "fp16"),
+                    workspace=workspace_gb,
+                    int8=(precision == "int8"),
+                )
+            )
+
+            if not exported_path.is_file():
+                raise RuntimeError(f"TensorRT backend did not create a valid artifact: {exported_path}")
+
+            if exported_path.resolve() != output.resolve():
+                shutil.copy2(exported_path, output)
+
+            if not output.is_file():
+                raise RuntimeError(f"TensorRT requested output was not materialized: {output}")
+
+            logger.info("TensorRT model export completed: %s", output)
+            return True
+        except Exception as exc:
+            logger.error("TensorRT model export failed: %s", exc, exc_info=True)
             return False
 
 
 class TensorRTPredictor:
-    """
-    TensorRT推理引擎
-    
-    使用方法:
-        >>> predictor = TensorRTPredictor("yolov8n.engine")
-        >>> results = predictor.predict("image.jpg")
-    """
-    
-    def __init__(self, engine_path: str):
-        """
-        初始化TensorRT预测器
-        
-        Args:
-            engine_path: TensorRT引擎文件路径
-        """
+    """TensorRT inference wrapper backed by Ultralytics YOLO."""
+
+    def __init__(self, engine_path: str, config_manager: Optional[Any] = None):
         self.engine_path = Path(engine_path)
+        if config_manager is None:
+            from yolov8.utils.config_manager import ConfigManager
+
+            config_manager = ConfigManager()
+        self.config = config_manager
         self.engine = None
         self.context = None
         self.model = None
         self._load_engine()
-    
+
     def _load_engine(self):
-        """加载TensorRT引擎"""
+        """Load TensorRT engine through Ultralytics YOLO."""
         try:
-            # 优先使用Ultralytics YOLO加载模型，避免手动实例化带来的双倍显存占用
             from ultralytics import YOLO
+
+            _validate_engine_for_runtime(self.engine_path, self.config)
             self.model = YOLO(str(self.engine_path))
-            logger.info(f"✅ TensorRT引擎加载成功: {self.engine_path}")
-        except Exception as e:
-            logger.error(f"加载TensorRT引擎失败: {e}", exc_info=True)
+            logger.info("TensorRT engine loaded: %s", self.engine_path)
+        except Exception as exc:
+            logger.error("Failed to load TensorRT engine: %s", exc, exc_info=True)
             raise
-    
+
     def predict(self, image_path: str, conf: Optional[float] = None, iou: Optional[float] = None):
-        """
-        使用TensorRT执行推理
-        
-        Args:
-            image_path: 输入图像路径
-            conf: 置信度阈值
-            iou: IoU阈值
-            
-        Returns:
-            推理结果
-        """
+        """Run inference with the TensorRT engine."""
         try:
             from yolov8.utils.config_manager import ConfigManager
+
             cfg = ConfigManager()
-            
             if conf is None:
                 conf = cfg.get("prediction.conf", 0.25)
             if iou is None:
                 iou = cfg.get("prediction.iou", 0.7)
-                
+
             if self.model is None:
-                raise RuntimeError("TensorRT引擎未加载")
-                
-            results = self.model.predict(
+                raise RuntimeError("TensorRT engine is not loaded")
+
+            return self.model.predict(
                 source=image_path,
                 conf=conf,
                 iou=iou,
-                verbose=False
+                verbose=False,
             )
-            
-            return results
-            
-        except Exception as e:
-            logger.error(f"TensorRT推理失败: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error("TensorRT inference failed: %s", exc, exc_info=True)
             return None
 
 
-def auto_select_backend(model_path: str, config: dict) -> str:
-    """
-    自动选择最优推理后端
-    
-    Args:
-        model_path: 模型路径
-        config: 配置对象
-        
-    Returns:
-        str: 'tensorrt', 'onnx', 或 'pytorch'
-    """
-    # 检查TensorRT配置
-    tensorrt_enabled = config.get('prediction.tensorrt.enabled', default=False)
-    
+def auto_select_backend(model_path: str, config: Dict[str, Any]) -> str:
+    """Select the best available inference backend for a model path."""
+    tensorrt_enabled = _config_get(config, "prediction.tensorrt.enabled", False)
+
     if tensorrt_enabled:
-        # 检查是否有TensorRT引擎
-        engine_path = Path(model_path).with_suffix('.engine')
+        engine_path = Path(model_path).with_suffix(".engine")
         if engine_path.exists():
-            logger.info(f"使用TensorRT后端: {engine_path}")
-            return 'tensorrt'
-    
-    # 检查ONNX
-    onnx_path = Path(model_path).with_suffix('.onnx')
+            try:
+                _validate_engine_for_runtime(engine_path, config)
+            except Exception as exc:
+                logger.warning(
+                    "Ignoring incompatible TensorRT engine %s: %s",
+                    engine_path,
+                    exc,
+                )
+            else:
+                logger.info("Using TensorRT backend: %s", engine_path)
+                return "tensorrt"
+
+    onnx_path = Path(model_path).with_suffix(".onnx")
     if onnx_path.exists():
-        logger.info(f"使用ONNX后端: {onnx_path}")
-        return 'onnx'
-    
-    # 默认PyTorch
-    logger.info(f"使用PyTorch后端: {model_path}")
-    return 'pytorch'
+        logger.info("Using ONNX backend: %s", onnx_path)
+        return "onnx"
+
+    logger.info("Using PyTorch backend: %s", model_path)
+    return "pytorch"

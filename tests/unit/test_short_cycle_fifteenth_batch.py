@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sys
 
-import cv2
 import numpy as np
 import pytest
 
@@ -58,35 +57,45 @@ def test_remote_sync_sanitizes_bad_config_and_validates_paths(monkeypatch, tmp_p
         engine.pull_dataset("/remote/dataset.zip", "")
 
 
-def test_embedding_helpers_handle_empty_singleton_and_bad_values() -> None:
-    from yolov8.data.embedding_visualizer import _extract_features_batch, detect_outliers, reduce_to_2d
+def test_embedding_helpers_handle_empty_singleton_and_reject_bad_values() -> None:
+    from yolov8.data.embedding_visualizer import detect_outliers, reduce_to_2d
 
-    assert _extract_features_batch([]).shape == (0, 0)
-
-    singleton = reduce_to_2d(np.array([1.0, np.nan, np.inf], dtype=np.float32), method="pca")
+    empty = reduce_to_2d(np.empty((0, 0), dtype=np.float32), method="pca")
+    singleton = reduce_to_2d(
+        np.array([1.0, 2.0, 3.0], dtype=np.float32),
+        method="pca",
+    )
     one_dimensional = reduce_to_2d(np.array([[1.0], [2.0], [3.0]], dtype=np.float32), method="pca")
-    small_outliers = detect_outliers(np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32), contamination=float("nan"))
+    small_outliers = detect_outliers(
+        np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32),
+        contamination=0.1,
+    )
 
+    assert empty.shape == (0, 2)
     assert singleton.shape == (1, 2)
     assert np.all(np.isfinite(singleton))
     assert one_dimensional.shape == (3, 2)
     assert np.all(np.isfinite(one_dimensional))
     assert small_outliers.tolist() == [False, False]
+    with pytest.raises(ValueError, match="NaN"):
+        reduce_to_2d(
+            np.array([1.0, np.nan, np.inf], dtype=np.float32),
+            method="pca",
+        )
+    with pytest.raises(ValueError, match="contamination"):
+        detect_outliers(
+            np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32),
+            contamination=float("nan"),
+        )
 
 
-def test_embedding_visualizer_handles_missing_and_single_image_dirs(monkeypatch, tmp_path) -> None:
+def test_embedding_visualizer_rejects_missing_config_and_missing_directory(
+    tmp_path,
+) -> None:
     from yolov8.data import embedding_visualizer as module
 
-    missing = module.EmbeddingVisualizer(str(tmp_path / "missing"), cfg=DictConfig())
-    assert missing.run(method="pca") == {"image_paths": [], "embeddings_2d": [], "outlier_mask": []}
-
-    images = tmp_path / "images"
-    images.mkdir()
-    cv2.imwrite(str(images / "one.jpg"), np.full((16, 16, 3), 96, dtype=np.uint8))
-    monkeypatch.setattr(module, "_try_torch_features", lambda *_args, **_kwargs: None)
-
-    result = module.EmbeddingVisualizer(str(images), cfg=DictConfig()).run(method="pca")
-
-    assert result["image_paths"] == [str(images / "one.jpg")]
-    assert result["embeddings_2d"] == [[0.0, 0.0]]
-    assert result["outlier_mask"] == [False]
+    with pytest.raises(ValueError, match="data.embedding_visualizer"):
+        module.EmbeddingVisualizer(str(tmp_path), cfg=DictConfig())
+    missing = module.EmbeddingVisualizer(str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError, match="不存在"):
+        missing.run(method="pca")

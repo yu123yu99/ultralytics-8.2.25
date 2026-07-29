@@ -3,7 +3,6 @@ Transformer模块
 包含Transformer相关的实现
 """
 
-import torch
 import torch.nn as nn
 from .conv import Conv
 

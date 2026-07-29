@@ -171,13 +171,13 @@ class TrainingRunsCleaner:
                             shutil.rmtree(run["path"])
                             self.stats["deleted_dirs"] += 1
                             self.stats["freed_space_mb"] += run["size_mb"]
-                            print(f"      已删除")
+                            print("      已删除")
                         except Exception as e:
                             print(f"      删除失败: {e}")
                     else:
                         self.stats["freed_space_mb"] += run["size_mb"]
             else:
-                print(f"\n  无需删除")
+                print("\n  无需删除")
 
         # 显示统计信息
         self.print_stats()

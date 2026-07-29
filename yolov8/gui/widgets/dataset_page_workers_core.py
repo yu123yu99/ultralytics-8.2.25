@@ -4,7 +4,16 @@
 
 from __future__ import annotations
 
-from yolov8.gui.widgets.dataset_page_workers_common import *  # noqa: F403
+from typing import Any
+
+from yolov8.gui.widgets.dataset_page_workers_common import (
+    Path,
+    QThread,
+    Signal,
+    logger,
+    shutil,
+    tempfile,
+)
 
 class _RemapThread(QThread):
     log_msg = Signal(str)
@@ -117,31 +126,59 @@ class _QualityThread(QThread):
 
 class _AugThread(QThread):
     log_msg = Signal(str)
+    progress = Signal(int)
     result_ready = Signal(dict)
+    cancelled = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, images_dir: str, labels_dir: str, num_per_image: int, copy_orig: bool, parent=None):
+    def __init__(
+        self,
+        images_dir: str,
+        labels_dir: str,
+        num_per_image: int,
+        copy_orig: bool,
+        parent=None,
+        *,
+        cfg: Any = None,
+    ):
         super().__init__(parent)
         self.images_dir = images_dir
         self.labels_dir = labels_dir
         self.num_per_image = num_per_image
         self.copy_orig = copy_orig
+        self.cfg = cfg
 
     def run(self) -> None:
         try:
             self.log_msg.emit("初始化数据增强器…")
             from yolov8.data.dataset_augmenter import DatasetAugmenter
 
-            augmenter = DatasetAugmenter(self.images_dir, self.labels_dir)
+            augmenter = DatasetAugmenter(
+                self.images_dir,
+                self.labels_dir,
+                cfg=self.cfg,
+            )
             self.log_msg.emit(f"开始增强（每图 {self.num_per_image} 次，保留原图={self.copy_orig}）…")
             result = augmenter.augment_dataset(
                 num_augmentations_per_image=self.num_per_image,
                 copy_original=self.copy_orig,
+                progress=lambda current, total: self.progress.emit(
+                    int(current / total * 100) if total else 100
+                ),
+                should_cancel=self.isInterruptionRequested,
             )
+            if not result.get("success"):
+                message = str(result.get("error") or "数据增强失败")
+                if self.isInterruptionRequested() and "cancel" in message.casefold():
+                    self.cancelled.emit("数据增强已取消")
+                else:
+                    self.error_occurred.emit(message)
+                return
             self.log_msg.emit(
                 f"增强完成：原始 {result['total_images']}，生成 {result['augmented_images']}，"
                 f"输出目录: {result['output_images_dir']}"
             )
+            self.progress.emit(100)
             self.result_ready.emit(result)
         except Exception as exc:
             logger.error("增强错误: %s", exc, exc_info=True)
@@ -150,40 +187,64 @@ class _AugThread(QThread):
 class _ConvertThread(QThread):
     log_msg = Signal(str)
     finished_ok = Signal(str)
+    cancelled = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, src_format: str, json_or_xml_path: str, output_dir: str, parent=None):
+    def __init__(
+        self,
+        src_format: str,
+        json_or_xml_path: str,
+        output_dir: str,
+        parent=None,
+        *,
+        overwrite: bool = False,
+    ):
         super().__init__(parent)
         self.src_format = src_format
         self.src_path = json_or_xml_path
         self.output_dir = output_dir
+        self.overwrite = overwrite
 
     def run(self) -> None:
+        from yolov8.data.format_ingester import FormatIngester, IngestCancelled
+
         try:
-            if self.src_format == "COCO→YOLO":
-                self.log_msg.emit("加载 COCO JSON…")
-                from yolov8.data.coco_converter import COCOToYOLOConverter
-
-                converter = COCOToYOLOConverter(self.src_path)
-                self.log_msg.emit(f"检测到 {len(converter.categories)} 个类别，开始转换…")
-                converter.convert_all(self.output_dir)
-                yaml_path = str(Path(self.output_dir).parent / "data.yaml")
-                converter.create_data_yaml(yaml_path, self.output_dir)
-                self.log_msg.emit(f"转换完成，data.yaml -> {yaml_path}")
-                self.finished_ok.emit(yaml_path)
+            normalized = self.src_format.upper().replace("→", "->").replace(" ", "")
+            ingester = FormatIngester()
+            if normalized == "COCO->YOLO":
+                self.log_msg.emit("正在解析 COCO JSON 并转换标注...")
+                result = ingester.convert_coco_to_yolo(
+                    self.src_path,
+                    self.output_dir,
+                    overwrite=self.overwrite,
+                    should_cancel=self.isInterruptionRequested,
+                )
+            elif normalized == "VOC->YOLO":
+                self.log_msg.emit("正在解析 Pascal VOC XML 并转换标注...")
+                result = ingester.convert_voc_to_yolo(
+                    self.src_path,
+                    self.output_dir,
+                    overwrite=self.overwrite,
+                    should_cancel=self.isInterruptionRequested,
+                )
+            else:
+                self.error_occurred.emit(f"不支持的转换格式: {self.src_format}")
                 return
-
-            if self.src_format == "VOC→YOLO":
-                self.log_msg.emit("VOC→YOLO 格式转换开始…")
-                from yolov8.data.voc_converter import VOCToYOLOConverter
-
-                converter = VOCToYOLOConverter()
-                converter.convert_dataset(self.src_path, self.output_dir)
-                self.log_msg.emit(f"转换完成，输出目录: {self.output_dir}")
-                self.finished_ok.emit(self.output_dir)
+            if result.get("error"):
+                self.error_occurred.emit(str(result["error"]))
                 return
-
-            self.error_occurred.emit(f"不支持的转换格式: {self.src_format}")
+            self.log_msg.emit(
+                "转换完成：样本 {converted}，标注 {written}，跳过 {skipped}".format(
+                    converted=result.get("converted_images", result.get("success", 0)),
+                    written=result.get("annotations_written", 0),
+                    skipped=result.get("annotations_skipped", 0),
+                )
+            )
+            self.log_msg.emit(f"类别文件: {result.get('classes_file', '--')}")
+            self.log_msg.emit(f"转换报告: {result.get('report_file', '--')}")
+            self.finished_ok.emit(str(result.get("report_file") or self.output_dir))
+        except IngestCancelled:
+            self.cancelled.emit("格式转换已取消")
         except Exception as exc:
             logger.error("格式转换错误: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
@@ -192,56 +253,66 @@ class _AutoLabelThread(QThread):
     log_msg = Signal(str)
     progress = Signal(int)
     finished_ok = Signal(int)
+    cancelled = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, img_dir: str, model_path: str, conf: float = 0.25, parent=None):
+    def __init__(
+        self,
+        img_dir: str,
+        model_path: str,
+        conf: float = 0.25,
+        parent=None,
+        *,
+        cfg: Any = None,
+    ):
         super().__init__(parent)
         self._img_dir = Path(img_dir)
         self._model_path = model_path
         self._conf = conf
+        self._cfg = cfg
 
     def run(self) -> None:
         try:
-            from ultralytics import YOLO
-        except ImportError:
-            self.error_occurred.emit("未找到 ultralytics，请先安装该依赖")
-            return
+            from yolov8.data.dataset_auto_label_config import DatasetAutoLabelSettings
+            from yolov8.utils.data.auto_labeler import AutoLabeler
 
-        try:
+            settings = DatasetAutoLabelSettings.from_config(self._cfg)
             self.log_msg.emit(f"正在加载模型: {self._model_path}")
-            model = YOLO(self._model_path)
-
-            exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-            images = [p for p in self._img_dir.rglob("*") if p.suffix.lower() in exts]
-            if not images:
-                self.error_occurred.emit("所选目录中未找到图片文件")
+            out_dir = self._img_dir.parent / settings.output_dirname
+            labeler = AutoLabeler(
+                self._model_path,
+                cfg=self._cfg,
+            )
+            result = labeler.run_on_folder(
+                str(self._img_dir),
+                str(out_dir),
+                self._conf,
+                progress=lambda current, total: self.progress.emit(
+                    int(current / total * 100)
+                ),
+                should_cancel=self.isInterruptionRequested,
+            )
+            if not result.get("success"):
+                message = str(result.get("error") or "自动标注失败")
+                if self.isInterruptionRequested() and "cancel" in message.casefold():
+                    self.cancelled.emit("自动标注已取消")
+                else:
+                    self.error_occurred.emit(message)
                 return
-
-            out_dir = self._img_dir.parent / "auto_labels"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            self.log_msg.emit(f"共找到 {len(images)} 张图片，标注输出目录: {out_dir}")
-
-            processed = 0
-            for img_path in images:
-                results = model(str(img_path), conf=self._conf, verbose=False)
-                lines: list[str] = []
-                for result in results:
-                    if result.boxes is None:
-                        continue
-                    for box in result.boxes:
-                        cls_id = int(box.cls[0])
-                        cx, cy, bw, bh = box.xywhn[0].tolist()
-                        lines.append(f"{cls_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
-
-                txt_path = out_dir / f"{img_path.stem}.txt"
-                txt_path.write_text("\n".join(lines), encoding="utf-8")
-
-                processed += 1
-                self.progress.emit(int(processed / len(images) * 100))
-                if processed % 50 == 0 or processed == len(images):
-                    self.log_msg.emit(f"进度: {processed}/{len(images)}")
-
-            self.log_msg.emit(f"自动标注完成，共处理 {processed} 张图片")
+            processed = int(result.get("processed_images", 0))
+            self.log_msg.emit(
+                "自动标注完成：处理 {processed} 张，写入 {labels} 个标签，"
+                "检测框 {detections} 个".format(
+                    processed=processed,
+                    labels=int(result.get("labels_written", 0)),
+                    detections=int(result.get("detections_written", 0)),
+                )
+            )
+            if result.get("status") == "unchanged":
+                self.log_msg.emit("输入与现有自动标注结果一致，已复用验证通过的输出。")
+            self.log_msg.emit(f"标注输出目录: {result.get('output_dir', out_dir)}")
+            self.log_msg.emit(f"标注清单: {result.get('manifest_file', '')}")
+            self.progress.emit(100)
             self.finished_ok.emit(processed)
         except Exception as exc:
             logger.exception("自动标注线程异常: %s", exc)

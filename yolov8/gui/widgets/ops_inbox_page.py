@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.utils.ops_feature_hub import (
     bulk_update_ops_inbox_messages,
     convert_ops_inbox_message_to_ticket,
@@ -58,7 +58,6 @@ class OpsInboxPage(QWidget):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("运维消息收件箱中心")
         title.setObjectName("PageTitle")
@@ -67,7 +66,9 @@ class OpsInboxPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+
+        toolbar = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._status_combo = QComboBox()
         self._status_combo.addItem("全部状态", "全部")
@@ -75,14 +76,14 @@ class OpsInboxPage(QWidget):
         self._status_combo.addItem("已读", "已读")
         self._status_combo.addItem("已转工单", "已转工单")
         self._status_combo.currentIndexChanged.connect(self._apply_filters)
-        header.addWidget(self._status_combo)
+        toolbar.addWidget(self._status_combo)
 
         self._source_combo = QComboBox()
         self._source_combo.addItem("全部来源", "全部")
         for item in ("健康预测", "运行守护", "上线观察", "SLA联动", "批量任务失败", "策略命中报告", "策略审批", "治理巡检", "审批SLA", "报告分发", "报告回执", "容量联动"):
             self._source_combo.addItem(item, item)
         self._source_combo.currentIndexChanged.connect(self._apply_filters)
-        header.addWidget(self._source_combo)
+        toolbar.addWidget(self._source_combo)
 
         self._priority_combo = QComboBox()
         self._priority_combo.addItem("全部优先级", "全部")
@@ -90,7 +91,7 @@ class OpsInboxPage(QWidget):
         self._priority_combo.addItem("仅中", "medium")
         self._priority_combo.addItem("仅普通/低", "low")
         self._priority_combo.currentIndexChanged.connect(self._apply_filters)
-        header.addWidget(self._priority_combo)
+        toolbar.addWidget(self._priority_combo)
 
         actions = (
             ("同步收件箱", self._refresh_page, True),
@@ -106,8 +107,8 @@ class OpsInboxPage(QWidget):
             btn = QPushButton(text)
             btn.setObjectName("BtnPrimary" if primary else "BtnSecondary")
             btn.clicked.connect(callback)
-            header.addWidget(btn)
-        root.addLayout(header)
+            toolbar.addWidget(btn)
+        root.addLayout(toolbar)
 
         self._summary_lbl = QLabel("等待同步运维消息。")
         self._summary_lbl.setObjectName("SectionTitle")
@@ -290,8 +291,20 @@ class OpsInboxPage(QWidget):
         self._apply_filters()
         pending = sum(1 for item in self._messages if _value(item, "status", "") == "待办")
         converted = sum(1 for item in self._messages if _value(item, "status", "") == "已转工单")
-        pushed = sum(1 for item in self._messages if _value(item, "push_status", "") == "已推送")
-        self._status_lbl.setText(f"收件箱已同步：待办 {pending} 条，已转工单 {converted} 条，自动推送 {pushed} 条。")
+        delivered = sum(
+            1
+            for item in self._messages
+            if _value(item, "push_status", "") in {"已推送", "已送达"}
+        )
+        sending = sum(
+            1
+            for item in self._messages
+            if _value(item, "push_status", "") == "发送中"
+        )
+        self._status_lbl.setText(
+            f"收件箱已同步：待办 {pending} 条，已转工单 {converted} 条，"
+            f"已送达 {delivered} 条，发送中 {sending} 条。"
+        )
         ToastNotification.show_message("运维消息收件箱已同步。", level="OK")
 
     def _mark_read(self) -> None:

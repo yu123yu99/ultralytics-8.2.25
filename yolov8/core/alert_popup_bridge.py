@@ -13,6 +13,8 @@ yolov8/core/alert_popup_bridge.py — 告警弹屏信号桥（单例）
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Mapping
 from typing import Optional
 
 from PySide6.QtCore import QObject, Signal
@@ -37,6 +39,7 @@ class AlertPopupBridge(QObject):
     alert_triggered = Signal(dict)
 
     _inst: Optional["AlertPopupBridge"] = None
+    _instance_lock = threading.Lock()
 
     def __init__(self) -> None:
         super().__init__()
@@ -44,11 +47,12 @@ class AlertPopupBridge(QObject):
     @classmethod
     def instance(cls) -> "AlertPopupBridge":
         """获取单例（首次调用时创建）。"""
-        if cls._inst is None:
-            cls._inst = cls()
-        return cls._inst
+        with cls._instance_lock:
+            if cls._inst is None:
+                cls._inst = cls()
+            return cls._inst
 
-    def trigger(self, payload: dict) -> None:
+    def trigger(self, payload: Mapping) -> None:
         """
         发射告警信号。
 
@@ -60,8 +64,17 @@ class AlertPopupBridge(QObject):
                 - matched_classes: 匹配类名列表
                 - frame:           最新帧 QPixmap（可选）
         """
-        logger.debug(f"[AlertPopupBridge] trigger: {payload.get('rule_name')}")
-        self.alert_triggered.emit(payload)
+        if not isinstance(payload, Mapping):
+            raise TypeError("alert payload must be a mapping")
+        snapshot = dict(payload)
+        matched_classes = snapshot.get("matched_classes")
+        if isinstance(matched_classes, (list, tuple, set)):
+            snapshot["matched_classes"] = list(matched_classes)
+        logger.debug(
+            "[AlertPopupBridge] trigger: %s",
+            snapshot.get("rule_name"),
+        )
+        self.alert_triggered.emit(snapshot)
 
 
 __all__ = ["AlertPopupBridge"]

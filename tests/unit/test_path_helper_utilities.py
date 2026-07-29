@@ -72,6 +72,12 @@ def test_root_weights_dir_uses_configured_path(tmp_path):
     assert result.exists()
 
 
+def test_model_dir_uses_repository_root_for_relative_config():
+    helper = PathHelper(_Config({"model.dir": "yolov8/weights"}))
+
+    assert helper.get_model_dir() == helper.base_dir / "yolov8" / "weights"
+
+
 def test_format_path_for_display_uses_package_import():
     text = format_path_for_display(Path("some") / "very" / "long" / "path.txt", max_length=16)
 

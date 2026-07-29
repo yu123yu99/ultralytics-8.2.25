@@ -1,509 +1,905 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-高级模型融合模块
-支持Stacking、Blending、动态权重学习等先进融合算法
-"""
+"""Validated, thread-safe multi-model detection ensembles."""
 
-import os
+from __future__ import annotations
+
 import logging
+import math
+import os
+import threading
 import time
-import numpy as np
-from typing import List, Dict, Optional, Any, Tuple
+from collections import deque
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from dataclasses import dataclass, field
-from collections import defaultdict
-import json
+from typing import Any, Callable
+
+import numpy as np
+
+from yolov8.utils.config import get_config_manager
+from yolov8.utils.inference_config import build_inference_params
+from yolov8.utils.model.advanced_ensemble_config import (
+    AdvancedEnsembleSettings,
+    SUPPORTED_FUSION_METHODS,
+)
+from yolov8.utils.model.advanced_ensemble_fusion import (
+    class_aware_nms,
+    consensus_filter,
+    detection_f1,
+    normalize_model_weights,
+    validate_prediction,
+    weighted_box_fusion,
+)
+from yolov8.utils.model.advanced_ensemble_types import (
+    EnsembleWeights,
+    ModelPrediction,
+)
 
 
-@dataclass
-class ModelPrediction:
-    """模型预测结果"""
+def _default_model_loader(model_path: str) -> Any:
+    from ultralytics import YOLO
 
-    model_id: str
-    boxes: np.ndarray  # (N, 4)
-    scores: np.ndarray  # (N,)
-    classes: np.ndarray  # (N,)
-    confidence: float  # 模型置信度
+    return YOLO(model_path)
 
 
-@dataclass
-class EnsembleWeights:
-    """集成权重"""
+def _to_numpy(value: Any) -> np.ndarray:
+    for operation_name in ("detach", "cpu"):
+        operation = getattr(value, operation_name, None)
+        if callable(operation):
+            value = operation()
+    conversion = getattr(value, "numpy", None)
+    if callable(conversion):
+        value = conversion()
+    return np.asarray(value)
 
-    model_weights: Dict[str, float]  # 模型权重
-    class_weights: Optional[Dict[int, Dict[str, float]]] = None  # 类别特定权重
-    adaptive: bool = True  # 是否自适应调整
+
+def _positive_integer(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a positive integer")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a positive integer") from exc
+    if not math.isfinite(numeric) or not numeric.is_integer() or numeric <= 0:
+        raise ValueError(f"{label} must be a positive integer")
+    return int(numeric)
+
+
+def _threshold(value: Any, label: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be in [0, 1]")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be in [0, 1]") from exc
+    if not math.isfinite(parsed) or not 0.0 <= parsed <= 1.0:
+        raise ValueError(f"{label} must be in [0, 1]")
+    return parsed
 
 
 class AdvancedEnsemble:
-    """
-    高级模型集成器
-    支持多种先进融合算法
-    """
+    """Fuse detections from independently loaded YOLO-compatible models."""
 
     def __init__(
-        self, model_paths: List[str], fusion_method: str = "stacking", logger: Optional[logging.Logger] = None
-    ):
-        """
-        初始化高级集成器
-
-        Args:
-            model_paths: 模型路径列表
-            fusion_method: 融合方法 ('stacking', 'blending', 'weighted_learning', 'dynamic')
-            logger: 日志记录器
-        """
+        self,
+        model_paths: Sequence[str],
+        fusion_method: str | None = None,
+        logger: logging.Logger | None = None,
+        *,
+        config_manager: Any | None = None,
+        model_loader: Callable[[str], Any] | None = None,
+        weights: EnsembleWeights | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+        timer: Callable[[], float] = time.perf_counter,
+    ) -> None:
         self.logger = logger or logging.getLogger(__name__)
-        self.model_paths = model_paths
-        self.fusion_method = fusion_method
-
-        # 加载模型
-        self.models = []
-        self._load_models()
-
-        # 权重
-        self.weights = EnsembleWeights(
-            model_weights={f"model_{i}": 1.0 / len(self.models) for i in range(len(self.models))}, adaptive=True
+        self._config_manager = (
+            config_manager if config_manager is not None else get_config_manager()
         )
+        self.settings = AdvancedEnsembleSettings.from_config(self._config_manager)
+        selected_method = fusion_method or self.settings.default_fusion_method
+        if selected_method not in SUPPORTED_FUSION_METHODS:
+            raise ValueError(f"Unsupported advanced ensemble method: {selected_method}")
+        self.fusion_method = selected_method
+        self._model_loader = model_loader or _default_model_loader
+        self._monotonic = monotonic
+        self._timer = timer
 
-        # 性能历史（用于动态权重调整）
-        self.performance_history: Dict[str, List[float]] = defaultdict(list)
+        self.model_paths = self._validate_model_paths(model_paths)
+        self._model_ids = tuple(
+            f"model_{index}" for index in range(len(self.model_paths))
+        )
+        default_weight = 1.0 / len(self._model_ids)
+        initial_weights = weights or EnsembleWeights(
+            model_weights={model_id: default_weight for model_id in self._model_ids},
+            adaptive=self.settings.adaptive_enabled,
+        )
+        self._weight_lock = threading.RLock()
+        self.weights = self._validated_weights(initial_weights)
+        self.performance_history: dict[str, deque[float]] = {
+            model_id: deque(maxlen=self.settings.performance_history_size)
+            for model_id in self._model_ids
+        }
 
-        # 统计信息
+        self._models = self._load_models()
+        self.models = [self._models[model_id] for model_id in self._model_ids]
+        self._model_locks = {
+            model_id: threading.Lock() for model_id in self._model_ids
+        }
+
+        self._lifecycle = threading.Condition(threading.RLock())
+        self._active_operations = 0
+        self._closing = False
+        self._closed = False
+        self._stats_lock = threading.Lock()
         self._total_predictions = 0
+        self._total_images = 0
+        self._failed_predictions = 0
+        self._model_failures = 0
+        self._close_failures = 0
         self._total_fusion_time = 0.0
 
-    def _load_models(self):
-        """加载所有模型"""
-        try:
-            from ultralytics import YOLO
-
-            for i, model_path in enumerate(self.model_paths):
-                try:
-                    model = YOLO(model_path)
-                    self.models.append(model)
-                    self.logger.info(f"✓ 已加载模型 {i+1}: {Path(model_path).name}")
-                except Exception as e:
-                    self.logger.warning(f"加载模型失败 {model_path}: {e}")
-
-            if not self.models:
-                raise ValueError("没有成功加载任何模型")
-
-        except ImportError:
-            raise ImportError("ultralytics未安装，无法使用集成功能")
-
-    def predict(self, source: Any, conf: float = 0.25, iou: float = 0.45, **kwargs) -> Any:
-        """
-        使用集成模型进行预测
-
-        Args:
-            source: 输入源
-            conf: 置信度阈值
-            iou: IoU阈值
-            **kwargs: 其他参数
-
-        Returns:
-            融合后的预测结果
-        """
-        start_time = time.time()
-
-        # 获取所有模型的预测
-        predictions = []
-        for i, model in enumerate(self.models):
-            try:
-                result = model.predict(source, conf=conf, iou=iou, verbose=False, **kwargs)
-                if result and len(result) > 0:
-                    pred = self._extract_prediction(result[0], f"model_{i}")
-                    if pred:
-                        predictions.append(pred)
-            except Exception as e:
-                self.logger.warning(f"模型 {i} 预测失败: {e}")
-
-        if not predictions:
-            return None
-
-        # 根据融合方法融合结果
-        if self.fusion_method == "stacking":
-            fused_result = self._stacking_fusion(predictions, conf, iou)
-        elif self.fusion_method == "blending":
-            fused_result = self._blending_fusion(predictions, conf, iou)
-        elif self.fusion_method == "weighted_learning":
-            fused_result = self._weighted_learning_fusion(predictions, conf, iou)
-        elif self.fusion_method == "dynamic":
-            fused_result = self._dynamic_fusion(predictions, conf, iou)
-        else:
-            # 默认使用加权平均
-            fused_result = self._weighted_average_fusion(predictions, conf, iou)
-
-        # 更新性能历史
-        fusion_time = time.time() - start_time
-        self._total_predictions += 1
-        self._total_fusion_time += fusion_time
-
-        # 动态调整权重
-        if self.weights.adaptive:
-            self._update_adaptive_weights(predictions)
-
-        return fused_result
-
-    def _extract_prediction(self, result: Any, model_id: str) -> Optional[ModelPrediction]:
-        """从结果中提取预测信息"""
-        try:
-            if result.boxes is None or len(result.boxes) == 0:
-                return None
-
-            boxes = result.boxes.xyxy.cpu().numpy()
-            scores = result.boxes.conf.cpu().numpy()
-            classes = result.boxes.cls.cpu().numpy().astype(int)
-
-            avg_confidence = float(np.mean(scores)) if len(scores) > 0 else 0.0
-
-            return ModelPrediction(
-                model_id=model_id, boxes=boxes, scores=scores, classes=classes, confidence=avg_confidence
+    def _validate_model_paths(self, model_paths: Sequence[str]) -> list[str]:
+        if isinstance(model_paths, (str, bytes)):
+            raise TypeError("model_paths must be a sequence of model files")
+        paths = list(model_paths)
+        if len(paths) < self.settings.min_models:
+            raise ValueError(
+                f"Advanced ensemble requires at least {self.settings.min_models} models"
             )
-        except Exception as e:
-            self.logger.warning(f"提取预测失败: {e}")
-            return None
+        resolved: list[str] = []
+        identities: set[str] = set()
+        for value in paths:
+            path = Path(str(value)).expanduser().resolve()
+            if not path.is_file():
+                raise FileNotFoundError(f"Model file does not exist: {path}")
+            identity = os.path.normcase(str(path))
+            if identity in identities:
+                raise ValueError("Advanced ensemble model paths must be unique")
+            identities.add(identity)
+            resolved.append(str(path))
+        return resolved
 
-    def _stacking_fusion(self, predictions: List[ModelPrediction], conf: float, iou: float) -> Any:
-        """
-        Stacking融合（使用元学习器）
+    @staticmethod
+    def _close_model(model: Any) -> None:
+        close = getattr(model, "close", None)
+        if callable(close):
+            close()
 
-        Args:
-            predictions: 预测列表
-            conf: 置信度阈值
-            iou: IoU阈值
+    def _load_models(self) -> dict[str, Any]:
+        loaded: dict[str, Any] = {}
+        try:
+            for model_id, model_path in zip(
+                self._model_ids,
+                self.model_paths,
+                strict=True,
+            ):
+                model = self._model_loader(model_path)
+                if model is None:
+                    raise ValueError(f"Model loader returned None for {model_path}")
+                loaded[model_id] = model
+                self.logger.info("Loaded ensemble model %s: %s", model_id, model_path)
+        except Exception:
+            for model in loaded.values():
+                try:
+                    self._close_model(model)
+                except Exception:
+                    self.logger.debug(
+                        "Failed to release a partially loaded ensemble model",
+                        exc_info=True,
+                    )
+            raise
+        return loaded
 
-        Returns:
-            融合结果
-        """
-        # 简化实现：使用加权投票作为元学习器
-        return self._weighted_voting_fusion(predictions, conf, iou)
-
-    def _blending_fusion(self, predictions: List[ModelPrediction], conf: float, iou: float) -> Any:
-        """
-        Blending融合（加权平均）
-
-        Args:
-            predictions: 预测列表
-            conf: 置信度阈值
-            iou: IoU阈值
-
-        Returns:
-            融合结果
-        """
-        # 收集所有检测框
-        all_boxes = []
-        all_scores = []
-        all_classes = []
-        all_weights = []
-
-        for pred in predictions:
-            weight = self.weights.model_weights.get(pred.model_id, 1.0 / len(predictions))
-
-            for i in range(len(pred.boxes)):
-                all_boxes.append(pred.boxes[i])
-                all_scores.append(pred.scores[i] * weight)  # 加权置信度
-                all_classes.append(pred.classes[i])
-                all_weights.append(weight)
-
-        if not all_boxes:
-            return None
-
-        # 应用NMS
-        fused_boxes, fused_scores, fused_classes = self._apply_nms(
-            np.array(all_boxes), np.array(all_scores), np.array(all_classes), iou
+    def _validated_weights(self, weights: EnsembleWeights) -> EnsembleWeights:
+        if not isinstance(weights, EnsembleWeights):
+            raise TypeError("weights must be an EnsembleWeights instance")
+        model_weights = normalize_model_weights(
+            self._model_ids, dict(weights.model_weights)
+        )
+        if not isinstance(weights.adaptive, bool):
+            raise ValueError("Ensemble adaptive weight flag must be boolean")
+        class_weights: dict[int, dict[str, float]] | None = None
+        if weights.class_weights is not None:
+            if not isinstance(weights.class_weights, Mapping):
+                raise ValueError("Ensemble class weights must be a mapping")
+            class_weights = {}
+            for raw_class_id, overrides in weights.class_weights.items():
+                if isinstance(raw_class_id, bool):
+                    raise ValueError("Class weight IDs must be non-negative integers")
+                try:
+                    numeric_class_id = float(raw_class_id)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        "Class weight IDs must be non-negative integers"
+                    ) from exc
+                if (
+                    not math.isfinite(numeric_class_id)
+                    or not numeric_class_id.is_integer()
+                    or numeric_class_id < 0
+                ):
+                    raise ValueError("Class weight IDs must be non-negative integers")
+                class_id = int(numeric_class_id)
+                if not isinstance(overrides, Mapping):
+                    raise ValueError("Each class weight entry must be a mapping")
+                unknown = set(overrides) - set(self._model_ids)
+                if unknown:
+                    raise ValueError(f"Unknown class-weight model IDs: {sorted(unknown)}")
+                parsed: dict[str, float] = {}
+                for model_id, value in overrides.items():
+                    if isinstance(value, bool):
+                        raise ValueError("Class weights must be finite non-negative numbers")
+                    numeric = float(value)
+                    if not math.isfinite(numeric) or numeric < 0:
+                        raise ValueError("Class weights must be finite non-negative numbers")
+                    parsed[str(model_id)] = numeric
+                effective = {
+                    model_id: parsed.get(model_id, model_weights[model_id])
+                    for model_id in self._model_ids
+                }
+                normalize_model_weights(self._model_ids, effective)
+                class_weights[class_id] = parsed
+        return EnsembleWeights(
+            model_weights=model_weights,
+            class_weights=class_weights,
+            adaptive=weights.adaptive,
         )
 
-        # 返回第一个模型的结果格式（简化）
-        return self._create_result_format(fused_boxes, fused_scores, fused_classes, predictions[0].model_id)
+    def set_weights(self, weights: EnsembleWeights) -> dict[str, float]:
+        validated = self._validated_weights(weights)
+        with self._weight_lock:
+            self.weights = validated
+            return dict(self.weights.model_weights)
 
-    def _weighted_learning_fusion(self, predictions: List[ModelPrediction], conf: float, iou: float) -> Any:
-        """
-        加权学习融合（基于历史性能学习权重）
+    def _weight_snapshot(self) -> EnsembleWeights:
+        with self._weight_lock:
+            validated = self._validated_weights(self.weights)
+            return EnsembleWeights(
+                model_weights=dict(validated.model_weights),
+                class_weights=(
+                    None
+                    if validated.class_weights is None
+                    else {
+                        class_id: dict(overrides)
+                        for class_id, overrides in validated.class_weights.items()
+                    }
+                ),
+                adaptive=validated.adaptive,
+            )
 
-        Args:
-            predictions: 预测列表
-            conf: 置信度阈值
-            iou: IoU阈值
+    def _enter_operation(self) -> None:
+        with self._lifecycle:
+            if self._closed or self._closing:
+                raise RuntimeError("Advanced ensemble is closed or closing")
+            self._active_operations += 1
 
-        Returns:
-            融合结果
-        """
-        # 根据历史性能调整权重
-        adjusted_weights = {}
-        for pred in predictions:
-            model_id = pred.model_id
-            base_weight = self.weights.model_weights.get(model_id, 1.0 / len(predictions))
+    def _exit_operation(self) -> None:
+        with self._lifecycle:
+            self._active_operations -= 1
+            self._lifecycle.notify_all()
 
-            # 基于历史性能调整
-            if model_id in self.performance_history:
-                avg_performance = np.mean(self.performance_history[model_id][-10:])  # 最近10次
-                adjusted_weights[model_id] = base_weight * (1.0 + avg_performance)
-            else:
-                adjusted_weights[model_id] = base_weight
+    def _prediction_params(
+        self,
+        *,
+        conf: float | None,
+        iou: float | None,
+        device: Any | None,
+        imgsz: int | None,
+        half: bool | None,
+        extra: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        params = build_inference_params(
+            self._config_manager,
+            conf=conf,
+            iou=iou,
+            device=device,
+            imgsz=imgsz,
+            half=half,
+        )
+        params["conf"] = _threshold(params["conf"], "Ensemble conf")
+        params["iou"] = _threshold(params["iou"], "Ensemble iou")
+        params["imgsz"] = _positive_integer(params["imgsz"], "Ensemble imgsz")
+        if not isinstance(params["half"], bool):
+            raise ValueError("Ensemble half must be boolean")
+        if str(params.get("device", "")).strip().lower() == "auto":
+            params.pop("device", None)
+        params.update(dict(extra))
+        params["conf"] = _threshold(params.get("conf"), "Ensemble conf")
+        params["iou"] = _threshold(params.get("iou"), "Ensemble iou")
+        params["imgsz"] = _positive_integer(params.get("imgsz"), "Ensemble imgsz")
+        if not isinstance(params.get("half"), bool):
+            raise ValueError("Ensemble half must be boolean")
+        params["max_det"] = self.settings.max_detections
+        params["verbose"] = False
+        return params
 
-        # 归一化权重
-        total_weight = sum(adjusted_weights.values())
-        if total_weight > 0:
-            adjusted_weights = {k: v / total_weight for k, v in adjusted_weights.items()}
+    def _extract_prediction(self, result: Any, model_id: str) -> ModelPrediction:
+        if result is None:
+            raise ValueError(f"{model_id} returned a null result")
+        raw_shape = getattr(result, "orig_shape", None)
+        if raw_shape is None:
+            original = getattr(result, "orig_img", None)
+            raw_shape = getattr(original, "shape", None)
+        if raw_shape is None or len(raw_shape) < 2:
+            raise ValueError(f"{model_id} result does not expose its image shape")
+        image_shape = (raw_shape[0], raw_shape[1])
 
-        # 使用调整后的权重进行融合
-        return self._weighted_average_fusion_with_weights(predictions, adjusted_weights, conf, iou)
-
-    def _dynamic_fusion(self, predictions: List[ModelPrediction], conf: float, iou: float) -> Any:
-        """
-        动态融合（根据当前预测质量动态调整）
-
-        Args:
-            predictions: 预测列表
-            conf: 置信度阈值
-            iou: IoU阈值
-
-        Returns:
-            融合结果
-        """
-        # 评估每个模型的当前预测质量
-        model_qualities = {}
-        for pred in predictions:
-            # 质量 = 检测数量 * 平均置信度
-            quality = len(pred.boxes) * pred.confidence
-            model_qualities[pred.model_id] = quality
-
-        # 根据质量动态调整权重
-        total_quality = sum(model_qualities.values())
-        if total_quality > 0:
-            dynamic_weights = {model_id: quality / total_quality for model_id, quality in model_qualities.items()}
+        result_boxes = getattr(result, "boxes", None)
+        if result_boxes is None or len(result_boxes) == 0:
+            boxes = np.empty((0, 4), dtype=np.float32)
+            scores = np.empty((0,), dtype=np.float32)
+            classes = np.empty((0,), dtype=np.int64)
         else:
-            dynamic_weights = {pred.model_id: 1.0 / len(predictions) for pred in predictions}
-
-        # 使用动态权重融合
-        return self._weighted_average_fusion_with_weights(predictions, dynamic_weights, conf, iou)
-
-    def _weighted_average_fusion(self, predictions: List[ModelPrediction], conf: float, iou: float) -> Any:
-        """加权平均融合"""
-        return self._weighted_average_fusion_with_weights(predictions, self.weights.model_weights, conf, iou)
-
-    def _weighted_average_fusion_with_weights(
-        self, predictions: List[ModelPrediction], weights: Dict[str, float], conf: float, iou: float
-    ) -> Any:
-        """使用指定权重的加权平均融合"""
-        all_boxes = []
-        all_scores = []
-        all_classes = []
-
-        for pred in predictions:
-            weight = weights.get(pred.model_id, 1.0 / len(predictions))
-
-            for i in range(len(pred.boxes)):
-                if pred.scores[i] >= conf:
-                    all_boxes.append(pred.boxes[i])
-                    all_scores.append(pred.scores[i] * weight)
-                    all_classes.append(pred.classes[i])
-
-        if not all_boxes:
-            return None
-
-        # 应用NMS
-        fused_boxes, fused_scores, fused_classes = self._apply_nms(
-            np.array(all_boxes), np.array(all_scores), np.array(all_classes), iou
+            boxes = _to_numpy(result_boxes.xyxy)
+            scores = _to_numpy(result_boxes.conf)
+            classes = _to_numpy(result_boxes.cls)
+        confidence = float(np.mean(scores)) if len(scores) else 0.0
+        return validate_prediction(
+            ModelPrediction(
+                model_id=model_id,
+                boxes=boxes,
+                scores=scores,
+                classes=classes,
+                confidence=confidence,
+                image_shape=image_shape,
+            )
         )
 
-        return self._create_result_format(fused_boxes, fused_scores, fused_classes, predictions[0].model_id)
+    def _run_models(
+        self, source: Any, expected_results: int, params: Mapping[str, Any]
+    ) -> list[list[ModelPrediction]]:
+        by_image: list[list[ModelPrediction]] = [
+            [] for _ in range(expected_results)
+        ]
+        failures = 0
+        for model_id in self._model_ids:
+            try:
+                with self._model_locks[model_id]:
+                    raw_results = self._models[model_id].predict(source, **dict(params))
+                results = list(raw_results) if raw_results is not None else []
+                if len(results) != expected_results:
+                    raise ValueError(
+                        f"{model_id} returned {len(results)} results; expected {expected_results}"
+                    )
+                extracted = [
+                    self._extract_prediction(result, model_id) for result in results
+                ]
+                for index, prediction in enumerate(extracted):
+                    by_image[index].append(prediction)
+            except Exception as exc:
+                failures += 1
+                self.logger.warning("Ensemble model %s failed: %s", model_id, exc)
+        if failures:
+            with self._stats_lock:
+                self._model_failures += failures
+        for image_predictions in by_image:
+            if len(image_predictions) < self.settings.min_models:
+                raise RuntimeError(
+                    "Too few ensemble models produced a valid result "
+                    f"({len(image_predictions)}/{self.settings.min_models})"
+                )
+        return by_image
 
-    def _weighted_voting_fusion(self, predictions: List[ModelPrediction], conf: float, iou: float) -> Any:
-        """加权投票融合"""
-        # 对每个检测框进行投票
-        detection_votes = defaultdict(lambda: {"count": 0, "total_conf": 0.0, "boxes": []})
+    def _fusion_weights(
+        self, predictions: Sequence[ModelPrediction], method: str
+    ) -> tuple[dict[str, float], dict[int, dict[str, float]] | None]:
+        snapshot = self._weight_snapshot()
+        if method == "blending":
+            uniform = 1.0 / len(predictions)
+            return {prediction.model_id: uniform for prediction in predictions}, None
 
-        for pred in predictions:
-            weight = self.weights.model_weights.get(pred.model_id, 1.0 / len(predictions))
+        weights = {
+            prediction.model_id: snapshot.model_weights[prediction.model_id]
+            for prediction in predictions
+        }
+        if method == "dynamic":
+            weights = {
+                prediction.model_id: weights[prediction.model_id]
+                * (1.0 + prediction.confidence)
+                for prediction in predictions
+            }
+            weights = normalize_model_weights(
+                [prediction.model_id for prediction in predictions], weights
+            )
+        class_weights = None
+        if snapshot.class_weights is not None:
+            class_weights = {
+                class_id: {
+                    model_id: value
+                    for model_id, value in overrides.items()
+                    if model_id in weights
+                }
+                for class_id, overrides in snapshot.class_weights.items()
+            }
+        return weights, class_weights
 
-            for i in range(len(pred.boxes)):
-                if pred.scores[i] < conf:
-                    continue
-
-                # 创建检测键（基于位置和类别）
-                box = pred.boxes[i]
-                cls = pred.classes[i]
-                key = f"{cls}_{int(box[0])}_{int(box[1])}"
-
-                detection_votes[key]["count"] += 1
-                detection_votes[key]["total_conf"] += pred.scores[i] * weight
-                detection_votes[key]["boxes"].append(box)
-
-        # 只保留投票数 >= 2 的检测
-        fused_boxes = []
-        fused_scores = []
-        fused_classes = []
-
-        for key, vote_data in detection_votes.items():
-            if vote_data["count"] >= 2:  # 至少2个模型同意
-                avg_conf = vote_data["total_conf"] / vote_data["count"]
-                avg_box = np.mean(vote_data["boxes"], axis=0)
-
-                fused_boxes.append(avg_box)
-                fused_scores.append(avg_conf)
-                fused_classes.append(int(key.split("_")[0]))
-
-        if not fused_boxes:
-            return None
-
+    def _fuse(
+        self,
+        predictions: Sequence[ModelPrediction],
+        *,
+        conf: float,
+        iou: float,
+        method: str,
+    ) -> dict[str, Any]:
+        weights, class_weights = self._fusion_weights(predictions, method)
+        started = self._timer()
+        boxes, scores, classes = weighted_box_fusion(
+            predictions,
+            weights,
+            iou_threshold=iou,
+            confidence_threshold=conf,
+            max_detections=self.settings.max_detections,
+            class_weights=class_weights,
+        )
+        if method == "stacking" and len(boxes):
+            boxes, scores, classes = consensus_filter(
+                boxes,
+                scores,
+                classes,
+                predictions,
+                iou_threshold=iou,
+                confidence_threshold=conf,
+                min_votes=self.settings.stacking_min_votes,
+            )
+        elapsed = self._timer() - started
+        with self._stats_lock:
+            self._total_fusion_time += max(0.0, elapsed)
         return self._create_result_format(
-            np.array(fused_boxes), np.array(fused_scores), np.array(fused_classes), predictions[0].model_id
+            boxes,
+            scores,
+            classes,
+            source_models=tuple(prediction.model_id for prediction in predictions),
+            image_shape=predictions[0].image_shape,
+            fusion_method=method,
         )
+
+    def predict(
+        self,
+        source: Any,
+        conf: float | None = None,
+        iou: float | None = None,
+        *,
+        device: Any | None = None,
+        imgsz: int | None = None,
+        half: bool | None = None,
+        fusion_method: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any] | list[dict[str, Any]]:
+        method = fusion_method or self.fusion_method
+        if method not in SUPPORTED_FUSION_METHODS:
+            raise ValueError(f"Unsupported advanced ensemble method: {method}")
+        is_batch = isinstance(source, (list, tuple))
+        expected_results = len(source) if is_batch else 1
+        if expected_results <= 0:
+            raise ValueError("Ensemble source batch cannot be empty")
+        params = self._prediction_params(
+            conf=conf,
+            iou=iou,
+            device=device,
+            imgsz=imgsz,
+            half=half,
+            extra=kwargs,
+        )
+
+        self._enter_operation()
+        with self._stats_lock:
+            self._total_predictions += 1
+        try:
+            predictions = self._run_models(source, expected_results, params)
+            results = [
+                self._fuse(
+                    image_predictions,
+                    conf=float(params["conf"]),
+                    iou=float(params["iou"]),
+                    method=method,
+                )
+                for image_predictions in predictions
+            ]
+            with self._stats_lock:
+                self._total_images += len(results)
+            return results if is_batch else results[0]
+        except Exception:
+            with self._stats_lock:
+                self._failed_predictions += 1
+            raise
+        finally:
+            self._exit_operation()
+
+    @staticmethod
+    def _create_result_format(
+        boxes: np.ndarray,
+        scores: np.ndarray,
+        classes: np.ndarray,
+        *,
+        source_models: Sequence[str],
+        image_shape: tuple[int, int],
+        fusion_method: str,
+    ) -> dict[str, Any]:
+        return {
+            "boxes": np.asarray(boxes, dtype=np.float32),
+            "scores": np.asarray(scores, dtype=np.float32),
+            "classes": np.asarray(classes, dtype=np.int64),
+            "model_id": "ensemble",
+            "source_models": tuple(source_models),
+            "fusion_method": fusion_method,
+            "num_detections": int(len(boxes)),
+            "image_shape": tuple(image_shape),
+        }
 
     def _apply_nms(
-        self, boxes: np.ndarray, scores: np.ndarray, classes: np.ndarray, iou_threshold: float
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """
-        应用非极大值抑制
+        self,
+        boxes: np.ndarray,
+        scores: np.ndarray,
+        classes: np.ndarray,
+        iou_threshold: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return class_aware_nms(
+            boxes,
+            scores,
+            classes,
+            iou_threshold=_threshold(iou_threshold, "Ensemble NMS iou"),
+            max_detections=self.settings.max_detections,
+        )
 
-        Args:
-            boxes: 边界框数组
-            scores: 分数数组
-            classes: 类别数组
-            iou_threshold: IoU阈值
+    def _compatibility_fusion(
+        self,
+        predictions: Sequence[ModelPrediction],
+        conf: float,
+        iou: float,
+        method: str,
+    ) -> dict[str, Any]:
+        validated = [validate_prediction(prediction) for prediction in predictions]
+        return self._fuse(
+            validated,
+            conf=_threshold(conf, "Ensemble conf"),
+            iou=_threshold(iou, "Ensemble iou"),
+            method=method,
+        )
 
-        Returns:
-            过滤后的框、分数、类别
-        """
-        if len(boxes) == 0:
-            return np.array([]), np.array([]), np.array([])
+    def _stacking_fusion(self, predictions: Sequence[ModelPrediction], conf: float, iou: float) -> dict[str, Any]:
+        return self._compatibility_fusion(predictions, conf, iou, "stacking")
 
-        # 简化NMS实现
-        try:
-            from ultralytics.utils.ops import non_max_suppression
+    def _blending_fusion(self, predictions: Sequence[ModelPrediction], conf: float, iou: float) -> dict[str, Any]:
+        return self._compatibility_fusion(predictions, conf, iou, "blending")
 
-            # 转换为YOLO格式
-            pred = np.zeros((len(boxes), 6))
-            pred[:, :4] = boxes
-            pred[:, 4] = scores
-            pred[:, 5] = classes
+    def _weighted_learning_fusion(self, predictions: Sequence[ModelPrediction], conf: float, iou: float) -> dict[str, Any]:
+        return self._compatibility_fusion(predictions, conf, iou, "weighted_learning")
 
-            # 应用NMS
-            keep = non_max_suppression(pred, conf_thres=0.0, iou_thres=iou_threshold, max_det=300)
+    def _dynamic_fusion(self, predictions: Sequence[ModelPrediction], conf: float, iou: float) -> dict[str, Any]:
+        return self._compatibility_fusion(predictions, conf, iou, "dynamic")
 
-            if len(keep) > 0:
-                keep = keep[0]
-                return boxes[keep], scores[keep], classes[keep]
-            else:
-                return np.array([]), np.array([]), np.array([])
+    def _weighted_average_fusion(self, predictions: Sequence[ModelPrediction], conf: float, iou: float) -> dict[str, Any]:
+        return self._weighted_learning_fusion(predictions, conf, iou)
 
-        except ImportError:
-            # 简化实现：只保留最高分的检测
-            sorted_indices = np.argsort(scores)[::-1]
-            return boxes[sorted_indices[:10]], scores[sorted_indices[:10]], classes[sorted_indices[:10]]
-
-    def _create_result_format(self, boxes: np.ndarray, scores: np.ndarray, classes: np.ndarray, model_id: str) -> Any:
-        """创建结果格式（简化，返回字典）"""
-        return {
-            "boxes": boxes,
-            "scores": scores,
-            "classes": classes,
-            "model_id": model_id,
-            "num_detections": len(boxes),
+    def _weighted_average_fusion_with_weights(
+        self,
+        predictions: Sequence[ModelPrediction],
+        weights: Mapping[str, float],
+        conf: float,
+        iou: float,
+    ) -> dict[str, Any]:
+        validated = [validate_prediction(prediction) for prediction in predictions]
+        model_ids = [prediction.model_id for prediction in validated]
+        selected_weights = {
+            model_id: weights[model_id]
+            for model_id in model_ids
+            if model_id in weights
         }
+        normalized = normalize_model_weights(model_ids, selected_weights)
+        snapshot = self._weight_snapshot()
+        class_weights = None
+        if snapshot.class_weights is not None:
+            class_weights = {
+                class_id: {
+                    model_id: value
+                    for model_id, value in overrides.items()
+                    if model_id in normalized
+                }
+                for class_id, overrides in snapshot.class_weights.items()
+            }
+        started = self._timer()
+        boxes, scores, classes = weighted_box_fusion(
+            validated,
+            normalized,
+            iou_threshold=_threshold(iou, "Ensemble iou"),
+            confidence_threshold=_threshold(conf, "Ensemble conf"),
+            max_detections=self.settings.max_detections,
+            class_weights=class_weights,
+        )
+        elapsed = self._timer() - started
+        with self._stats_lock:
+            self._total_fusion_time += max(0.0, elapsed)
+        return self._create_result_format(
+            boxes,
+            scores,
+            classes,
+            source_models=model_ids,
+            image_shape=validated[0].image_shape,
+            fusion_method="weighted_learning",
+        )
 
-    def _update_adaptive_weights(self, predictions: List[ModelPrediction]):
-        """更新自适应权重"""
-        # 基于当前预测质量更新权重
-        total_quality = sum(pred.confidence * len(pred.boxes) for pred in predictions)
+    def _weighted_voting_fusion(self, predictions: Sequence[ModelPrediction], conf: float, iou: float) -> dict[str, Any]:
+        return self._stacking_fusion(predictions, conf, iou)
 
-        if total_quality > 0:
-            for pred in predictions:
-                quality = pred.confidence * len(pred.boxes)
-                performance = quality / total_quality
+    def record_feedback(self, model_scores: Mapping[str, float]) -> dict[str, float]:
+        if set(model_scores) != set(self._model_ids):
+            raise ValueError("Feedback must score every ensemble model exactly once")
+        scores: dict[str, float] = {}
+        for model_id in self._model_ids:
+            scores[model_id] = _threshold(
+                model_scores[model_id], f"Feedback score for {model_id}"
+            )
+        total = sum(scores.values())
+        target = (
+            {model_id: 1.0 / len(scores) for model_id in self._model_ids}
+            if total <= 0
+            else {model_id: scores[model_id] / total for model_id in self._model_ids}
+        )
+        with self._weight_lock:
+            for model_id, score in scores.items():
+                self.performance_history[model_id].append(score)
+            snapshot = self._validated_weights(self.weights)
+            if snapshot.adaptive:
+                alpha = self.settings.adaptive_ema_alpha
+                updated = {
+                    model_id: (1.0 - alpha) * snapshot.model_weights[model_id]
+                    + alpha * target[model_id]
+                    for model_id in self._model_ids
+                }
+                snapshot.model_weights = normalize_model_weights(
+                    self._model_ids, updated
+                )
+                self.weights = snapshot
+            return dict(self.weights.model_weights)
 
-                # 记录性能
-                self.performance_history[pred.model_id].append(performance)
-                if len(self.performance_history[pred.model_id]) > 100:
-                    self.performance_history[pred.model_id] = self.performance_history[pred.model_id][-100:]
-
-                # 更新权重（使用指数移动平均）
-                current_weight = self.weights.model_weights.get(pred.model_id, 1.0 / len(predictions))
-                new_weight = 0.9 * current_weight + 0.1 * performance
-                self.weights.model_weights[pred.model_id] = new_weight
-
-            # 归一化权重
-            total_weight = sum(self.weights.model_weights.values())
-            if total_weight > 0:
-                self.weights.model_weights = {k: v / total_weight for k, v in self.weights.model_weights.items()}
+    @staticmethod
+    def _load_yolo_labels(
+        label_path: Path, image_shape: tuple[int, int]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if not label_path.is_file():
+            raise FileNotFoundError(f"Validation label file does not exist: {label_path}")
+        height, width = image_shape
+        boxes: list[list[float]] = []
+        classes: list[int] = []
+        for line_number, raw_line in enumerate(
+            label_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            line = raw_line.strip()
+            if not line:
+                continue
+            fields = line.split()
+            if len(fields) != 5:
+                raise ValueError(
+                    f"Invalid YOLO label at {label_path}:{line_number}"
+                )
+            try:
+                class_value, center_x, center_y, box_width, box_height = map(
+                    float, fields
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid YOLO label at {label_path}:{line_number}"
+                ) from exc
+            values = (class_value, center_x, center_y, box_width, box_height)
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError(
+                    f"Invalid YOLO label at {label_path}:{line_number}"
+                )
+            class_id = int(class_value)
+            if class_id < 0 or class_value != class_id:
+                raise ValueError(
+                    f"Invalid YOLO class at {label_path}:{line_number}"
+                )
+            if (
+                not 0.0 <= center_x <= 1.0
+                or not 0.0 <= center_y <= 1.0
+                or not 0.0 < box_width <= 1.0
+                or not 0.0 < box_height <= 1.0
+            ):
+                raise ValueError(
+                    f"Invalid normalized box at {label_path}:{line_number}"
+                )
+            x1 = (center_x - box_width / 2.0) * width
+            y1 = (center_y - box_height / 2.0) * height
+            x2 = (center_x + box_width / 2.0) * width
+            y2 = (center_y + box_height / 2.0) * height
+            if x1 < 0 or y1 < 0 or x2 > width or y2 > height:
+                raise ValueError(
+                    f"YOLO box exceeds the image at {label_path}:{line_number}"
+                )
+            boxes.append([x1, y1, x2, y2])
+            classes.append(class_id)
+        return (
+            np.asarray(boxes, dtype=np.float32).reshape((-1, 4)),
+            np.asarray(classes, dtype=np.int64),
+        )
 
     def learn_weights(
-        self, validation_images: List[str], validation_labels: Optional[List[str]] = None, epochs: int = 10
-    ):
-        """
-        学习最优权重（基于验证集）
+        self,
+        validation_images: Sequence[str],
+        validation_labels: Sequence[str] | None = None,
+        epochs: int = 10,
+    ) -> dict[str, float]:
+        if validation_labels is None:
+            raise ValueError("validation_labels are required for weight learning")
+        image_paths = [Path(str(path)).expanduser().resolve() for path in validation_images]
+        label_paths = [Path(str(path)).expanduser().resolve() for path in validation_labels]
+        if not image_paths:
+            raise ValueError("Weight learning requires at least one validation image")
+        if len(image_paths) != len(label_paths):
+            raise ValueError("Validation image and label counts must match")
+        epochs = _positive_integer(epochs, "Weight learning epochs")
+        for image_path in image_paths:
+            if not image_path.is_file():
+                raise FileNotFoundError(
+                    f"Validation image file does not exist: {image_path}"
+                )
+        for label_path in label_paths:
+            if not label_path.is_file():
+                raise FileNotFoundError(
+                    f"Validation label file does not exist: {label_path}"
+                )
+        pairs = list(zip(image_paths, label_paths, strict=True))[
+            : self.settings.learning_max_images
+        ]
+        params = self._prediction_params(
+            conf=self.settings.learning_confidence_threshold,
+            iou=None,
+            device=None,
+            imgsz=None,
+            half=None,
+            extra={},
+        )
 
-        Args:
-            validation_images: 验证图像列表
-            validation_labels: 验证标签列表（可选）
-            epochs: 学习轮数
-        """
-        self.logger.info(f"开始学习集成权重: {len(validation_images)} 个验证样本")
+        self._enter_operation()
+        try:
+            scores = {model_id: [] for model_id in self._model_ids}
+            for image_path, label_path in pairs:
+                predictions = self._run_models(str(image_path), 1, params)[0]
+                image_shape = predictions[0].image_shape
+                gt_boxes, gt_classes = self._load_yolo_labels(
+                    label_path, image_shape
+                )
+                for prediction in predictions:
+                    scores[prediction.model_id].append(
+                        detection_f1(
+                            prediction,
+                            gt_boxes,
+                            gt_classes,
+                            iou_threshold=self.settings.learning_match_iou_threshold,
+                            confidence_threshold=self.settings.learning_confidence_threshold,
+                        )
+                    )
 
-        # 简化实现：基于验证集性能调整权重
-        model_performances = defaultdict(list)
+            mean_scores = {
+                model_id: float(np.mean(values)) if values else 0.0
+                for model_id, values in scores.items()
+            }
+            total_score = sum(mean_scores.values())
+            target = (
+                {
+                    model_id: 1.0 / len(self._model_ids)
+                    for model_id in self._model_ids
+                }
+                if total_score <= 0
+                else {
+                    model_id: mean_scores[model_id] / total_score
+                    for model_id in self._model_ids
+                }
+            )
+            with self._weight_lock:
+                snapshot = self._validated_weights(self.weights)
+                current = dict(snapshot.model_weights)
+                for _ in range(epochs):
+                    current = {
+                        model_id: current[model_id]
+                        + self.settings.learning_rate
+                        * (target[model_id] - current[model_id])
+                        for model_id in self._model_ids
+                    }
+                    current = normalize_model_weights(self._model_ids, current)
+                snapshot.model_weights = current
+                self.weights = snapshot
+                for model_id, score in mean_scores.items():
+                    self.performance_history[model_id].append(score)
+                learned = dict(current)
+            self.logger.info("Learned ensemble weights: %s", learned)
+            return learned
+        finally:
+            self._exit_operation()
 
-        for img_path in validation_images[:20]:  # 限制数量
-            predictions = []
-            for i, model in enumerate(self.models):
-                try:
-                    result = model.predict(img_path, verbose=False)
-                    if result and len(result) > 0:
-                        pred = self._extract_prediction(result[0], f"model_{i}")
-                        if pred:
-                            predictions.append(pred)
-                except Exception as e:
-                    self.logger.warning(f"模型 {i} 预测失败: {e}")
-
-            # 评估每个模型的性能（简化：基于检测数量和质量）
-            for pred in predictions:
-                performance = pred.confidence * len(pred.boxes)
-                model_performances[pred.model_id].append(performance)
-
-        # 更新权重
-        for model_id, performances in model_performances.items():
-            avg_performance = np.mean(performances) if performances else 0.0
-            self.weights.model_weights[model_id] = avg_performance
-
-        # 归一化
-        total_weight = sum(self.weights.model_weights.values())
-        if total_weight > 0:
-            self.weights.model_weights = {k: v / total_weight for k, v in self.weights.model_weights.items()}
-
-        self.logger.info(f"权重学习完成: {self.weights.model_weights}")
-
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取统计信息
-
-        Returns:
-            统计字典
-        """
+    def get_statistics(self) -> dict[str, Any]:
+        with self._stats_lock:
+            total_predictions = self._total_predictions
+            total_images = self._total_images
+            failed_predictions = self._failed_predictions
+            model_failures = self._model_failures
+            close_failures = self._close_failures
+            total_fusion_time = self._total_fusion_time
+        with self._weight_lock:
+            snapshot = self._weight_snapshot()
+            performance_history = {
+                model_id: list(history)
+                for model_id, history in self.performance_history.items()
+            }
         return {
-            "total_predictions": self._total_predictions,
+            "total_predictions": total_predictions,
+            "total_images": total_images,
+            "failed_predictions": failed_predictions,
+            "model_failures": model_failures,
+            "close_failures": close_failures,
             "average_fusion_time": (
-                self._total_fusion_time / self._total_predictions if self._total_predictions > 0 else 0.0
+                total_fusion_time / total_images if total_images else 0.0
             ),
-            "model_weights": self.weights.model_weights,
-            "model_count": len(self.models),
+            "model_weights": dict(snapshot.model_weights),
+            "performance_history": performance_history,
+            "model_count": len(self._model_ids),
+            "fusion_method": self.fusion_method,
+            "closed": self._closed,
         }
+
+    @property
+    def model_instances(self) -> dict[str, Any]:
+        with self._lifecycle:
+            return dict(self._models)
+
+    def shutdown(self) -> None:
+        with self._lifecycle:
+            if self._closed:
+                return
+            if self._closing:
+                raise RuntimeError("Advanced ensemble shutdown is already in progress")
+            self._closing = True
+            deadline = self._monotonic() + self.settings.shutdown_timeout_seconds
+            while self._active_operations:
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    self._closing = False
+                    self._lifecycle.notify_all()
+                    raise TimeoutError("Timed out waiting for ensemble inference to finish")
+                self._lifecycle.wait(remaining)
+
+        try:
+            for model_id, model in list(self._models.items()):
+                try:
+                    self._close_model(model)
+                except Exception:
+                    with self._stats_lock:
+                        self._close_failures += 1
+                    self.logger.exception("Failed to close ensemble model %s", model_id)
+        finally:
+            with self._lifecycle:
+                self._models.clear()
+                self._model_locks.clear()
+                self.models.clear()
+                self._closed = True
+                self._closing = False
+                self._lifecycle.notify_all()
+
+    close = shutdown
+
+    def __enter__(self) -> "AdvancedEnsemble":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.shutdown()
 
 
 def create_advanced_ensemble(
-    model_paths: List[str], fusion_method: str = "stacking", logger: Optional[logging.Logger] = None
+    model_paths: Sequence[str],
+    fusion_method: str | None = None,
+    logger: logging.Logger | None = None,
+    **kwargs: Any,
 ) -> AdvancedEnsemble:
-    """
-    创建高级集成器实例
+    return AdvancedEnsemble(
+        model_paths,
+        fusion_method,
+        logger,
+        **kwargs,
+    )
 
-    Args:
-        model_paths: 模型路径列表
-        fusion_method: 融合方法
-        logger: 日志记录器
 
-    Returns:
-        AdvancedEnsemble实例
-    """
-    return AdvancedEnsemble(model_paths, fusion_method, logger)
+__all__ = [
+    "AdvancedEnsemble",
+    "EnsembleWeights",
+    "ModelPrediction",
+    "create_advanced_ensemble",
+]

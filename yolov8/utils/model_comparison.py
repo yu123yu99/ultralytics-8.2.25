@@ -1,5 +1,4 @@
 import logging
-import os
 from pathlib import Path
 from typing import Dict, Any, Optional
 
@@ -35,8 +34,8 @@ class ModelComparisonVisualizer:
             width = 0.35
 
             fig, ax = plt.subplots(figsize=(10, 6))
-            rects1 = ax.bar(x - width/2, mAP50, width, label='mAP@50')
-            rects2 = ax.bar(x + width/2, mAP50_95, width, label='mAP@50-95')
+            ax.bar(x - width/2, mAP50, width, label='mAP@50')
+            ax.bar(x + width/2, mAP50_95, width, label='mAP@50-95')
 
             ax.set_ylabel('Scores')
             ax.set_title('Model Performance Comparison')

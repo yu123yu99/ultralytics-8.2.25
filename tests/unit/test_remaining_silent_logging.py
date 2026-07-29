@@ -60,43 +60,32 @@ def test_warmup_decorator_logs_failed_warmup_iteration(monkeypatch):
     assert fake_logger.debug_calls[-1][2].get("exc_info") is True
 
 
-def test_web_mirror_logs_queue_drop_failure(monkeypatch):
+def test_web_mirror_logs_frame_encoding_failure(monkeypatch):
     fake_logger = _FakeLogger()
     monkeypatch.setattr(web_mirror, "logger", fake_logger)
+    monkeypatch.setattr(
+        web_mirror.cv2,
+        "imencode",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("encoder unavailable")),
+    )
+    server = web_mirror.WebMirrorServer(host="127.0.0.1", port=0)
 
-    class _BrokenQueue:
-        def full(self):
-            return True
-
-        def get_nowait(self):
-            raise RuntimeError("queue unavailable")
-
-        def put(self, _frame):
-            return None
-
-    server = object.__new__(web_mirror.WebMirrorServer)
-    server.frame_queue = _BrokenQueue()
-    server.socketio = None
-
-    server.push_frame(object())
-
-    assert any("frame queue drop failed" in call[0] for call in fake_logger.debug_calls)
-    assert fake_logger.debug_calls[-1][2].get("exc_info") is True
+    assert server.push_frame(object()) is False
+    assert any("frame encoding failed" in call[0] for call in fake_logger.warning_calls)
+    assert fake_logger.warning_calls[-1][2].get("exc_info") is True
 
 
 def test_web_mirror_runtime_status_uses_logger_instead_of_print(monkeypatch):
     fake_logger = _FakeLogger()
     monkeypatch.setattr(web_mirror, "logger", fake_logger)
-    monkeypatch.setattr(web_mirror, "HAS_SOCKETIO", False)
     monkeypatch.setattr(builtins, "print", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("print called")))
 
-    server = web_mirror.WebMirrorServer(port=5050)
+    server = web_mirror.WebMirrorServer(host="127.0.0.1", port=0)
     server._on_connect()
     server._on_control_signal({"action": "pause"})
 
-    assert any("flask-socketio or eventlet missing" in call[0] for call in fake_logger.warning_calls)
-    assert any("Handshake success" in call[0] for call in fake_logger.info_calls)
-    assert any("Signal received" in call[0] for call in fake_logger.info_calls)
+    assert any("client connected" in call[0] for call in fake_logger.info_calls)
+    assert any("control signal received" in call[0] for call in fake_logger.info_calls)
 
 
 def test_resource_arbiter_logs_offload_failure(monkeypatch):

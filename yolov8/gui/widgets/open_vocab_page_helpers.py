@@ -8,18 +8,9 @@ from typing import Iterable, List
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QBrush, QFont, QFontMetrics, QPainter, QPen, QPixmap
 
-_BG_PRIMARY = "#0A0E1A"
-_BG_SURFACE = "#131B2E"
-_BORDER = "#1A2035"
-_CYAN = "#00E5FF"
-_CYAN_DIM = "rgba(0,229,255,0.15)"
-_TEXT_PRIMARY = "#E2E8F0"
-_TEXT_MUTED = "#6B7280"
-_TEXT_DIM = "#374151"
-_SUCCESS = "#10B981"
-_WARN = "#F59E0B"
-_ERROR = "#EF4444"
-_PURPLE = "#8B5CF6"
+from yolov8.gui.widgets.operation_status import STATUS_SUCCESS, STATUS_WARNING
+
+_OVERLAY_LABEL_TEXT = "#08111F"
 
 _BOX_COLORS = [
     QColor("#00E5FF"),
@@ -60,11 +51,11 @@ class _DetectWorker(QObject):
 
 def describe_mode(mode: str) -> tuple[str, str]:
     mapping = {
-        "yolo_world": ("YOLO-World", _SUCCESS),
-        "filter": ("YOLOv8 过滤模式", _WARN),
-        "vlm": ("VLM 语义模式", _PURPLE),
+        "yolo_world": ("YOLO-World", STATUS_SUCCESS),
+        "filter": ("YOLOv8 过滤模式", STATUS_WARNING),
+        "vlm": ("VLM 语义模式", "SectionTitle"),
     }
-    return mapping.get(mode, (mode, _TEXT_MUTED))
+    return mapping.get(mode, (mode, "SecondaryText"))
 
 
 def format_detection_lines(detections: Iterable[dict]) -> str:
@@ -112,7 +103,7 @@ def draw_detection_overlay(pixmap: QPixmap, detections: list[dict]) -> QPixmap:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRect(x1, top, label_width, label_height)
 
-        painter.setPen(QPen(QColor(_BG_PRIMARY), 1))
+        painter.setPen(QPen(QColor(_OVERLAY_LABEL_TEXT), 1))
         painter.drawText(x1 + 4, top + label_height - 4, label)
 
     painter.end()
@@ -120,19 +111,7 @@ def draw_detection_overlay(pixmap: QPixmap, detections: list[dict]) -> QPixmap:
 
 
 __all__ = [
-    "_BG_PRIMARY",
-    "_BG_SURFACE",
-    "_BORDER",
-    "_CYAN",
-    "_CYAN_DIM",
     "_DetectWorker",
-    "_ERROR",
-    "_PURPLE",
-    "_SUCCESS",
-    "_TEXT_DIM",
-    "_TEXT_MUTED",
-    "_TEXT_PRIMARY",
-    "_WARN",
     "describe_mode",
     "draw_detection_overlay",
     "format_detection_lines",

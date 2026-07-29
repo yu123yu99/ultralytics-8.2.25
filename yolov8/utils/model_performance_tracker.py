@@ -5,13 +5,21 @@
 from __future__ import annotations
 
 import json
+import math
+import threading
 import time
 from dataclasses import asdict, dataclass, field
+from html import escape
 from pathlib import Path
 from statistics import mean
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
+from uuid import uuid4
 
 from yolov8.utils.common.env_config import get_config_manager
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
 from yolov8.utils.common.path import get_path_helper
 
 
@@ -36,14 +44,39 @@ class PerformanceMetrics:
     timestamp: float = field(default_factory=time.time)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        for name in (
+            "map50",
+            "map50_95",
+            "precision",
+            "recall",
+            "fps",
+            "latency",
+            "timestamp",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool):
+                raise ValueError(f"{name} must be a finite non-negative number")
+            try:
+                normalized = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{name} must be a finite non-negative number"
+                ) from exc
+            if not math.isfinite(normalized) or normalized < 0:
+                raise ValueError(f"{name} must be a finite non-negative number")
+            setattr(self, name, normalized)
+        if not isinstance(self.metadata, dict):
+            raise ValueError("metadata must be a dictionary")
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PerformanceMetrics":
         field_names = set(cls.__dataclass_fields__)
         payload = {key: data[key] for key in field_names if key in data}
         metadata = dict(payload.get("metadata") or {})
-        for key, value in data.items():
-            if key not in field_names:
-                metadata[key] = value
+        metadata.update(
+            {key: value for key, value in data.items() if key not in field_names}
+        )
         payload["metadata"] = metadata
         return cls(**payload)
 
@@ -63,8 +96,10 @@ class ModelPerformanceTracker:
         config: Optional[Any] = None,
     ) -> None:
         self.model_path = str(model_path)
-        self.config = config or get_config_manager()
+        self.config = config if config is not None else get_config_manager()
         self.logger = logger
+        self._lock = threading.RLock()
+        self._retry_settings = load_filesystem_retry_settings(self.config)
         self.alert_threshold = float(
             alert_threshold
             if alert_threshold is not None
@@ -94,7 +129,23 @@ class ModelPerformanceTracker:
             records = payload.get("records", payload) if isinstance(payload, dict) else payload
             if not isinstance(records, list):
                 return []
-            return [PerformanceMetrics.from_dict(item) for item in records if isinstance(item, dict)]
+            loaded: list[PerformanceMetrics] = []
+            invalid_records = 0
+            for item in records:
+                if not isinstance(item, dict):
+                    invalid_records += 1
+                    continue
+                try:
+                    loaded.append(PerformanceMetrics.from_dict(item))
+                except (TypeError, ValueError):
+                    invalid_records += 1
+            if invalid_records and self.logger:
+                self.logger.warning(
+                    "Performance history ignored %d invalid records: %s",
+                    invalid_records,
+                    path,
+                )
+            return loaded
         except Exception as exc:
             if self.logger:
                 self.logger.warning(f"Performance history load failed: {exc} path={path}", exc_info=True)
@@ -102,15 +153,45 @@ class ModelPerformanceTracker:
 
     def _persist_history(self) -> None:
         path = Path(self.history_file)
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "model_path": self.model_path,
             "updated_at": time.time(),
             "records": [record.to_dict() for record in self.performance_history],
         }
-        temp_path = path.with_suffix(path.suffix + ".tmp")
-        temp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        temp_path.replace(path)
+        self._write_text_atomic(
+            path,
+            json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False),
+        )
+
+    def _write_text_atomic(self, path: Path, text: str) -> None:
+        retry_filesystem_access_error(
+            lambda: path.parent.mkdir(parents=True, exist_ok=True),
+            self._retry_settings,
+        )
+        temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            retry_filesystem_access_error(
+                lambda: temp_path.write_text(text, encoding="utf-8"),
+                self._retry_settings,
+            )
+            retry_filesystem_access_error(
+                lambda: temp_path.replace(path),
+                self._retry_settings,
+            )
+        finally:
+            if temp_path.exists():
+                try:
+                    retry_filesystem_access_error(
+                        temp_path.unlink,
+                        self._retry_settings,
+                    )
+                except OSError:
+                    if self.logger:
+                        self.logger.warning(
+                            "Performance temporary file cleanup failed: %s",
+                            temp_path,
+                            exc_info=True,
+                        )
 
     def record_metrics(self, **metrics: Any) -> PerformanceMetrics:
         payload: dict[str, Any] = {}
@@ -119,23 +200,37 @@ class ModelPerformanceTracker:
             metrics["latency"] = metrics.pop("inference_time")
         for key, value in metrics.items():
             if key in PerformanceMetrics.__dataclass_fields__ and key != "metadata":
-                payload[key] = float(value) if isinstance(value, (int, float, str)) else value
+                if isinstance(value, bool):
+                    raise ValueError(
+                        f"{key} must be a finite non-negative number"
+                    )
+                payload[key] = (
+                    float(value)
+                    if isinstance(value, (int, float, str))
+                    else value
+                )
             else:
                 metadata[key] = value
         payload["metadata"] = metadata
         record = PerformanceMetrics(**payload)
-        self.performance_history.append(record)
-        self._persist_history()
+        with self._lock:
+            self.performance_history.append(record)
+            try:
+                self._persist_history()
+            except Exception:
+                self.performance_history.pop()
+                raise
         return record
 
     def get_history(self) -> list[PerformanceMetrics]:
-        return list(self.performance_history)
+        with self._lock:
+            return list(self.performance_history)
 
     def _filtered_records(self, days: Optional[int] = None) -> list[PerformanceMetrics]:
         if days is None or days <= 0:
             return self.get_history()
         cutoff = time.time() - days * 24 * 60 * 60
-        return [record for record in self.performance_history if record.timestamp >= cutoff]
+        return [record for record in self.get_history() if record.timestamp >= cutoff]
 
     def get_performance_trend(self, metric_name: str, days: int = 7) -> dict[str, Any]:
         records = self._filtered_records(days)
@@ -170,7 +265,10 @@ class ModelPerformanceTracker:
         self._prediction_enabled = bool(enabled)
 
     def predict_performance(self, metric_name: str, days_ahead: int = 7) -> dict[str, Any]:
-        values = [float(getattr(record, metric_name, 0.0) or 0.0) for record in self.performance_history]
+        values = [
+            float(getattr(record, metric_name, 0.0) or 0.0)
+            for record in self.get_history()
+        ]
         if not values:
             predicted = None
         elif len(values) == 1:
@@ -186,9 +284,10 @@ class ModelPerformanceTracker:
         }
 
     def generate_optimization_suggestions(self) -> list[str]:
-        if not self.performance_history:
+        history = self.get_history()
+        if not history:
             return ["尚无性能记录，先完成一次验证或推理压测。"]
-        latest = self.performance_history[-1]
+        latest = history[-1]
         suggestions: list[str] = []
         if self.is_degrading("map50"):
             suggestions.append("mAP50 出现下降趋势，建议复核数据漂移、最近训练集变更和阈值配置。")
@@ -203,23 +302,42 @@ class ModelPerformanceTracker:
         return suggestions or ["当前记录未触发配置阈值告警。"]
 
     def generate_report(self) -> dict[str, Any]:
-        latest = self.performance_history[-1].to_dict() if self.performance_history else {}
-        return {
-            "model_path": self.model_path,
-            "history_file": self.history_file,
-            "total_records": len(self.performance_history),
-            "latest_metrics": latest,
-            "trends": {
-                metric: self.get_performance_trend(metric, days=7)
-                for metric in ("map50", "map50_95", "precision", "recall", "fps", "latency")
-            },
-            "suggestions": self.generate_optimization_suggestions(),
-        }
+        with self._lock:
+            latest = (
+                self.performance_history[-1].to_dict()
+                if self.performance_history
+                else {}
+            )
+            return {
+                "model_path": self.model_path,
+                "history_file": self.history_file,
+                "total_records": len(self.performance_history),
+                "latest_metrics": latest,
+                "trends": {
+                    metric: self.get_performance_trend(metric, days=7)
+                    for metric in (
+                        "map50",
+                        "map50_95",
+                        "precision",
+                        "recall",
+                        "fps",
+                        "latency",
+                    )
+                },
+                "suggestions": self.generate_optimization_suggestions(),
+            }
 
     def export_report_json(self, path: str) -> str:
         target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.generate_report(), indent=2, ensure_ascii=False), encoding="utf-8")
+        self._write_text_atomic(
+            target,
+            json.dumps(
+                self.generate_report(),
+                indent=2,
+                ensure_ascii=False,
+                allow_nan=False,
+            ),
+        )
         return str(target)
 
     def export_report_html(self, path: str) -> str:
@@ -227,33 +345,47 @@ class ModelPerformanceTracker:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         latest_rows = "".join(
-            f"<tr><th>{key}</th><td>{value}</td></tr>" for key, value in report.get("latest_metrics", {}).items()
+            f"<tr><th>{escape(str(key))}</th><td>{escape(str(value))}</td></tr>"
+            for key, value in report.get("latest_metrics", {}).items()
         )
-        suggestions = "".join(f"<li>{item}</li>" for item in report.get("suggestions", []))
+        suggestions = "".join(
+            f"<li>{escape(str(item))}</li>"
+            for item in report.get("suggestions", [])
+        )
         html = (
             "<!doctype html><html><head><meta charset='utf-8'><title>Performance Report</title></head>"
             "<body><h1>Performance Report</h1>"
-            f"<p>Model: {report['model_path']}</p>"
+            f"<p>Model: {escape(str(report['model_path']))}</p>"
             f"<p>Total records: {report['total_records']}</p>"
             f"<table>{latest_rows}</table><h2>Suggestions</h2><ul>{suggestions}</ul></body></html>"
         )
-        target.write_text(html, encoding="utf-8")
+        self._write_text_atomic(target, html)
         return str(target)
 
     def start_realtime_monitoring(self, interval: float = 1.0) -> None:
-        self._monitoring_enabled = True
-        self._monitoring_interval = float(interval)
+        normalized_interval = float(interval)
+        if not math.isfinite(normalized_interval) or normalized_interval <= 0:
+            raise ValueError("monitoring interval must be a finite positive number")
+        with self._lock:
+            self._monitoring_enabled = True
+            self._monitoring_interval = normalized_interval
 
     def stop_realtime_monitoring(self) -> None:
-        self._monitoring_enabled = False
+        with self._lock:
+            self._monitoring_enabled = False
 
     def get_realtime_dashboard_data(self) -> dict[str, Any]:
-        return {
-            "status": "running" if self._monitoring_enabled else "stopped",
-            "interval": self._monitoring_interval,
-            "records": len(self.performance_history),
-            "latest": self.performance_history[-1].to_dict() if self.performance_history else {},
-        }
+        with self._lock:
+            return {
+                "status": "running" if self._monitoring_enabled else "stopped",
+                "interval": self._monitoring_interval,
+                "records": len(self.performance_history),
+                "latest": (
+                    self.performance_history[-1].to_dict()
+                    if self.performance_history
+                    else {}
+                ),
+            }
 
 
 def create_performance_tracker(

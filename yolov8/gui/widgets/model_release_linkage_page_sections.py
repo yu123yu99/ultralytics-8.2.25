@@ -19,12 +19,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
+
 def _build_ui(self) -> None:
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
 
-    header = QHBoxLayout()
     title_box = QVBoxLayout()
     title = QLabel("模型发布联动页")
     title.setObjectName("PageTitle")
@@ -33,7 +34,8 @@ def _build_ui(self) -> None:
     subtitle.setObjectName("MutedText")
     subtitle.setWordWrap(True)
     title_box.addWidget(subtitle)
-    header.addLayout(title_box, 1)
+    root.addLayout(title_box)
+    actions = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     for text, callback, primary in (
         ("刷新联动", self._refresh_page, True),
         ("生成推荐", self._on_generate_recommendation, False),
@@ -53,8 +55,8 @@ def _build_ui(self) -> None:
             self._evaluate_selected_ab_btn = btn
         elif callback == self._on_promote_selected_ab:
             self._promote_selected_ab_btn = btn
-        header.addWidget(btn)
-    root.addLayout(header)
+        actions.addWidget(btn)
+    root.addLayout(actions)
 
     filter_card = QFrame()
     filter_card.setObjectName("Card")

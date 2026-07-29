@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ApiServerPage 的辅助线程与样式。"""
+"""ApiServerPage 的后台服务线程。"""
+
 from __future__ import annotations
 
 import logging
@@ -10,20 +11,14 @@ from PySide6.QtCore import QThread, Signal
 
 logger = logging.getLogger(__name__)
 
-MUTED_LABEL_STYLE = "color:#9CA3AF; font-size:11px;"
-SECONDARY_LABEL_STYLE = "color:#6B7280; font-size:11px;"
-URL_LABEL_STYLE = "color:#00E5FF; font-size:11px; text-decoration:underline;"
-LOG_STYLE = (
-    "background:#080B14; color:#9CA3AF;"
-    "font-family:'Cascadia Code','Consolas','Courier New'; font-size:11px; border:none;"
-)
-
 
 class _UvicornThread(QThread):
     """在后台运行 uvicorn，并把日志转发到界面。"""
 
     log_line = Signal(str)
     started_ok = Signal(int)
+    bootstrap_key_ready = Signal(str)
+    error_occurred = Signal(str)
     stopped = Signal()
 
     def __init__(self, host: str, port: int, parent=None) -> None:
@@ -59,6 +54,16 @@ class _UvicornThread(QThread):
             server_app = api_server_module.app or api_server_module.create_app()
             if server_app is None:
                 raise RuntimeError("API application is not available")
+            runtime = getattr(getattr(server_app, "state", None), "runtime", None)
+            consume_bootstrap_key = getattr(
+                runtime,
+                "consume_bootstrap_api_key",
+                None,
+            )
+            if callable(consume_bootstrap_key):
+                bootstrap_key = consume_bootstrap_key()
+                if bootstrap_key:
+                    self.bootstrap_key_ready.emit(bootstrap_key)
 
             config = uvicorn.Config(
                 app=server_app,
@@ -71,7 +76,9 @@ class _UvicornThread(QThread):
             self.started_ok.emit(self._port)
             self._server.run()
         except Exception as exc:
-            self.log_line.emit(f"[错误] {exc}")
+            message = str(exc)
+            self.log_line.emit(f"[错误] {message}")
+            self.error_occurred.emit(message)
         finally:
             for target_logger, handler in self._handlers:
                 try:
@@ -115,8 +122,4 @@ class _GrpcThread(QThread):
 __all__ = [
     "_GrpcThread",
     "_UvicornThread",
-    "LOG_STYLE",
-    "MUTED_LABEL_STYLE",
-    "SECONDARY_LABEL_STYLE",
-    "URL_LABEL_STYLE",
 ]

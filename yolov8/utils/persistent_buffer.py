@@ -10,14 +10,13 @@ yolov8/utils/persistent_buffer.py — 离线掉线任务持久化缓冲区
   - 无缝兼容类似 List 的 api (append, clear, __len__)，支持里氏替换原则
 """
 
-import os
 import json
 import logging
 import threading
 import time
 import collections
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +81,20 @@ class PersistentBuffer:
         for attempt in range(retries):
             try:
                 self._deque.clear()
+                invalid_lines = 0
                 with open(self.file_path, "r", encoding="utf-8") as f:
                     for line in f:
                         if line.strip():
                             try:
                                 self._deque.append(json.loads(line.strip()))
-                            except Exception:
-                                pass
+                            except json.JSONDecodeError:
+                                invalid_lines += 1
+                if invalid_lines:
+                    logger.warning(
+                        "[PersistentBuffer] Ignored %s malformed records in %s",
+                        invalid_lines,
+                        self.file_path,
+                    )
                 return
             except (IOError, PermissionError) as e:
                 if attempt == retries - 1:
@@ -223,4 +229,3 @@ class PersistentBuffer:
             return len(self._deque)
 
 __all__ = ["PersistentBuffer"]
-

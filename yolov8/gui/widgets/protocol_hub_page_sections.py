@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -137,14 +138,18 @@ def _btn(self, text: str, color: str) -> QPushButton:
     button = QPushButton(text)
     apply_action_button_metrics(button)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
+    accent = QColor(color)
+    subtle = f"rgba({accent.red()}, {accent.green()}, {accent.blue()}, 34)"
+    hover = f"rgba({accent.red()}, {accent.green()}, {accent.blue()}, 51)"
+    border = f"rgba({accent.red()}, {accent.green()}, {accent.blue()}, 85)"
     button.setStyleSheet(
         f"""
         QPushButton {{
-            background: {color}22; border: 1px solid {color}55;
+            background: {subtle}; border: 1px solid {border};
             border-radius: 6px; color: {color};
             font-size: 11px; font-weight: 600; padding: 3px 10px;
         }}
-        QPushButton:hover {{ background: {color}33; border: 1px solid {color}; }}
+        QPushButton:hover {{ background: {hover}; border: 1px solid {color}; }}
         """
     )
     return button

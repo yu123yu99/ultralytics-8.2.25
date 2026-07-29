@@ -13,13 +13,13 @@ if __package__ in (None, ""):
 
 logger = logging.getLogger(__name__)
 
-from yolov8.vision.ground_calibration import AutoGroundCalibrator
+from yolov8.vision.ground_calibration import AutoGroundCalibrator  # noqa: E402
 
 
 class TestAutoGroundCalibration(unittest.TestCase):
     def test_calibrator_empty_and_invalid_inputs(self):
         calibrator = AutoGroundCalibrator(cfg=None)
-        
+
         # 1. 测试空深度图输入
         self.assertIsNone(calibrator.calibrate_ground(None))
         self.assertIsNone(calibrator.calibrate_ground(np.zeros((0, 0))))
@@ -37,7 +37,7 @@ class TestAutoGroundCalibration(unittest.TestCase):
         # 相机内参
         fx, fy = 600.0, 600.0
         cx, cy = 320.0, 240.0
-        
+
         mock_cfg = {
             "vision.camera.fx": fx,
             "vision.camera.fy": fy,
@@ -84,14 +84,14 @@ class TestAutoGroundCalibration(unittest.TestCase):
 
         # 运行标定器解算
         res = calibrator.calibrate_ground(depth_map)
-        
+
         self.assertIsNotNone(res)
         pitch_est, height_est = res
-        
+
         # 验证解算精度：高度误差在 0.08 米以内，俯仰角误差在 2.5 度以内
         logger.info(f"Target Height: {height_m_target}m, Estimated: {height_est:.3f}m")
         logger.info(f"Target Pitch: {pitch_deg_target}°, Estimated: {pitch_est:.2f}°")
-        
+
         self.assertLess(abs(height_est - height_m_target), 0.08)
         self.assertLess(abs(pitch_est - pitch_deg_target), 2.5)
 

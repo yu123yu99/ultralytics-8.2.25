@@ -1,288 +1,207 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-版本兼容性检查工具
-检查 Python 版本、关键依赖版本要求和兼容性
-"""
-import sys
+"""Version compatibility checks backed by the package runtime contract."""
+
+from __future__ import annotations
+
+import argparse
 import importlib.metadata
+import json
 import logging
-from typing import Dict, List, Tuple, Optional
-from pathlib import Path
 import re
+import sys
+from typing import Any
+
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
+from yolov8.utils.system.dependency_requirements import load_requirements
+from yolov8.utils.system.runtime_contract import inspect_python_runtime, requirement_manifests
+
 
 logger = logging.getLogger(__name__)
 
-# 最低 Python 版本要求
-MIN_PYTHON_VERSION = (3, 8)
-RECOMMENDED_PYTHON_VERSION = (3, 10)
-
-# 关键依赖及其版本要求
-CORE_DEPENDENCIES = {
-    "torch": ">=2.0.0",
-    "numpy": ">=1.20.0",
-    "opencv-python": ">=4.5.0",
-    "pillow": ">=8.0.0",
-    "pyyaml": ">=5.3",
-    "psutil": ">=5.8.0",
-}
-
-OPTIONAL_DEPENDENCIES = {
-    "PySide6": ">=6.0.0",  # GUI
-    "pynvml": ">=11.0.0",  # GPU 监控
-    "anthropic": ">=0.3.0",  # Claude API
-}
+# Public compatibility aliases retained for callers that imported these names.
+MIN_PYTHON_VERSION = (3, 10)
+RECOMMENDED_PYTHON_VERSION = MIN_PYTHON_VERSION
 
 
-def check_python_version() -> Tuple[bool, str]:
-    """
-    检查 Python 版本
-    
-    Returns:
-        (is_compatible, message)
-    """
-    current = sys.version_info[:2]
-    
-    if current < MIN_PYTHON_VERSION:
-        return False, (
-            f"[X] Python {current[0]}.{current[1]} 不受支持\n"
-            f"   最低要求: Python {MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]}"
-        )
-    elif current < RECOMMENDED_PYTHON_VERSION:
-        return True, (
-            f"[!] Python {current[0]}.{current[1]} 可用，但建议升级\n"
-            f"   推荐版本: Python {RECOMMENDED_PYTHON_VERSION[0]}.{RECOMMENDED_PYTHON_VERSION[1]}+"
-        )
-    else:
-        return True, f"[OK] Python {current[0]}.{current[1]}"
+def _declared_dependencies() -> tuple[dict[str, str], list[str]]:
+    dependencies: dict[str, str] = {}
+    errors: list[str] = []
+    manifests = requirement_manifests(include_gui=True)
+    if not manifests:
+        errors.append("未找到运行依赖清单")
+    for manifest in manifests:
+        try:
+            requirements = load_requirements(manifest)
+        except (FileNotFoundError, ValueError) as exc:
+            logger.warning("Unable to load dependency manifest %s: %s", manifest, exc)
+            errors.append(str(exc))
+            continue
+        for requirement in requirements:
+            dependencies[requirement.name] = str(requirement.specifier)
+    return dependencies, errors
 
 
-def parse_version_requirement(req: str) -> Tuple[str, str, str]:
-    """
-    解析版本要求字符串
-    
-    Args:
-        req: 如 ">=2.0.0"
-        
-    Returns:
-        (operator, version_str, tuple_version)
-    """
-    match = re.match(r'([><=!]+)([\d.]+)', req)
+CORE_DEPENDENCIES, DEPENDENCY_MANIFEST_ERRORS = _declared_dependencies()
+OPTIONAL_DEPENDENCIES: dict[str, str] = {}
+
+
+def check_python_version() -> tuple[bool, str]:
+    """Check the active interpreter against ``Requires-Python``."""
+
+    status = inspect_python_runtime()
+    if status.is_satisfied:
+        return True, f"[OK] Python {status.current_version} (要求 {status.requirement})"
+    return False, f"[X] {status.issue}"
+
+
+def parse_version_requirement(requirement: str) -> tuple[str, str]:
+    """Parse one simple comparison requirement for legacy callers."""
+
+    match = re.fullmatch(r"\s*([><=!]+)\s*([\d.]+)\s*", requirement)
     if not match:
-        raise ValueError(f"无法解析版本要求: {req}")
-    
-    operator = match.group(1)
-    version_str = match.group(2)
-    
-    return operator, version_str
+        raise ValueError(f"无法解析版本要求: {requirement}")
+    return match.group(1), match.group(2)
 
 
-def compare_versions(v1: str, operator: str, v2: str) -> bool:
-    """
-    比较两个版本号
-    
-    Args:
-        v1: 当前版本
-        operator: 比较运算符 (>=, <=, ==, !=, >, <)
-        v2: 要求版本
-        
-    Returns:
-        是否满足要求
-    """
-    from packaging import version
-    
-    v1_obj = version.parse(v1)
-    v2_obj = version.parse(v2)
-    
-    if operator == ">=":
-        return v1_obj >= v2_obj
-    elif operator == "<=":
-        return v1_obj <= v2_obj
-    elif operator == "==":
-        return v1_obj == v2_obj
-    elif operator == "!=":
-        return v1_obj != v2_obj
-    elif operator == ">":
-        return v1_obj > v2_obj
-    elif operator == "<":
-        return v1_obj < v2_obj
-    else:
-        raise ValueError(f"未知运算符: {operator}")
+def compare_versions(current: str, operator: str, required: str) -> bool:
+    """Compare two PEP 440 versions with a legacy operator argument."""
+
+    try:
+        return Version(current) in SpecifierSet(f"{operator}{required}")
+    except (InvalidSpecifier, InvalidVersion) as exc:
+        raise ValueError(f"无法比较版本: {current} {operator} {required}") from exc
 
 
 def check_dependency(
     package: str,
     requirement: str,
-    optional: bool = False
-) -> Tuple[bool, str]:
-    """
-    检查单个依赖
-    
-    Args:
-        package: 包名
-        requirement: 版本要求
-        optional: 是否为可选依赖
-        
-    Returns:
-        (is_ok, message)
-    """
+    optional: bool = False,
+) -> tuple[bool, str]:
+    """Check an installed distribution against a complete PEP 440 specifier."""
+
     try:
         installed_version = importlib.metadata.version(package)
-        operator, required_version = parse_version_requirement(requirement)
-        
-        is_compatible = compare_versions(installed_version, operator, required_version)
-        
-        if is_compatible:
-            return True, f"[OK] {package} {installed_version}"
-        else:
-            return False, (
-                f"{'[!]' if optional else '[X]'} {package} {installed_version} "
-                f"(要求 {requirement})"
-            )
-    
     except importlib.metadata.PackageNotFoundError:
         if optional:
             return True, f"[o] {package} 未安装 (可选)"
-        else:
-            return False, f"[X] {package} 未安装 (要求 {requirement})"
-    
-    except Exception as e:
-        return False, f"[!] {package} 检查失败: {e}"
+        return False, f"[X] {package} 未安装 (要求 {requirement or '任意版本'})"
+
+    try:
+        compatible = not requirement or Version(installed_version) in SpecifierSet(requirement)
+    except (InvalidSpecifier, InvalidVersion) as exc:
+        return False, f"[!] {package} 版本检查失败: {exc}"
+
+    if compatible:
+        return True, f"[OK] {package} {installed_version}"
+    marker = "[!]" if optional else "[X]"
+    return False, f"{marker} {package} {installed_version} (要求 {requirement})"
 
 
-def generate_compatibility_report() -> Dict[str, any]:
-    """
-    生成完整的兼容性报告
-    
-    Returns:
-        报告字典
-    """
-    report = {
+def generate_compatibility_report() -> dict[str, Any]:
+    """Generate a machine-readable report from the canonical manifests."""
+
+    report: dict[str, Any] = {
         "python": {},
         "core_dependencies": {},
         "optional_dependencies": {},
+        "manifest_errors": list(DEPENDENCY_MANIFEST_ERRORS),
         "summary": {
             "total_issues": 0,
             "critical_issues": 0,
             "warnings": 0,
-        }
+        },
     }
-    
-    # Python 版本
-    py_ok, py_msg = check_python_version()
-    report["python"] = {"compatible": py_ok, "message": py_msg}
-    if not py_ok:
+
+    python_ok, python_message = check_python_version()
+    report["python"] = {"compatible": python_ok, "message": python_message}
+    if not python_ok:
         report["summary"]["critical_issues"] += 1
-    elif "[!]" in py_msg:
-        report["summary"]["warnings"] += 1
-    
-    # 核心依赖
+        report["summary"]["total_issues"] += 1
+
+    if DEPENDENCY_MANIFEST_ERRORS:
+        report["summary"]["critical_issues"] += len(DEPENDENCY_MANIFEST_ERRORS)
+        report["summary"]["total_issues"] += len(DEPENDENCY_MANIFEST_ERRORS)
+
     for package, requirement in CORE_DEPENDENCIES.items():
-        is_ok, msg = check_dependency(package, requirement, optional=False)
+        compatible, message = check_dependency(package, requirement, optional=False)
         report["core_dependencies"][package] = {
-            "compatible": is_ok,
-            "message": msg
+            "compatible": compatible,
+            "message": message,
         }
-        if not is_ok:
+        if not compatible:
             report["summary"]["critical_issues"] += 1
             report["summary"]["total_issues"] += 1
-    
-    # 可选依赖
+
     for package, requirement in OPTIONAL_DEPENDENCIES.items():
-        is_ok, msg = check_dependency(package, requirement, optional=True)
+        compatible, message = check_dependency(package, requirement, optional=True)
         report["optional_dependencies"][package] = {
-            "compatible": is_ok,
-            "message": msg
+            "compatible": compatible,
+            "message": message,
         }
-        if not is_ok and "[!]" in msg:
+        if not compatible:
             report["summary"]["warnings"] += 1
             report["summary"]["total_issues"] += 1
-    
+
     return report
 
 
-def print_compatibility_report():
-    """打印兼容性报告"""
-    import sys
-    # 设置标准输出编码为 UTF-8
-    if sys.platform == 'win32':
+def print_compatibility_report() -> bool:
+    """Print the compatibility report and return whether critical checks pass."""
+
+    if sys.platform == "win32":
         try:
-            sys.stdout.reconfigure(encoding='utf-8')
-        except Exception as _e:
-            logger.debug("stdout UTF-8 reconfigure failed: %s", _e, exc_info=True)
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception as exc:
+            logger.debug("stdout UTF-8 reconfigure failed: %s", exc, exc_info=True)
+
+    report = generate_compatibility_report()
     print("=" * 60)
     print("YOLOv8 版本兼容性检查")
     print("=" * 60)
-    
-    report = generate_compatibility_report()
-    
-    # Python 版本
     print("\n[Python 版本]")
-    msg = report["python"]["message"]
-    # 替换特殊字符为ASCII兼容字符
-    msg = msg.replace("✓", "[OK]").replace("❌", "[X]").replace("⚠️", "[!]")
-    print(msg)
-    
-    # 核心依赖
+    print(report["python"]["message"])
+
     print("\n[核心依赖]")
-    for package, info in report["core_dependencies"].items():
-        msg = info["message"]
-        msg = msg.replace("✓", "[OK]").replace("❌", "[X]").replace("⚠️", "[!]")
-        print(msg)
-    
-    # 可选依赖
-    print("\n[可选依赖]")
-    for package, info in report["optional_dependencies"].items():
-        msg = info["message"]
-        msg = msg.replace("✓", "[OK]").replace("❌", "[X]").replace("⚠️", "[!]").replace("○", "[o]")
-        print(msg)
-    
-    # 总结
-    print("\n" + "=" * 60)
+    for info in report["core_dependencies"].values():
+        print(info["message"])
+
+    if report["optional_dependencies"]:
+        print("\n[可选依赖]")
+        for info in report["optional_dependencies"].values():
+            print(info["message"])
+
     summary = report["summary"]
-    
-    if summary["critical_issues"] == 0:
-        if summary["warnings"] == 0:
-            print("[OK] 所有依赖检查通过！")
-        else:
-            print(f"[!] 存在 {summary['warnings']} 个警告")
-    else:
+    print("\n" + "=" * 60)
+    if summary["critical_issues"]:
         print(f"[X] 存在 {summary['critical_issues']} 个关键问题")
-        print("请安装缺失的依赖或升级到所需版本")
-    
+    elif summary["warnings"]:
+        print(f"[!] 存在 {summary['warnings']} 个警告")
+    else:
+        print("[OK] 所有依赖检查通过")
     print("=" * 60)
-    
     return summary["critical_issues"] == 0
 
 
-def main():
-    """主函数"""
-    import argparse
-    
-    # 修复 Windows 控制台编码问题
+def main(argv: list[str] | None = None) -> int:
+    """Run the version checker CLI."""
+
     if sys.platform == "win32":
         try:
-            sys.stdout.reconfigure(encoding='utf-8')
-        except Exception:
-            pass
-    
+            sys.stdout.reconfigure(encoding="utf-8")
+        except (AttributeError, OSError) as exc:
+            logger.debug("Unable to configure stdout UTF-8 encoding: %s", exc)
+
     parser = argparse.ArgumentParser(description="版本兼容性检查工具")
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="以 JSON 格式输出报告"
-    )
-    
-    args = parser.parse_args()
-    
+    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出报告")
+    args = parser.parse_args(argv)
+
     if args.json:
-        import json
         report = generate_compatibility_report()
         print(json.dumps(report, indent=2, ensure_ascii=False))
-    else:
-        success = print_compatibility_report()
-        sys.exit(0 if success else 1)
+        return 0 if report["summary"]["critical_issues"] == 0 else 1
+    return 0 if print_compatibility_report() else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

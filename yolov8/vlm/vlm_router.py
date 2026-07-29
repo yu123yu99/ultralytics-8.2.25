@@ -75,6 +75,10 @@ class VLMRouter:
             elif backend == VLMBackend.CLAUDE:
                 from yolov8.vlm.claude_backend import ClaudeBackend
                 self._backends[key] = ClaudeBackend(self.cfg)
+            elif backend == VLMBackend.OPENAI:
+                from yolov8.vlm.openai_backend import OpenAIBackend
+
+                self._backends[key] = OpenAIBackend(self.cfg)
             else:  # LLAVA or fallback
                 from yolov8.vlm.llava_backend import LLaVABackend
                 self._backends[key] = LLaVABackend(self.cfg)

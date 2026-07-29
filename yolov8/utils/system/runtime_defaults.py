@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import urlparse
 
@@ -7,6 +8,7 @@ from yolov8.utils.system.config_schema import WatchdogConfig
 
 
 _MISSING = object()
+logger = logging.getLogger(__name__)
 
 
 def config_get(config: Any, key: str, default: Any = None) -> Any:
@@ -24,9 +26,9 @@ def config_get(config: Any, key: str, default: Any = None) -> Any:
                 if value is not None:
                     return value
             except Exception:
-                pass
+                logger.debug("Unable to read runtime setting %s", key, exc_info=True)
         except Exception:
-            pass
+            logger.debug("Unable to read runtime setting %s", key, exc_info=True)
 
     if isinstance(config, dict):
         if key in config and config[key] is not None:
@@ -82,7 +84,7 @@ def resolve_watchdog_health_url(config: Any) -> str:
 
     host = _non_empty_text(config_get(config, "api.host")) or default_host
     port = _int_value(config_get(config, "api.port"), default_port)
-    if host in {"0.0.0.0", "::"}:
+    if host in {"0.0.0.0", "::"}:  # noqa: S104 - convert bind wildcard to loopback
         host = default_host
     return f"http://{host}:{port}/health"
 

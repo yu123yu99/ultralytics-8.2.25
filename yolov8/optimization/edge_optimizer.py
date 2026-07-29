@@ -1,58 +1,127 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-边缘微缩引擎 (Edge AI Optimizer)
-处理 INT8 量化压缩，适配 MNN/TFlite 等微型加速框架。
-"""
+"""Validated edge-oriented INT8 optimization facade."""
 
-import torch
-from ultralytics import YOLO
+from __future__ import annotations
+
+import logging
+import math
 import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Callable
+
+from .optimizer import ModelOptimizer
+
+
+MAP50_METRIC_KEY = "metrics/mAP50(B)"
+
+
+def _validated_map50(results: Any, *, label: str) -> float:
+    metrics = getattr(results, "results_dict", None)
+    if not isinstance(metrics, Mapping):
+        raise TypeError(f"{label} validation result must provide results_dict")
+    if MAP50_METRIC_KEY not in metrics:
+        raise KeyError(f"{label} validation result is missing {MAP50_METRIC_KEY}")
+    raw_value = metrics[MAP50_METRIC_KEY]
+    if isinstance(raw_value, bool):
+        raise ValueError(f"{label} mAP50 must be numeric")
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} mAP50 must be numeric") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{label} mAP50 must be finite")
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"{label} mAP50 must be between 0 and 1")
+    return value
+
 
 class EdgeOptimizer:
-    """边缘侧量化压缩引擎"""
+    """Compatibility facade for verified ONNX QDQ edge artifacts."""
 
-    def __init__(self, model_path: str):
-        self.model_path = model_path
-        self.model = YOLO(model_path)
-        print(f"[EdgeOptimizer] Loaded model: {os.path.basename(model_path)}")
+    def __init__(
+        self,
+        model_path: str | os.PathLike,
+        *,
+        logger: logging.Logger | None = None,
+        config_manager: Any = None,
+        optimizer_factory: Callable[..., Any] = ModelOptimizer,
+    ) -> None:
+        self.model_path = str(model_path)
+        self.logger = logger or logging.getLogger(__name__)
+        self.optimizer = optimizer_factory(
+            self.model_path,
+            logger=self.logger,
+            config_manager=config_manager,
+        )
+        self.logger.info("边缘优化器已加载模型: %s", Path(self.model_path).name)
 
-    def quantize_int8(self, data_cfg: str = "coco128.yaml"):
-        """
-        执行 INT8 PTQ 量化
-        Args:
-            data_cfg: 用于校准的小规模数据集配置
-        """
-        print(f"[EdgeOptimizer] Starting PTQ calibration with: {data_cfg}")
-        
-        # 定义导出参数
-        # 备注：INT8 量化通常需要特定的导出后端支持，如 TensorRT 的 int8=True 或 TFLite
+    def quantize_int8(
+        self,
+        data_cfg: str | os.PathLike,
+        *,
+        imgsz: int | None = None,
+    ) -> str:
+        """Create a verified static ONNX QDQ artifact for edge inference."""
+        if not isinstance(data_cfg, (str, os.PathLike)) or not str(data_cfg).strip():
+            raise ValueError("边缘 INT8 量化必须提供校准数据路径")
+
+        artifact = self.optimizer.quantize_int8(
+            imgsz=imgsz,
+            calibration_data=data_cfg,
+        )
+        if isinstance(artifact, bool) or not isinstance(
+            artifact,
+            (str, os.PathLike),
+        ):
+            raise RuntimeError("边缘 INT8 后端未返回有效产物路径")
+
+        artifact_path = Path(artifact)
+        if artifact_path.suffix.lower() != ".onnx" or not artifact_path.is_file():
+            raise RuntimeError(f"边缘 INT8 后端未生成有效 ONNX 文件: {artifact_path}")
         try:
-            # 模拟量化感知校准逻辑
-            # 在实际工程中，这里会调用导出器的 int8 标志
-            export_path = self.model.export(
-                format="tflite", 
-                int8=True, 
-                data=data_cfg,
-                optimize=True
-            )
-            print(f"[EdgeOptimizer] INT8 TFLite export success: {export_path}")
-            return export_path
-        except Exception as e:
-            print(f"[EdgeOptimizer] Export failed: {e}")
-            return None
+            if artifact_path.resolve() == Path(self.model_path).resolve():
+                raise RuntimeError("边缘 INT8 后端错误地返回了原模型")
+        except OSError as exc:
+            raise RuntimeError(f"无法验证边缘 INT8 产物: {artifact_path}") from exc
 
-    def analyze_quant_loss(self, val_results_fp32, val_results_int8):
-        """计算量化带来的精度损失曲线"""
-        mAP_fp32 = val_results_fp32.results_dict.get('metrics/mAP50(B)', 0)
-        mAP_int8 = val_results_int8.results_dict.get('metrics/mAP50(B)', 0)
-        loss = (mAP_fp32 - mAP_int8) / mAP_fp32 * 100
+        self.logger.info("边缘 INT8 QDQ 量化完成: %s", artifact_path)
+        return str(artifact_path)
+
+    def analyze_quant_loss(
+        self,
+        val_results_fp32: Any,
+        val_results_int8: Any,
+    ) -> dict[str, float]:
+        """Calculate absolute and relative mAP50 change after quantization."""
+        map_fp32 = _validated_map50(val_results_fp32, label="FP32")
+        map_int8 = _validated_map50(val_results_int8, label="INT8")
+        if map_fp32 == 0.0:
+            raise ValueError("FP32 mAP50 为 0，无法计算相对精度损失")
+
+        absolute_drop = map_fp32 - map_int8
         return {
-            'fp32_map': mAP_fp32,
-            'int8_map': mAP_int8,
-            'precision_loss_pct': loss
+            "fp32_map": map_fp32,
+            "int8_map": map_int8,
+            "absolute_map_drop": absolute_drop,
+            "precision_loss_pct": absolute_drop / map_fp32 * 100.0,
         }
 
-def run_edge_optimization(model_path: str, data_cfg: str):
-    optimizer = EdgeOptimizer(model_path)
-    return optimizer.quantize_int8(data_cfg)
+
+def run_edge_optimization(
+    model_path: str | os.PathLike,
+    data_cfg: str | os.PathLike,
+    *,
+    imgsz: int | None = None,
+) -> str:
+    """Run the validated edge INT8 workflow."""
+    return EdgeOptimizer(model_path).quantize_int8(
+        data_cfg,
+        imgsz=imgsz,
+    )
+
+
+__all__ = [
+    "EdgeOptimizer",
+    "MAP50_METRIC_KEY",
+    "run_edge_optimization",
+]

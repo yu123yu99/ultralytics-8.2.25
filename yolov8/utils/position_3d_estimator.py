@@ -89,8 +89,8 @@ class CameraIntrinsics:
                 cy = cm.get("vision.camera.cy", None)
                 if all(v is not None for v in (fx, fy, cx, cy)):
                     return cls(float(fx), float(fy), float(cx), float(cy), width, height)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Unable to load camera intrinsics; using FOV fallback: %s", exc)
         return cls.from_fov(60.0, width, height)
 
 
@@ -213,8 +213,8 @@ class Position3DEstimator:
             cm = get_config_manager()
             if cm:
                 half_r = int(cm.get("vision.stereo.region_size", 5))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Unable to load stereo sampling region size: %s", exc)
 
         y_start = max(0, cy - half_r)
         y_end = min(h, cy + half_r)
@@ -252,10 +252,10 @@ class Position3DEstimator:
                         for k, v in configured_heights.items():
                             try:
                                 known_heights[k.lower()] = float(v)
-                            except (TypeError, ValueError):
-                                pass
-            except Exception:
-                pass
+                            except (TypeError, ValueError) as exc:
+                                logger.warning("Ignoring invalid known height for %s: %s", k, exc)
+            except Exception as exc:
+                logger.warning("Unable to load configured object heights: %s", exc)
             lower_name = class_name.lower()
             if lower_name in known_heights:
                 real_h = known_heights[lower_name]

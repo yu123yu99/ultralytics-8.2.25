@@ -5,7 +5,6 @@ VLM 模型下载脚本
 用于下载 MiniCPM-V 和其他 VLM 模型
 """
 
-import os
 import sys
 from pathlib import Path
 import logging

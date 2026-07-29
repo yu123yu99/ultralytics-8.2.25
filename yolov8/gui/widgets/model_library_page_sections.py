@@ -11,8 +11,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from yolov8.gui.widgets.model_library_page_helpers import (
@@ -33,27 +36,43 @@ from yolov8.gui.widgets.ui_components import (
     secondary_button,
     section_title,
 )
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 
 def _build_ui(self) -> None:
+    self.setObjectName("CentralWidget")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
 
     root.addLayout(_build_header(self))
-    root.addWidget(_build_filter_panel(self))
-    root.addLayout(_build_summary_row(self))
-    root.addWidget(_build_support_panel(self))
-    root.addWidget(_build_result_table(self), 2)
-    root.addWidget(_build_detail_panel(self), 1)
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+    scroll.setObjectName("ModelLibraryScrollArea")
+    content = QWidget()
+    content.setObjectName("ModelLibraryScrollContent")
+    content_layout = QVBoxLayout(content)
+    content_layout.setContentsMargins(0, 0, 0, 0)
+    content_layout.setSpacing(10)
+
+    content_layout.addWidget(_build_filter_panel(self))
+    content_layout.addLayout(_build_summary_row(self))
+    content_layout.addWidget(_build_support_panel(self))
+    content_layout.addWidget(_build_result_table(self))
+    content_layout.addWidget(_build_detail_panel(self))
 
     self._status_lbl = QLabel("等待加载模型库")
     self._status_lbl.setObjectName("MutedText")
-    root.addWidget(self._status_lbl)
+    content_layout.addWidget(self._status_lbl)
+    scroll.setWidget(content)
+    root.addWidget(scroll, 1)
 
 
-def _build_header(self) -> QHBoxLayout:
-    row = QHBoxLayout()
+def _build_header(self) -> QVBoxLayout:
+    row = QVBoxLayout()
 
     title_box = QVBoxLayout()
     title = QLabel("模型库管理")
@@ -63,33 +82,37 @@ def _build_header(self) -> QHBoxLayout:
     subtitle = QLabel("集中查看 yolov8/weights 下的模型资产，并管理默认模型、标签备注与历史归档")
     subtitle.setObjectName("MutedText")
     title_box.addWidget(subtitle)
-    row.addLayout(title_box, 1)
+    row.addLayout(title_box)
+    actions = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
     self._open_dir_btn = secondary_button("打开模型目录")
     self._open_dir_btn.clicked.connect(self._open_model_dir)
-    row.addWidget(self._open_dir_btn)
+    actions.addWidget(self._open_dir_btn)
 
     self._model_market_btn = secondary_button("模型市场")
     self._model_market_btn.clicked.connect(self._on_open_model_marketplace)
-    row.addWidget(self._model_market_btn)
+    actions.addWidget(self._model_market_btn)
 
     self._import_btn = secondary_button("导入历史训练模型")
     self._import_btn.clicked.connect(self._on_import_historical_models)
-    row.addWidget(self._import_btn)
+    actions.addWidget(self._import_btn)
 
     self._refresh_btn = primary_button("刷新模型库")
     self._refresh_btn.clicked.connect(lambda: self._refresh_models(show_toast=True))
-    row.addWidget(self._refresh_btn)
+    actions.addWidget(self._refresh_btn)
+    row.addLayout(actions)
     return row
 
 
 def _build_filter_panel(self) -> QFrame:
     frame, layout = card_frame(margins=(10, 10, 10, 10))
+    frame.setMinimumHeight(240)
     layout.addWidget(section_title("筛选与操作"))
 
-    filter_row = QHBoxLayout()
+    filter_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._keyword_edit = QLineEdit()
     self._keyword_edit.setPlaceholderText("按模型名、标签或备注筛选，例如：shape / 夜间 / 产线")
+    self._keyword_edit.setMinimumWidth(280)
     self._keyword_edit.textChanged.connect(self._apply_filters)
     filter_row.addWidget(self._keyword_edit, 1)
 
@@ -124,70 +147,89 @@ def _build_filter_panel(self) -> QFrame:
     self._sort_combo.addItem("按最佳 mAP50：高到低", userData="map50_desc")
     self._sort_combo.currentIndexChanged.connect(self._apply_filters)
     filter_row.addWidget(self._sort_combo)
+    for widget in (
+        self._keyword_edit,
+        self._source_combo,
+        self._task_filter_combo,
+        self._tag_filter_combo,
+        self._sort_combo,
+    ):
+        widget.setMinimumHeight(30)
     layout.addLayout(filter_row)
 
-    action_row = QHBoxLayout()
+    action_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._set_prediction_btn = primary_button("设为推理默认")
+    self._set_prediction_btn.setMinimumWidth(126)
     self._set_prediction_btn.clicked.connect(self._on_set_prediction_default)
     action_row.addWidget(self._set_prediction_btn)
 
     self._set_training_btn = secondary_button("设为训练默认")
+    self._set_training_btn.setMinimumWidth(126)
     self._set_training_btn.clicked.connect(self._on_set_training_default)
     action_row.addWidget(self._set_training_btn)
 
     self._compare_best_btn = secondary_button("与最佳模型对比")
+    self._compare_best_btn.setMinimumWidth(138)
     self._compare_best_btn.clicked.connect(self._on_compare_with_best)
     action_row.addWidget(self._compare_best_btn)
 
     self._recommend_btn = secondary_button("智能推荐默认模型")
+    self._recommend_btn.setMinimumWidth(150)
     self._recommend_btn.clicked.connect(self._on_recommend_default_model)
     action_row.addWidget(self._recommend_btn)
+    layout.addLayout(action_row)
+
+    release_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._publish_release_btn = secondary_button("灰度发布到生产")
+    self._publish_release_btn.setMinimumWidth(138)
     self._publish_release_btn.clicked.connect(self._on_publish_gray_release)
-    action_row.addWidget(self._publish_release_btn)
+    release_row.addWidget(self._publish_release_btn)
     self._rollback_release_btn = secondary_button("一键回滚")
+    self._rollback_release_btn.setMinimumWidth(96)
     self._rollback_release_btn.clicked.connect(self._on_rollback_gray_release)
-    action_row.addWidget(self._rollback_release_btn)
+    release_row.addWidget(self._rollback_release_btn)
     self._release_status_lbl = QLabel("尚未发布生产模型")
     self._release_status_lbl.setObjectName("MutedText")
-    action_row.addWidget(self._release_status_lbl)
-    action_row.addWidget(QLabel("审批人"))
+    release_row.addWidget(self._release_status_lbl)
+    release_row.addWidget(QLabel("审批人"))
     self._release_approver_edit = QLineEdit()
     self._release_approver_edit.setPlaceholderText("必填")
     self._release_approver_edit.setFixedWidth(88)
-    action_row.addWidget(self._release_approver_edit)
-    action_row.addWidget(QLabel("发布备注"))
+    release_row.addWidget(self._release_approver_edit)
+    release_row.addWidget(QLabel("发布备注"))
     self._release_note_edit = QLineEdit()
     self._release_note_edit.setPlaceholderText("例如：夜班产线灰度")
     self._release_note_edit.setFixedWidth(140)
-    action_row.addWidget(self._release_note_edit)
-    action_row.addWidget(QLabel("回滚原因"))
+    release_row.addWidget(self._release_note_edit)
+    release_row.addWidget(QLabel("回滚原因"))
     self._rollback_reason_edit = QLineEdit()
     self._rollback_reason_edit.setPlaceholderText("回滚时填写")
     self._rollback_reason_edit.setFixedWidth(120)
-    action_row.addWidget(self._rollback_reason_edit)
+    release_row.addWidget(self._rollback_reason_edit)
+    layout.addLayout(release_row)
 
-    action_row.addWidget(QLabel("保留最近归档组"))
+    cleanup_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
+    cleanup_row.addWidget(QLabel("保留最近归档组"))
     self._cleanup_keep_spin = QSpinBox()
     self._cleanup_keep_spin.setRange(0, 999)
     self._cleanup_keep_spin.setValue(
         get_gui_int_default("model_library.cleanup_keep_groups")
     )
     self._cleanup_keep_spin.setToolTip("批量清理时保留最近多少组训练归档模型")
-    action_row.addWidget(self._cleanup_keep_spin)
+    cleanup_row.addWidget(self._cleanup_keep_spin)
 
     self._cleanup_btn = danger_button("清理旧归档模型")
+    self._cleanup_btn.setMinimumWidth(138)
     self._cleanup_btn.clicked.connect(self._on_cleanup_old_archives)
-    action_row.addWidget(self._cleanup_btn)
+    cleanup_row.addWidget(self._cleanup_btn)
 
     self._delete_btn = danger_button("删除选中模型")
+    self._delete_btn.setMinimumWidth(126)
     self._delete_btn.clicked.connect(self._on_delete_selected)
-    action_row.addWidget(self._delete_btn)
-    action_row.addStretch()
+    cleanup_row.addWidget(self._delete_btn)
+    layout.addLayout(cleanup_row)
 
-    layout.addLayout(action_row)
-
-    ab_row = QHBoxLayout()
+    ab_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     ab_row.addWidget(QLabel("A/B 站点"))
     self._ab_site_edit = QLineEdit()
     self._ab_site_edit.setPlaceholderText("例如：一号站点")
@@ -212,7 +254,6 @@ def _build_filter_panel(self) -> QFrame:
     self._ab_apply_btn = secondary_button("按 A/B 采纳候选")
     self._ab_apply_btn.clicked.connect(self._on_apply_ab_candidate)
     ab_row.addWidget(self._ab_apply_btn)
-    ab_row.addStretch()
     layout.addLayout(ab_row)
     return frame
 
@@ -229,18 +270,18 @@ def _build_summary_row(self) -> QGridLayout:
     self._default_value_lbl = QLabel("0")
 
     cards = (
-        ("模型总数", self._total_value_lbl, "#00E5FF"),
-        ("训练归档", self._archived_value_lbl, "#10B981"),
-        ("基础模型", self._base_value_lbl, "#F59E0B"),
-        ("手动入库", self._manual_value_lbl, "#38BDF8"),
-        ("当前默认", self._default_value_lbl, "#EF4444"),
+        ("模型总数", self._total_value_lbl, "MetricValue"),
+        ("训练归档", self._archived_value_lbl, "MetricValueGreen"),
+        ("基础模型", self._base_value_lbl, "MetricValueWarn"),
+        ("手动入库", self._manual_value_lbl, "MetricValue"),
+        ("当前默认", self._default_value_lbl, "MetricValueError"),
     )
-    for col, (label, value_label, color) in enumerate(cards):
-        row.addWidget(_make_summary_card(label, value_label, color), 0, col)
+    for col, (label, value_label, object_name) in enumerate(cards):
+        row.addWidget(_make_summary_card(label, value_label, object_name), 0, col)
     return row
 
 
-def _make_summary_card(title: str, value_label: QLabel, color: str) -> QFrame:
+def _make_summary_card(title: str, value_label: QLabel, object_name: str) -> QFrame:
     card = QFrame()
     card.setObjectName("Card")
     layout = QVBoxLayout(card)
@@ -251,7 +292,7 @@ def _make_summary_card(title: str, value_label: QLabel, color: str) -> QFrame:
     title_label.setObjectName("MutedText")
     layout.addWidget(title_label)
 
-    value_label.setStyleSheet(f"color:{color}; font-size:24px; font-weight:800;")
+    value_label.setObjectName(object_name)
     layout.addWidget(value_label)
     return card
 

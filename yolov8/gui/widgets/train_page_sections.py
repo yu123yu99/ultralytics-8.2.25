@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
 )
 
@@ -48,7 +49,9 @@ def _key_label(text: str) -> QLabel:
 def _value_label(text: str, tooltip: str = "") -> QLabel:
     label = QLabel(text)
     label.setObjectName("ParamValue")
-    label.setFixedWidth(180)
+    label.setMinimumWidth(90)
+    label.setMaximumWidth(240)
+    label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     if tooltip:
         label.setToolTip(tooltip)
     return label
@@ -64,7 +67,7 @@ def _build_dataset_row(self) -> QHBoxLayout:
 
     button = QPushButton("选择 YAML...")
     button.setObjectName("BtnSecondary")
-    apply_action_button_metrics(button, fixed_width=150)
+    apply_action_button_metrics(button, fixed_width=128)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setToolTip("选择包含 train/val/nc 字段的 YOLO data.yaml 文件。")
     button.clicked.connect(self._on_select_dataset)
@@ -82,7 +85,7 @@ def _build_model_row(self) -> QHBoxLayout:
 
     button = QPushButton("选择权重...")
     button.setObjectName("BtnSecondary")
-    apply_action_button_metrics(button, fixed_width=124)
+    apply_action_button_metrics(button, fixed_width=118)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setToolTip("选择预训练权重或历史检查点，例如 last.pt。")
     button.clicked.connect(self._on_select_model)

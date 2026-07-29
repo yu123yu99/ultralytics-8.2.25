@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 from yolov8.cli import VERSION
+from yolov8.version import __version__ as APPLICATION_VERSION
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PROJECT_VERSION = "8.4.19"
+ULTRALYTICS_VERSION = "8.4.19"
 OPENVINO_REQUIREMENT = "openvino>=2024.0.0"
 
 
@@ -14,11 +20,27 @@ def _read(relative_path: str) -> str:
     return (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
 
 
-def test_project_version_is_aligned_across_user_facing_files() -> None:
-    assert VERSION == PROJECT_VERSION
-    assert f"Ultralytics {PROJECT_VERSION}" in _read("README.md")
-    assert f"version: {PROJECT_VERSION}" in _read("config.yaml")
-    assert f"version: {PROJECT_VERSION}" in _read("yolov8/config.yaml")
+def test_ultralytics_version_is_aligned_across_user_facing_files() -> None:
+    assert VERSION == ULTRALYTICS_VERSION
+    assert f"Ultralytics {ULTRALYTICS_VERSION}" in _read("README.md")
+    assert f"version: {ULTRALYTICS_VERSION}" in _read("config.yaml")
+    assert f"version: {ULTRALYTICS_VERSION}" in _read("yolov8/config.yaml")
+
+
+def test_application_package_version_uses_the_canonical_source() -> None:
+    pyproject = tomllib.loads(_read("pyproject.toml"))
+
+    assert APPLICATION_VERSION
+    assert "version" in pyproject["project"]["dynamic"]
+    assert pyproject["tool"]["setuptools"]["dynamic"]["version"] == {
+        "attr": "yolov8.version.__version__"
+    }
+
+
+def test_about_dialog_displays_the_application_version() -> None:
+    from yolov8.gui.dialogs.about_dialog import AboutDialog
+
+    assert AboutDialog._resolve_display_version() == APPLICATION_VERSION
 
 
 def test_install_manifests_pin_supported_ultralytics_version() -> None:
@@ -31,7 +53,7 @@ def test_install_manifests_pin_supported_ultralytics_version() -> None:
 
     for relative_path in requirement_files:
         content = _read(relative_path)
-        assert f"ultralytics=={PROJECT_VERSION}" in content
+        assert f"ultralytics=={ULTRALYTICS_VERSION}" in content
         assert "ultralytics>=8.0.0" not in content
 
 

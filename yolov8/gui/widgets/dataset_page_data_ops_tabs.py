@@ -27,17 +27,52 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.dataset_page_workers import (
     _BlendThread,
     _ClusterThread,
     _PoissonThread,
 )
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
+
+
+def _dataset_data_ops_default_int(key: str) -> int:
+    return get_gui_int_default(f"dataset_page_data_ops.{key}")
+
+
+def _dataset_data_ops_preview(text: object, max_chars_key: str) -> str:
+    value = str(text)
+    max_chars = max(1, _dataset_data_ops_default_int(max_chars_key))
+    if len(value) <= max_chars:
+        return value
+    return f"{value[:max_chars]}..."
+
+
+def _dataset_data_ops_duration_name(level: str) -> str:
+    return {
+        "OK": "success",
+        "ERROR": "error",
+        "WARN": "warning",
+        "INFO": "info",
+    }.get(str(level).upper(), "info")
+
+
+def _show_dataset_data_ops_toast(
+    message: str, level: str, duration_name: str | None = None
+) -> None:
+    ToastNotification.show_message(
+        message,
+        level=level,
+        duration_ms=_dataset_data_ops_default_int(
+            f"toast_{duration_name or _dataset_data_ops_duration_name(level)}_duration_ms"
+        ),
+    )
 
 
 def _small_label(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet("color:#9CA3AF; font-size:11px;")
+    label.setObjectName("MutedText")
     label.setFixedWidth(72)
     return label
 
@@ -54,13 +89,13 @@ def _build_cluster_tab(self) -> QWidget:
         "快速观察数据集的多样性与聚类情况。"
     )
     hint.setWordWrap(True)
-    hint.setStyleSheet("color:#6B7280;font-size:10px;padding-bottom:4px;")
+    hint.setObjectName("MutedText")
     layout.addWidget(hint)
 
     top = QHBoxLayout()
     top.addWidget(_small_label("图片目录:"))
     self._cl_dir_lbl = QLabel("— 未选择 —")
-    self._cl_dir_lbl.setStyleSheet("color:#6B7280;font-size:11px;")
+    self._cl_dir_lbl.setObjectName("MutedText")
     self._cl_dir_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Preferred,
@@ -94,22 +129,17 @@ def _build_cluster_tab(self) -> QWidget:
     self._cl_prog.setRange(0, 100)
     self._cl_prog.setValue(0)
     self._cl_prog.setFixedHeight(8)
-    self._cl_prog.setStyleSheet(
-        "QProgressBar{background:#1F2937;border-radius:4px;border:none;}"
-        "QProgressBar::chunk{background:#A78BFA;border-radius:4px;}"
-    )
+    self._cl_prog.setObjectName("ProgressCyan")
     layout.addWidget(self._cl_prog)
 
     self._cl_img_lbl = QLabel("→ 选择图片目录并点击“分析”")
     self._cl_img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    self._cl_img_lbl.setStyleSheet(
-        "color:#374151;font-size:11px;background:#0D1117;border-radius:6px;"
-    )
+    self._cl_img_lbl.setObjectName("MutedText")
     self._cl_img_lbl.setMinimumHeight(260)
     layout.addWidget(self._cl_img_lbl, 1)
 
     self._cl_status = QLabel("")
-    self._cl_status.setStyleSheet("color:#6B7280;font-size:9px;")
+    self._cl_status.setObjectName("MutedText")
     layout.addWidget(self._cl_status)
     return widget
 
@@ -124,7 +154,7 @@ def _on_cl_browse(self) -> None:
 def _on_cl_start(self) -> None:
     cl_dir = getattr(self, "_cl_dir", "")
     if not cl_dir:
-        ToastNotification.show_message("请先选择图片目录", level="WARN")
+        _show_dataset_data_ops_toast("请先选择图片目录", "WARN")
         return
 
     self._cl_img_lbl.setText("⏳ 正在提取特征，请稍候…")
@@ -133,16 +163,22 @@ def _on_cl_start(self) -> None:
     self._cl_btn.setEnabled(False)
     self._cl_btn.setText("⏳ 分析中…")
 
-    self._thread = _ClusterThread(cl_dir, self._cl_max.value(), parent=self)
+    plot_theme = GUIConfigManager().get_theme()
+    self._thread = _ClusterThread(
+        cl_dir,
+        self._cl_max.value(),
+        plot_theme,
+        parent=self,
+    )
     self._thread.progress.connect(self._cl_prog.setValue)
     self._thread.status_msg.connect(self._cl_status.setText)
     self._thread.finished_ok.connect(self._on_cl_done)
     self._thread.error_occurred.connect(
         lambda message: (
             self._cl_img_lbl.setText(f"❌ {message}"),
-            ToastNotification.show_message(
-                f"聚类失败: {message[:60]}",
-                level="ERROR",
+            _show_dataset_data_ops_toast(
+                f"聚类失败: {_dataset_data_ops_preview(message, 'toast_error_message_max_chars')}",
+                "ERROR",
             ),
         )
     )
@@ -169,7 +205,7 @@ def _on_cl_done(self, chart_path: str) -> None:
     )
     self._cl_img_lbl.setPixmap(pixmap)
     self._cl_img_lbl.setText("")
-    ToastNotification.show_message("特征聚类分析完成", level="OK")
+    _show_dataset_data_ops_toast("特征聚类分析完成", "OK")
 
 
 def _build_poisson_tab(self) -> QWidget:
@@ -184,7 +220,7 @@ def _build_poisson_tab(self) -> QWidget:
         "让合成结果看起来更自然。"
     )
     hint.setWordWrap(True)
-    hint.setStyleSheet("color:#6B7280;font-size:10px;padding-bottom:4px;")
+    hint.setObjectName("MutedText")
     layout.addWidget(hint)
 
     for dir_attr, label_attr, title, slot_name in [
@@ -194,7 +230,7 @@ def _build_poisson_tab(self) -> QWidget:
         row = QHBoxLayout()
         row.addWidget(_small_label(title))
         label = QLabel("— 未选择 —")
-        label.setStyleSheet("color:#6B7280;font-size:11px;")
+        label.setObjectName("MutedText")
         label.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
@@ -234,17 +270,12 @@ def _build_poisson_tab(self) -> QWidget:
     self._po_prog.setRange(0, 100)
     self._po_prog.setValue(0)
     self._po_prog.setFixedHeight(8)
-    self._po_prog.setStyleSheet(
-        "QProgressBar{background:#1F2937;border-radius:4px;border:none;}"
-        "QProgressBar::chunk{background:#34D399;border-radius:4px;}"
-    )
+    self._po_prog.setObjectName("ProgressGreen")
     layout.addWidget(self._po_prog)
 
     self._po_log = QTextEdit()
     self._po_log.setReadOnly(True)
-    self._po_log.setStyleSheet(
-        "background:#0A0E1A;color:#D1D5DB;font-size:10px;border:none;"
-    )
+    self._po_log.setObjectName("CodeDisplay")
     self._po_log.setPlaceholderText("融合日志将在这里显示…")
     layout.addWidget(self._po_log, 1)
 
@@ -277,7 +308,7 @@ def _on_po_start(self) -> None:
     src = getattr(self, "_po_src_dir", "")
     bg = getattr(self, "_po_bg_dir", "")
     if not src or not bg:
-        ToastNotification.show_message("请选择数据集目录和背景图目录", level="WARN")
+        _show_dataset_data_ops_toast("请选择数据集目录和背景图目录", "WARN")
         return
 
     self._po_log.clear()
@@ -295,15 +326,15 @@ def _on_po_start(self) -> None:
     self._thread.log_msg.connect(self._po_log.append)
     self._thread.progress.connect(self._po_prog.setValue)
     self._thread.finished_ok.connect(
-        lambda out_dir: ToastNotification.show_message(
+        lambda out_dir: _show_dataset_data_ops_toast(
             f"泊松融合完成: {Path(out_dir).name}",
-            level="OK",
+            "OK",
         )
     )
     self._thread.error_occurred.connect(
-        lambda message: ToastNotification.show_message(
-            f"泊松融合失败: {message[:60]}",
-            level="ERROR",
+        lambda message: _show_dataset_data_ops_toast(
+            f"泊松融合失败: {_dataset_data_ops_preview(message, 'toast_error_message_max_chars')}",
+            "ERROR",
         )
     )
     self._thread.finished.connect(
@@ -327,22 +358,17 @@ def _build_blend_tab(self) -> QWidget:
         "merged_data.yaml。"
     )
     desc.setWordWrap(True)
-    desc.setStyleSheet("color:#6B7280; font-size:10px;")
+    desc.setObjectName("MutedText")
     root.addWidget(desc)
 
     sel_box = QGroupBox("数据集目录")
-    sel_box.setStyleSheet(
-        "QGroupBox{color:#9CA3AF;font-size:11px;"
-        "border:1px solid #1F2937;border-radius:6px;margin-top:6px;padding:8px;}"
-        "QGroupBox::title{subcontrol-origin:margin;left:8px;}"
-    )
     form = QFormLayout(sel_box)
     form.setSpacing(8)
 
     def _dir_row(label_text: str, name_attr: str, path_attr: str) -> None:
         row = QHBoxLayout()
         label = QLabel("— 未选择 —")
-        label.setStyleSheet("color:#6B7280;font-size:11px;")
+        label.setObjectName("MutedText")
         label.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
@@ -374,16 +400,8 @@ def _build_blend_tab(self) -> QWidget:
     name_row = QHBoxLayout()
     widget._blend_name_a_edit = QLineEdit("Dataset A")
     widget._blend_name_a_edit.setFixedWidth(120)
-    widget._blend_name_a_edit.setStyleSheet(
-        "background:#0A0E1A;color:#D1D5DB;border:1px solid #1F2937;"
-        "border-radius:4px;padding:2px 4px;font-size:11px;"
-    )
     widget._blend_name_b_edit = QLineEdit("Dataset B")
     widget._blend_name_b_edit.setFixedWidth(120)
-    widget._blend_name_b_edit.setStyleSheet(
-        "background:#0A0E1A;color:#D1D5DB;border:1px solid #1F2937;"
-        "border-radius:4px;padding:2px 4px;font-size:11px;"
-    )
     name_row.addWidget(QLabel("A 名称:"))
     name_row.addWidget(widget._blend_name_a_edit)
     name_row.addSpacing(16)
@@ -394,26 +412,15 @@ def _build_blend_tab(self) -> QWidget:
     root.addWidget(sel_box)
 
     ratio_box = QGroupBox("混合比例")
-    ratio_box.setStyleSheet(
-        "QGroupBox{color:#9CA3AF;font-size:11px;"
-        "border:1px solid #1F2937;border-radius:6px;margin-top:6px;padding:8px;}"
-        "QGroupBox::title{subcontrol-origin:margin;left:8px;}"
-    )
     ratio_layout = QVBoxLayout(ratio_box)
 
     ratio_hint = QLabel()
     ratio_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    ratio_hint.setStyleSheet("color:#00E5FF;font-size:14px;font-weight:bold;")
+    ratio_hint.setObjectName("SectionTitle")
 
     slider = QSlider(Qt.Orientation.Horizontal)
     slider.setRange(10, 90)
     slider.setValue(80)
-    slider.setStyleSheet(
-        "QSlider::groove:horizontal{height:6px;background:#1F2937;border-radius:3px;}"
-        "QSlider::handle:horizontal{width:16px;height:16px;margin:-5px 0;"
-        "background:#00E5FF;border-radius:8px;}"
-        "QSlider::sub-page:horizontal{background:#00E5FF;border-radius:3px;}"
-    )
 
     def _update_ratio(value: int) -> None:
         ratio_hint.setText(
@@ -437,18 +444,13 @@ def _build_blend_tab(self) -> QWidget:
     widget._blend_progress.setRange(0, 100)
     widget._blend_progress.setValue(0)
     widget._blend_progress.setFixedHeight(8)
-    widget._blend_progress.setStyleSheet(
-        "QProgressBar{background:#1F2937;border-radius:4px;border:none;}"
-        "QProgressBar::chunk{background:#6366F1;border-radius:4px;}"
-    )
+    widget._blend_progress.setObjectName("ProgressCyan")
     root.addWidget(widget._blend_progress)
 
     widget._blend_log = QTextEdit()
     widget._blend_log.setReadOnly(True)
     widget._blend_log.setFixedHeight(160)
-    widget._blend_log.setStyleSheet(
-        "background:#0A0E1A;color:#D1D5DB;font-size:10px;border:none;"
-    )
+    widget._blend_log.setObjectName("CodeDisplay")
     root.addWidget(widget._blend_log)
 
     btn_row = QHBoxLayout()
@@ -458,14 +460,14 @@ def _build_blend_tab(self) -> QWidget:
 
     def _on_blend() -> None:
         if getattr(widget, "_blend_thread", None) and widget._blend_thread.isRunning():
-            ToastNotification.show_message("混合任务正在执行，请稍候", level="WARN")
+            _show_dataset_data_ops_toast("混合任务正在执行，请稍候", "WARN")
             return
 
         path_a = getattr(widget, "_blend_path_a", "")
         path_b = getattr(widget, "_blend_path_b", "")
         path_out = getattr(widget, "_blend_path_out", "")
         if not path_a or not path_b:
-            ToastNotification.show_message("请先选择两个数据集目录", level="WARN")
+            _show_dataset_data_ops_toast("请先选择两个数据集目录", "WARN")
             return
         if not path_out:
             path_out = str(Path(path_a).parent / "merged_dataset")
@@ -493,9 +495,9 @@ def _build_blend_tab(self) -> QWidget:
         )
         thread.finished_ok.connect(
             lambda yaml_path: (
-                ToastNotification.show_message(
+                _show_dataset_data_ops_toast(
                     f"混合完成，data.yaml -> {Path(yaml_path).name}",
-                    level="OK",
+                    "OK",
                 ),
                 widget._blend_btn.setEnabled(True),
             )
@@ -503,9 +505,9 @@ def _build_blend_tab(self) -> QWidget:
         thread.error_occurred.connect(
             lambda error: (
                 widget._blend_log.append(f"❌ {error}"),
-                ToastNotification.show_message(
-                    f"混合失败: {error[:40]}",
-                    level="ERROR",
+                _show_dataset_data_ops_toast(
+                    f"混合失败: {_dataset_data_ops_preview(error, 'toast_error_message_max_chars')}",
+                    "ERROR",
                 ),
                 widget._blend_btn.setEnabled(True),
                 widget._blend_progress.setRange(0, 100),

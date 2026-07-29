@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,7 +23,7 @@ def _sync_ops_center_sqlite_ledger_impl(
     rebuild: bool = True,
 ) -> OpsLedgerSQLiteSnapshot:
     started_at = _hub._now_text()
-    started_perf = _hub.time.perf_counter()
+    started_perf = time.perf_counter()
     root = _hub._get_project_root(project_root)
     db_path = _hub._ops_ledger_db_path(root)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -30,7 +31,7 @@ def _sync_ops_center_sqlite_ledger_impl(
         raw_rows, file_count, total_bytes = _hub._iter_ops_center_json_records(root)
         indexed_at = _hub._now_text()
         snapshot_id = f"ops_ledger_sqlite_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
-        with _hub.sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(db_path) as conn:
             _hub._ensure_ops_ledger_schema(conn)
             if rebuild:
                 conn.execute("DELETE FROM ops_records")
@@ -57,7 +58,7 @@ def _sync_ops_center_sqlite_ledger_impl(
             started_at=started_at,
             mode="全量",
             reason="手动全量同步" if rebuild else "追加同步",
-            duration_ms=(_hub.time.perf_counter() - started_perf) * 1000,
+            duration_ms=(time.perf_counter() - started_perf) * 1000,
             changed_file_count=file_count,
             scanned_file_count=file_count,
             snapshot=snapshot,
@@ -70,7 +71,7 @@ def _sync_ops_center_sqlite_ledger_impl(
             started_at=started_at,
             mode="全量",
             reason="手动全量同步" if rebuild else "追加同步",
-            duration_ms=(_hub.time.perf_counter() - started_perf) * 1000,
+            duration_ms=(time.perf_counter() - started_perf) * 1000,
             changed_file_count=0,
             scanned_file_count=0,
             snapshot=None,
@@ -199,7 +200,7 @@ def _run_ops_ledger_incremental_sync_impl(
     force: bool = False,
 ) -> OpsLedgerSQLiteSnapshot:
     started_at = _hub._now_text()
-    started_perf = _hub.time.perf_counter()
+    started_perf = time.perf_counter()
     root = _hub._get_project_root(project_root)
     db_path = _hub._ops_ledger_db_path(root)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -264,7 +265,7 @@ def _run_ops_ledger_incremental_sync_impl(
             started_at=started_at,
             mode="增量",
             reason=reason,
-            duration_ms=(_hub.time.perf_counter() - started_perf) * 1000,
+            duration_ms=(time.perf_counter() - started_perf) * 1000,
             changed_file_count=len(changed_files),
             scanned_file_count=file_count,
             snapshot=snapshot,
@@ -277,7 +278,7 @@ def _run_ops_ledger_incremental_sync_impl(
             started_at=started_at,
             mode="增量",
             reason=reason,
-            duration_ms=(_hub.time.perf_counter() - started_perf) * 1000,
+            duration_ms=(time.perf_counter() - started_perf) * 1000,
             changed_file_count=0,
             scanned_file_count=0,
             snapshot=None,

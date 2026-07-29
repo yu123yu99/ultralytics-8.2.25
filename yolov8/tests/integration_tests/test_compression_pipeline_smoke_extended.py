@@ -1,4 +1,3 @@
-from pathlib import Path
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
@@ -12,6 +11,7 @@ import os
 import stat
 import tempfile
 import unittest
+from pathlib import Path
 
 
 class TestCompressionPipelineFailureScenarios(unittest.TestCase):
@@ -27,12 +27,12 @@ class TestCompressionPipelineFailureScenarios(unittest.TestCase):
         from yolov8.optimization.compression_pipeline import CompressionPipeline
 
         with tempfile.TemporaryDirectory() as d:
-            model_path = (Path(d) / "dummy.pt")
+            model_path = Path(d) / "dummy.pt"
             with open(model_path, "wb") as f:
                 f.write(b"0")
 
             # 创建一个目录并移除写权限（在某些平台可能退化为普通失败，但不影响行为验证）
-            bad_dir = (Path(d) / "readonly")
+            bad_dir = Path(d) / "readonly"
             os.makedirs(bad_dir, exist_ok=True)
             try:
                 os.chmod(bad_dir, stat.S_IREAD | stat.S_IEXEC)
@@ -43,8 +43,11 @@ class TestCompressionPipelineFailureScenarios(unittest.TestCase):
             pipeline = CompressionPipeline(model_path=model_path)
 
             from unittest.mock import patch
+
             # 使用 mock 确保即使在 Windows 下也会返回权限错误，触发 success=False 逻辑
-            with patch("builtins.open", side_effect=PermissionError("Mock Permission Denied")):
+            with patch(
+                "builtins.open", side_effect=PermissionError("Mock Permission Denied")
+            ):
                 result = pipeline.run_pipeline(output_dir=bad_dir)
 
             self.assertIsInstance(result, dict)
@@ -55,4 +58,3 @@ class TestCompressionPipelineFailureScenarios(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

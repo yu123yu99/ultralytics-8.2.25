@@ -7,7 +7,7 @@ VLM 提示词模板管理器 (VLMPromptTemplateManager)
   - 支持动态参数渲染与运行时全局配置自定义覆盖
 """
 from __future__ import annotations
-from typing import Dict, Any, Optional
+from typing import Any, Optional
 import logging
 
 logger = logging.getLogger(__name__)
@@ -73,8 +73,8 @@ class VLMPromptTemplateManager:
             try:
                 from yolov8.utils.config import get_config
                 cfg = get_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to load global VLM prompt configuration: %s", exc)
 
         if cfg is not None:
             try:

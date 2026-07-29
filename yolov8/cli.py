@@ -4,22 +4,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
+from collections.abc import Iterator, Mapping
+from importlib import import_module
 from pathlib import Path
 from typing import Sequence
 
 import click
-
-from yolov8.commands.deploy import DeployCommand
-from yolov8.commands.doctor import DoctorCommand
-from yolov8.commands.experiment import ExperimentCommand
-from yolov8.commands.predict import PredictCommand
-from yolov8.commands.stream_check import StreamCheckCommand
-from yolov8.commands.train import TrainCommand
-from yolov8.commands.video import VideoCommand
-from yolov8.commands.vlm import VLMCommand
-from yolov8.commands.webcam import WebcamCommand
-from yolov8.commands.system import SystemCommand
-
 
 VERSION = "8.4.19"
 
@@ -27,18 +18,46 @@ VERSION = "8.4.19"
 # the sibling `yolov8/cli/` compatibility package.
 __path__ = [str(Path(__file__).with_suffix(""))]
 
-COMMANDS = {
-    "doctor": DoctorCommand,
-    "train": TrainCommand,
-    "predict": PredictCommand,
-    "stream-check": StreamCheckCommand,
-    "deploy": DeployCommand,
-    "experiment": ExperimentCommand,
-    "vlm": VLMCommand,
-    "webcam": WebcamCommand,
-    "video": VideoCommand,
-    "system": SystemCommand,
+_COMMAND_SPECS = {
+    "doctor": ("yolov8.commands.doctor", "DoctorCommand"),
+    "train": ("yolov8.commands.train", "TrainCommand"),
+    "predict": ("yolov8.commands.predict", "PredictCommand"),
+    "stream-check": ("yolov8.commands.stream_check", "StreamCheckCommand"),
+    "deploy": ("yolov8.commands.deploy", "DeployCommand"),
+    "experiment": ("yolov8.commands.experiment", "ExperimentCommand"),
+    "vlm": ("yolov8.commands.vlm", "VLMCommand"),
+    "webcam": ("yolov8.commands.webcam", "WebcamCommand"),
+    "video": ("yolov8.commands.video", "VideoCommand"),
+    "system": ("yolov8.commands.system", "SystemCommand"),
 }
+
+
+class LazyCommandRegistry(Mapping[str, type]):
+    """Read-only command mapping that imports classes on first access."""
+
+    def __init__(self, specs: Mapping[str, tuple[str, str]]) -> None:
+        self._specs = dict(specs)
+        self._cache: dict[str, type] = {}
+        self._lock = threading.RLock()
+
+    def __getitem__(self, command: str) -> type:
+        with self._lock:
+            cached = self._cache.get(command)
+            if cached is not None:
+                return cached
+            module_name, class_name = self._specs[command]
+            command_class = getattr(import_module(module_name), class_name)
+            self._cache[command] = command_class
+            return command_class
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._specs)
+
+    def __len__(self) -> int:
+        return len(self._specs)
+
+
+COMMANDS = LazyCommandRegistry(_COMMAND_SPECS)
 
 
 def _build_parser() -> argparse.ArgumentParser:

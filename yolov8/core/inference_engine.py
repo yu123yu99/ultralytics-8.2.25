@@ -1,5 +1,7 @@
 """Compatibility wrapper around the unified inference engine."""
 
+from __future__ import annotations
+
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -13,9 +15,11 @@ logger = logging.getLogger(__name__)
 
 
 class InferenceEngine(BaseModel):
-    def __init__(self, cfg: Any) -> None:
-        super().__init__(cfg)
+    """Expose the legacy ``BaseModel`` contract over the unified engine."""
+
+    def __init__(self, cfg: Any = None) -> None:
         self._engine = UnifiedInferenceEngine(cfg)
+        self.cfg = self._engine.config
 
     @property
     def model(self):
@@ -25,10 +29,11 @@ class InferenceEngine(BaseModel):
         self._engine.load(path)
 
     def predict(self, image: np.ndarray = None, **kwargs) -> List[Dict]:
-        source = image if image is not None else kwargs.pop("source", None)
+        keyword_source = kwargs.pop("source", None)
+        source = image if image is not None else keyword_source
         result = self._engine.predict(source=source, **kwargs)
 
-        detections = []
+        detections: List[Dict] = []
         for box in getattr(result, "detections", []):
             detections.append(
                 {
@@ -45,11 +50,15 @@ class InferenceEngine(BaseModel):
             )
         return detections
 
-    def run(self, source: Optional[str] = None) -> None:
+    def release(self) -> None:
+        """Release model and worker resources owned by the unified engine."""
+        self._engine.release()
+
+    def run(self, source: Any = None) -> None:
         from yolov8.core.predict import main as predict_main
 
         predict_kwargs = {}
-        if source:
+        if source is not None:
             predict_kwargs["source"] = source
 
         model_path = get_inference_model_path(self.cfg)
@@ -66,4 +75,11 @@ class InferenceEngine(BaseModel):
 
     def run_demo(self) -> None:
         logger.info("InferenceEngine demo mode now delegates to the real prediction pipeline.")
-        self.run(source=self.cfg.get("inference.source"))
+        self.run(source=self.cfg.get("inference.source", None))
+
+    def __enter__(self) -> "InferenceEngine":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+        self.release()
+        return False

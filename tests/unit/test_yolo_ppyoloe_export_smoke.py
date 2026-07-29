@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from yolov8.utils.yolo_ppyoloe_export_smoke import run_ppyoloe_export_smoke
 
@@ -19,7 +18,7 @@ def test_run_ppyoloe_export_smoke_returns_export_result(tmp_path, monkeypatch):
         assert family == "ppyoloe"
         return _Runtime()
 
-    def fake_ensure(project_root=None, on_step=None):
+    def fake_ensure(project_root=None, config=None, on_step=None):
         weight_path = tmp_path / "weights" / "ppyoloe_smoke" / "model.pdparams"
         weight_path.parent.mkdir(parents=True, exist_ok=True)
         weight_path.write_text("fake-weight", encoding="utf-8")
@@ -32,15 +31,22 @@ def test_run_ppyoloe_export_smoke_returns_export_result(tmp_path, monkeypatch):
         output_path.write_bytes(b"onnx")
         return type("ExportResult", (), {"output_path": str(output_path)})()
 
+    validation = object()
+
     monkeypatch.setattr("yolov8.utils.yolo_ppyoloe_export_smoke.discover_ecosystem_runtime", fake_discover)
     monkeypatch.setattr("yolov8.utils.yolo_ppyoloe_export_smoke.ensure_ppyoloe_smoke_weights", fake_ensure)
     monkeypatch.setattr("yolov8.utils.yolo_ppyoloe_export_smoke.run_ecosystem_export", fake_export)
+    monkeypatch.setattr(
+        "yolov8.utils.yolo_ppyoloe_export_smoke.validate_ppyoloe_onnx",
+        lambda *args, **kwargs: validation,
+    )
 
     result = run_ppyoloe_export_smoke(project_root=tmp_path, device="cpu")
 
     assert result.output_path == str(output_path)
     assert result.export_format == "onnx"
     assert result.device == "cpu"
+    assert result.onnx_validation is validation
     assert calls["kwargs"]["weights"].endswith("model.pdparams")
     assert calls["kwargs"]["imgsz"] == 320
     assert calls["kwargs"]["export_format"] == "onnx"

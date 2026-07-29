@@ -4,7 +4,7 @@
 推理结果数据模型 (Schema)
 使用 Pydantic 确保数据类型的严格一致性，屏蔽 Tensor 细节。
 """
-from typing import List, Tuple, Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field
 
 class DetectionBox(BaseModel):
@@ -22,7 +22,7 @@ class DetectionResult(BaseModel):
     image_path: Optional[str] = None
     width: int
     height: int
-    detections: List[DetectionBox] = []
+    detections: List[DetectionBox] = Field(default_factory=list)
     inference_time_ms: float = 0.0
 
 class MultiInferenceResponse(BaseModel):

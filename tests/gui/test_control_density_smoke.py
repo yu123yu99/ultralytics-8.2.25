@@ -1,4 +1,5 @@
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+import pytest
 
 from yolov8.gui.dialogs.dataset_factory_dialog import DatasetFactoryDialog
 from yolov8.gui.utils.qss_loader import load_stylesheet
@@ -27,6 +28,13 @@ ACTION_BUTTON_OBJECTS = {"BtnPrimary", "BtnSecondary", "BtnExportHard"}
 ICON_TEXT_BUTTON_OBJECTS = {"NavToggleBtn", "ShortcutPanelCloseBtn"}
 
 
+@pytest.fixture(autouse=True)
+def _restore_application_stylesheet(qapp):
+    previous_stylesheet = qapp.styleSheet()
+    yield
+    qapp.setStyleSheet(previous_stylesheet)
+
+
 def _show_styled_page(qtbot, qapp, page, width: int, height: int):
     qapp.setStyleSheet(load_stylesheet("command_center"))
     qtbot.addWidget(page)
@@ -39,9 +47,7 @@ def _show_styled_page(qtbot, qapp, page, width: int, height: int):
 
 def _visible_buttons(page):
     return [
-        button
-        for button in page.findChildren(QPushButton)
-        if button.isVisibleTo(page)
+        button for button in page.findChildren(QPushButton) if button.isVisibleTo(page)
     ]
 
 
@@ -83,7 +89,10 @@ def _assert_visible_text_buttons_are_comfortable(page):
         if not button.text().strip():
             continue
         if button.objectName() in ICON_TEXT_BUTTON_OBJECTS:
-            if button.height() < MIN_ACTION_BUTTON_HEIGHT or button.width() < MIN_ACTION_BUTTON_HEIGHT:
+            if (
+                button.height() < MIN_ACTION_BUTTON_HEIGHT
+                or button.width() < MIN_ACTION_BUTTON_HEIGHT
+            ):
                 failures.append(
                     f"{_button_label(button)}={button.width()}x{button.height()} "
                     f"maxH={button.maximumHeight()}"
@@ -113,7 +122,9 @@ def test_train_page_visible_action_buttons_keep_readable_height(qtbot, qapp):
 
 
 def test_validate_page_visible_action_buttons_keep_readable_height(qtbot, qapp):
-    page = _show_styled_page(qtbot, qapp, validate_page_module.ValidatePage(), 1440, 900)
+    page = _show_styled_page(
+        qtbot, qapp, validate_page_module.ValidatePage(), 1440, 900
+    )
 
     _assert_action_buttons_have_room(page)
     too_narrow_text_buttons = [
@@ -125,12 +136,18 @@ def test_validate_page_visible_action_buttons_keep_readable_height(qtbot, qapp):
 
 
 def test_api_server_page_visible_action_buttons_keep_readable_height(qtbot, qapp):
-    page = _show_styled_page(qtbot, qapp, api_server_page_module.ApiServerPage(), 760, 640)
+    page = _show_styled_page(
+        qtbot, qapp, api_server_page_module.ApiServerPage(), 760, 640
+    )
 
+    assert page.width() == 760
+    assert page.minimumSizeHint().width() <= 760
     _assert_action_buttons_have_room(page)
 
 
-def test_export_track_and_multi_cam_buttons_are_not_capped_below_readable_height(qtbot, qapp):
+def test_export_track_and_multi_cam_buttons_are_not_capped_below_readable_height(
+    qtbot, qapp
+):
     pages = [
         _show_styled_page(qtbot, qapp, export_page_module.ExportPage(), 1000, 760),
         _show_styled_page(qtbot, qapp, track_page_module.TrackPage(), 1000, 760),
@@ -142,7 +159,9 @@ def test_export_track_and_multi_cam_buttons_are_not_capped_below_readable_height
 
 
 def test_dataset_mix_page_buttons_keep_comfortable_touch_targets(qtbot, qapp):
-    page = _show_styled_page(qtbot, qapp, dataset_mix_page_module.DatasetMixPage(), 1100, 860)
+    page = _show_styled_page(
+        qtbot, qapp, dataset_mix_page_module.DatasetMixPage(), 1100, 860
+    )
 
     _assert_visible_text_buttons_are_comfortable(page)
 
@@ -175,7 +194,9 @@ def test_core_utility_controls_do_not_cap_buttons_below_touch_target(qtbot, qapp
     _assert_visible_text_buttons_are_comfortable(page)
 
 
-def test_dataset_factory_and_alert_rule_dialogs_do_not_cap_buttons_below_touch_target(qtbot, qapp):
+def test_dataset_factory_and_alert_rule_dialogs_do_not_cap_buttons_below_touch_target(
+    qtbot, qapp
+):
     dialogs = [
         _show_styled_page(qtbot, qapp, DatasetFactoryDialog(), 720, 680),
         _show_styled_page(qtbot, qapp, _RuleEditDialog(), 760, 720),
@@ -186,19 +207,30 @@ def test_dataset_factory_and_alert_rule_dialogs_do_not_cap_buttons_below_touch_t
         _assert_visible_text_buttons_are_comfortable(dialog)
 
 
-def test_alert_rule_page_panel_buttons_keep_comfortable_touch_targets(qtbot, qapp, monkeypatch):
-    monkeypatch.setattr(alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None)
-    page = _show_styled_page(qtbot, qapp, alert_rule_page_module.AlertRulePage(), 1280, 860)
+def test_alert_rule_page_panel_buttons_keep_comfortable_touch_targets(
+    qtbot, qapp, monkeypatch
+):
+    monkeypatch.setattr(
+        alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None
+    )
+    page = _show_styled_page(
+        qtbot, qapp, alert_rule_page_module.AlertRulePage(), 1280, 860
+    )
 
     _assert_visible_text_buttons_are_comfortable(page)
 
 
-def test_industrial_access_pages_keep_toolbar_buttons_comfortable(qtbot, qapp):
-    pages = [
-        _show_styled_page(qtbot, qapp, protocol_hub_page_module.ProtocolHubPage(), 1280, 860),
-        _show_styled_page(qtbot, qapp, radar_3d_page_module.Radar3DPage(), 1280, 860),
-        _show_styled_page(qtbot, qapp, rtsp_manager_page_module.RTSPManagerPage(), 1280, 860),
-    ]
+@pytest.mark.parametrize(
+    "page_factory",
+    [
+        protocol_hub_page_module.ProtocolHubPage,
+        radar_3d_page_module.Radar3DPage,
+        rtsp_manager_page_module.RTSPManagerPage,
+    ],
+)
+def test_industrial_access_pages_keep_toolbar_buttons_comfortable(
+    qtbot, qapp, page_factory
+):
+    page = _show_styled_page(qtbot, qapp, page_factory(), 1280, 860)
 
-    for page in pages:
-        _assert_visible_text_buttons_are_comfortable(page)
+    _assert_visible_text_buttons_are_comfortable(page)

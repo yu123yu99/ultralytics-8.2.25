@@ -25,8 +25,9 @@ def test_prepare_legacy_smoke_dataset_creates_minimal_detection_layout(tmp_path)
     payload = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))
 
     assert data_yaml.exists()
-    assert Path(payload["train"]).exists()
-    assert Path(payload["val"]).exists()
+    assert "path" not in payload
+    assert (data_yaml.parent / payload["train"]).exists()
+    assert (data_yaml.parent / payload["val"]).exists()
     assert len(payload["names"]) == 80
     assert (data_yaml.parent / "images" / "train" / "bus.jpg").exists()
     assert (data_yaml.parent / "labels" / "val" / "zidane.txt").exists()

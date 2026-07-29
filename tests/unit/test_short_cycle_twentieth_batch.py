@@ -72,9 +72,9 @@ def test_workflow_reporter_skips_bad_events_and_normalizes_payload(
 
     assert report_path is not None
     text = Path(report_path).read_text(encoding="utf-8")
-    assert "审计记录总数**: 2" in text
-    assert "VLM 深度分析触发**: 1" in text
-    assert "高危安全告警**: 1" in text
+    assert "审计事件总数: 2" in text
+    assert "VLM 分析触发: 1" in text
+    assert "严重告警: 1" in text
     assert "SECURITY/ALERT" in text
     assert "door/open line2" in text
     assert logger.warnings

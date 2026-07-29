@@ -201,7 +201,7 @@ def test_label_cleaner_skips_invalid_yolo_label_rows(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    cleaner = object.__new__(LabelCleaner)
+    cleaner = LabelCleaner(model=lambda *_args, **_kwargs: [])
     labels = cleaner._read_yolo_labels(str(label_file), img_w=100, img_h=200)
 
     assert labels == [
@@ -250,12 +250,11 @@ def test_label_cleaner_audit_dataset_counts_teacher_findings(tmp_path) -> None:
             Box(2, [5, 5, 15, 15]),
         ]
 
-    cleaner = object.__new__(LabelCleaner)
-    cleaner.model = lambda *_args, **_kwargs: [Result()]
+    cleaner = LabelCleaner(model=lambda *_args, **_kwargs: [Result()])
 
     report = cleaner.audit_dataset(str(images), str(labels), conf_thres=0.5, iou_shift_thres=0.6)
 
     assert report["class_confusion"] == 1
-    assert report["bounding_shift"] == 1
-    assert report["missing_labels"] == 1
+    assert report["bounding_shift"] == 0
+    assert report["missing_labels"] == 2
     assert str(images / "sample.jpg") in report["findings_by_file"]

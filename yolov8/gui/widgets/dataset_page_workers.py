@@ -13,8 +13,10 @@ from yolov8.gui.widgets.dataset_page_workers_core import (
     _AnalysisThread,
 )
 from yolov8.gui.widgets.dataset_page_workers_split import (
-    _SplitMergeThread,
+    _DedupRemovalThread,
+    _DedupRestoreThread,
     _DeduplicationThread,
+    _SplitMergeThread,
 )
 from yolov8.gui.widgets.dataset_page_workers_synthesis import (
     _ClusterThread,
@@ -23,7 +25,21 @@ from yolov8.gui.widgets.dataset_page_workers_synthesis import (
 )
 
 
-for _worker_cls in (_RemapThread, _QualityThread, _AugThread, _ConvertThread, _AutoLabelThread, _AnalysisThread, _SplitMergeThread, _DeduplicationThread, _ClusterThread, _PoissonThread, _BlendThread):
+for _worker_cls in (
+    _RemapThread,
+    _QualityThread,
+    _AugThread,
+    _ConvertThread,
+    _AutoLabelThread,
+    _AnalysisThread,
+    _SplitMergeThread,
+    _DeduplicationThread,
+    _DedupRemovalThread,
+    _DedupRestoreThread,
+    _ClusterThread,
+    _PoissonThread,
+    _BlendThread,
+):
     _worker_cls.__module__ = __name__
 
 __all__ = [
@@ -33,6 +49,8 @@ __all__ = [
     '_BlendThread',
     '_ClusterThread',
     '_ConvertThread',
+    '_DedupRemovalThread',
+    '_DedupRestoreThread',
     '_DeduplicationThread',
     '_PoissonThread',
     '_QualityThread',

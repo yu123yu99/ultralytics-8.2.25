@@ -1,349 +1,463 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-高级交互系统
-Advanced Interaction System
+"""Validated, thread-safe object picking, labels, and measurement tools."""
 
-功能:
-- 目标选择
-- 信息标签
-- 测量工具
-- 拾取检测
-"""
+from __future__ import annotations
+
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
 import numpy as np
-from typing import List, Tuple, Optional, Dict
-from dataclasses import dataclass
+
+from yolov8.vision.rendering.interaction_config import (
+    InteractionSettings,
+)
+from yolov8.vision.rendering.interaction_geometry import (
+    matrix4,
+    positive_radius,
+    ray_plane_intersection,
+    ray_sphere_intersection,
+    vector3,
+    viewport4,
+)
 
 
-@dataclass
+@dataclass(slots=True)
 class SelectableObject:
-    """可选择对象"""
     object_id: str
     position: np.ndarray
     size: float
     label: str
-    metadata: Dict = None
+    metadata: dict[str, Any] = field(default_factory=dict)
     selected: bool = False
-    
-    def __post_init__(self):
+
+    def __post_init__(self) -> None:
+        self.object_id = _name(self.object_id, "object_id")
+        self.position = vector3(self.position, "position")
+        self.size = positive_radius(self.size)
+        if not isinstance(self.label, str):
+            raise TypeError("label must be a string")
         if self.metadata is None:
             self.metadata = {}
+        elif not isinstance(self.metadata, Mapping):
+            raise TypeError("metadata must be a mapping")
+        if not isinstance(self.selected, bool):
+            raise TypeError("selected must be a boolean")
+        self.metadata = dict(self.metadata)
 
 
 class ObjectPicker:
-    """对象拾取器"""
-    
-    def __init__(self):
-        """初始化拾取器"""
-        self.objects: Dict[str, SelectableObject] = {}
-        self.selected_objects: List[str] = []
-        
-    def add_object(self, obj: SelectableObject):
-        """添加对象"""
-        self.objects[obj.object_id] = obj
-        
-    def remove_object(self, object_id: str):
-        """移除对象"""
-        if object_id in self.objects:
-            del self.objects[object_id]
-        if object_id in self.selected_objects:
-            self.selected_objects.remove(object_id)
-            
-    def pick_object(self, ray_origin: np.ndarray, ray_direction: np.ndarray) -> Optional[str]:
-        """
-        射线拾取对象
-        
-        Args:
-            ray_origin: 射线起点
-            ray_direction: 射线方向
-            
-        Returns:
-            对象ID,如果没有拾取到返回None
-        """
-        min_distance = float('inf')
-        picked_id = None
-        
-        for obj_id, obj in self.objects.items():
-            # 简化的球体碰撞检测
-            distance = self._ray_sphere_intersection(
-                ray_origin, ray_direction, obj.position, obj.size
+    def __init__(
+        self,
+        settings: Optional[InteractionSettings] = None,
+        *,
+        cfg: Any = None,
+    ) -> None:
+        self.settings = (
+            settings if settings is not None else InteractionSettings.from_config(cfg)
+        )
+        self._lock = threading.RLock()
+        self.objects: dict[str, SelectableObject] = {}
+        self.selected_objects: list[str] = []
+
+    def add_object(self, obj: SelectableObject) -> None:
+        if not isinstance(obj, SelectableObject):
+            raise TypeError("obj must be a SelectableObject")
+        with self._lock:
+            existing = self.objects.get(obj.object_id)
+            if existing is not None and existing.selected:
+                obj.selected = True
+            self.objects[obj.object_id] = obj
+            self._track_selected_locked(obj)
+
+    def remove_object(self, object_id: str) -> bool:
+        normalized = _name(object_id, "object_id")
+        with self._lock:
+            removed = self.objects.pop(normalized, None)
+            if normalized in self.selected_objects:
+                self.selected_objects.remove(normalized)
+            return removed is not None
+
+    def pick_object(
+        self,
+        ray_origin: np.ndarray,
+        ray_direction: np.ndarray,
+    ) -> Optional[str]:
+        with self._lock:
+            objects = tuple(self.objects.items())
+        nearest_distance = float("inf")
+        picked_id: Optional[str] = None
+        for object_id, obj in objects:
+            distance = ray_sphere_intersection(
+                ray_origin,
+                ray_direction,
+                obj.position,
+                obj.size,
+                epsilon=self.settings.ray_epsilon,
             )
-            
-            if distance is not None and distance < min_distance:
-                min_distance = distance
-                picked_id = obj_id
-                
+            if distance is not None and distance < nearest_distance:
+                nearest_distance = distance
+                picked_id = object_id
         return picked_id
-        
-    def _ray_sphere_intersection(self, ray_origin: np.ndarray, ray_direction: np.ndarray,
-                                 sphere_center: np.ndarray, sphere_radius: float) -> Optional[float]:
-        """
-        射线-球体相交检测
-        
-        Returns:
-            交点距离,如果不相交返回None
-        """
-        oc = ray_origin - sphere_center
-        a = np.dot(ray_direction, ray_direction)
-        b = 2.0 * np.dot(oc, ray_direction)
-        c = np.dot(oc, oc) - sphere_radius * sphere_radius
-        
-        discriminant = b * b - 4 * a * c
-        
-        if discriminant < 0:
-            return None
-            
-        t = (-b - np.sqrt(discriminant)) / (2.0 * a)
-        
-        if t < 0:
-            return None
-            
-        return t
-        
-    def select_object(self, object_id: str, multi_select: bool = False):
-        """
-        选择对象
-        
-        Args:
-            object_id: 对象ID
-            multi_select: 是否多选
-        """
-        if object_id not in self.objects:
-            return
-            
-        if not multi_select:
-            # 清除之前的选择
-            for obj_id in self.selected_objects:
-                if obj_id in self.objects:
-                    self.objects[obj_id].selected = False
+
+    def _ray_sphere_intersection(
+        self,
+        ray_origin: np.ndarray,
+        ray_direction: np.ndarray,
+        sphere_center: np.ndarray,
+        sphere_radius: float,
+    ) -> Optional[float]:
+        return ray_sphere_intersection(
+            ray_origin,
+            ray_direction,
+            sphere_center,
+            sphere_radius,
+            epsilon=self.settings.ray_epsilon,
+        )
+
+    def select_object(self, object_id: str, multi_select: bool = False) -> bool:
+        normalized = _name(object_id, "object_id")
+        if not isinstance(multi_select, bool):
+            raise TypeError("multi_select must be a boolean")
+        with self._lock:
+            obj = self.objects.get(normalized)
+            if obj is None:
+                return False
+            if not multi_select:
+                for selected_id in self.selected_objects:
+                    selected = self.objects.get(selected_id)
+                    if selected is not None:
+                        selected.selected = False
+                self.selected_objects.clear()
+            obj.selected = True
+            if normalized not in self.selected_objects:
+                self.selected_objects.append(normalized)
+            return True
+
+    def deselect_object(self, object_id: str) -> bool:
+        normalized = _name(object_id, "object_id")
+        with self._lock:
+            obj = self.objects.get(normalized)
+            if obj is not None:
+                obj.selected = False
+            if normalized in self.selected_objects:
+                self.selected_objects.remove(normalized)
+                return True
+            return False
+
+    def clear_selection(self) -> None:
+        with self._lock:
+            for selected_id in self.selected_objects:
+                obj = self.objects.get(selected_id)
+                if obj is not None:
+                    obj.selected = False
             self.selected_objects.clear()
-            
-        # 选择对象
-        self.objects[object_id].selected = True
-        if object_id not in self.selected_objects:
-            self.selected_objects.append(object_id)
-            
-    def deselect_object(self, object_id: str):
-        """取消选择对象"""
-        if object_id in self.objects:
-            self.objects[object_id].selected = False
-        if object_id in self.selected_objects:
-            self.selected_objects.remove(object_id)
-            
-    def clear_selection(self):
-        """清除所有选择"""
-        for obj_id in self.selected_objects:
-            if obj_id in self.objects:
-                self.objects[obj_id].selected = False
-        self.selected_objects.clear()
-        
-    def get_selected_objects(self) -> List[SelectableObject]:
-        """获取选中的对象"""
-        return [self.objects[obj_id] for obj_id in self.selected_objects if obj_id in self.objects]
+
+    def get_selected_objects(self) -> list[SelectableObject]:
+        with self._lock:
+            objects = self.objects.copy()
+            selected_ids = tuple(self.selected_objects)
+        return [
+            objects[object_id]
+            for object_id in selected_ids
+            if object_id in objects
+        ]
+
+    def _track_selected_locked(self, obj: SelectableObject) -> None:
+        if not obj.selected or obj.object_id in self.selected_objects:
+            return
+        self.selected_objects.append(obj.object_id)
 
 
 class InfoLabel:
-    """信息标签"""
-    
-    def __init__(self, object_id: str, position: np.ndarray, text: str):
-        """
-        初始化信息标签
-        
-        Args:
-            object_id: 关联对象ID
-            position: 3D位置
-            text: 显示文本
-        """
-        self.object_id = object_id
-        self.position = position.copy()
+    def __init__(
+        self,
+        object_id: str,
+        position: np.ndarray,
+        text: str,
+        *,
+        offset: Optional[np.ndarray] = None,
+        visible: bool = True,
+        settings: Optional[InteractionSettings] = None,
+        cfg: Any = None,
+    ) -> None:
+        self.object_id = _name(object_id, "object_id")
+        self.position = vector3(position, "position")
+        if not isinstance(text, str):
+            raise TypeError("text must be a string")
+        if not isinstance(visible, bool):
+            raise TypeError("visible must be a boolean")
+        resolved_settings = (
+            settings if settings is not None else InteractionSettings.from_config(cfg)
+        )
         self.text = text
-        self.visible = True
-        self.offset = np.array([0.0, 0.0, 1.0])  # 标签偏移
-        
-    def get_screen_position(self, view_matrix: np.ndarray, 
-                           projection_matrix: np.ndarray,
-                           viewport: Tuple[int, int, int, int]) -> Optional[Tuple[int, int]]:
-        """
-        获取屏幕坐标
-        
-        Args:
-            view_matrix: 视图矩阵
-            projection_matrix: 投影矩阵
-            viewport: 视口 (x, y, width, height)
-            
-        Returns:
-            屏幕坐标 (x, y),如果在视野外返回None
-        """
-        # 世界坐标转裁剪坐标
-        pos_4d = np.append(self.position + self.offset, 1.0)
-        clip_pos = projection_matrix @ view_matrix @ pos_4d
-        
-        # 透视除法
-        if clip_pos[3] == 0:
+        self.visible = visible
+        self.offset = vector3(
+            np.asarray(resolved_settings.label_offset if offset is None else offset),
+            "offset",
+        )
+        self._clip_epsilon = resolved_settings.ray_epsilon
+
+    def get_screen_position(
+        self,
+        view_matrix: np.ndarray,
+        projection_matrix: np.ndarray,
+        viewport: tuple[int, int, int, int],
+    ) -> Optional[tuple[int, int]]:
+        if not self.visible:
             return None
-            
-        ndc = clip_pos[:3] / clip_pos[3]
-        
-        # 检查是否在视野内
-        if not (-1 <= ndc[0] <= 1 and -1 <= ndc[1] <= 1 and -1 <= ndc[2] <= 1):
+        view = matrix4(view_matrix, "view_matrix")
+        projection = matrix4(projection_matrix, "projection_matrix")
+        x_offset, y_offset, width, height = viewport4(viewport)
+        position = np.append(self.position + self.offset, 1.0)
+        clip_position = projection @ view @ position
+        w_value = float(clip_position[3])
+        if not np.isfinite(clip_position).all() or w_value <= self._clip_epsilon:
             return None
-            
-        # NDC转屏幕坐标
-        x = viewport[0] + (ndc[0] + 1) * viewport[2] / 2
-        y = viewport[1] + (1 - ndc[1]) * viewport[3] / 2
-        
-        return (int(x), int(y))
+        normalized = clip_position[:3] / w_value
+        if not np.all(np.abs(normalized) <= 1):
+            return None
+        screen_x = x_offset + (normalized[0] + 1) * width / 2
+        screen_y = y_offset + (1 - normalized[1]) * height / 2
+        return int(screen_x), int(screen_y)
 
 
 class MeasurementTool:
-    """测量工具"""
-    
-    def __init__(self):
-        """初始化测量工具"""
-        self.measurements: List[Dict] = []
-        self.current_measurement = None
-        
-    def start_measurement(self, point: np.ndarray):
-        """
-        开始测量
-        
-        Args:
-            point: 起点
-        """
-        self.current_measurement = {
-            'start': point.copy(),
-            'end': None,
-            'distance': 0.0
-        }
-        
-    def update_measurement(self, point: np.ndarray):
-        """
-        更新测量
-        
-        Args:
-            point: 当前点
-        """
-        if self.current_measurement is None:
-            return
-            
-        self.current_measurement['end'] = point.copy()
-        self.current_measurement['distance'] = np.linalg.norm(
-            point - self.current_measurement['start']
+    def __init__(
+        self,
+        settings: Optional[InteractionSettings] = None,
+        *,
+        cfg: Any = None,
+    ) -> None:
+        self.settings = (
+            settings if settings is not None else InteractionSettings.from_config(cfg)
         )
-        
-    def finish_measurement(self):
-        """完成测量"""
-        if self.current_measurement is not None and self.current_measurement['end'] is not None:
-            self.measurements.append(self.current_measurement.copy())
-        self.current_measurement = None
-        
-    def cancel_measurement(self):
-        """取消测量"""
-        self.current_measurement = None
-        
-    def clear_measurements(self):
-        """清除所有测量"""
-        self.measurements.clear()
-        self.current_measurement = None
-        
-    def get_all_measurements(self) -> List[Dict]:
-        """获取所有测量"""
-        result = self.measurements.copy()
-        if self.current_measurement is not None:
-            result.append(self.current_measurement)
-        return result
+        self._lock = threading.RLock()
+        self.measurements: list[dict[str, Any]] = []
+        self.current_measurement: Optional[dict[str, Any]] = None
+
+    def start_measurement(self, point: np.ndarray) -> None:
+        start = vector3(point, "point")
+        with self._lock:
+            self.current_measurement = {
+                "start": start,
+                "end": None,
+                "distance": 0.0,
+            }
+
+    def update_measurement(self, point: np.ndarray) -> Optional[float]:
+        end = vector3(point, "point")
+        with self._lock:
+            if self.current_measurement is None:
+                return None
+            distance = float(
+                np.linalg.norm(end - self.current_measurement["start"])
+            )
+            self.current_measurement["end"] = end
+            self.current_measurement["distance"] = distance
+            return distance
+
+    def finish_measurement(self) -> Optional[dict[str, Any]]:
+        with self._lock:
+            current = self.current_measurement
+            self.current_measurement = None
+            if current is None or current["end"] is None:
+                return None
+            stored = _measurement_copy(current)
+            self.measurements.append(stored)
+            overflow = len(self.measurements) - self.settings.max_measurements
+            if overflow > 0:
+                del self.measurements[:overflow]
+            return _measurement_copy(stored)
+
+    def cancel_measurement(self) -> None:
+        with self._lock:
+            self.current_measurement = None
+
+    def clear_measurements(self) -> None:
+        with self._lock:
+            self.measurements.clear()
+            self.current_measurement = None
+
+    def get_all_measurements(self) -> list[dict[str, Any]]:
+        with self._lock:
+            result = [_measurement_copy(item) for item in self.measurements]
+            if self.current_measurement is not None:
+                result.append(_measurement_copy(self.current_measurement))
+            return result
 
 
 class InteractionManager:
-    """交互管理器"""
-    
-    def __init__(self):
-        """初始化交互管理器"""
-        self.picker = ObjectPicker()
-        self.labels: Dict[str, InfoLabel] = {}
-        self.measurement_tool = MeasurementTool()
-        
-        # 交互模式
-        self.mode = 'select'  # 'select', 'measure', 'none'
-        
-    def set_mode(self, mode: str):
-        """设置交互模式"""
-        self.mode = mode
-        
-    def add_object(self, obj: SelectableObject):
-        """添加可选择对象"""
+    SUPPORTED_MODES = frozenset({"select", "measure", "none"})
+
+    def __init__(self, cfg: Any = None) -> None:
+        self.settings = InteractionSettings.from_config(cfg)
+        self.picker = ObjectPicker(self.settings)
+        self.labels: dict[str, InfoLabel] = {}
+        self.measurement_tool = MeasurementTool(self.settings)
+        self._lock = threading.RLock()
+        self.mode = "select"
+        self._closed = False
+        self._interaction_count = 0
+        self._selection_count = 0
+        self._measurement_count = 0
+        self._miss_count = 0
+
+    def set_mode(self, mode: str) -> None:
+        if not isinstance(mode, str) or mode not in self.SUPPORTED_MODES:
+            raise ValueError(f"mode must be one of {sorted(self.SUPPORTED_MODES)}")
+        with self._lock:
+            self._ensure_open_locked()
+            if self.mode == "measure" and mode != "measure":
+                self.measurement_tool.cancel_measurement()
+            self.mode = mode
+
+    def add_object(self, obj: SelectableObject) -> None:
+        self._ensure_open()
         self.picker.add_object(obj)
-        
-    def add_label(self, label: InfoLabel):
-        """添加信息标签"""
-        self.labels[label.object_id] = label
-        
-    def remove_label(self, object_id: str):
-        """移除信息标签"""
-        if object_id in self.labels:
-            del self.labels[object_id]
-            
-    def handle_click(self, ray_origin: np.ndarray, ray_direction: np.ndarray,
-                    multi_select: bool = False) -> Optional[str]:
-        """
-        处理点击
-        
-        Args:
-            ray_origin: 射线起点
-            ray_direction: 射线方向
-            multi_select: 是否多选
-            
-        Returns:
-            选中的对象ID
-        """
-        if self.mode == 'select':
-            # 拾取对象
+
+    def remove_object(self, object_id: str) -> bool:
+        self._ensure_open()
+        normalized = _name(object_id, "object_id")
+        self.remove_label(normalized)
+        return self.picker.remove_object(normalized)
+
+    def add_label(self, label: InfoLabel) -> None:
+        self._ensure_open()
+        if not isinstance(label, InfoLabel):
+            raise TypeError("label must be an InfoLabel")
+        with self._lock:
+            self.labels[label.object_id] = label
+
+    def remove_label(self, object_id: str) -> bool:
+        normalized = _name(object_id, "object_id")
+        with self._lock:
+            self._ensure_open_locked()
+            return self.labels.pop(normalized, None) is not None
+
+    def handle_click(
+        self,
+        ray_origin: np.ndarray,
+        ray_direction: np.ndarray,
+        multi_select: bool = False,
+    ) -> Optional[str]:
+        if not isinstance(multi_select, bool):
+            raise TypeError("multi_select must be a boolean")
+        with self._lock:
+            self._ensure_open_locked()
+            mode = self.mode
+            self._interaction_count += 1
+        if mode == "select":
             picked_id = self.picker.pick_object(ray_origin, ray_direction)
-            if picked_id:
+            if picked_id is not None:
                 self.picker.select_object(picked_id, multi_select)
+                with self._lock:
+                    self._selection_count += 1
             elif not multi_select:
                 self.picker.clear_selection()
+                with self._lock:
+                    self._miss_count += 1
             return picked_id
-            
-        elif self.mode == 'measure':
-            # 计算射线与地面的交点
+        if mode == "measure":
             point = self._ray_ground_intersection(ray_origin, ray_direction)
-            if point is not None:
-                if self.measurement_tool.current_measurement is None:
-                    self.measurement_tool.start_measurement(point)
-                else:
-                    self.measurement_tool.update_measurement(point)
-                    self.measurement_tool.finish_measurement()
+            if point is None:
+                with self._lock:
+                    self._miss_count += 1
+                return None
+            if self.measurement_tool.current_measurement is None:
+                self.measurement_tool.start_measurement(point)
+            else:
+                self.measurement_tool.update_measurement(point)
+                completed = self.measurement_tool.finish_measurement()
+                if completed is not None:
+                    with self._lock:
+                        self._measurement_count += 1
             return None
-            
         return None
-        
-    def _ray_ground_intersection(self, ray_origin: np.ndarray, 
-                                 ray_direction: np.ndarray) -> Optional[np.ndarray]:
-        """
-        射线与地面(z=0)相交
-        
-        Returns:
-            交点坐标
-        """
-        # 地面法线
-        normal = np.array([0.0, 0.0, 1.0])
-        
-        denom = np.dot(normal, ray_direction)
-        if abs(denom) < 1e-6:
-            return None
-            
-        t = -np.dot(normal, ray_origin) / denom
-        if t < 0:
-            return None
-            
-        return ray_origin + ray_direction * t
-        
-    def get_selected_objects(self) -> List[SelectableObject]:
-        """获取选中的对象"""
+
+    def _ray_ground_intersection(
+        self,
+        ray_origin: np.ndarray,
+        ray_direction: np.ndarray,
+    ) -> Optional[np.ndarray]:
+        return ray_plane_intersection(
+            ray_origin,
+            ray_direction,
+            plane_z=self.settings.ground_plane_z,
+            direction_epsilon=self.settings.ray_epsilon,
+            parallel_epsilon=self.settings.ground_parallel_epsilon,
+        )
+
+    def get_selected_objects(self) -> list[SelectableObject]:
+        self._ensure_open()
         return self.picker.get_selected_objects()
-        
-    def clear_selection(self):
-        """清除选择"""
+
+    def clear_selection(self) -> None:
+        self._ensure_open()
         self.picker.clear_selection()
+
+    def get_statistics(self) -> dict[str, int | str | bool]:
+        with self._lock:
+            return {
+                "interaction_count": self._interaction_count,
+                "selection_count": self._selection_count,
+                "measurement_count": self._measurement_count,
+                "miss_count": self._miss_count,
+                "mode": self.mode,
+                "closed": self._closed,
+            }
+
+    def reset_statistics(self) -> None:
+        with self._lock:
+            self._ensure_open_locked()
+            self._interaction_count = 0
+            self._selection_count = 0
+            self._measurement_count = 0
+            self._miss_count = 0
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self.labels.clear()
+        self.picker.clear_selection()
+        self.measurement_tool.clear_measurements()
+
+    def __enter__(self) -> "InteractionManager":
+        self._ensure_open()
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
+    def _ensure_open(self) -> None:
+        with self._lock:
+            self._ensure_open_locked()
+
+    def _ensure_open_locked(self) -> None:
+        if self._closed:
+            raise RuntimeError("InteractionManager is closed")
+
+
+def _measurement_copy(value: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "start": value["start"].copy(),
+        "end": None if value["end"] is None else value["end"].copy(),
+        "distance": float(value["distance"]),
+    }
+
+
+def _name(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return value.strip()
+
+
+__all__ = [
+    "InfoLabel",
+    "InteractionManager",
+    "MeasurementTool",
+    "ObjectPicker",
+    "SelectableObject",
+]

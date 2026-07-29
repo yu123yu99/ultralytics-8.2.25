@@ -3,6 +3,7 @@
 """运维周报/月报中心。"""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -11,7 +12,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.utils.ops_feature_hub import (
     archive_ops_periodic_digest_report,
     export_ops_periodic_digest_bundle,
@@ -36,6 +37,9 @@ from yolov8.utils.ops_feature_hub import (
     save_ops_periodic_digest_schedule,
     update_ops_periodic_digest_report,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _value(obj, key: str, default=""):
@@ -61,12 +65,39 @@ class OpsPeriodicReportCenterPage(QWidget):
         self._refresh_site_filters()
         self._refresh_reports()
 
+    def _set_status(self, text: str, object_name: str = "MutedText") -> None:
+        self._status_lbl.setText(text)
+        self._status_lbl.setStyleSheet("")
+        self._status_lbl.setObjectName(object_name)
+        self._status_lbl.style().unpolish(self._status_lbl)
+        self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_empty_report_view(self, message: str) -> None:
+        self._reports = []
+        self._schedules = []
+        self._last_open_path = ""
+        self._table.setRowCount(0)
+        self._schedule_table.setRowCount(0)
+        self._summary_lbl.setText(f"刷新周报/月报台账失败：{message}")
+        self._detail_text.setPlainText(f"周报/月报台账刷新失败：{message}")
+
+    def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
+        logger.exception("[OpsPeriodicReportCenter] %s failed", action_label)
+        message = f"{action_label}失败：{exc}"
+        if reset_view:
+            self._set_empty_report_view(str(exc))
+        self._set_status(message, "StatusErrorLabel")
+        ToastNotification.show_message(message, level="ERROR")
+
+    def _report_action_warning(self, message: str) -> None:
+        self._set_status(message, "StatusWarningLabel")
+        ToastNotification.show_message(message, level="WARN")
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("周报/月报中心")
         title.setObjectName("PageTitle")
@@ -75,18 +106,20 @@ class OpsPeriodicReportCenterPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+
+        toolbar = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._period_combo = QComboBox()
         self._period_combo.addItem("全部周期", "全部")
         self._period_combo.addItem("周报", "weekly")
         self._period_combo.addItem("月报", "monthly")
         self._period_combo.currentIndexChanged.connect(self._refresh_reports)
-        header.addWidget(self._period_combo)
+        toolbar.addWidget(self._period_combo)
 
         self._site_combo = QComboBox()
         self._site_combo.currentIndexChanged.connect(self._refresh_reports)
-        header.addWidget(self._site_combo)
+        toolbar.addWidget(self._site_combo)
 
         for text, callback, primary in (
             ("生成周报", self._generate_weekly, True),
@@ -98,10 +131,10 @@ class OpsPeriodicReportCenterPage(QWidget):
             btn = QPushButton(text)
             btn.setObjectName("BtnPrimary" if primary else "BtnSecondary")
             btn.clicked.connect(callback)
-            header.addWidget(btn)
-        root.addLayout(header)
+            toolbar.addWidget(btn)
+        root.addLayout(toolbar)
 
-        action_bar = QHBoxLayout()
+        action_bar = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
         for text, callback in (
             ("打开选中报告", self._open_selected_report),
             ("批量导出", self._export_selected_reports),
@@ -113,7 +146,6 @@ class OpsPeriodicReportCenterPage(QWidget):
             btn.setObjectName("BtnSecondary")
             btn.clicked.connect(callback)
             action_bar.addWidget(btn)
-        action_bar.addStretch(1)
         root.addLayout(action_bar)
 
         self._summary_lbl = QLabel("等待生成周报/月报。")
@@ -185,8 +217,8 @@ class OpsPeriodicReportCenterPage(QWidget):
                 site_name = str(_value(site, "site_name", "") or site_id)
                 if site_id:
                     self._site_combo.addItem(f"站点：{site_name}", f"site:{site_id}")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to refresh periodic-report site filters: %s", exc)
         index = self._site_combo.findData(current)
         if index >= 0:
             self._site_combo.setCurrentIndex(index)
@@ -209,44 +241,47 @@ class OpsPeriodicReportCenterPage(QWidget):
         return ids
 
     def _refresh_reports(self) -> None:
-        period = self._current_period()
-        site_filter = self._current_site_filter()
-        self._reports = list(
-            list_ops_periodic_digest_reports(
-                project_root=self._project_root,
-                period_type=period,
-                site_filter=site_filter,
-                include_archived=True,
+        try:
+            period = self._current_period()
+            site_filter = self._current_site_filter()
+            self._reports = list(
+                list_ops_periodic_digest_reports(
+                    project_root=self._project_root,
+                    period_type=period,
+                    site_filter=site_filter,
+                    include_archived=True,
+                )
             )
-        )
-        self._table.setRowCount(len(self._reports))
-        for row, report in enumerate(self._reports):
-            distribution_total = len(list(_value(report, "distribution_records", []) or []))
-            values = [
-                _report_type_label(str(_value(report, "period_type", ""))),
-                _value(report, "site_scope_label", "全部站点"),
-                _value(report, "generated_at", "-"),
-                _value(report, "period_label", "-"),
-                str(_value(report, "runtime_guard_total", 0)),
-                str(_value(report, "health_prediction_total", 0)),
-                str(_value(report, "batch_failure_total", 0)),
-                f"{_value(report, 'acceptance_total', 0)} / {_value(report, 'validation_total', 0)}",
-                _value(report, "signoff_status", "待签收"),
-                "已归档" if bool(_value(report, "archived", False)) else "未归档",
-                f"{distribution_total} 次",
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if col == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, str(_value(report, "report_id", "") or ""))
-                self._table.setItem(row, col, item)
-        if self._reports:
-            self._table.selectRow(0)
-        self._refresh_schedules()
-        self._summary_lbl.setText(
-            f"周报/月报台账 {len(self._reports)} 份，站点范围：{self._site_combo.currentText() or '全部站点'}。"
-        )
-        self._refresh_detail()
+            self._table.setRowCount(len(self._reports))
+            for row, report in enumerate(self._reports):
+                distribution_total = len(list(_value(report, "distribution_records", []) or []))
+                values = [
+                    _report_type_label(str(_value(report, "period_type", ""))),
+                    _value(report, "site_scope_label", "全部站点"),
+                    _value(report, "generated_at", "-"),
+                    _value(report, "period_label", "-"),
+                    str(_value(report, "runtime_guard_total", 0)),
+                    str(_value(report, "health_prediction_total", 0)),
+                    str(_value(report, "batch_failure_total", 0)),
+                    f"{_value(report, 'acceptance_total', 0)} / {_value(report, 'validation_total', 0)}",
+                    _value(report, "signoff_status", "待签收"),
+                    "已归档" if bool(_value(report, "archived", False)) else "未归档",
+                    f"{distribution_total} 次",
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if col == 0:
+                        item.setData(Qt.ItemDataRole.UserRole, str(_value(report, "report_id", "") or ""))
+                    self._table.setItem(row, col, item)
+            if self._reports:
+                self._table.selectRow(0)
+            self._refresh_schedules()
+            self._summary_lbl.setText(
+                f"周报/月报台账 {len(self._reports)} 份，站点范围：{self._site_combo.currentText() or '全部站点'}。"
+            )
+            self._refresh_detail()
+        except Exception as exc:
+            self._report_action_error("刷新周报/月报台账", exc, reset_view=True)
 
     def _refresh_schedules(self) -> None:
         self._schedules = list(list_ops_periodic_digest_schedules(project_root=self._project_root))
@@ -305,16 +340,21 @@ class OpsPeriodicReportCenterPage(QWidget):
         else:
             lines.extend(["当前报告：", "- 暂无可查看的周报/月报。"])
         self._detail_text.setPlainText("\n".join(lines))
-        self._status_lbl.setText("周报/月报台账已刷新。")
+        self._set_status("周报/月报台账已刷新。")
 
     def _generate_report(self, period_type: str) -> None:
-        report = generate_ops_periodic_digest_report(
-            period_type=period_type,
-            project_root=self._project_root,
-            site_filter=self._current_site_filter(),
-        )
+        try:
+            report = generate_ops_periodic_digest_report(
+                period_type=period_type,
+                project_root=self._project_root,
+                site_filter=self._current_site_filter(),
+            )
+        except Exception as exc:
+            self._report_action_error(f"生成{_report_type_label(period_type)}", exc)
+            return
         self._last_open_path = report.pdf_path or report.html_path or report.markdown_path
         self._refresh_reports()
+        self._set_status(f"{_report_type_label(period_type)}已生成。")
         ToastNotification.show_message(f"{_report_type_label(period_type)}已生成。", level="OK")
 
     def _generate_weekly(self) -> None:
@@ -327,84 +367,124 @@ class OpsPeriodicReportCenterPage(QWidget):
         period = self._current_period()
         if period not in {"weekly", "monthly"}:
             period = "weekly"
-        schedule = save_ops_periodic_digest_schedule(
-            project_root=self._project_root,
-            period_type=period,
-            site_filter=self._current_site_filter(),
-            hour=9,
-            minute=0,
-            auto_archive=True,
-            distribution_targets=["现场团队"],
-            note="GUI 周报/月报中心创建",
-        )
-        self._refresh_schedules()
+        try:
+            schedule = save_ops_periodic_digest_schedule(
+                project_root=self._project_root,
+                period_type=period,
+                site_filter=self._current_site_filter(),
+                hour=9,
+                minute=0,
+                auto_archive=True,
+                distribution_targets=["现场团队"],
+                note="GUI 周报/月报中心创建",
+            )
+            self._refresh_schedules()
+        except Exception as exc:
+            self._report_action_error("保存周报/月报排程", exc)
+            return
+        self._set_status(f"已保存{_report_type_label(schedule.period_type)}排程。")
         ToastNotification.show_message(f"已保存{_report_type_label(schedule.period_type)}排程。", level="OK")
 
     def _run_due_schedules(self) -> None:
-        reports = run_due_ops_periodic_digest_schedules(project_root=self._project_root)
+        try:
+            reports = run_due_ops_periodic_digest_schedules(project_root=self._project_root)
+        except Exception as exc:
+            self._report_action_error("运行到期周报/月报排程", exc)
+            return
         self._refresh_reports()
+        self._set_status(f"已运行到期排程，生成 {len(reports)} 份报告。")
         ToastNotification.show_message(f"已运行到期排程，生成 {len(reports)} 份报告。", level="OK")
 
     def _open_selected_report(self) -> None:
         report = self._selected_report()
         if report is None:
-            ToastNotification.show_message("请先选择一份报告。", level="WARN")
+            self._report_action_warning("请先选择一份报告。")
             return
         path = Path(str(_value(report, "pdf_path", "") or _value(report, "html_path", "") or _value(report, "markdown_path", "")))
         if not path.exists():
-            ToastNotification.show_message("报告文件不存在，请重新生成。", level="WARN")
+            message = "报告文件不存在，请重新生成。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
             return
         self._last_open_path = str(path)
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self._set_status("已打开周报/月报。")
             ToastNotification.show_message("已打开周报/月报。", level="OK")
         else:
-            ToastNotification.show_message("打开报告失败，请检查系统权限。", level="WARN")
+            message = "打开报告失败，请检查系统权限。"
+            self._set_status(message, "StatusErrorLabel")
+            ToastNotification.show_message(message, level="ERROR")
 
     def _export_selected_reports(self) -> None:
         ids = self._selected_report_ids()
-        payload = export_ops_periodic_digest_bundle(
-            ids or None,
-            project_root=self._project_root,
-            period_type=self._current_period(),
-            site_filter=self._current_site_filter(),
-        )
+        try:
+            payload = export_ops_periodic_digest_bundle(
+                ids or None,
+                project_root=self._project_root,
+                period_type=self._current_period(),
+                site_filter=self._current_site_filter(),
+            )
+        except Exception as exc:
+            self._report_action_error("导出周报/月报", exc)
+            return
         self._last_open_path = str(payload.get("zip_path", "") or payload.get("bundle_dir", ""))
+        self._set_status(f"已导出 {payload.get('report_total', 0)} 份周报/月报。")
         ToastNotification.show_message(f"已导出 {payload.get('report_total', 0)} 份周报/月报。", level="OK")
 
     def _sign_selected_reports(self) -> None:
         ids = self._selected_report_ids()
         if not ids:
-            ToastNotification.show_message("请先选择要签收的报告。", level="WARN")
+            self._report_action_warning("请先选择要签收的报告。")
             return
-        for report_id in ids:
-            update_ops_periodic_digest_report(report_id, project_root=self._project_root, signoff_status="已签收", signed_by="现场负责人")
+        try:
+            for report_id in ids:
+                update_ops_periodic_digest_report(
+                    report_id,
+                    project_root=self._project_root,
+                    signoff_status="已签收",
+                    signed_by="现场负责人",
+                )
+        except Exception as exc:
+            self._report_action_error("签收周报/月报", exc)
+            return
         self._refresh_reports()
+        self._set_status(f"已签收 {len(ids)} 份报告。")
         ToastNotification.show_message(f"已签收 {len(ids)} 份报告。", level="OK")
 
     def _record_distribution(self) -> None:
         ids = self._selected_report_ids()
         if not ids:
-            ToastNotification.show_message("请先选择要记录分发的报告。", level="WARN")
+            self._report_action_warning("请先选择要记录分发的报告。")
             return
-        for report_id in ids:
-            record_ops_periodic_digest_distribution(
-                report_id,
-                project_root=self._project_root,
-                channel="GUI记录",
-                recipient="现场团队",
-                note="已在周报/月报中心记录分发",
-            )
+        try:
+            for report_id in ids:
+                record_ops_periodic_digest_distribution(
+                    report_id,
+                    project_root=self._project_root,
+                    channel="GUI记录",
+                    recipient="现场团队",
+                    note="已在周报/月报中心记录分发",
+                )
+        except Exception as exc:
+            self._report_action_error("记录周报/月报分发", exc)
+            return
         self._refresh_reports()
+        self._set_status(f"已记录 {len(ids)} 份报告的分发状态。")
         ToastNotification.show_message(f"已记录 {len(ids)} 份报告的分发状态。", level="OK")
 
     def _archive_selected_reports(self) -> None:
         ids = self._selected_report_ids()
         if not ids:
-            ToastNotification.show_message("请先选择要归档的报告。", level="WARN")
+            self._report_action_warning("请先选择要归档的报告。")
             return
-        for report_id in ids:
-            archive_ops_periodic_digest_report(report_id, project_root=self._project_root)
+        try:
+            for report_id in ids:
+                archive_ops_periodic_digest_report(report_id, project_root=self._project_root)
+        except Exception as exc:
+            self._report_action_error("归档周报/月报", exc)
+            return
         self._refresh_reports()
+        self._set_status(f"已归档 {len(ids)} 份报告。")
         ToastNotification.show_message(f"已归档 {len(ids)} 份报告。", level="OK")
 
 

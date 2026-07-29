@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Multi-site batch task center page facade."""
+# Split modules resolve injected dependencies through this host module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 from pathlib import Path

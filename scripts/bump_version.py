@@ -4,7 +4,6 @@
 版本号自动更新脚本
 支持 major/minor/patch 递增，自动更新 version.py 和 CHANGELOG.md
 """
-import sys
 import re
 import argparse
 from pathlib import Path

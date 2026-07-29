@@ -4,11 +4,9 @@ Training utilities and helper functions.
 Contains statistics management, config access helpers, and component setup functions.
 """
 import os
-import sys
 import logging
 from enum import Enum
-from typing import Any, Dict, Optional, List, Union
-from pathlib import Path
+from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +186,7 @@ def setup_experiment_manager(config, logger):
         try:
             from yolov8.utils.experiment_manager import create_experiment_manager
 
-            experiments_dir = get_config_value(config, "experiment.experiments_dir", default="runs/experiments")
+            experiments_dir = get_config_value(config, "experiments.manager_dir", default=None)
             manager = create_experiment_manager(experiments_dir=experiments_dir, logger=logger)
             return manager
         except Exception as e:
@@ -300,9 +298,8 @@ def setup_auto_retry(config, logger):
             )
             logger.info("✓ Auto-retry enabled")
             return retry
-        except Exception as e:
-            # logger.warning(f"Failed to setup auto-retry: {e}") # Logged by caller usually
-            pass
+        except Exception as exc:
+            logger.warning(f"Failed to setup auto-retry: {exc}")
     return None
 
 
@@ -365,30 +362,53 @@ def setup_distributed(config, logger):
 def setup_performance_predictor(config, logger, data_config, model_path, train_params):
     if get_config_value(config, "training.performance_prediction.enabled", default=False):
         try:
-            from yolov8.utils.model_performance_predictor import ModelPerformancePredictor
-            import yaml
+            from yolov8.utils.model.model_performance_predictor import (
+                ModelPerformancePredictor,
+            )
+            from yolov8.utils.model.performance_prediction_dataset import (
+                resolve_training_image_count,
+            )
 
             history = get_config_value(config, "training.performance_prediction.history_file", default=None)
-            predictor = ModelPerformancePredictor(history_file=history, logger=logger)
+            predictor = ModelPerformancePredictor(
+                history_file=history,
+                logger=logger,
+                config=config,
+            )
+            dataset_size = resolve_training_image_count(
+                data_config,
+                config=config,
+            )
+            model_size = predictor.resolve_model_profile(
+                model_path,
+                allow_default=True,
+            )
+            epochs = train_params.get("epochs")
+            batch_size = train_params.get("batch")
+            input_size = train_params.get("imgsz")
+            if epochs is None or batch_size is None or input_size is None:
+                raise ValueError("训练参数缺少 epochs、batch 或 imgsz")
 
-            with open(data_config, "r", encoding="utf-8") as f:
-                data_yaml = yaml.safe_load(f)
-
-            dataset_size = data_yaml.get("train", 0) or 1000
-            model_size = Path(model_path).stem if Path(model_path).stem.startswith("yolov8") else "yolov8n"
-
-            pred = predictor.predict_training_time(
+            pred = predictor.begin_training_run(
                 dataset_size=dataset_size,
-                epochs=train_params.get("epochs", 200),
-                batch_size=train_params.get("batch", 16),
+                epochs=epochs,
+                batch_size=batch_size,
                 model_size=model_size,
-                device="cuda" if str(train_params.get("device", 0)) != "cpu" else "cpu",
+                device=train_params.get("device"),
+                input_size=input_size,
             )
 
             logger.info("=" * 50)
-            logger.info(f"Performance Prediction:")
+            logger.info("Performance Prediction:")
+            logger.info(f"  Dataset Images: {dataset_size}")
             logger.info(f"  Est. Time: {pred['total_hours']:.2f}h")
             logger.info(f"  Est. Completion: {pred['estimated_completion']}")
+            logger.info(
+                "  Evidence: %s, confidence=%s, history_samples=%d",
+                pred["source"],
+                pred["confidence"],
+                pred["history_samples_used"],
+            )
             logger.info("=" * 50)
             return predictor
         except Exception as e:

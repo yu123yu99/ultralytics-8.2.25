@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+from PySide6.QtWidgets import QDialog
+
 from yolov8.gui.widgets import rtsp_manager_page as rtsp_manager_page_module
 from yolov8.gui.widgets.gui_defaults import (
     get_gui_bool_default,
@@ -85,6 +87,36 @@ def test_rtsp_manager_page_refreshes_table_and_preview_grid(qtbot, monkeypatch):
     assert page._status_table.rowCount() == 2
     assert page._status_table.item(0, 0).text() == "cam_a"
     assert "重连中" in page._status_table.item(1, 3).text()
+
+
+def test_rtsp_manager_page_reports_add_channel_failure(qtbot, monkeypatch):
+    monkeypatch.setattr(
+        rtsp_manager_page_module.QTimer, "singleShot", lambda *_args, **_kwargs: None
+    )
+
+    class _Dialog:
+        def __init__(self, parent=None):
+            self.parent = parent
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def get_params(self):
+            return {"channel_id": "duplicate", "source": "rtsp://camera"}
+
+    class _Manager:
+        def add_stream(self, **_params):
+            raise ValueError("通道 ID 已存在: duplicate")
+
+    monkeypatch.setattr(rtsp_manager_page_module, "_AddChannelDialog", _Dialog)
+    page = rtsp_manager_page_module.RTSPManagerPage()
+    qtbot.addWidget(page)
+    page._manager = _Manager()
+
+    page._on_add_channel()
+
+    assert "添加通道失败" in page._status.text()
+    assert "duplicate" in page._status.text()
 
 
 def test_rtsp_manager_page_can_save_camera_policy(qtbot, monkeypatch):

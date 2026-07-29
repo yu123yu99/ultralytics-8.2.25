@@ -70,7 +70,7 @@ class _BridgeBoxes:
             self.id = None
             return
         self.id = torch.tensor(track_ids, dtype=torch.int32)
-        for item, track_id in zip(self._items, track_ids):
+        for item, track_id in zip(self._items, track_ids, strict=True):
             item.id = torch.tensor([track_id], dtype=torch.int32)
 
 

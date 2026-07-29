@@ -6,16 +6,14 @@
 """
 
 import logging
-import json
-import shutil
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List
 from datetime import datetime
 from enum import Enum
 from dataclasses import dataclass, field
 import time
 
-from yolov8.utils.model.model_version_control import ModelVersionControl, ModelVersion, VersionStatus
+from yolov8.utils.model.model_version_control import ModelVersionControl, VersionStatus
 from yolov8.utils.common.file import safe_json_load, safe_json_save, calculate_file_hash
 from yolov8.utils.common.standardized_logger import get_logger
 
@@ -243,7 +241,7 @@ class EnhancedModelVersionManager:
             return {}
 
         best = {}
-        for version_id, data in self.performance_history.items():
+        for data in self.performance_history.values():
             metrics = data.get("metrics", {})
             for key, value in metrics.items():
                 if key not in best or value > best[key]:

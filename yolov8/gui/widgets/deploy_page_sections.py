@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -25,6 +26,16 @@ from yolov8.gui.widgets.gui_defaults import (
     get_gui_bool_default,
     get_gui_int_default,
 )
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+
+
+_BROWSE_BUTTON_WIDTH = 78
+_PRIMARY_BUTTON_WIDTH = 140
+_FIELD_PACKAGE_BUTTON_WIDTH = 154
+_OPEN_PACKAGE_BUTTON_WIDTH = 128
+_MIDAS_BUTTON_MIN_WIDTH = 170
+_RESTORE_BUTTON_MIN_WIDTH = 96
+_RESTORE_WIDE_BUTTON_MIN_WIDTH = 128
 
 
 def _build_ui(self) -> None:
@@ -71,7 +82,7 @@ def _build_deploy_tab(self) -> QWidget:
     model_layout.addWidget(self._model_lbl, 1)
     btn_model = QPushButton("浏览")
     btn_model.setObjectName("BtnSecondary")
-    btn_model.setFixedWidth(60)
+    apply_action_button_metrics(btn_model, fixed_width=_BROWSE_BUTTON_WIDTH)
     btn_model.clicked.connect(self._choose_model)
     model_layout.addWidget(btn_model)
     form.addRow(self._mklbl("模型权重:"), model_layout)
@@ -117,25 +128,52 @@ def _build_deploy_tab(self) -> QWidget:
     self._deploy_progress.setObjectName("DeployProgress")
     layout.addWidget(self._deploy_progress)
 
+    self._deploy_status_lbl = QLabel("Ready")
+    self._deploy_status_lbl.setObjectName("MutedText")
+    self._deploy_status_lbl.setWordWrap(True)
+    layout.addWidget(self._deploy_status_lbl)
+
     button_row = QHBoxLayout()
+    button_row.setSpacing(8)
     self._btn_deploy = QPushButton("开始部署")
     self._btn_deploy.setObjectName("BtnPrimary")
-    self._btn_deploy.setFixedWidth(140)
+    apply_action_button_metrics(self._btn_deploy, fixed_width=_PRIMARY_BUTTON_WIDTH)
     self._btn_deploy.clicked.connect(self._on_deploy)
     button_row.addWidget(self._btn_deploy)
 
     self._btn_midas = QPushButton("导出 MiDaS 深度模型")
     self._btn_midas.setObjectName("BtnMidasExport")
+    apply_action_button_metrics(self._btn_midas, min_width=_MIDAS_BUTTON_MIN_WIDTH)
     self._btn_midas.clicked.connect(self._on_export_midas)
     button_row.addWidget(self._btn_midas)
 
     self._btn_field_package = QPushButton("生成现场交付包")
     self._btn_field_package.setObjectName("BtnSecondary")
-    self._btn_field_package.setFixedWidth(150)
+    apply_action_button_metrics(
+        self._btn_field_package,
+        fixed_width=_FIELD_PACKAGE_BUTTON_WIDTH,
+    )
     self._btn_field_package.clicked.connect(self._on_field_package)
     button_row.addWidget(self._btn_field_package)
+
+    self._btn_open_deploy_package = QPushButton("打开部署包")
+    self._btn_open_deploy_package.setObjectName("BtnSecondary")
+    apply_action_button_metrics(
+        self._btn_open_deploy_package,
+        fixed_width=_OPEN_PACKAGE_BUTTON_WIDTH,
+    )
+    self._btn_open_deploy_package.setEnabled(False)
+    self._btn_open_deploy_package.clicked.connect(self._on_open_deploy_package)
+    button_row.addWidget(self._btn_open_deploy_package)
+
     button_row.addStretch()
     layout.addLayout(button_row)
+
+    self._deploy_verification_list = QListWidget()
+    self._deploy_verification_list.setObjectName("VerificationChecklist")
+    self._deploy_verification_list.setFixedHeight(118)
+    self._deploy_verification_list.setVisible(False)
+    layout.addWidget(self._deploy_verification_list)
 
     self._deploy_log = QTextEdit()
     self._deploy_log.setReadOnly(True)
@@ -168,7 +206,7 @@ def _build_trt_tab(self) -> QWidget:
     test_layout.addWidget(self._test_img_lbl, 1)
     btn_test = QPushButton("浏览")
     btn_test.setObjectName("BtnSecondary")
-    btn_test.setFixedWidth(60)
+    apply_action_button_metrics(btn_test, fixed_width=_BROWSE_BUTTON_WIDTH)
     btn_test.clicked.connect(self._choose_test_image)
     test_layout.addWidget(btn_test)
     form.addRow(self._mklbl("测试图片:"), test_layout)
@@ -192,7 +230,7 @@ def _build_trt_tab(self) -> QWidget:
 
     self._btn_trt = QPushButton("开始 TRT 调优")
     self._btn_trt.setObjectName("BtnPrimary")
-    self._btn_trt.setFixedWidth(140)
+    apply_action_button_metrics(self._btn_trt, fixed_width=_PRIMARY_BUTTON_WIDTH)
     self._btn_trt.clicked.connect(self._on_trt_tune)
     layout.addWidget(self._btn_trt)
 
@@ -227,7 +265,7 @@ def _build_upgrade_tab(self) -> QWidget:
     pkg_row.addWidget(self._upgrade_pkg_lbl, 1)
     btn_pkg = QPushButton("浏览")
     btn_pkg.setObjectName("BtnSecondary")
-    btn_pkg.setFixedWidth(60)
+    apply_action_button_metrics(btn_pkg, fixed_width=_BROWSE_BUTTON_WIDTH)
     btn_pkg.clicked.connect(self._choose_upgrade_package)
     pkg_row.addWidget(btn_pkg)
     form.addRow(self._mklbl("交付包/目录:"), pkg_row)
@@ -240,13 +278,18 @@ def _build_upgrade_tab(self) -> QWidget:
 
     self._btn_upgrade = QPushButton("执行升级助手")
     self._btn_upgrade.setObjectName("BtnPrimary")
-    self._btn_upgrade.setFixedWidth(140)
+    apply_action_button_metrics(self._btn_upgrade, fixed_width=_PRIMARY_BUTTON_WIDTH)
     self._btn_upgrade.clicked.connect(self._on_run_upgrade_assistant)
     layout.addWidget(self._btn_upgrade)
 
     backup_row = QHBoxLayout()
+    backup_row.setSpacing(8)
     self._btn_site_backup = QPushButton("创建站点备份")
     self._btn_site_backup.setObjectName("BtnSecondary")
+    apply_action_button_metrics(
+        self._btn_site_backup,
+        min_width=_RESTORE_WIDE_BUTTON_MIN_WIDTH,
+    )
     self._btn_site_backup.clicked.connect(self._on_create_site_backup)
     backup_row.addWidget(self._btn_site_backup)
     self._restore_backup_lbl = QLabel("未选择恢复备份")
@@ -254,21 +297,42 @@ def _build_upgrade_tab(self) -> QWidget:
     backup_row.addWidget(self._restore_backup_lbl, 1)
     self._btn_choose_restore = QPushButton("选择备份")
     self._btn_choose_restore.setObjectName("BtnSecondary")
+    apply_action_button_metrics(
+        self._btn_choose_restore,
+        min_width=_RESTORE_BUTTON_MIN_WIDTH,
+    )
     self._btn_choose_restore.clicked.connect(self._choose_restore_backup)
     backup_row.addWidget(self._btn_choose_restore)
+    layout.addLayout(backup_row)
+
+    restore_action_row = QHBoxLayout()
+    restore_action_row.setSpacing(8)
     self._btn_verify_restore = QPushButton("校验备份")
     self._btn_verify_restore.setObjectName("BtnSecondary")
+    apply_action_button_metrics(
+        self._btn_verify_restore,
+        min_width=_RESTORE_BUTTON_MIN_WIDTH,
+    )
     self._btn_verify_restore.clicked.connect(self._on_verify_site_backup)
-    backup_row.addWidget(self._btn_verify_restore)
+    restore_action_row.addWidget(self._btn_verify_restore)
     self._btn_preview_restore = QPushButton("预览恢复")
     self._btn_preview_restore.setObjectName("BtnSecondary")
+    apply_action_button_metrics(
+        self._btn_preview_restore,
+        min_width=_RESTORE_BUTTON_MIN_WIDTH,
+    )
     self._btn_preview_restore.clicked.connect(self._on_preview_site_restore)
-    backup_row.addWidget(self._btn_preview_restore)
+    restore_action_row.addWidget(self._btn_preview_restore)
     self._btn_site_restore = QPushButton("恢复站点配置")
     self._btn_site_restore.setObjectName("BtnSecondary")
+    apply_action_button_metrics(
+        self._btn_site_restore,
+        min_width=_RESTORE_WIDE_BUTTON_MIN_WIDTH,
+    )
     self._btn_site_restore.clicked.connect(self._on_restore_site_backup)
-    backup_row.addWidget(self._btn_site_restore)
-    layout.addLayout(backup_row)
+    restore_action_row.addWidget(self._btn_site_restore)
+    restore_action_row.addStretch()
+    layout.addLayout(restore_action_row)
 
     restore_module_row = QHBoxLayout()
     restore_module_row.addWidget(QLabel("恢复模块:"))
@@ -289,6 +353,14 @@ def _build_upgrade_tab(self) -> QWidget:
     restore_module_row.addWidget(self._restore_weights_chk)
     restore_module_row.addStretch()
     layout.addLayout(restore_module_row)
+
+    self._upgrade_progress = QProgressBar()
+    self._upgrade_progress.setRange(0, 100)
+    self._upgrade_progress.setValue(0)
+    self._upgrade_progress.setVisible(False)
+    self._upgrade_progress.setFixedHeight(6)
+    self._upgrade_progress.setObjectName("DeployProgress")
+    layout.addWidget(self._upgrade_progress)
 
     self._upgrade_log = QTextEdit()
     self._upgrade_log.setReadOnly(True)

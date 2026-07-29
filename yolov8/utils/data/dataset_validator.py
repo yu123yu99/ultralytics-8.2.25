@@ -1,175 +1,432 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-YOLO 数据集格式校验脚本 (Dataset Validator)
-专门检查 YOLO TXT 格式数据集的完整性、合法性和质量问题。
-支持：
-1. 图像损坏/空图检查
-2. TXT 标签坐标越界检查 (cx, cy, w, h 是否属于 [0, 1])
-3. 孤立文件检查 (图无标签, 标签无图)
-4. 多线程并行加速
-"""
+"""Validated compatibility API for checking paired YOLO datasets."""
 
-import os
-import cv2
+from __future__ import annotations
+
 import logging
-from pathlib import Path
-from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional, Set, Tuple
+import math
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
 
 from yolov8.utils.data.image_extensions import get_configured_image_extensions
 
-logger = logging.getLogger(__name__)
+
+LOGGER = logging.getLogger(__name__)
+_MISSING = object()
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class ValidationError:
-    """单个校验错误信息"""
+    """One actionable dataset validation error."""
+
     file_path: str
-    error_type: str  # 'CORRUPT', 'OUT_OF_BOUNDS', 'ORPHAN', 'INVALID_FORMAT'
+    error_type: str
     detail: str
-    line_no: Optional[int] = None
+    line_no: int | None = None
 
 
-@dataclass
-class ValidationReport:
-    """数据集校验总报告"""
-    dataset_dir: str
-    is_valid: bool = True
-    errors: List[ValidationError] = field(default_factory=list)
-    summary: Dict[str, int] = field(default_factory=lambda: {
+def _empty_summary() -> dict[str, int]:
+    return {
         "total_images": 0,
         "total_labels": 0,
         "corrupt_images": 0,
         "out_of_bound_labels": 0,
+        "invalid_labels": 0,
+        "invalid_classes": 0,
+        "duplicate_images": 0,
+        "duplicate_labels": 0,
         "orphan_images": 0,
-        "orphan_labels": 0
-    })
+        "orphan_labels": 0,
+    }
+
+
+@dataclass(slots=True)
+class ValidationReport:
+    """Complete compatibility report for a dataset validation run."""
+
+    dataset_dir: str
+    is_valid: bool = True
+    errors: list[ValidationError] = field(default_factory=list)
+    summary: dict[str, int] = field(default_factory=_empty_summary)
+
+
+def _read_mapping(config: Mapping[str, Any], key: str) -> Any:
+    if key in config:
+        return config[key]
+    current: Any = config
+    for part in key.split("."):
+        if not isinstance(current, Mapping) or part not in current:
+            return _MISSING
+        current = current[part]
+    return current
+
+
+def _read_config(config: Any, key: str) -> Any:
+    if isinstance(config, Mapping):
+        return _read_mapping(config, key)
+    getter = getattr(config, "get", None)
+    if not callable(getter):
+        return _MISSING
+    try:
+        return getter(key, default=_MISSING)
+    except TypeError:
+        return getter(key, _MISSING)
+
+
+def _configured_value(config: Any, fallback: Any, key: str) -> Any:
+    value = _read_config(config, key)
+    if value is not _MISSING and value is not None:
+        return value
+    value = _read_config(fallback, key)
+    return value if value is not _MISSING and value is not None else _MISSING
+
+
+def _configured_bool(config: Any, fallback: Any, key: str, default: bool) -> bool:
+    value = _configured_value(config, fallback, key)
+    if value is _MISSING:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return default
+        return bool(number) if math.isfinite(number) else default
+    text = str(value).strip().casefold()
+    if text in {"1", "true", "yes", "y", "on"}:
+        return True
+    if text in {"0", "false", "no", "n", "off", ""}:
+        return False
+    return default
+
+
+def _configured_positive_int(
+    config: Any,
+    fallback: Any,
+    key: str,
+    default: int,
+) -> int:
+    value = _configured_value(config, fallback, key)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number) or not number.is_integer() or number <= 0:
+        return default
+    return int(number)
+
+
+def _sample_key(path: Path, root: Path) -> str:
+    return path.relative_to(root).with_suffix("").as_posix().casefold()
+
+
+def _index_files(
+    paths: list[Path],
+    root: Path,
+) -> tuple[dict[str, Path], list[Path]]:
+    indexed: dict[str, Path] = {}
+    duplicates: list[Path] = []
+    for path in paths:
+        key = _sample_key(path, root)
+        if key in indexed:
+            duplicates.append(path)
+        else:
+            indexed[key] = path
+    return indexed, duplicates
+
+
+def _decode_image(path: Path) -> np.ndarray | None:
+    try:
+        payload = np.fromfile(path, dtype=np.uint8)
+    except OSError:
+        return None
+    if payload.size == 0:
+        return None
+    try:
+        return cv2.imdecode(payload, cv2.IMREAD_COLOR)
+    except cv2.error:
+        return None
 
 
 class DatasetValidator:
-    """
-    针对 YOLO 格式的数据集校验器。
-    """
+    """Validate the legacy ``validate_dataset`` report contract rigorously."""
 
-    def __init__(self, config=None):
-        """
-        初始化校验器。
-        """
-        if config is None:
-            from yolov8.utils.config import get_config_manager
-            config = get_config_manager()
-        self._config = config
+    def __init__(self, config: Any = None, logger: logging.Logger | None = None):
+        from yolov8.utils.config import get_config_manager
 
-        # 从配置读取参数
-        dp_val = "data_pipeline.dataset_validation."
-        self._check_bounds: bool = config.get(dp_val + "check_label_bounds", True)
-        self._check_empty: bool = config.get(dp_val + "check_empty_images", True)
-        self._check_orphans: bool = config.get(dp_val + "check_orphan_files", True)
-        self._max_workers: int = config.get(dp_val + "max_workers", 4)
-        self._img_extensions: Set[str] = set(get_configured_image_extensions(config))
+        fallback = get_config_manager()
+        self._config = fallback if config is None else config
+        prefix = "data_pipeline.dataset_validation."
+        self._check_bounds = _configured_bool(
+            self._config,
+            fallback,
+            prefix + "check_label_bounds",
+            True,
+        )
+        self._check_empty = _configured_bool(
+            self._config,
+            fallback,
+            prefix + "check_empty_images",
+            True,
+        )
+        self._check_orphans = _configured_bool(
+            self._config,
+            fallback,
+            prefix + "check_orphan_files",
+            True,
+        )
+        self._max_workers = _configured_positive_int(
+            self._config,
+            fallback,
+            prefix + "max_workers",
+            4,
+        )
+        self._num_classes = _configured_positive_int(
+            self._config,
+            fallback,
+            "data.num_classes",
+            80,
+        )
+        self._img_extensions = set(get_configured_image_extensions(self._config))
+        self._logger = logger if logger is not None else LOGGER
 
-    def validate_dataset(self, dataset_dir: str) -> ValidationReport:
-        """
-        全量校验数据集。
-        期望结构：
-        dataset_dir/
-          ├── images/
-          └── labels/
-        """
-        root = Path(dataset_dir)
-        img_dir = root / "images"
-        lbl_dir = root / "labels"
+    def validate_dataset(self, dataset_dir: str | Path) -> ValidationReport:
+        """Validate images, labels, pairings, and YOLO detection rows."""
 
+        if not str(dataset_dir).strip():
+            raise ValueError("dataset_dir must not be empty")
+        root = Path(dataset_dir).expanduser()
         report = ValidationReport(dataset_dir=str(root))
-
-        if not img_dir.exists() or not lbl_dir.exists():
+        image_dir = root / "images"
+        label_dir = root / "labels"
+        if not image_dir.is_dir() or not label_dir.is_dir():
+            self._append_error(
+                report,
+                root,
+                "INVALID_FORMAT",
+                "Dataset must contain images/ and labels/ directories",
+            )
             report.is_valid = False
-            report.errors.append(ValidationError(
-                str(root), "INVALID_FORMAT", "缺少 images/ 或 labels/ 子目录"
-            ))
             return report
 
-        # 1. 扫描文件系统
-        img_files = {f.stem: f for f in img_dir.glob("*") if f.suffix.lower() in self._img_extensions}
-        lbl_files = {f.stem: f for f in lbl_dir.glob("*.txt")}
-        
-        report.summary["total_images"] = len(img_files)
-        report.summary["total_labels"] = len(lbl_files)
+        image_paths = sorted(
+            path
+            for path in image_dir.rglob("*")
+            if path.is_file() and path.suffix.casefold() in self._img_extensions
+        )
+        label_paths = sorted(
+            path
+            for path in label_dir.rglob("*")
+            if path.is_file() and path.suffix.casefold() == ".txt"
+        )
+        report.summary["total_images"] = len(image_paths)
+        report.summary["total_labels"] = len(label_paths)
+        if not image_paths:
+            self._append_error(
+                report,
+                image_dir,
+                "INVALID_FORMAT",
+                "No supported image files were found",
+            )
 
-        # 2. 孤立文件检查
+        images, duplicate_images = _index_files(image_paths, image_dir)
+        labels, duplicate_labels = _index_files(label_paths, label_dir)
+        self._record_duplicates(
+            report,
+            duplicate_images,
+            "duplicate_images",
+            "Multiple images use the same relative sample key",
+        )
+        self._record_duplicates(
+            report,
+            duplicate_labels,
+            "duplicate_labels",
+            "Multiple labels use the same relative sample key",
+        )
+
+        image_keys = set(images)
+        label_keys = set(labels)
         if self._check_orphans:
-            img_stems = set(img_files.keys())
-            lbl_stems = set(lbl_files.keys())
-
-            # 图片没标签
-            for stem in (img_stems - lbl_stems):
+            for key in sorted(image_keys - label_keys):
                 report.summary["orphan_images"] += 1
-                report.errors.append(ValidationError(str(img_files[stem]), "ORPHAN", "图片缺少对应的 .txt 标签文件"))
-
-            # 标签没图片
-            for stem in (lbl_stems - img_stems):
+                self._append_error(
+                    report,
+                    images[key],
+                    "ORPHAN",
+                    "Image has no matching label file",
+                )
+            for key in sorted(label_keys - image_keys):
                 report.summary["orphan_labels"] += 1
-                report.errors.append(ValidationError(str(lbl_files[stem]), "ORPHAN", "标签缺少对应的图片文件"))
+                self._append_error(
+                    report,
+                    labels[key],
+                    "ORPHAN",
+                    "Label has no matching image file",
+                )
 
-        # 3. 内容深度检查 (并行处理)
-        common_stems = set(img_files.keys()) & set(lbl_files.keys())
-        tasks = [(img_files[s], lbl_files[s]) for s in common_stems]
-
+        pairs = [(images[key], labels[key]) for key in sorted(image_keys & label_keys)]
         with ThreadPoolExecutor(max_workers=self._max_workers) as executor:
-            results = list(executor.map(lambda p: self._check_item(p[0], p[1]), tasks))
+            results = executor.map(lambda pair: self._check_item(*pair), pairs)
+            for errors, stats in results:  # pragma: no branch
+                report.errors.extend(errors)
+                for key, value in stats.items():
+                    report.summary[key] += value
 
-        # 合并结果
-        for res_errors, res_stats in results:
-            if res_errors:
-                report.errors.extend(res_errors)
-            for k, v in res_stats.items():
-                report.summary[k] += v
-
-        # 更新最终状态
-        if report.errors:
-            report.is_valid = False
-
+        report.is_valid = not report.errors
+        self._logger.info(
+            "Dataset validation completed: root=%s images=%d labels=%d errors=%d",
+            root,
+            len(image_paths),
+            len(label_paths),
+            len(report.errors),
+        )
         return report
 
-    def _check_item(self, img_path: Path, lbl_path: Path) -> Tuple[List[ValidationError], Dict[str, int]]:
-        """检查单对 [图片, 标签]"""
-        local_errors = []
-        local_stats = {"corrupt_images": 0, "out_of_bound_labels": 0}
+    def _check_item(
+        self,
+        image_path: Path,
+        label_path: Path,
+    ) -> tuple[list[ValidationError], dict[str, int]]:
+        errors: list[ValidationError] = []
+        stats = {
+            "corrupt_images": 0,
+            "out_of_bound_labels": 0,
+            "invalid_labels": 0,
+            "invalid_classes": 0,
+        }
+        if self._check_empty and _decode_image(image_path) is None:
+            errors.append(
+                ValidationError(
+                    str(image_path),
+                    "CORRUPT",
+                    "Image cannot be decoded or has no pixels",
+                )
+            )
+            stats["corrupt_images"] += 1
 
-        # 检查图像
-        if self._check_empty:
-            img = cv2.imread(str(img_path))
-            if img is None or img.size == 0:
-                local_errors.append(ValidationError(str(img_path), "CORRUPT", "图像无法读取或像素为空"))
-                local_stats["corrupt_images"] = 1
+        try:
+            lines = label_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as exc:
+            errors.append(
+                ValidationError(
+                    str(label_path),
+                    "INVALID_FORMAT",
+                    f"Unable to read label file: {exc}",
+                )
+            )
+            stats["invalid_labels"] += 1
+            return errors, stats
 
-        # 检查标签
-        if self._check_bounds:
+        for line_number, raw_line in enumerate(lines, start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) != 5:
+                errors.append(
+                    ValidationError(
+                        str(label_path),
+                        "INVALID_FORMAT",
+                        "YOLO detection rows must contain exactly five fields",
+                        line_number,
+                    )
+                )
+                stats["invalid_labels"] += 1
+                continue
             try:
-                with open(lbl_path, "r") as f:
-                    for i, line in enumerate(f, 1):
-                        parts = line.strip().split()
-                        if not parts:
-                            continue
-                        if len(parts) < 5:
-                            local_errors.append(ValidationError(str(lbl_path), "INVALID_FORMAT", f"标签行格式错误", i))
-                            continue
-                        
-                        # YOLO format: class cx cy w h
-                        try:
-                            vals = [float(x) for x in parts[1:5]]
-                            for val in vals:
-                                if val < 0.0 or val > 1.0:
-                                    local_errors.append(ValidationError(
-                                        str(lbl_path), "OUT_OF_BOUNDS", f"坐标值 {val} 越界 (应在 [0, 1] 之间)", i
-                                    ))
-                                    local_stats["out_of_bound_labels"] = 1
-                                    break # 该行已报错，不再检查其他坐标
-                        except ValueError:
-                            local_errors.append(ValidationError(str(lbl_path), "INVALID_FORMAT", "标签坐标非数值", i))
-            except Exception as e:
-                local_errors.append(ValidationError(str(lbl_path), "INVALID_FORMAT", f"读取标签失败: {e}"))
+                class_id = int(parts[0])
+                center_x, center_y, width, height = (
+                    float(value) for value in parts[1:]
+                )
+            except (TypeError, ValueError, OverflowError):
+                errors.append(
+                    ValidationError(
+                        str(label_path),
+                        "INVALID_FORMAT",
+                        "YOLO detection row contains non-numeric values",
+                        line_number,
+                    )
+                )
+                stats["invalid_labels"] += 1
+                continue
 
-        return local_errors, local_stats
+            if class_id < 0 or class_id >= self._num_classes:
+                errors.append(
+                    ValidationError(
+                        str(label_path),
+                        "INVALID_CLASS",
+                        (
+                            f"class_id {class_id} is outside "
+                            f"[0, {self._num_classes - 1}]"
+                        ),
+                        line_number,
+                    )
+                )
+                stats["invalid_classes"] += 1
+
+            coordinates = (center_x, center_y, width, height)
+            if not all(math.isfinite(value) for value in coordinates):
+                errors.append(
+                    ValidationError(
+                        str(label_path),
+                        "INVALID_FORMAT",
+                        "YOLO coordinates must be finite",
+                        line_number,
+                    )
+                )
+                stats["invalid_labels"] += 1
+                continue
+            if not self._check_bounds:
+                continue
+            normalized = (
+                0.0 <= center_x <= 1.0
+                and 0.0 <= center_y <= 1.0
+                and 0.0 < width <= 1.0
+                and 0.0 < height <= 1.0
+            )
+            inside_image = (
+                center_x - width / 2.0 >= 0.0
+                and center_x + width / 2.0 <= 1.0
+                and center_y - height / 2.0 >= 0.0
+                and center_y + height / 2.0 <= 1.0
+            )
+            if not normalized or not inside_image:
+                errors.append(
+                    ValidationError(
+                        str(label_path),
+                        "OUT_OF_BOUNDS",
+                        "YOLO box must have positive size and stay inside [0, 1]",
+                        line_number,
+                    )
+                )
+                stats["out_of_bound_labels"] += 1
+        return errors, stats
+
+    @staticmethod
+    def _append_error(
+        report: ValidationReport,
+        path: Path,
+        error_type: str,
+        detail: str,
+    ) -> None:
+        report.errors.append(ValidationError(str(path), error_type, detail))
+
+    def _record_duplicates(
+        self,
+        report: ValidationReport,
+        paths: list[Path],
+        summary_key: str,
+        detail: str,
+    ) -> None:
+        report.summary[summary_key] += len(paths)
+        for path in paths:
+            self._append_error(report, path, "DUPLICATE", detail)
+
+
+__all__ = ["DatasetValidator", "ValidationError", "ValidationReport"]

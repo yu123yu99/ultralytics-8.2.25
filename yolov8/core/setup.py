@@ -8,9 +8,9 @@ import os
 import platform
 import json
 from pathlib import Path
-from typing import Optional, Any
+from typing import Any
 from yolov8.utils.common.standardized_logger import get_logger
-from yolov8.utils.config import get_config_manager, ConfigManager
+from yolov8.utils.config import get_config_manager
 from yolov8.utils.config_validator import load_config
 from yolov8.utils.resource_manager import get_resource_manager, ResourceManager
 
@@ -55,8 +55,8 @@ def ensure_environment_if_needed() -> None:
             try:
                 with open(settings_path, "r") as f:
                     settings = json.load(f)
-            except Exception:
-                pass  # Corrupt or empty
+            except Exception as exc:
+                logger.warning("Ignoring corrupt or unreadable Ultralytics settings at %s: %s", settings_path, exc)
 
         # 3. Enforce Offline Mode
         needs_save = False

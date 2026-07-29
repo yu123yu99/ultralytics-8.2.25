@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """运维治理中心页面。"""
+# Split modules resolve injected dependencies through this host module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import logging
@@ -247,9 +249,15 @@ class OpsGovernanceCenterPage(OpsGovernanceActionMixin, OpsGovernanceFillMixin, 
     def _fill_dashboard(self, dashboard) -> None:
         cards = list(_value(dashboard, "cards", []) or [])
         keys = ("sqlite", "issues", "changes", "review", "hotwords")
-        for key, card in zip(keys, cards):
+        for index, key in enumerate(keys):
+            card = cards[index] if index < len(cards) else None
             title_lbl, value_lbl, note_lbl = self._dashboard_labels.get(key, (None, None, None))
             if title_lbl is None:
+                continue
+            if card is None:
+                title_lbl.setText("暂无统计")
+                value_lbl.setText("-")
+                note_lbl.setText("本次刷新未返回数据。")
                 continue
             title_lbl.setText(str(_value(card, "标题", "")))
             value_lbl.setText(str(_value(card, "数值", "-")))

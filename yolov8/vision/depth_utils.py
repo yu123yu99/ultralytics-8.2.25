@@ -1,6 +1,10 @@
 """yolov8/vision/depth_utils.py — 由3D视觉智能体维护"""
+import logging
 from typing import Dict
 import numpy as np
+
+
+logger = logging.getLogger(__name__)
 
 
 def _finite_float(value, default=None):
@@ -80,8 +84,8 @@ def pixel_to_3d(u: float, v: float, depth_m: float, cfg) -> Dict[str, float]:
                 undistorted_pts = cv2.undistortPoints(pts, K, D, None, K)
                 u_value = float(undistorted_pts[0, 0, 0])
                 v_value = float(undistorted_pts[0, 0, 1])
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Camera distortion correction failed; using raw pixel coordinates: %s", exc)
 
     xc = (u_value - cx) * depth / fx
     yc = (v_value - cy) * depth / fy

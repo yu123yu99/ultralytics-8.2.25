@@ -6,10 +6,11 @@ import time
 import psutil
 import torch
 from pathlib import Path
-from typing import Dict, Any, List, Callable, Optional
+from typing import Dict, Any, List, Callable
 import logging
 import json
 from datetime import datetime
+from importlib import import_module
 
 logger = logging.getLogger(__name__)
 
@@ -187,9 +188,8 @@ def create_standard_benchmark() -> PerformanceBenchmark:
     
     @benchmark.measure("模块导入速度")
     def test_import_speed():
-        import yolov8.cli
-        import yolov8.core.train
-        import yolov8.core.predict
+        for module_name in ("yolov8.cli", "yolov8.core.train", "yolov8.core.predict"):
+            import_module(module_name)
     
     @benchmark.measure("配置加载速度")
     def test_config_loading():

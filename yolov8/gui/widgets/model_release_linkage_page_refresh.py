@@ -4,87 +4,174 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTableWidgetItem
 
 from yolov8.gui.widgets.model_release_linkage_page_common import page_attr as _page_attr
+from yolov8.gui.widgets.ui_components import batch_table_update
 
 
 def _refresh_tables(self) -> None:
     self._updating_tables = True
     try:
-        ab_records = self._filtered_ab_experiments()
-        self._ab_table.setRowCount(len(ab_records))
-        for row, record in enumerate(ab_records):
-            scope = " / ".join([item for item in [getattr(record, "site_name", ""), getattr(record, "camera_name", "")] if item]) or "全局"
-            values = [
-                getattr(record, "created_at", "-"),
-                getattr(record, "baseline_model_name", "-"),
-                getattr(record, "candidate_model_name", "-"),
-                f"{scope} / {getattr(record, 'traffic_ratio', 0)}%",
-                str(getattr(record, "runtime_status", "") or "待采集线上指标"),
-                "已转正式" if getattr(record, "promoted_release_id", "") else ("可转正式" if getattr(record, "promote_ready", False) else "待评估"),
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if col == 0:
-                    item.setData(0x0100, str(getattr(record, "experiment_id", "") or ""))
-                self._ab_table.setItem(row, col, item)
-        self._select_first_row_if_needed(self._ab_table)
+        tables = (
+            self._ab_table,
+            self._release_table,
+            self._observation_table,
+            self._approval_table,
+        )
+        with ExitStack() as stack:
+            for table in tables:
+                stack.enter_context(
+                    batch_table_update(table, block_signals=True)
+                )
 
-        release_records = self._filtered_release_records()
-        self._release_table.setRowCount(len(release_records))
-        for row, record in enumerate(release_records):
-            values = [
-                getattr(record, "released_at", "-"),
-                Path(str(getattr(record, "model_path", "") or "")).name or "-",
-                getattr(record, "stage", "-"),
-                getattr(record, "approved_by", "") or getattr(record, "approval_status", "") or "-",
-                "已回滚" if getattr(record, "rolled_back", False) else "观察中",
-                getattr(record, "note", "") or "-",
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if col == 0:
-                    item.setData(0x0100, str(getattr(record, "release_id", "") or ""))
-                self._release_table.setItem(row, col, item)
-        self._select_first_row_if_needed(self._release_table)
+            ab_records = self._filtered_ab_experiments()
+            self._ab_table.setRowCount(len(ab_records))
+            for row, record in enumerate(ab_records):
+                scope = " / ".join(
+                    [
+                        item
+                        for item in [
+                            getattr(record, "site_name", ""),
+                            getattr(record, "camera_name", ""),
+                        ]
+                        if item
+                    ]
+                ) or "全局"
+                values = [
+                    getattr(record, "created_at", "-"),
+                    getattr(record, "baseline_model_name", "-"),
+                    getattr(record, "candidate_model_name", "-"),
+                    f"{scope} / {getattr(record, 'traffic_ratio', 0)}%",
+                    str(
+                        getattr(record, "runtime_status", "")
+                        or "待采集线上指标"
+                    ),
+                    (
+                        "已转正式"
+                        if getattr(record, "promoted_release_id", "")
+                        else (
+                            "可转正式"
+                            if getattr(record, "promote_ready", False)
+                            else "待评估"
+                        )
+                    ),
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if col == 0:
+                        item.setData(
+                            0x0100,
+                            str(
+                                getattr(record, "experiment_id", "")
+                                or ""
+                            ),
+                        )
+                    self._ab_table.setItem(row, col, item)
+            self._select_first_row_if_needed(self._ab_table)
 
-        observation_records = self._filtered_observations()
-        self._observation_table.setRowCount(len(observation_records))
-        for row, record in enumerate(observation_records):
-            values = [
-                getattr(record, "window_label", "-"),
-                getattr(record, "status", "-"),
-                getattr(record, "verdict", "") or "-",
-                f"{float(getattr(record, 'after_fps', 0.0) or 0.0):.2f}/{float(getattr(record, 'before_fps', 0.0) or 0.0):.2f}",
-                f"{int(getattr(record, 'after_alerts', 0) or 0)}/{int(getattr(record, 'before_alerts', 0) or 0)}",
-                getattr(record, "rollback_status", "") or "-",
-            ]
-            for col, value in enumerate(values):
-                self._observation_table.setItem(row, col, QTableWidgetItem(str(value)))
-        self._select_first_row_if_needed(self._observation_table)
+            release_records = self._filtered_release_records()
+            self._release_table.setRowCount(len(release_records))
+            for row, record in enumerate(release_records):
+                values = [
+                    getattr(record, "released_at", "-"),
+                    Path(
+                        str(getattr(record, "model_path", "") or "")
+                    ).name
+                    or "-",
+                    getattr(record, "stage", "-"),
+                    (
+                        getattr(record, "approved_by", "")
+                        or getattr(record, "approval_status", "")
+                        or "-"
+                    ),
+                    (
+                        "已回滚"
+                        if getattr(record, "rolled_back", False)
+                        else "观察中"
+                    ),
+                    getattr(record, "note", "") or "-",
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if col == 0:
+                        item.setData(
+                            0x0100,
+                            str(getattr(record, "release_id", "") or ""),
+                        )
+                    self._release_table.setItem(row, col, item)
+            self._select_first_row_if_needed(self._release_table)
 
-        approval_records = self._filtered_approval_records()
-        self._approval_table.setRowCount(len(approval_records))
-        for row, record in enumerate(approval_records):
-            approver_text = "、".join(list(getattr(record, "current_approvers", []) or [])) or "-"
-            values = [
-                getattr(record, "created_at", "-"),
-                getattr(record, "status", "-"),
-                Path(str(getattr(record, "source_model_path", "") or "")).name or "-",
-                Path(str(getattr(record, "rollback_target_model", "") or "")).name or "-",
-                getattr(record, "risk_verdict", "") or "-",
-                approver_text,
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if col == 0:
-                    item.setData(0x0100, str(getattr(record, "approval_id", "") or ""))
-                self._approval_table.setItem(row, col, item)
-        self._select_first_row_if_needed(self._approval_table)
+            observation_records = self._filtered_observations()
+            self._observation_table.setRowCount(len(observation_records))
+            for row, record in enumerate(observation_records):
+                values = [
+                    getattr(record, "window_label", "-"),
+                    getattr(record, "status", "-"),
+                    getattr(record, "verdict", "") or "-",
+                    (
+                        f"{float(getattr(record, 'after_fps', 0.0) or 0.0):.2f}/"
+                        f"{float(getattr(record, 'before_fps', 0.0) or 0.0):.2f}"
+                    ),
+                    (
+                        f"{int(getattr(record, 'after_alerts', 0) or 0)}/"
+                        f"{int(getattr(record, 'before_alerts', 0) or 0)}"
+                    ),
+                    getattr(record, "rollback_status", "") or "-",
+                ]
+                for col, value in enumerate(values):
+                    self._observation_table.setItem(
+                        row,
+                        col,
+                        QTableWidgetItem(str(value)),
+                    )
+            self._select_first_row_if_needed(self._observation_table)
+
+            approval_records = self._filtered_approval_records()
+            self._approval_table.setRowCount(len(approval_records))
+            for row, record in enumerate(approval_records):
+                approver_text = (
+                    "、".join(
+                        list(
+                            getattr(record, "current_approvers", [])
+                            or []
+                        )
+                    )
+                    or "-"
+                )
+                values = [
+                    getattr(record, "created_at", "-"),
+                    getattr(record, "status", "-"),
+                    Path(
+                        str(
+                            getattr(record, "source_model_path", "")
+                            or ""
+                        )
+                    ).name
+                    or "-",
+                    Path(
+                        str(
+                            getattr(record, "rollback_target_model", "")
+                            or ""
+                        )
+                    ).name
+                    or "-",
+                    getattr(record, "risk_verdict", "") or "-",
+                    approver_text,
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if col == 0:
+                        item.setData(
+                            0x0100,
+                            str(getattr(record, "approval_id", "") or ""),
+                        )
+                    self._approval_table.setItem(row, col, item)
+            self._select_first_row_if_needed(self._approval_table)
     finally:
         self._updating_tables = False
 
@@ -102,39 +189,81 @@ def _on_release_selection_changed(self) -> None:
         return
     self._updating_tables = True
     try:
-        observation_records = self._filtered_observations()
-        self._observation_table.setRowCount(len(observation_records))
-        for row, record in enumerate(observation_records):
-            values = [
-                getattr(record, "window_label", "-"),
-                getattr(record, "status", "-"),
-                getattr(record, "verdict", "") or "-",
-                f"{float(getattr(record, 'after_fps', 0.0) or 0.0):.2f}/{float(getattr(record, 'before_fps', 0.0) or 0.0):.2f}",
-                f"{int(getattr(record, 'after_alerts', 0) or 0)}/{int(getattr(record, 'before_alerts', 0) or 0)}",
-                getattr(record, "rollback_status", "") or "-",
-            ]
-            for col, value in enumerate(values):
-                self._observation_table.setItem(row, col, QTableWidgetItem(str(value)))
-        self._select_first_row_if_needed(self._observation_table)
+        with ExitStack() as stack:
+            for table in (
+                self._observation_table,
+                self._approval_table,
+            ):
+                stack.enter_context(
+                    batch_table_update(table, block_signals=True)
+                )
 
-        approval_records = self._filtered_approval_records()
-        self._approval_table.setRowCount(len(approval_records))
-        for row, record in enumerate(approval_records):
-            approver_text = "、".join(list(getattr(record, "current_approvers", []) or [])) or "-"
-            values = [
-                getattr(record, "created_at", "-"),
-                getattr(record, "status", "-"),
-                Path(str(getattr(record, "source_model_path", "") or "")).name or "-",
-                Path(str(getattr(record, "rollback_target_model", "") or "")).name or "-",
-                getattr(record, "risk_verdict", "") or "-",
-                approver_text,
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if col == 0:
-                    item.setData(0x0100, str(getattr(record, "approval_id", "") or ""))
-                self._approval_table.setItem(row, col, item)
-        self._select_first_row_if_needed(self._approval_table)
+            observation_records = self._filtered_observations()
+            self._observation_table.setRowCount(len(observation_records))
+            for row, record in enumerate(observation_records):
+                values = [
+                    getattr(record, "window_label", "-"),
+                    getattr(record, "status", "-"),
+                    getattr(record, "verdict", "") or "-",
+                    (
+                        f"{float(getattr(record, 'after_fps', 0.0) or 0.0):.2f}/"
+                        f"{float(getattr(record, 'before_fps', 0.0) or 0.0):.2f}"
+                    ),
+                    (
+                        f"{int(getattr(record, 'after_alerts', 0) or 0)}/"
+                        f"{int(getattr(record, 'before_alerts', 0) or 0)}"
+                    ),
+                    getattr(record, "rollback_status", "") or "-",
+                ]
+                for col, value in enumerate(values):
+                    self._observation_table.setItem(
+                        row,
+                        col,
+                        QTableWidgetItem(str(value)),
+                    )
+            self._select_first_row_if_needed(self._observation_table)
+
+            approval_records = self._filtered_approval_records()
+            self._approval_table.setRowCount(len(approval_records))
+            for row, record in enumerate(approval_records):
+                approver_text = (
+                    "、".join(
+                        list(
+                            getattr(record, "current_approvers", [])
+                            or []
+                        )
+                    )
+                    or "-"
+                )
+                values = [
+                    getattr(record, "created_at", "-"),
+                    getattr(record, "status", "-"),
+                    Path(
+                        str(
+                            getattr(record, "source_model_path", "")
+                            or ""
+                        )
+                    ).name
+                    or "-",
+                    Path(
+                        str(
+                            getattr(record, "rollback_target_model", "")
+                            or ""
+                        )
+                    ).name
+                    or "-",
+                    getattr(record, "risk_verdict", "") or "-",
+                    approver_text,
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if col == 0:
+                        item.setData(
+                            0x0100,
+                            str(getattr(record, "approval_id", "") or ""),
+                        )
+                    self._approval_table.setItem(row, col, item)
+            self._select_first_row_if_needed(self._approval_table)
     finally:
         self._updating_tables = False
     self._refresh_detail()
@@ -152,25 +281,31 @@ def _refresh_support_panel(self) -> None:
         "ab_test",
         "release",
     ]
-    self._support_table.setRowCount(len(profiles))
-    for row, profile in enumerate(profiles):
-        values = [profile.version, profile.task_label]
-        values.extend("支持" if profile.capability_enabled(name) else "灰置" for name in capability_names)
-        primary_reason = ""
-        for name in capability_names:
-            if not profile.capability_enabled(name):
-                primary_reason = profile.capability_reason(name)
-                if primary_reason:
-                    break
-        if not primary_reason and profile.notes:
-            primary_reason = profile.notes[0]
-        values.append(primary_reason)
-        for col, value in enumerate(values):
-            item = QTableWidgetItem(str(value))
-            if 2 <= col <= 10:
-                enabled = values[col] == "支持"
-                item.setForeground(QColor("#10B981" if enabled else "#F59E0B"))
-            self._support_table.setItem(row, col, item)
+    with batch_table_update(self._support_table):
+        self._support_table.setRowCount(len(profiles))
+        for row, profile in enumerate(profiles):
+            values = [profile.version, profile.task_label]
+            values.extend(
+                "支持" if profile.capability_enabled(name) else "灰置"
+                for name in capability_names
+            )
+            primary_reason = ""
+            for name in capability_names:
+                if not profile.capability_enabled(name):
+                    primary_reason = profile.capability_reason(name)
+                    if primary_reason:
+                        break
+            if not primary_reason and profile.notes:
+                primary_reason = profile.notes[0]
+            values.append(primary_reason)
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if 2 <= col <= 10:
+                    enabled = value == "支持"
+                    item.setForeground(
+                        QColor("#10B981" if enabled else "#F59E0B")
+                    )
+                self._support_table.setItem(row, col, item)
 
     enabled_count = sum(
         1

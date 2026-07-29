@@ -129,7 +129,7 @@ def apply_multi_site_three_way_merge(
         if site is None:
             continue
         target_root = Path(site.project_root).resolve()
-        current_model_path, current_training_model_path = _facade()._read_site_default_models(target_root)
+        current_model_path, _ = _facade()._read_site_default_models(target_root)
         current_camera_rows = [_policy_to_row(item) for item in _facade().list_camera_inference_policies(project_root=target_root)]
         current_rule_rows = [_rule_to_row(item) for item in _facade()._read_alert_rules_for_site(target_root)]
 
@@ -140,7 +140,6 @@ def apply_multi_site_three_way_merge(
         if sync_default and pending_model_path:
             _facade()._write_site_default_models(target_root, pending_model_path, pending_training_model_path or pending_model_path)
             current_model_path = pending_model_path
-            current_training_model_path = pending_training_model_path or pending_model_path
 
         if sync_camera:
             if selected_camera_set:

@@ -3,10 +3,14 @@
 """Path and file selection helpers for unified model artifacts."""
 from __future__ import annotations
 
-import hashlib
 import shutil
 from pathlib import Path
 
+from yolov8.utils.common.hashing import hash_file
+from yolov8.utils.common.runtime_paths import (
+    is_source_checkout,
+    resolve_runtime_path,
+)
 from yolov8.utils.model_artifacts_records import (
     _BASE_MODEL_PREFIXES,
     _SAFE_NAME_RE,
@@ -38,11 +42,12 @@ def resolve_unified_model_dir(
 
 
 def _sha1_file(path: Path) -> str:
-    digest = hashlib.sha1()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    """Return a legacy SHA-1 digest for compatibility callers only."""
+    return hash_file(path, "sha1", used_for_security=False)
+
+
+def _sha256_file(path: Path) -> str:
+    return hash_file(path)
 
 
 def _build_conflict_free_unified_name(target_dir: Path, source_name: str) -> Path:
@@ -62,6 +67,8 @@ def normalize_root_level_model_files(
 ) -> list[str]:
     """将项目根目录中散落的模型/导出产物迁回统一模型目录。"""
     root = _get_project_root(project_root).resolve()
+    if not root.is_dir():
+        return []
     candidates = [
         path
         for path in root.iterdir()
@@ -76,7 +83,7 @@ def normalize_root_level_model_files(
         target_path = unified_dir / source_path.name
         if target_path.exists():
             same_size = source_path.stat().st_size == target_path.stat().st_size
-            if same_size and _sha1_file(source_path) == _sha1_file(target_path):
+            if same_size and _sha256_file(source_path) == _sha256_file(target_path):
                 source_path.unlink()
                 moved_rel_paths.append(to_unified_relative_path(target_path, root))
                 continue
@@ -88,10 +95,11 @@ def normalize_root_level_model_files(
 
 def resolve_project_path(path: str | Path, project_root: str | Path | None = None) -> Path:
     """将相对路径按项目根目录解析为绝对路径。"""
-    path_obj = Path(path)
-    if path_obj.is_absolute():
-        return path_obj
-    return (_get_project_root(project_root) / path_obj).resolve()
+    return resolve_runtime_path(
+        path,
+        runtime_root=_get_project_root(project_root),
+        package_fallback=not is_source_checkout(),
+    )
 
 
 def to_unified_relative_path(path: str | Path, project_root: str | Path | None = None) -> str:
@@ -126,22 +134,20 @@ def _artifact_prefix_candidates(
     _append(save_dir_path.name)
     _append(f"{save_dir_path.parent.name}_{save_dir_path.name}")
 
+    relative = None
     try:
         runs_root = (_get_project_root(project_root) / "runs").resolve()
         relative = save_dir_path.resolve().relative_to(runs_root)
+    except (OSError, ValueError):
+        relative = None
+    if relative is not None:
         _append("_".join(relative.parts))
-    except Exception:
-        pass
 
     return candidates or ["train"]
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return hash_file(path)
 
 
 def _files_match(source: Path, target: Path) -> bool:
@@ -149,10 +155,11 @@ def _files_match(source: Path, target: Path) -> bool:
     if not target.exists():
         return False
     try:
-        if source.resolve() == target.resolve():
-            return True
-    except Exception:
-        pass
+        same_path = source.resolve() == target.resolve()
+    except OSError:
+        same_path = False
+    if same_path:
+        return True
 
     if source.stat().st_size != target.stat().st_size:
         return False
@@ -255,6 +262,7 @@ __all__ = [
     "_iter_unified_model_files",
     "_normalize_rel_path",
     "_sha1_file",
+    "_sha256_file",
     "_sha256",
     "normalize_root_level_model_files",
     "resolve_project_path",

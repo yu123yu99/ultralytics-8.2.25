@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,10 +21,18 @@ from yolov8.utils.ops_feature_hub import (
     StabilityPeriodReport,
     StabilitySampleRecord,
 )
+from yolov8.utils.ops_operator import resolve_ops_operator
+from yolov8.utils.runtime_resource_snapshot import (
+    RuntimeGuardThresholds,
+    build_runtime_resource_warnings,
+    collect_runtime_resource_snapshot,
+    format_gpu_summary,
+)
 
 __all__ = [
     "record_stability_sample",
     "list_stability_samples",
+    "export_stability_samples_csv",
     "generate_stability_period_report",
     "list_stability_period_reports",
     "run_stability_inspection",
@@ -148,10 +156,38 @@ def _stability_sample_warnings(sample: object) -> list[str]:
     return [str(item) for item in warnings if str(item or "").strip()]
 
 
+def _optional_non_negative_float(value: object) -> float | None:
+    if value is None or value == "":
+        return None
+    number = _finite_float(value, -1.0)
+    return number if number >= 0.0 else None
+
+
+def _stability_sample_optional_float(sample: object, field: str) -> float | None:
+    return _optional_non_negative_float(getattr(sample, field, None))
+
+
+def _counter_delta(samples: list[StabilitySampleRecord], field: str) -> int:
+    total = 0
+    previous: int | None = None
+    for sample in sorted(samples, key=lambda item: item.sampled_at):
+        current = _non_negative_int(getattr(sample, field, 0), 0)
+        if previous is not None:
+            total += current - previous if current >= previous else current
+        previous = current
+    return total
+
+
+def _record_from_row(record_type, row: dict[str, Any]):
+    allowed = {item.name for item in fields(record_type)}
+    return record_type(**{key: value for key, value in row.items() if key in allowed})
+
+
 def _collect_stability_metrics(
     *,
     app_started_at: float | None = None,
     fps: float = 0.0,
+    config: Any = None,
 ) -> dict[str, Any]:
     warnings: list[str] = []
     sampled_now = time.time()
@@ -161,6 +197,7 @@ def _collect_stability_metrics(
     memory_mb = 0.0
     cpu_percent = 0.0
     thread_count = 0
+    thresholds = RuntimeGuardThresholds.from_config(config)
     try:
         import psutil
 
@@ -171,26 +208,19 @@ def _collect_stability_metrics(
     except Exception:
         warnings.append("未安装 psutil，内存、CPU 与线程统计将退回基础采样。")
 
-    gpu_summary = "未检测到 CUDA"
-    try:
-        import torch
+    resource = collect_runtime_resource_snapshot(config)
+    gpu_summary = format_gpu_summary(resource)
+    resource_warnings, _suggestions = build_runtime_resource_warnings(
+        resource,
+        thresholds,
+    )
+    warnings.extend(resource_warnings)
 
-        if torch.cuda.is_available():
-            free_mb, total_mb = torch.cuda.mem_get_info()
-            gpu_summary = (
-                f"CUDA 可用，显存剩余 {free_mb / (1024**2):.0f} MB / "
-                f"总计 {total_mb / (1024**2):.0f} MB"
-            )
-        else:
-            warnings.append("未检测到 CUDA，生产推理可能会回退到 CPU。")
-    except Exception:
-        warnings.append("无法读取 CUDA 状态，建议在健康中心执行一键实机自检。")
-
-    if memory_mb > 4096:
+    if memory_mb > thresholds.memory_warning_mb:
         warnings.append(f"GUI 当前内存占用 {memory_mb:.0f} MB，建议观察是否存在长时间增长。")
-    if cpu_percent > 90:
+    if cpu_percent > thresholds.cpu_warning_pct:
         warnings.append(f"CPU 占用约 {cpu_percent:.0f}%，建议避开高负载时段训练或验证。")
-    if fps and fps < 5:
+    if fps and fps < thresholds.fps_warning_threshold:
         warnings.append(f"当前 FPS 约 {fps:.1f}，建议检查摄像头、模型大小或推理设备。")
 
     return {
@@ -198,6 +228,16 @@ def _collect_stability_metrics(
         "memory_mb": round(memory_mb, 2),
         "cpu_percent": round(cpu_percent, 1),
         "gpu_summary": gpu_summary,
+        "gpu_memory_pct": resource.gpu_memory_pct,
+        "gpu_temperature_c": resource.gpu_temperature_c,
+        "gpu_provider": resource.gpu_provider,
+        "gpu_memory_scope": resource.gpu_memory_scope,
+        "thermal_state": resource.thermal_state,
+        "inference_memory_alert_active": resource.inference_memory_alert_active,
+        "inference_degraded": resource.inference_degraded,
+        "inference_pressure_episode_id": resource.inference_pressure_episode_id,
+        "inference_cleanup_count": resource.inference_cleanup_count,
+        "inference_cleanup_attempt_count": resource.inference_cleanup_attempt_count,
         "fps": float(fps or 0.0),
         "thread_count": int(thread_count or 0),
         "error_count": len(warnings),
@@ -225,8 +265,13 @@ def record_stability_sample(
     app_started_at: float | None = None,
     fps: float = 0.0,
     sampled_at: datetime | None = None,
+    config: Any = None,
 ) -> StabilitySampleRecord:
-    metrics = _collect_stability_metrics(app_started_at=app_started_at, fps=fps)
+    metrics = _collect_stability_metrics(
+        app_started_at=app_started_at,
+        fps=fps,
+        config=config,
+    )
     record = StabilitySampleRecord(sampled_at=_hub._now_text(sampled_at), **metrics)
     path = _stability_sample_path(project_root)
     rows = _hub._read_list_payload(path, "samples")
@@ -239,18 +284,115 @@ def list_stability_samples(
     *,
     project_root: str | Path | None = None,
     limit: int | None = None,
+    start_at: datetime | str | None = None,
+    end_at: datetime | str | None = None,
 ) -> list[StabilitySampleRecord]:
     records: list[StabilitySampleRecord] = []
     for row in _hub._read_list_payload(_stability_sample_path(project_root), "samples"):
         if not isinstance(row, dict):
             continue
         try:
-            records.append(StabilitySampleRecord(**row))
+            records.append(_record_from_row(StabilitySampleRecord, row))
         except TypeError:
             continue
+    start = start_at if isinstance(start_at, datetime) else _hub._parse_time(start_at)
+    end = end_at if isinstance(end_at, datetime) else _hub._parse_time(end_at)
+    if start is not None or end is not None:
+        filtered: list[StabilitySampleRecord] = []
+        for record in records:
+            sampled = _hub._parse_time(record.sampled_at)
+            if sampled is None:
+                continue
+            if start is not None and sampled < start:
+                continue
+            if end is not None and sampled >= end:
+                continue
+            filtered.append(record)
+        records = filtered
     records = sorted(records, key=lambda item: item.sampled_at, reverse=True)
     normalized_limit = _normalized_limit(limit)
     return records[:normalized_limit] if normalized_limit else records
+
+
+def export_stability_samples_csv(
+    *,
+    project_root: str | Path | None = None,
+    start_at: datetime | str | None = None,
+    end_at: datetime | str | None = None,
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Export filtered stability samples as an Excel-friendly UTF-8 CSV file."""
+    root = _hub._get_project_root(project_root)
+    samples = list_stability_samples(
+        project_root=root,
+        start_at=start_at,
+        end_at=end_at,
+        limit=limit,
+    )
+    generated_at = now or datetime.now()
+    export_dir = _hub._ops_center_dir(root) / "stability_exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = export_dir / (
+        f"stability_samples_{generated_at.strftime('%Y%m%d_%H%M%S_%f')}.csv"
+    )
+    headers = [
+        "采样时间",
+        "运行时长(秒)",
+        "内存(MB)",
+        "CPU(%)",
+        "GPU来源",
+        "GPU范围",
+        "GPU显存(%)",
+        "GPU温度(°C)",
+        "温控状态",
+        "FPS",
+        "线程数",
+        "内存压力",
+        "推理降级",
+        "压力周期",
+        "缓存清理成功",
+        "缓存清理尝试",
+        "风险数",
+        "风险说明",
+    ]
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = _hub.csv.writer(handle)
+        writer.writerow(headers)
+        for sample in samples:
+            gpu_memory = _stability_sample_optional_float(sample, "gpu_memory_pct")
+            gpu_temperature = _stability_sample_optional_float(
+                sample,
+                "gpu_temperature_c",
+            )
+            writer.writerow(
+                [
+                    sample.sampled_at,
+                    round(max(_finite_float(sample.uptime_s), 0.0), 2),
+                    round(_stability_sample_memory_mb(sample), 2),
+                    round(max(_finite_float(sample.cpu_percent), 0.0), 2),
+                    sample.gpu_provider,
+                    sample.gpu_memory_scope,
+                    "" if gpu_memory is None else round(gpu_memory, 2),
+                    "" if gpu_temperature is None else round(gpu_temperature, 2),
+                    sample.thermal_state,
+                    round(_stability_sample_fps(sample), 2),
+                    _non_negative_int(sample.thread_count),
+                    "是" if _to_bool(sample.inference_memory_alert_active, False) else "否",
+                    "是" if _to_bool(sample.inference_degraded, False) else "否",
+                    sample.inference_pressure_episode_id,
+                    _non_negative_int(sample.inference_cleanup_count),
+                    _non_negative_int(sample.inference_cleanup_attempt_count),
+                    _stability_sample_error_count(sample),
+                    "；".join(str(item) for item in sample.warnings),
+                ]
+            )
+    return {
+        "csv_path": str(csv_path),
+        "sample_count": len(samples),
+        "start_at": "" if start_at is None else str(start_at),
+        "end_at": "" if end_at is None else str(end_at),
+    }
 
 
 def generate_stability_period_report(
@@ -258,6 +400,7 @@ def generate_stability_period_report(
     project_root: str | Path | None = None,
     period: str = "daily",
     now: datetime | None = None,
+    config: Any = None,
 ) -> StabilityPeriodReport:
     root = _hub._get_project_root(project_root)
     start, end, label = _period_bounds(period, now)
@@ -268,10 +411,45 @@ def generate_stability_period_report(
         if (parsed := _hub._parse_time(item.sampled_at)) is not None and start <= parsed < end
     ]
     if not samples:
-        samples = [record_stability_sample(project_root=root, sampled_at=now)]
+        samples = [
+            record_stability_sample(
+                project_root=root,
+                sampled_at=now,
+                config=config,
+            )
+        ]
 
     avg_memory = sum(_stability_sample_memory_mb(item) for item in samples) / max(len(samples), 1)
     avg_fps = sum(_stability_sample_fps(item) for item in samples) / max(len(samples), 1)
+    gpu_memory_values = [
+        value
+        for item in samples
+        if (value := _stability_sample_optional_float(item, "gpu_memory_pct")) is not None
+    ]
+    gpu_temperature_values = [
+        value
+        for item in samples
+        if (value := _stability_sample_optional_float(item, "gpu_temperature_c")) is not None
+    ]
+    avg_gpu_memory = (
+        sum(gpu_memory_values) / len(gpu_memory_values) if gpu_memory_values else 0.0
+    )
+    max_gpu_temperature = max(gpu_temperature_values, default=0.0)
+    pressure_sample_count = sum(
+        1 for item in samples if _to_bool(item.inference_memory_alert_active, False)
+    )
+    degraded_sample_count = sum(
+        1 for item in samples if _to_bool(item.inference_degraded, False)
+    )
+    cleanup_success_count = _counter_delta(samples, "inference_cleanup_count")
+    cleanup_attempt_count = _counter_delta(samples, "inference_cleanup_attempt_count")
+    gpu_providers = sorted(
+        {
+            str(item.gpu_provider).strip()
+            for item in samples
+            if str(item.gpu_provider or "").strip() not in {"", "unavailable"}
+        }
+    )
     max_error = max((_stability_sample_error_count(item) for item in samples), default=0)
     report_dir = _hub._ops_center_dir(root) / "stability_reports"
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -291,14 +469,35 @@ def generate_stability_period_report(
         f"- 样本数: {len(samples)}",
         f"- 平均内存: {avg_memory:.1f} MB",
         f"- 平均 FPS: {avg_fps:.1f}",
+        f"- 平均 GPU 显存: {avg_gpu_memory:.1f}%",
+        f"- 最高 GPU 温度: {max_gpu_temperature:.1f}°C",
+        f"- 内存压力样本: {pressure_sample_count}",
+        f"- 推理降级样本: {degraded_sample_count}",
+        f"- 缓存清理: {cleanup_success_count}/{cleanup_attempt_count} 次成功",
+        f"- GPU 指标来源: {', '.join(gpu_providers) or '-'}",
         f"- 最高风险数: {max_error}",
         "",
         "## 采样趋势",
     ]
     for item in sorted(samples, key=lambda sample: sample.sampled_at)[-48:]:
+        gpu_memory = _stability_sample_optional_float(item, "gpu_memory_pct")
+        gpu_temperature = _stability_sample_optional_float(item, "gpu_temperature_c")
+        gpu_memory_text = "-" if gpu_memory is None else f"{gpu_memory:.1f}%"
+        gpu_temperature_text = (
+            "-" if gpu_temperature is None else f"{gpu_temperature:.1f}°C"
+        )
+        protection = (
+            "降级"
+            if _to_bool(item.inference_degraded, False)
+            else "压力"
+            if _to_bool(item.inference_memory_alert_active, False)
+            else "正常"
+        )
         lines.append(
             f"- {item.sampled_at} | 内存 {_stability_sample_memory_mb(item):.1f} MB | "
-            f"FPS {_stability_sample_fps(item):.1f} | 风险 {_stability_sample_error_count(item)}"
+            f"GPU {gpu_memory_text} / {gpu_temperature_text} | "
+            f"FPS {_stability_sample_fps(item):.1f} | 保护 {protection} | "
+            f"风险 {_stability_sample_error_count(item)}"
         )
     lines.extend(["", "## 风险提醒"])
     lines.extend(warning_lines or ["- 暂未发现明显稳定性风险。"])
@@ -313,6 +512,13 @@ def generate_stability_period_report(
         sample_count=len(samples),
         avg_memory_mb=round(avg_memory, 2),
         avg_fps=round(avg_fps, 2),
+        avg_gpu_memory_pct=round(avg_gpu_memory, 2),
+        max_gpu_temperature_c=round(max_gpu_temperature, 2),
+        pressure_sample_count=pressure_sample_count,
+        degraded_sample_count=degraded_sample_count,
+        cleanup_success_count=cleanup_success_count,
+        cleanup_attempt_count=cleanup_attempt_count,
+        gpu_providers=gpu_providers,
         max_error_count=max_error,
         report_path=str(report_path),
     )
@@ -332,7 +538,7 @@ def list_stability_period_reports(
         if not isinstance(row, dict):
             continue
         try:
-            records.append(StabilityPeriodReport(**row))
+            records.append(_record_from_row(StabilityPeriodReport, row))
         except TypeError:
             continue
     return sorted(records, key=lambda item: str(item.generated_at or ""), reverse=True)
@@ -343,13 +549,33 @@ def run_stability_inspection(
     project_root: str | Path | None = None,
     app_started_at: float | None = None,
     fps: float = 0.0,
+    config: Any = None,
 ) -> StabilityInspectionRecord:
     root = _hub._get_project_root(project_root)
-    metrics = _collect_stability_metrics(app_started_at=app_started_at, fps=fps)
+    metrics = _collect_stability_metrics(
+        app_started_at=app_started_at,
+        fps=fps,
+        config=config,
+    )
     report_dir = _hub._ops_center_dir(root) / "stability_reports"
     report_dir.mkdir(parents=True, exist_ok=True)
     checked_at = _hub._now_text()
     report_path = report_dir / f"stability_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+    gpu_memory_text = (
+        "-" if metrics["gpu_memory_pct"] is None else f"{metrics['gpu_memory_pct']:.1f}%"
+    )
+    gpu_temperature_text = (
+        "-"
+        if metrics["gpu_temperature_c"] is None
+        else f"{metrics['gpu_temperature_c']:.1f}°C"
+    )
+    protection_text = (
+        "分辨率降级"
+        if metrics["inference_degraded"]
+        else "黄线保护"
+        if metrics["inference_memory_alert_active"]
+        else "正常"
+    )
     lines = [
         "# 长时间稳定性巡检报告",
         "",
@@ -360,6 +586,13 @@ def run_stability_inspection(
         f"- 线程数: {metrics['thread_count']}",
         f"- FPS: {metrics['fps']:.1f}",
         f"- GPU: {metrics['gpu_summary']}",
+        f"- GPU 指标来源: {metrics['gpu_provider']} / {metrics['gpu_memory_scope']}",
+        f"- GPU 显存: {gpu_memory_text}",
+        f"- GPU 温度: {gpu_temperature_text}",
+        f"- 硬件温控状态: {metrics['thermal_state']}",
+        f"- 推理内存保护: {protection_text}",
+        f"- 压力周期: {metrics['inference_pressure_episode_id'] or '-'}",
+        f"- 缓存清理: {metrics['inference_cleanup_count']}/{metrics['inference_cleanup_attempt_count']} 次成功",
         "",
         "## 风险提醒",
     ]
@@ -374,7 +607,18 @@ def run_stability_inspection(
         checked_at=checked_at,
         uptime_s=float(metrics["uptime_s"]),
         memory_mb=float(metrics["memory_mb"]),
+        cpu_percent=float(metrics["cpu_percent"]),
         gpu_summary=str(metrics["gpu_summary"]),
+        gpu_memory_pct=metrics["gpu_memory_pct"],
+        gpu_temperature_c=metrics["gpu_temperature_c"],
+        gpu_provider=str(metrics["gpu_provider"]),
+        gpu_memory_scope=str(metrics["gpu_memory_scope"]),
+        thermal_state=str(metrics["thermal_state"]),
+        inference_memory_alert_active=bool(metrics["inference_memory_alert_active"]),
+        inference_degraded=bool(metrics["inference_degraded"]),
+        inference_pressure_episode_id=str(metrics["inference_pressure_episode_id"]),
+        inference_cleanup_count=int(metrics["inference_cleanup_count"]),
+        inference_cleanup_attempt_count=int(metrics["inference_cleanup_attempt_count"]),
         fps=float(metrics["fps"]),
         thread_count=int(metrics["thread_count"]),
         error_count=int(metrics["error_count"]),
@@ -396,7 +640,7 @@ def list_stability_inspections(
         if not isinstance(row, dict):
             continue
         try:
-            records.append(StabilityInspectionRecord(**row))
+            records.append(_record_from_row(StabilityInspectionRecord, row))
         except TypeError:
             continue
     return sorted(records, key=lambda item: str(item.checked_at or ""), reverse=True)
@@ -616,13 +860,14 @@ def _build_abnormal_camera_rank(
 
 def _build_release_timeline(records: list[ModelReleaseRecord]) -> list[dict[str, Any]]:
     timeline: list[dict[str, Any]] = []
+    default_operator = resolve_ops_operator()
     for record in records[:10]:
         timeline.append(
             {
                 "time": record.rolled_back_at or record.released_at,
                 "model": Path(record.model_path).name if record.model_path else "-",
                 "stage": "已回滚" if record.rolled_back else record.stage,
-                "approved_by": record.approved_by or record.operator or "系统",
+                "approved_by": record.approved_by or record.operator or default_operator,
                 "signature": record.release_signature or "-",
                 "note": record.rollback_reason if record.rolled_back else record.note,
             }

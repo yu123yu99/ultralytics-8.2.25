@@ -1,10 +1,27 @@
 from types import SimpleNamespace
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLabel, QWidget
 
 from yolov8.gui.main_window.layout_manager import LayoutManager
 from yolov8.gui.widgets.nav_bar import NavBar
 from yolov8.gui.widgets import ops_governance_center_page as page_module
+
+
+def test_dashboard_clears_cards_missing_from_latest_snapshot(qtbot):
+    labels = {}
+    for key in ("sqlite", "issues", "changes", "review", "hotwords"):
+        row = (QLabel("旧标题"), QLabel("99"), QLabel("旧说明"))
+        for label in row:
+            qtbot.addWidget(label)
+        labels[key] = row
+    page = SimpleNamespace(_dashboard_labels=labels)
+    dashboard = SimpleNamespace(cards=[{"标题": "SQLite", "数值": "1", "说明": "正常"}])
+
+    page_module.OpsGovernanceCenterPage._fill_dashboard(page, dashboard)
+
+    assert [label.text() for label in labels["sqlite"]] == ["SQLite", "1", "正常"]
+    for key in ("issues", "changes", "review", "hotwords"):
+        assert [label.text() for label in labels[key]] == ["暂无统计", "-", "本次刷新未返回数据。"]
 
 
 def test_ops_governance_center_page_renders_and_runs_actions(qtbot, monkeypatch, tmp_path):

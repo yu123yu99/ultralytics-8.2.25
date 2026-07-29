@@ -2,7 +2,8 @@
 TensorRT性能调优工具
 提供自动调优、性能分析和最佳配置推荐
 """
-from typing import Dict, Any, List, Tuple, Optional
+from collections.abc import Sequence
+from typing import Any, Dict, List, Optional
 from pathlib import Path
 import logging
 import json
@@ -32,6 +33,7 @@ class TensorRTTuner:
         """
         self.model_path = Path(model_path)
         self.results: List[Dict[str, Any]] = []
+        self.failed_results: List[Dict[str, Any]] = []
         self.best_config: Optional[Dict[str, Any]] = None
     
     def benchmark_config(
@@ -39,7 +41,8 @@ class TensorRTTuner:
         precision: str,
         workspace_gb: int,
         test_image: str,
-        num_runs: int = 100
+        num_runs: int = 100,
+        warmup_runs: int = 10,
     ) -> Dict[str, Any]:
         """
         测试特定配置的性能
@@ -49,6 +52,7 @@ class TensorRTTuner:
             workspace_gb: 工作空间大小
             test_image: 测试图像路径
             num_runs: 运行次数
+            warmup_runs: 预热次数
             
         Returns:
             性能测试结果
@@ -59,7 +63,9 @@ class TensorRTTuner:
             from yolov8.core.tensorrt_support import TensorRTExporter, TensorRTPredictor
             
             # 导出模型
-            engine_path = self.model_path.with_suffix(f'.{precision}.engine')
+            engine_path = self.model_path.with_suffix(
+                f'.{precision}.ws{workspace_gb}.engine'
+            )
             exporter = TensorRTExporter()
             
             export_start = time.perf_counter()
@@ -83,7 +89,7 @@ class TensorRTTuner:
             predictor = TensorRTPredictor(str(engine_path))
             
             # 预热
-            for _ in range(10):
+            for _ in range(warmup_runs):
                 predictor.predict(test_image)
             
             # 正式测试
@@ -108,7 +114,8 @@ class TensorRTTuner:
                 'min_latency_ms': min_latency * 1000,
                 'max_latency_ms': max_latency * 1000,
                 'fps': fps,
-                'engine_size_mb': engine_path.stat().st_size / 1024 / 1024
+                'engine_size_mb': engine_path.stat().st_size / 1024 / 1024,
+                'engine_path': str(engine_path.resolve()),
             }
             
             logger.info(
@@ -131,10 +138,11 @@ class TensorRTTuner:
     def auto_tune(
         self,
         test_image: str,
-        precisions: List[str] = ['fp32', 'fp16'],
-        workspace_sizes: List[int] = [2, 4, 8],
-        num_runs: int = 100
-    ) -> Dict[str, Any]:
+        precisions: Sequence[str] | None = None,
+        workspace_sizes: Sequence[int] | None = None,
+        num_runs: int = 100,
+        warmup_runs: int = 10,
+    ) -> Optional[Dict[str, Any]]:
         """
         自动调优，测试所有配置组合
         
@@ -143,24 +151,45 @@ class TensorRTTuner:
             precisions: 要测试的精度列表
             workspace_sizes: 要测试的工作空间大小列表
             num_runs: 每个配置的运行次数
+            warmup_runs: 每个配置的预热次数
             
         Returns:
             最佳配置
         """
         logger.info("开始自动调优...")
         self.results = []
+        self.failed_results = []
+        precisions_to_test = ("fp32", "fp16") if precisions is None else tuple(precisions)
+        workspaces_to_test = (2, 4, 8) if workspace_sizes is None else tuple(workspace_sizes)
+        if not precisions_to_test:
+            raise ValueError("precisions must not be empty")
+        if not workspaces_to_test:
+            raise ValueError("workspace_sizes must not be empty")
+        if isinstance(num_runs, bool) or int(num_runs) <= 0:
+            raise ValueError("num_runs must be a positive integer")
+        if isinstance(warmup_runs, bool) or int(warmup_runs) < 0:
+            raise ValueError("warmup_runs must be a non-negative integer")
+        normalized_workspaces = []
+        for workspace in workspaces_to_test:
+            if isinstance(workspace, bool) or int(workspace) <= 0:
+                raise ValueError("workspace_sizes must contain positive integers")
+            normalized_workspaces.append(int(workspace))
+        workspaces_to_test = tuple(normalized_workspaces)
         
         # 测试所有组合
-        for precision in precisions:
-            for workspace in workspace_sizes:
+        for precision in precisions_to_test:
+            for workspace in workspaces_to_test:
                 result = self.benchmark_config(
                     precision=precision,
                     workspace_gb=workspace,
                     test_image=test_image,
-                    num_runs=num_runs
+                    num_runs=int(num_runs),
+                    warmup_runs=int(warmup_runs),
                 )
                 if result['success']:
                     self.results.append(result)
+                else:
+                    self.failed_results.append(result)
         
         # 找出最佳配置（基于FPS）
         if self.results:
@@ -182,6 +211,7 @@ class TensorRTTuner:
             'model': str(self.model_path),
             'best_config': self.best_config,
             'all_results': self.results,
+            'failed_results': self.failed_results,
             'summary': self._generate_summary()
         }
         

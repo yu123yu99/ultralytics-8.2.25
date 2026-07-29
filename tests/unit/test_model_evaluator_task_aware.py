@@ -1,7 +1,10 @@
-from pathlib import Path
+import sys
 from types import SimpleNamespace
 
+import pytest
+
 from yolov8.core import evaluator as evaluator_module
+from yolov8.core.evaluator_batch import EvaluationCancelledError
 from yolov8.core.evaluator import ModelEvaluator
 
 
@@ -138,7 +141,20 @@ def test_model_evaluator_resolves_auto_device_before_model_val(tmp_path, monkeyp
     )
 
     assert captured["device"] == "0"
+    assert captured["workers"] == 0
+    assert "save_hybrid" not in captured
     assert result["metrics"]["mAP50"] == 0.1
+
+    captured.clear()
+    ModelEvaluator().evaluate_model(
+        model_path=str(model_path),
+        data_config=str(data_yaml),
+        device="auto",
+        save_hybrid=True,
+        plots=False,
+    )
+
+    assert captured["save_hybrid"] is True
 
 
 def test_model_evaluator_logs_readable_chinese_when_external_validation_fails(tmp_path, monkeypatch):
@@ -150,13 +166,13 @@ def test_model_evaluator_logs_readable_chinese_when_external_validation_fails(tm
 
     class _Logger:
         def info(self, *args, **kwargs):
-            pass
+            return None
 
         def error(self, message):
             errors.append(message)
 
         def debug(self, *args, **kwargs):
-            pass
+            return None
 
     runtime = SimpleNamespace(
         can_val=True,
@@ -193,3 +209,82 @@ def test_model_evaluator_logs_readable_chinese_when_external_validation_fails(tm
     assert result == {}
     assert errors[-1] == "评估失败: external boom"
     assert evaluator._failed_evaluations == 1
+
+
+def test_model_evaluator_compares_classification_models_without_detection_metrics(monkeypatch):
+    evaluator = ModelEvaluator()
+    results = {
+        "a-cls.pt": {
+            "task_type": "classify",
+            "task_label": "图像分类",
+            "primary_metric_label": "Top1",
+            "primary_metric_value": 0.91,
+            "display_metrics": [("Top1", 0.91), ("Top5", 0.98)],
+            "metrics": {"Top1": 0.91, "Top5": 0.98},
+            "speed": {"inference": 5.2},
+        },
+        "b-cls.pt": {
+            "task_type": "classify",
+            "task_label": "图像分类",
+            "primary_metric_label": "Top1",
+            "primary_metric_value": 0.93,
+            "display_metrics": [("Top1", 0.93), ("Top5", 0.99)],
+            "metrics": {"Top1": 0.93, "Top5": 0.99},
+            "speed": {"inference": 6.1},
+        },
+    }
+    evaluator.evaluate_model = lambda model_path, *_args, **_kwargs: results[model_path]
+    monkeypatch.setitem(
+        sys.modules,
+        "yolov8.utils.model_comparison",
+        SimpleNamespace(
+            create_comparison_visualizer=lambda _logger: SimpleNamespace(
+                compare_models_metrics=lambda _result: None,
+                compare_models_radar=lambda _result: None,
+            )
+        ),
+    )
+
+    comparison = evaluator.compare_models(
+        ["a-cls.pt", "b-cls.pt"],
+        data_config="classification-data",
+    )
+
+    assert comparison["summary"]["primary_metric_label"] == "Top1"
+    assert comparison["summary"]["best_primary_metric_model"] == "b-cls.pt"
+    assert comparison["summary"]["fastest_model"] == "a-cls.pt"
+    assert "best_map50" not in comparison["summary"]
+
+
+def test_model_evaluator_comparison_cancels_between_models():
+    evaluator = ModelEvaluator()
+    evaluated = []
+
+    def evaluate(model_path, *_args, **_kwargs):
+        evaluated.append(model_path)
+        return {
+            "task_type": "detect",
+            "primary_metric_label": "mAP50",
+            "primary_metric_value": 0.5,
+            "display_metrics": [("mAP50", 0.5)],
+            "metrics": {"mAP50": 0.5, "mAP50-95": 0.4},
+            "speed": {"inference": 2.0},
+        }
+
+    evaluator.evaluate_model = evaluate
+
+    with pytest.raises(EvaluationCancelledError):
+        evaluator.compare_models(
+            ["first.pt", "second.pt"],
+            should_cancel=lambda: bool(evaluated),
+        )
+
+    assert evaluated == ["first.pt"]
+
+
+def test_model_evaluator_comparison_rejects_empty_model_result():
+    evaluator = ModelEvaluator()
+    evaluator.evaluate_model = lambda *_args, **_kwargs: {}
+
+    with pytest.raises(RuntimeError, match="评估未返回有效结果"):
+        evaluator.compare_models(["first.pt", "second.pt"])

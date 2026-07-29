@@ -10,7 +10,7 @@ import torch
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.utils.yolo_ecosystem_detect_smoke import ensure_ecosystem_detect_smoke_weights
-from yolov8.utils.yolo_family_adapter import build_model_profile, load_yolo_family_model
+from yolov8.utils.yolo_family_adapter import load_yolo_family_model
 from yolov8.utils.yolo_nas_smoke import ensure_yolo_nas_smoke_weights
 from yolov8.utils.yolo_ppyoloe_smoke import ensure_ppyoloe_smoke_weights
 

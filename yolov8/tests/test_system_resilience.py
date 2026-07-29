@@ -2,6 +2,7 @@
 """
 yolov8/tests/test_system_resilience.py — 系统并发与容灾集成测试
 """
+
 import time
 import pytest
 import threading
@@ -13,13 +14,15 @@ from yolov8.utils.position_3d_estimator import StereoDepthEstimator
 from yolov8.vlm.llava_backend import LLaVABackend
 from yolov8.core.vlm_rule_engine import VLMRuleEngine, VLMRule
 
+
 def test_inference_gateway_memory_breaker():
     """测试推理网关内存熔断熔断自保护机制"""
     gateway = InferenceGateway.instance()
 
-    with patch.object(gateway, "_max_sys_mem_pct", 92.0), \
-         patch.object(gateway, "_max_gpu_mem_pct", 90.0):
-
+    with (
+        patch.object(gateway, "_max_sys_mem_pct", 92.0),
+        patch.object(gateway, "_max_gpu_mem_pct", 90.0),
+    ):
         # 模拟内存使用率超限
         with patch("psutil.virtual_memory") as mock_mem:
             mock_mem.return_value.percent = 99.0
@@ -28,10 +31,14 @@ def test_inference_gateway_memory_breaker():
             assert "SYSTEM MELTDOWN" in str(exc_info.value)
 
         # 模拟 GPU 显存使用率超限
-        with patch("psutil.virtual_memory") as mock_mem, \
-             patch("torch.cuda.is_available", return_value=True), \
-             patch("torch.cuda.current_device", return_value=0), \
-             patch("torch.cuda.mem_get_info", return_value=(100 * 1024**2, 1000 * 1024**2)):
+        with (
+            patch("psutil.virtual_memory") as mock_mem,
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.current_device", return_value=0),
+            patch(
+                "torch.cuda.mem_get_info", return_value=(100 * 1024**2, 1000 * 1024**2)
+            ),
+        ):
             mock_mem.return_value.percent = 50.0  # 保证系统内存正常
             # 显存被占用了 900M/1000M = 90% (等于或超过配置的 max_gpu_mem_pct=90.0)
             with pytest.raises(RuntimeError) as exc_info:
@@ -48,9 +55,9 @@ def test_inference_gateway_concurrency_lock():
     def slow_predict(source, **kwargs):
         time.sleep(0.1)
         return "result"
+
     engine_mock._execute_predict_original = slow_predict
 
-    active_threads = []
     execution_start_times = []
 
     def worker():
@@ -97,7 +104,10 @@ def test_llava_backend_quantization_and_mock_fallback():
     backend = LLaVABackend()
 
     # 模拟导入失败或未搭载 CUDA
-    with patch("transformers.AutoProcessor.from_pretrained", side_effect=ImportError("No module named transformers")):
+    with patch(
+        "transformers.AutoProcessor.from_pretrained",
+        side_effect=ImportError("No module named transformers"),
+    ):
         backend.load_model(precision="int4")
         assert backend.model == "MockLocalLLaVAInstance"
 
@@ -119,11 +129,10 @@ def test_vlm_engine_conservative_fallback():
         base_class="person",
         base_min_conf=0.3,
         vlm_prompt="是否有越界人员",
-        expected_keyword="是"
+        expected_keyword="是",
     )
 
     # 注入一个 modbus 动作，验证它在崩溃时是否依然被强制执行
-    action_mock = MagicMock()
     rule.industrial_actions = [{"type": "mock_action"}]
     engine.register_rule(rule)
 
@@ -131,10 +140,11 @@ def test_vlm_engine_conservative_fallback():
     vlm_manager_mock = MagicMock()
     vlm_manager_mock.analyze.side_effect = RuntimeError("VLM Server Timeout")
 
-    with patch.object(engine, "_get_vlm", return_value=vlm_manager_mock), \
-         patch("pathlib.Path.exists", return_value=True), \
-         patch.object(engine, "_execute_industrial_actions") as mock_actions:
-
+    with (
+        patch.object(engine, "_get_vlm", return_value=vlm_manager_mock),
+        patch("pathlib.Path.exists", return_value=True),
+        patch.object(engine, "_execute_industrial_actions") as mock_actions,
+    ):
         # 触发 VLM 验证
         engine._vlm_verify_and_act(rule, "dummy.jpg", cam_id=0)
 
@@ -150,20 +160,24 @@ def test_self_healing_circuit_breaker():
     from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
 
     thread_id = "test_flaky_rtsp_thread"
-    
+
     # 模拟配置：允许 180 秒内最多重启 2 次
-    with patch.object(self_healing_manager, "_cfg_get", side_effect=lambda key, default: {
-        "self_healing.thread.enabled": True,
-        "self_healing.thread.heartbeat_timeout_sec": 0.1,  # 秒级超时
-        "self_healing.thread.max_restarts_window_sec": 180.0,
-        "self_healing.thread.max_restarts_count": 2
-    }.get(key, default)):
-        
+    with patch.object(
+        self_healing_manager,
+        "_cfg_get",
+        side_effect=lambda key, default: {
+            "self_healing.thread.enabled": True,
+            "self_healing.thread.heartbeat_timeout_sec": 0.1,  # 秒级超时
+            "self_healing.thread.max_restarts_window_sec": 180.0,
+            "self_healing.thread.max_restarts_count": 2,
+        }.get(key, default),
+    ):
         restart_calls = 0
+
         def fake_restart_callback():
             nonlocal restart_calls
             restart_calls += 1
-            
+
         self_healing_manager.register_healing_callback(thread_id, fake_restart_callback)
         self_healing_manager.fused_threads.discard(thread_id)
         self_healing_manager.restart_history.pop(thread_id, None)
@@ -173,9 +187,9 @@ def test_self_healing_circuit_breaker():
             self_healing_manager.heartbeats[thread_id] = {
                 "timestamp": time.time() - 10.0,
                 "thread_obj": None,
-                "metadata": {}
+                "metadata": {},
             }
-            
+
             # 第一次检测卡死，触发重启自愈
             res = self_healing_manager.monitor_and_heal_threads()
             assert restart_calls == 1
@@ -184,7 +198,7 @@ def test_self_healing_circuit_breaker():
 
             # 2. 模拟线程重启后依然没有正常跳动，再次过期
             self_healing_manager.heartbeats[thread_id]["timestamp"] = time.time() - 10.0
-            
+
             # 第二次检测卡死，触发重启自愈
             res = self_healing_manager.monitor_and_heal_threads()
             assert restart_calls == 2
@@ -194,7 +208,7 @@ def test_self_healing_circuit_breaker():
             # 3. 第三次卡死，此时应该触发熔断 (超出 max_restarts_count=2)
             self_healing_manager.heartbeats[thread_id]["timestamp"] = time.time() - 10.0
             res = self_healing_manager.monitor_and_heal_threads()
-            
+
             # 重启回调不会再被执行 (restart_calls 依然是 2)
             assert restart_calls == 2
             assert thread_id not in res["healed_threads"]
@@ -204,7 +218,7 @@ def test_self_healing_circuit_breaker():
             # 4. 测试重置熔断器
             self_healing_manager.reset_circuit_breaker(thread_id)
             assert thread_id not in self_healing_manager.fused_threads
-            
+
             # 重置后，第四次卡死就可以再次成功执行一次自愈
             self_healing_manager.heartbeats[thread_id]["timestamp"] = time.time() - 10.0
             res = self_healing_manager.monitor_and_heal_threads()
@@ -223,14 +237,14 @@ def test_cluster_ha_failover_limits():
     from yolov8.core.cluster_task_engine import TaskSpec
 
     controller = ClusterHAController.instance()
-    
+
     # 注入测试专属 HA 配置参数
     controller._cpu_weight = 0.4
     controller._gpu_weight = 0.6
     controller._assigned_task_weight = 30.0
     controller._max_gpu_temp_limit = 85.0
     controller._reassign_cooldown = 0.1  # 极短冷却
-    
+
     # 模拟两个节点信息：
     # 节点 A (ip="192.168.1.100"): GPU 温度高 (88.0°C)，但空闲 (cpu=10%, gpu=10%) -> 超温熔断规避
     # 节点 B (ip="192.168.1.101"): GPU 温度低 (60.0°C)，空闲 (cpu=20%, gpu=20%) -> 应该选为首选
@@ -241,7 +255,7 @@ def test_cluster_ha_failover_limits():
             "status": "ONLINE",
             "cpu_pct": 10.0,
             "gpu_pct": 10.0,
-            "gpu_temp": 88.0
+            "gpu_temp": 88.0,
         },
         "node_b": {
             "ip": "192.168.1.101",
@@ -249,48 +263,53 @@ def test_cluster_ha_failover_limits():
             "status": "ONLINE",
             "cpu_pct": 20.0,
             "gpu_pct": 20.0,
-            "gpu_temp": 60.0
-        }
+            "gpu_temp": 60.0,
+        },
     }
-    
-    with patch.object(controller.discovery, "get_nodes", return_value=mock_nodes), \
-         patch("yolov8.core.cluster_task_engine.ClusterMasterClient.send_task") as mock_send, \
-         patch("yolov8.core.cluster_task_engine.ClusterMasterClient.stop_task") as mock_stop:
-        
+
+    client_class = controller._dispatch_task_to_node.__func__.__globals__[
+        "ClusterMasterClient"
+    ]
+    with (
+        patch.object(controller.discovery, "get_nodes", return_value=mock_nodes),
+        patch.object(client_class, "send_task") as mock_send,
+        patch.object(client_class, "stop_task") as mock_stop,
+    ):
         # 注册一个需要 GPU 设备的任务
         spec = TaskSpec(
             task_id="test_ha_task",
             source="rtsp://dummy",
             model_path="dummy.pt",
-            device="0"  # 需要GPU
+            device="0",  # 需要GPU
         )
-        
+
         controller._active_tasks.clear()
         controller._task_cooldowns.clear()
-        
+
         controller.register_task(spec)
-        
+
         # 第一次执行 checks：由于未分配，自动寻找节点 B（因为节点 A GPU 温度过高触发熔断规避）
         controller._run_ha_checks()
-        
+
         # 确认选定了节点 B
         task_info = controller._active_tasks["test_ha_task"]
         assert task_info["assigned_ip"] == "192.168.1.101"
         assert task_info["is_active"] is True
         mock_send.assert_called_once()
-        
+
         # 2. 模拟网络异常派发失败
         mock_send.reset_mock()
         mock_send.side_effect = RuntimeError("Socket connection failed")
-        
+
         # 标记为掉线重分配状态
         task_info["assigned_ip"] = None
         task_info["is_active"] = False
         time.sleep(0.15)  # 稍微等待超过冷却时间
-        
+
         # 第二次执行 checks：由于 send 抛出异常，应该捕获并将状态重置，防止进入僵尸 Active 态
         controller._run_ha_checks()
-        
+
         # 状态应该仍被重置为 None / False (即表示分发失败)
         assert task_info["assigned_ip"] is None
         assert task_info["is_active"] is False
+        mock_stop.assert_not_called()

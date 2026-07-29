@@ -4,7 +4,9 @@
 
 import logging
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 try:
     from ultralytics import YOLO
+
     from yolov8.optimization.optimizer import ModelOptimizer
     from yolov8.utils.config import ConfigManager
 
@@ -53,10 +56,23 @@ class TestModelOptimizer(unittest.TestCase):
         cls.logger = logging.getLogger("test")
         cls.logger.setLevel(logging.INFO)
         cls.config = ConfigManager()
-        cls.model_path = _find_model_path()
+        source_model_path = _find_model_path()
+        cls._model_temp_dir = None
+        cls.model_path = None
+
+        if source_model_path is not None:
+            cls._model_temp_dir = tempfile.TemporaryDirectory()
+            staged_model_path = Path(cls._model_temp_dir.name) / Path(source_model_path).name
+            shutil.copy2(source_model_path, staged_model_path)
+            cls.model_path = str(staged_model_path)
 
         if cls.model_path is None:
             cls.logger.warning("未找到可用的模型文件，部分测试将跳过")
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._model_temp_dir is not None:
+            cls._model_temp_dir.cleanup()
 
     def setUp(self):
         if self.model_path is None:
@@ -89,20 +105,18 @@ class TestModelOptimizer(unittest.TestCase):
     def test_export_onnx(self):
         optimizer = ModelOptimizer(self.model_path, logger=self.logger, config_manager=self.config)
 
-        try:
-            onnx_path = optimizer.export_onnx(imgsz=320)
-            self.assertIsInstance(onnx_path, str)
-        except Exception as exc:
-            self.logger.warning("ONNX 导出测试失败（可能是依赖问题）: %s", exc)
+        onnx_path = optimizer.export_onnx(imgsz=320)
 
-    def test_optimize_for_device_auto(self):
+        self.assertEqual(Path(onnx_path).suffix.lower(), ".onnx")
+        self.assertTrue(Path(onnx_path).is_file())
+
+    def test_optimize_for_device_cpu(self):
         optimizer = ModelOptimizer(self.model_path, logger=self.logger, config_manager=self.config)
 
-        try:
-            optimized_path = optimizer.optimize_for_device("auto", auto_detect=True)
-            self.assertIsInstance(optimized_path, str)
-        except Exception as exc:
-            self.logger.warning("设备优化测试失败（可能是依赖问题）: %s", exc)
+        optimized_path = optimizer.optimize_for_device("cpu", auto_detect=False)
+
+        self.assertEqual(Path(optimized_path).suffix.lower(), ".onnx")
+        self.assertTrue(Path(optimized_path).is_file())
 
 
 if __name__ == "__main__":

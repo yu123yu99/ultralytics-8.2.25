@@ -88,7 +88,7 @@ def _make_header(self) -> QWidget:
     icon.setFixedSize(36, 36)
     icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
     icon.setStyleSheet(
-        f"background: rgba(139,92,246,0.2); border-radius: 8px; font-size: 18px;"
+        "background: rgba(139,92,246,0.2); border-radius: 8px; font-size: 18px;"
     )
     layout.addWidget(icon)
 

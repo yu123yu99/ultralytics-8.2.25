@@ -347,7 +347,8 @@ def generate_shape_only_dataset(
             if nz is not None and len(nz) > 10:
                 x1, y1, bw, bh = cv2.boundingRect(nz)
                 x2, y2 = x1 + bw, y1 + bh
-                bw = x2 - x1; bh = y2 - y1
+                bw = x2 - x1
+                bh = y2 - y1
                 if bw > 15 and bh > 15:
                     labels.append(
                         f"{class_id} "
@@ -376,8 +377,10 @@ def generate_shape_only_dataset(
                 parts = lb.split()
                 cid   = int(parts[0])
                 cx_n, cy_n, bw_n, bh_n = map(float, parts[1:])
-                ix = int(cx_n * img_size); iy = int(cy_n * img_size)
-                iw = int(bw_n * img_size); ih = int(bh_n * img_size)
+                ix = int(cx_n * img_size)
+                iy = int(cy_n * img_size)
+                iw = int(bw_n * img_size)
+                ih = int(bh_n * img_size)
                 cv2.rectangle(vis,
                                (ix - iw // 2, iy - ih // 2),
                                (ix + iw // 2, iy + ih // 2),

@@ -76,3 +76,69 @@ def test_incremental_train_page_eval_done_updates_summary(qtbot, monkeypatch):
     assert "性能稳定" in text
     assert "#10B981" in page._eval_result_lbl.styleSheet()
     assert notifications[-1] == ("遗忘率: 1.4% | 稳定", "OK")
+
+
+def test_forgetting_evaluation_stops_when_updated_model_cannot_load(monkeypatch):
+    from yolov8.core import incremental_train
+    from ultralytics import YOLO
+
+    class Trainer:
+        def __init__(self):
+            self.evaluated = False
+
+        def evaluate_forgetting(self, **_kwargs):
+            self.evaluated = True
+            return {}
+
+    trainer = Trainer()
+    monkeypatch.setattr(incremental_train, "create_incremental_trainer", lambda **_kwargs: trainer)
+    monkeypatch.setattr(YOLO, "__init__", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("bad model")))
+    thread = incremental_train_page_module._ForgettingEvalThread("base.pt", "bad.pt", "data.yaml")
+    errors = []
+    completed = []
+    thread.error_occurred.connect(errors.append)
+    thread.finished_ok.connect(completed.append)
+
+    thread.run()
+
+    assert errors and "Unable to load updated model" in errors[0]
+    assert completed == []
+    assert trainer.evaluated is False
+
+
+def test_incremental_thread_emits_error_when_core_training_fails(monkeypatch):
+    from yolov8.core import incremental_train
+
+    class Trainer:
+        def __init__(self):
+            self.cleaned = False
+
+        def train_incremental(self, **_kwargs):
+            return {"success": False, "error": "baseline evaluation failed"}
+
+        def get_statistics(self):
+            raise AssertionError("failed training must not be reported as completed")
+
+        def cleanup(self):
+            self.cleaned = True
+
+    trainer = Trainer()
+    monkeypatch.setattr(incremental_train, "create_incremental_trainer", lambda **_kwargs: trainer)
+    thread = incremental_train_page_module._IncrementalThread(
+        "base.pt",
+        "data.yaml",
+        1,
+        1,
+        0.001,
+        False,
+    )
+    errors = []
+    completed = []
+    thread.error_occurred.connect(errors.append)
+    thread.finished_ok.connect(completed.append)
+
+    thread.run()
+
+    assert errors == ["baseline evaluation failed"]
+    assert completed == []
+    assert trainer.cleaned is True
