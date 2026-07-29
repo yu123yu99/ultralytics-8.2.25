@@ -23,7 +23,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from yolov8.utils.inference_config import build_inference_params
@@ -42,11 +42,11 @@ def _load_clip(model_name: str = "openai/clip-vit-base-patch32"):
         model = CLIPModel.from_pretrained(model_name)
         model.eval()
         return model, processor
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "请先安装 transformers: pip install transformers Pillow\n"
             "若网络受限，请在联网机器下载后拷贝模型至本地并修改 config.yaml 中的 vlm.clip_model_name。"
-        )
+        ) from exc
 
 
 def _load_faiss():
@@ -54,11 +54,11 @@ def _load_faiss():
     try:
         import faiss
         return faiss
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "请先安装 faiss: pip install faiss-cpu\n"
             "有 NVIDIA GPU 时推荐: pip install faiss-gpu"
-        )
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -145,8 +145,8 @@ class SemanticSearchEngine:
                 device = build_inference_params(cfg)["device"]
                 if device == "auto":
                     device = self._auto_device()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load semantic-search configuration; using supplied defaults: %s", exc)
 
         self._index_dir = Path(index_dir)
         self._index_dir.mkdir(parents=True, exist_ok=True)
@@ -392,7 +392,7 @@ class SemanticSearchEngine:
         distances, indices = idx.search(query, actual_k)
 
         results = []
-        for dist, faiss_idx in zip(distances[0], indices[0]):
+        for dist, faiss_idx in zip(distances[0], indices[0], strict=True):
             if faiss_idx < 0:
                 continue
             # FAISS inner product on L2-normalized vectors = cosine similarity

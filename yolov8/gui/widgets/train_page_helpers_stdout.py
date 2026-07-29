@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from yolov8.gui.widgets.train_page_helpers_common import *  # noqa: F403
+from yolov8.gui.widgets.train_page_helpers_common import Signal, _ANSI_RE, io
 
 class _StdoutCapture(io.TextIOBase):
     """

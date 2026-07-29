@@ -55,10 +55,17 @@ class CPUDetector(BaseDeviceDetector):
                             break
             elif platform.system() == 'Windows':
                 import subprocess
-                result = subprocess.run(
-                    ['wmic', 'cpu', 'get', 'name'],
+
+                from yolov8.utils.common.process_utils import resolve_executable
+
+                wmic = resolve_executable(
+                    "wmic", windows_system_subdir="System32/wbem"
+                )
+                result = subprocess.run(  # noqa: S603 - trusted Windows utility
+                    [wmic, 'cpu', 'get', 'name'],
                     capture_output=True,
-                    text=True
+                    text=True,
+                    check=False,
                 )
                 if result.returncode == 0:
                     lines = result.stdout.strip().split('\n')

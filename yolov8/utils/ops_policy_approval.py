@@ -27,7 +27,6 @@ from yolov8.utils.ops_policy_reporting import _write_ops_policy_approval_report
 from yolov8.utils.ops_policy_runtime import _sync_ops_policy_inbox
 from yolov8.utils.ops_policy_storage import (
     _list_policy_records,
-    _policy_path,
     _read_policy_rows,
     _write_policy_rows,
 )
@@ -47,7 +46,6 @@ def _create_ops_policy_approval_from_preview_impl(
     preview = next((item for item in previews if item.preview_id == preview_id), None)
     if preview is None:
         raise KeyError(f"未找到策略审批预演：{preview_id}")
-    path = _policy_path(root)
     rows = _read_policy_rows(root, "approvals")
     payload: dict[str, Any] | None = None
     target_index = -1
@@ -143,7 +141,6 @@ def _approve_ops_policy_approval_impl(
     conclusion: str = "",
 ) -> OpsPolicyApprovalRecord:
     root = _hub._get_project_root(project_root)
-    path = _policy_path(root)
     rows = _read_policy_rows(root, "approvals")
     payload: dict[str, Any] | None = None
     target_index = -1
@@ -215,7 +212,6 @@ def _reject_ops_policy_approval_impl(
     reason: str = "",
 ) -> OpsPolicyApprovalRecord:
     root = _hub._get_project_root(project_root)
-    path = _policy_path(root)
     rows = _read_policy_rows(root, "approvals")
     payload: dict[str, Any] | None = None
     target_index = -1

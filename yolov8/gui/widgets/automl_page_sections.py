@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QStyle,
     QTextEdit,
     QVBoxLayout,
 )
@@ -53,22 +54,28 @@ def _build_left_panel(self) -> QFrame:
     self._model_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
     )
-    btn_model = QPushButton("浏览")
-    btn_model.setObjectName("BtnSecondary")
-    btn_model.setFixedWidth(52)
-    btn_model.clicked.connect(self._choose_model)
-    layout.addLayout(_row("模型权重:", self._model_lbl, btn_model))
+    self._btn_model_browse = _browse_button(
+        self,
+        "选择模型权重文件",
+        self._choose_model,
+    )
+    layout.addLayout(
+        _row("模型权重:", self._model_lbl, self._btn_model_browse)
+    )
 
     self._data_lbl = QLabel("未选择")
     self._data_lbl.setObjectName("SecondaryText")
     self._data_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
     )
-    btn_data = QPushButton("浏览")
-    btn_data.setObjectName("BtnSecondary")
-    btn_data.setFixedWidth(52)
-    btn_data.clicked.connect(self._choose_data)
-    layout.addLayout(_row("数据集 YAML:", self._data_lbl, btn_data))
+    self._btn_data_browse = _browse_button(
+        self,
+        "选择数据集配置文件",
+        self._choose_data,
+    )
+    layout.addLayout(
+        _row("数据集 YAML:", self._data_lbl, self._btn_data_browse)
+    )
 
     self._strategy_combo = QComboBox()
     for label, value in _STRATEGIES:
@@ -169,6 +176,23 @@ def _row(label_text: str, content, button) -> QHBoxLayout:
     inner.addWidget(button)
     row.addLayout(inner, 1)
     return row
+
+
+def _browse_button(owner, accessible_name: str, callback) -> QPushButton:
+    button = QPushButton()
+    button.setObjectName("BtnSecondary")
+    button.setFixedWidth(
+        get_gui_int_default("automl_page.browse_button_width_px")
+    )
+    button.setIcon(
+        owner.style().standardIcon(
+            QStyle.StandardPixmap.SP_DialogOpenButton
+        )
+    )
+    button.setToolTip(accessible_name)
+    button.setAccessibleName(accessible_name)
+    button.clicked.connect(callback)
+    return button
 
 
 def install_automl_page_sections(page_cls) -> None:

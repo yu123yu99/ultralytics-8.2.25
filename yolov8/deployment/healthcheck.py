@@ -1,209 +1,245 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-生产级健康探针服务 (healthcheck.py)
-由部署智能体维护 — 严禁引入模型推理或训练逻辑
-
-提供两个标准 Kubernetes/Docker 探针端点：
-  - GET /healthz   → Liveness Probe：服务进程是否存活
-  - GET /readyz    → Readiness Probe：服务是否准备好接受流量（模型已加载、显存正常）
-  - GET /metrics   → 轻量的 Prometheus 格式监控指标
-
-可作为独立 FastAPI 路由集成到主 API 服务器，也可独立运行。
-
-集成方式（推荐）：
-    from yolov8.deployment.healthcheck import health_router
-    app.include_router(health_router)
-"""
+"""Framework-neutral liveness, readiness, and Prometheus health probes."""
 
 from __future__ import annotations
 
 import logging
-import time
 import math
+import time
 from typing import Any, Dict
+
+from yolov8.deployment.healthcheck_config import (
+    HealthCheckConfig,
+    resolve_healthcheck_config,
+)
+from yolov8.utils.common.env_config import config as _global_cfg
 
 logger = logging.getLogger(__name__)
 
 
-def _bounded_float(value: Any, default: float, minimum: float, maximum: float) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(number):
-        return default
-    return max(minimum, min(maximum, number))
-
-
 def _non_negative_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
     except (TypeError, ValueError):
         return default
-    return max(0, number)
+    if number < 0 or isinstance(value, float) and not value.is_integer():
+        return default
+    return number
 
-# ---------------------------------------------------------------------------
-# 核心健康检查逻辑（与框架解耦，可独立测试）
-# ---------------------------------------------------------------------------
+
+def _finite_metric(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
 
 class HealthInspector:
-    """
-    运行时健康状态检查器。
-
-    检查项目：
-      - GPU 显存可用性（有显卡时）
-      - 系统内存使用率
-      - ModelService 中活跃模型槽位数量
-    """
+    """Collect lightweight runtime health without executing model inference."""
 
     def __init__(self, cfg: Any = None) -> None:
-        self._cfg = cfg
-        self._start_time: float = time.time()
+        self._cfg = cfg if cfg is not None else _global_cfg
+        self._settings: HealthCheckConfig = resolve_healthcheck_config(self._cfg)
+        self._started_at = time.monotonic()
 
     def liveness(self) -> Dict[str, Any]:
-        """
-        Liveness 探针：服务进程是否存活。
-        只要能回应就是存活，无需深度检查。
-        """
+        """Report whether the process can respond."""
         return {
             "status": "alive",
-            "uptime_sec": round(time.time() - self._start_time, 1),
+            "uptime_sec": self._uptime_sec(),
         }
 
     def readiness(self) -> Dict[str, Any]:
-        """
-        Readiness 探针：服务是否就绪可接受请求。
-        会检查模型是否已加载、内存是否正常。
-        """
-        checks: Dict[str, Any] = {}
-        all_pass = True
-
-        # 检查 1：GPU 显存
+        """Report whether runtime resources are ready to accept traffic."""
         gpu_info = self._check_gpu()
-        checks["gpu"] = gpu_info
-        if not gpu_info.get("ok", True):
-            all_pass = False
-
-        # 检查 2：系统内存
-        mem_info = self._check_memory()
-        checks["memory"] = mem_info
-        if not mem_info.get("ok", True):
-            all_pass = False
-
-        # 检查 3：ModelService 模型槽位
+        memory_info = self._check_memory()
         model_info = self._check_model_service()
-        checks["model_service"] = model_info
-        if model_info.get("ready_slots", 0) <= 0:
-            all_pass = False
-
+        model_ready = (
+            model_info.get("ready_slots", 0) > 0
+            or not self._settings.require_ready_model
+        )
+        ready = bool(
+            gpu_info.get("ok", False)
+            and memory_info.get("ok", False)
+            and model_ready
+        )
         return {
-            "status": "ready" if all_pass else "degraded",
-            "checks": checks,
-            "uptime_sec": round(time.time() - self._start_time, 1),
+            "status": "ready" if ready else "degraded",
+            "checks": {
+                "gpu": gpu_info,
+                "memory": memory_info,
+                "model_service": model_info,
+            },
+            "uptime_sec": self._uptime_sec(),
         }
 
     def metrics(self) -> str:
-        """
-        返回 Prometheus 格式的轻量监控指标文本。
-        """
-        lines = []
-        uptime = round(time.time() - self._start_time, 1)
-        lines.append(f"# HELP yolov8_uptime_seconds Service uptime in seconds")
-        lines.append(f"# TYPE yolov8_uptime_seconds gauge")
-        lines.append(f"yolov8_uptime_seconds {uptime}")
+        """Return metrics in the Prometheus text exposition format."""
+        lines = [
+            "# HELP yolov8_uptime_seconds Service uptime in seconds",
+            "# TYPE yolov8_uptime_seconds gauge",
+            f"yolov8_uptime_seconds {self._uptime_sec()}",
+        ]
 
         gpu = self._check_gpu()
-        if "available_gb" in gpu:
-            lines.append(f"# HELP yolov8_gpu_memory_available_gb Available GPU memory in GB")
-            lines.append(f"# TYPE yolov8_gpu_memory_available_gb gauge")
-            lines.append(f"yolov8_gpu_memory_available_gb {gpu['available_gb']:.2f}")
+        self._append_health_metric(lines, "gpu", bool(gpu.get("ok", False)))
+        gpu_available = _finite_metric(gpu.get("available_gb"))
+        if gpu_available is not None:
+            lines.extend(
+                [
+                    "# HELP yolov8_gpu_memory_available_gb Available GPU memory in GB",
+                    "# TYPE yolov8_gpu_memory_available_gb gauge",
+                    f"yolov8_gpu_memory_available_gb {gpu_available:.2f}",
+                ]
+            )
 
-        mem = self._check_memory()
-        if "used_pct" in mem:
-            lines.append(f"# HELP yolov8_memory_used_percent System memory usage percent")
-            lines.append(f"# TYPE yolov8_memory_used_percent gauge")
-            lines.append(f"yolov8_memory_used_percent {mem['used_pct']:.1f}")
+        memory = self._check_memory()
+        self._append_health_metric(lines, "memory", bool(memory.get("ok", False)))
+        memory_used = _finite_metric(memory.get("used_pct"))
+        if memory_used is not None:
+            lines.extend(
+                [
+                    "# HELP yolov8_memory_used_percent System memory usage percent",
+                    "# TYPE yolov8_memory_used_percent gauge",
+                    f"yolov8_memory_used_percent {memory_used:.1f}",
+                ]
+            )
 
         model = self._check_model_service()
-        lines.append(f"# HELP yolov8_model_slots_ready Number of ready model slots")
-        lines.append(f"# TYPE yolov8_model_slots_ready gauge")
-        lines.append(f"yolov8_model_slots_ready {model.get('ready_slots', 0)}")
-
+        total_slots = _non_negative_int(model.get("total_slots"), 0)
+        ready_slots = _non_negative_int(model.get("ready_slots"), 0)
+        lines.extend(
+            [
+                "# HELP yolov8_model_slots_total Number of registered model slots",
+                "# TYPE yolov8_model_slots_total gauge",
+                f"yolov8_model_slots_total {total_slots}",
+                "# HELP yolov8_model_slots_ready Number of ready model slots",
+                "# TYPE yolov8_model_slots_ready gauge",
+                f"yolov8_model_slots_ready {ready_slots}",
+            ]
+        )
         return "\n".join(lines) + "\n"
 
-    # ------------------------------------------------------------------
-    # 私有检查逻辑
-    # ------------------------------------------------------------------
+    def _uptime_sec(self) -> float:
+        return round(max(0.0, time.monotonic() - self._started_at), 1)
+
+    @staticmethod
+    def _append_health_metric(lines: list[str], resource: str, ok: bool) -> None:
+        metric = f"yolov8_{resource}_health"
+        lines.extend(
+            [
+                f"# HELP {metric} Whether the {resource} health check passes",
+                f"# TYPE {metric} gauge",
+                f"{metric} {1 if ok else 0}",
+            ]
+        )
 
     def _check_gpu(self) -> Dict[str, Any]:
         try:
             import torch
+
             if not torch.cuda.is_available():
-                return {"ok": True, "device": "cpu", "note": "No GPU, running on CPU"}
-            free, total = torch.cuda.mem_get_info(0)
-            free_gb = free / (1024 ** 3)
-            total_gb = total / (1024 ** 3)
-            used_pct = (1 - free / total) * 100
+                return {
+                    "ok": True,
+                    "device": "cpu",
+                    "note": "CUDA is unavailable; GPU memory check is not required",
+                }
 
-            oom_threshold = 1.0
-            if self._cfg:
-                try:
-                    oom_threshold = _bounded_float(
-                        self._cfg.get("api.oom_memory_threshold_gb", 1.0),
-                        1.0,
-                        0.0,
-                        float("inf"),
-                    )
-                except Exception:
-                    oom_threshold = 1.0
+            index = self._settings.gpu_device_index
+            free, total = torch.cuda.mem_get_info(index)
+            free_gb = float(free) / (1024**3)
+            total_gb = float(total) / (1024**3)
+            if (
+                not math.isfinite(free_gb)
+                or not math.isfinite(total_gb)
+                or total_gb <= 0
+                or free_gb < 0
+                or free_gb > total_gb
+            ):
+                raise ValueError("CUDA returned invalid memory statistics")
 
-            ok = free_gb >= oom_threshold
+            threshold = self._settings.gpu_memory_threshold_gb
+            ok = free_gb >= threshold
             return {
                 "ok": ok,
-                "device": torch.cuda.get_device_name(0),
+                "device": str(torch.cuda.get_device_name(index)),
+                "device_index": index,
                 "available_gb": round(free_gb, 2),
                 "total_gb": round(total_gb, 2),
-                "used_pct": round(used_pct, 1),
-                "warning": None if ok else f"可用显存 {free_gb:.1f}GB 低于阈值 {oom_threshold}GB",
+                "used_pct": round((1.0 - free_gb / total_gb) * 100.0, 1),
+                "threshold_gb": threshold,
+                "warning": (
+                    None
+                    if ok
+                    else f"Available GPU memory {free_gb:.1f}GB is below {threshold}GB"
+                ),
             }
         except Exception as exc:
-            return {"ok": True, "note": f"GPU 检查跳过: {exc}"}
+            logger.warning("GPU health check failed: %s", exc)
+            return {
+                "ok": False,
+                "note": f"GPU health check failed: {type(exc).__name__}: {exc}",
+            }
 
     def _check_memory(self) -> Dict[str, Any]:
         try:
             import psutil
-            vm = psutil.virtual_memory()
-            used_pct = vm.percent
-            threshold_pct = 90.0
-            if self._cfg:
-                try:
-                    threshold_pct = _bounded_float(
-                        self._cfg.get("api.memory_usage_threshold_pct", 90.0),
-                        90.0,
-                        0.0,
-                        100.0,
-                    )
-                except Exception:
-                    threshold_pct = 90.0
-            ok = used_pct < threshold_pct
+
+            memory = psutil.virtual_memory()
+            used_pct = float(memory.percent)
+            available_gb = float(memory.available) / (1024**3)
+            if (
+                not math.isfinite(used_pct)
+                or not 0.0 <= used_pct <= 100.0
+                or not math.isfinite(available_gb)
+                or available_gb < 0.0
+            ):
+                raise ValueError("psutil returned invalid memory statistics")
+
+            threshold = self._settings.memory_usage_threshold_pct
+            ok = used_pct < threshold
             return {
                 "ok": ok,
                 "used_pct": round(used_pct, 1),
-                "available_gb": round(vm.available / (1024 ** 3), 2),
-                "threshold_pct": round(threshold_pct, 1),
-                "warning": None if ok else f"系统内存使用率 {used_pct:.0f}% 过高",
+                "available_gb": round(available_gb, 2),
+                "threshold_pct": threshold,
+                "warning": (
+                    None
+                    if ok
+                    else f"System memory usage {used_pct:.0f}% reached {threshold}%"
+                ),
             }
-        except ImportError:
-            return {"ok": True, "note": "psutil 未安装，跳过内存检查"}
         except Exception as exc:
-            return {"ok": True, "note": f"Memory 检查跳过: {exc}"}
+            logger.warning("System memory health check failed: %s", exc)
+            return {
+                "ok": False,
+                "note": f"Memory health check failed: {type(exc).__name__}: {exc}",
+            }
 
-    def _check_model_service(self) -> Dict[str, Any]:
+    @staticmethod
+    def _check_model_service() -> Dict[str, Any]:
         try:
             from yolov8.utils.model.model_service import ModelService
-            svc = ModelService.get_instance()
-            status = svc.status()
+
+            existing_getter = getattr(ModelService, "get_existing_instance", None)
+            service = (
+                existing_getter()
+                if callable(existing_getter)
+                else ModelService.get_instance()
+            )
+            if service is None:
+                return {
+                    "total_slots": 0,
+                    "ready_slots": 0,
+                    "note": "ModelService is not initialized",
+                }
+
+            status = service.status()
             if not isinstance(status, dict):
                 return {
                     "total_slots": 0,
@@ -213,72 +249,68 @@ class HealthInspector:
             slots = status.get("slots", {})
             if not isinstance(slots, dict):
                 slots = {}
-            ready = sum(
-                1 for s in slots.values()
-                if isinstance(s, dict) and s.get("state") == "ready"
+            ready_slots = sum(
+                1
+                for slot in slots.values()
+                if isinstance(slot, dict) and slot.get("state") == "ready"
+            )
+            total_slots = max(
+                len(slots),
+                _non_negative_int(status.get("registered_slots"), len(slots)),
             )
             return {
-                "total_slots": _non_negative_int(
-                    status.get("registered_slots"),
-                    len(slots),
-                ),
-                "ready_slots": ready,
+                "total_slots": total_slots,
+                "ready_slots": ready_slots,
             }
-        except Exception:
-            return {"total_slots": 0, "ready_slots": 0, "note": "ModelService 未初始化"}
+        except Exception as exc:
+            logger.warning("ModelService health check failed: %s", exc)
+            return {
+                "total_slots": 0,
+                "ready_slots": 0,
+                "note": f"ModelService unavailable: {type(exc).__name__}: {exc}",
+            }
 
-
-# ---------------------------------------------------------------------------
-# FastAPI 路由（将健康检查集成到主 API 服务器）
-# ---------------------------------------------------------------------------
 
 def build_health_router(cfg: Any = None):
-    """
-    构建并返回 FastAPI 健康检查路由器。
-
-    用法::
-
-        from fastapi import FastAPI
-        from yolov8.deployment.healthcheck import build_health_router
-
-        app = FastAPI()
-        app.include_router(build_health_router())
-    """
+    """Build a FastAPI router for liveness, readiness, and metrics."""
     try:
         from fastapi import APIRouter
-        from fastapi.responses import PlainTextResponse, JSONResponse
-    except ImportError:
-        raise ImportError("请先安装 FastAPI: pip install fastapi")
+        from fastapi.responses import JSONResponse, PlainTextResponse
+    except ImportError as exc:
+        raise ImportError("FastAPI is required for deployment health routes") from exc
 
     router = APIRouter(tags=["Health"])
     inspector = HealthInspector(cfg=cfg)
 
-    @router.get("/healthz", summary="Liveness 探针")
+    @router.get("/healthz", summary="Liveness probe")
     def healthz():
-        """Docker HEALTHCHECK 和 K8s Liveness Probe 用此端点。"""
         return JSONResponse(content=inspector.liveness())
 
-    @router.get("/readyz", summary="Readiness 探针")
+    @router.get("/readyz", summary="Readiness probe")
     def readyz():
-        """K8s Readiness Probe 用此端点，判断 Pod 是否准备好接收流量。"""
         result = inspector.readiness()
         status_code = 200 if result["status"] == "ready" else 503
         return JSONResponse(content=result, status_code=status_code)
 
-    @router.get("/metrics", summary="Prometheus 格式监控指标", response_class=PlainTextResponse)
+    @router.get(
+        "/metrics",
+        summary="Prometheus metrics",
+        response_class=PlainTextResponse,
+    )
     def metrics():
-        """供 Prometheus 定时抓取的轻量指标端点。"""
-        return PlainTextResponse(content=inspector.metrics(), media_type="text/plain")
+        return PlainTextResponse(
+            content=inspector.metrics(),
+            media_type="text/plain; version=0.0.4",
+        )
 
     return router
 
 
-# 向后兼容别名
 health_router = None
 try:
     health_router = build_health_router()
 except ImportError:
-    pass  # FastAPI 未安装时，health_router 为 None，import 不报错
+    pass
 
 
 __all__ = [

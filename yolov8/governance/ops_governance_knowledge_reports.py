@@ -1,6 +1,7 @@
 """Ops governance report subscription and distribution implementations."""
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,9 @@ from yolov8.governance.ops_governance_inspection import (
     _list_ops_governance_inspection_runs_impl,
     _run_ops_governance_inspection_once_impl,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _save_ops_report_subscription_impl(
@@ -177,8 +181,8 @@ def _dispatch_ops_report_subscriptions_impl(
     if records:
         try:
             _hub.sync_ops_message_inbox(project_root=root)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to synchronize report distributions to inbox: %s", exc)
     return records
 
 

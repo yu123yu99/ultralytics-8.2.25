@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import datetime
 from importlib import import_module
 from pathlib import Path
@@ -93,7 +92,12 @@ def save_multi_site_registry_sites(
 def run_multi_site_health_prediction_followups(
     *,
     project_root: str | Path | None = None,
-    notification_sender: Callable[[dict[str, Any]], Any] | None = None,
+    site_group: str = "",
+    period_days: int = 30,
+    notification_sender: Callable[[str], Any] | None = None,
+    notification_hub: Any = None,
+    config: Any = None,
+    create_inspection_task: bool = True,
 ) -> list[MultiSiteHealthPredictionFollowupRecord]:
     import yolov8.utils.ops_feature_hub_compat as compat
     from yolov8.utils import ops_multi_site_health
@@ -126,7 +130,12 @@ def run_multi_site_health_prediction_followups(
     try:
         return ops_multi_site_health.run_multi_site_health_prediction_followups(
             project_root=project_root,
+            site_group=site_group,
+            period_days=period_days,
             notification_sender=notification_sender,
+            notification_hub=notification_hub,
+            config=config,
+            create_inspection_task=create_inspection_task,
         )
     finally:
         for name, previous in previous_compat.items():

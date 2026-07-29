@@ -17,12 +17,8 @@ def test_api_server_page_uses_extracted_helpers_and_sections(qtbot):
         "api_server_page_helpers"
     )
     assert page._build_ui.__module__.endswith("api_server_page_sections")
-    assert page._build_config_panel.__module__.endswith(
-        "api_server_page_sections"
-    )
-    assert page._build_log_panel.__module__.endswith(
-        "api_server_page_sections"
-    )
+    assert page._build_config_panel.__module__.endswith("api_server_page_sections")
+    assert page._build_log_panel.__module__.endswith("api_server_page_sections")
     assert page._btn_start.text() == "启动服务"
     assert page._host_lbl.text() == str(get_gui_default("api_server.host"))
     assert page._health_timer.interval() == get_gui_int_default(
@@ -58,7 +54,39 @@ def test_api_server_page_started_and_stopped_update_status(qtbot, monkeypatch):
     assert notifications[-1][1] == "INFO"
 
 
-def test_api_server_page_start_failure_recovers_controls_and_reports_error(qtbot, monkeypatch):
+def test_api_server_page_exposes_ephemeral_key_without_logging_secret(
+    qtbot,
+    monkeypatch,
+):
+    page = api_server_page_module.ApiServerPage()
+    qtbot.addWidget(page)
+    notifications = []
+    monkeypatch.setattr(
+        api_server_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO": notifications.append((message, level)),
+    )
+    api_key = "ephemeral-bootstrap-secret-0123456789"
+
+    page._on_bootstrap_key(api_key)
+
+    assert page._bootstrap_key_panel.isHidden() is False
+    assert page._bootstrap_key_edit.text() == api_key
+    assert page._bootstrap_key_edit.echoMode().name == "Password"
+    assert api_key not in page._log_edit.toPlainText()
+    page._bootstrap_key_visibility_btn.click()
+    assert page._bootstrap_key_edit.echoMode().name == "Normal"
+    page._copy_bootstrap_key()
+    assert notifications[-1] == ("临时 API 密钥已复制。", "OK")
+
+    page._on_stopped()
+    assert page._bootstrap_key_edit.text() == ""
+    assert page._bootstrap_key_panel.isHidden() is True
+
+
+def test_api_server_page_start_failure_recovers_controls_and_reports_error(
+    qtbot, monkeypatch
+):
     page = api_server_page_module.ApiServerPage()
     qtbot.addWidget(page)
 
@@ -74,6 +102,7 @@ def test_api_server_page_start_failure_recovers_controls_and_reports_error(qtbot
     page._port_spin.setEnabled(False)
     page._grpc_chk.setEnabled(False)
     page._health_timer.start()
+    page._on_bootstrap_key("ephemeral-bootstrap-secret-0123456789")
 
     page._on_start_error("address already in use")
     page._on_stopped()
@@ -88,6 +117,8 @@ def test_api_server_page_start_failure_recovers_controls_and_reports_error(qtbot
     assert page._port_spin.isEnabled() is True
     assert page._grpc_chk.isEnabled() is True
     assert page._health_timer.isActive() is False
+    assert page._bootstrap_key_edit.text() == ""
+    assert page._bootstrap_key_panel.isHidden() is True
     assert notifications[-1][1] == "ERROR"
 
 
@@ -120,12 +151,20 @@ def test_api_server_page_health_check_updates_label(qtbot, monkeypatch):
     assert page._health_lbl.text() == "健康检查超时。"
 
 
-def test_uvicorn_thread_creates_api_app_when_module_global_is_uninitialized(monkeypatch):
+def test_uvicorn_thread_creates_api_app_when_module_global_is_uninitialized(
+    monkeypatch,
+):
     import uvicorn
     from yolov8.api import server as api_server_module
 
     captured = {}
-    created_app = SimpleNamespace(name="created-api-app")
+    runtime = SimpleNamespace(
+        consume_bootstrap_api_key=lambda: "ephemeral-bootstrap-secret-0123456789"
+    )
+    created_app = SimpleNamespace(
+        name="created-api-app",
+        state=SimpleNamespace(runtime=runtime),
+    )
 
     class _FakeConfig:
         def __init__(self, **kwargs):
@@ -145,10 +184,13 @@ def test_uvicorn_thread_creates_api_app_when_module_global_is_uninitialized(monk
     monkeypatch.setattr(uvicorn, "Server", _FakeServer)
 
     thread = api_server_page_module._UvicornThread("127.0.0.1", 8123)
+    bootstrap_keys = []
+    thread.bootstrap_key_ready.connect(bootstrap_keys.append)
     thread.run()
 
     assert captured["config"]["app"] is created_app
     assert captured["server_ran"] is True
+    assert bootstrap_keys == ["ephemeral-bootstrap-secret-0123456789"]
 
 
 def test_uvicorn_thread_emits_start_error_when_api_app_unavailable(monkeypatch):

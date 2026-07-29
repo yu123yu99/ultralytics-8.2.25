@@ -116,8 +116,8 @@ def convert_nuimages_to_yolo(
         # 写入 yaml
         with open(output_dir / 'nuimages.yaml', 'w', encoding='utf-8') as f:
             f.write(f"path: {output_dir.as_posix()}\n")
-            f.write(f"train: images/train\n")
-            f.write(f"val: images/val\n\nnames:\n")
+            f.write("train: images/train\n")
+            f.write("val: images/val\n\nnames:\n")
             for idx, cat in enumerate(categories):
                 f.write(f"  {idx}: {cat['name']}\n")
                 

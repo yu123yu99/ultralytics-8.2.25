@@ -105,7 +105,16 @@ def _build_ops_policy_digest_inbox_payloads(
         str(item.site_id or ""): str(item.site_name or item.site_id or "")
         for item in _list_policy_registry_sites(project_root=root, enabled_only=False)
     }
-    for site_id, site_name in zip(delivery_site_ids, delivery_site_names):
+    delivery_sites = [
+        (
+            site_id,
+            delivery_site_names[index]
+            if index < len(delivery_site_names)
+            else site_name_map.get(str(site_id or ""), ""),
+        )
+        for index, site_id in enumerate(delivery_site_ids)
+    ]
+    for site_id, site_name in delivery_sites:
         if site_id and site_name:
             site_name_map[str(site_id)] = str(site_name)
 
@@ -143,7 +152,7 @@ def _build_ops_policy_digest_inbox_payloads(
         execution_ids = {str(item.execution_id or "") for item in runs if str(item.execution_id or "").strip()}
         return [item for item in rows if str(item.execution_id or "") in execution_ids]
 
-    scopes = list(zip(delivery_site_ids, delivery_site_names)) if delivery_site_ids else [("", "")]
+    scopes = delivery_sites if delivery_sites else [("", "")]
     payloads: list[dict[str, Any]] = []
     delivered_at = str(getattr(report, "delivered_at", "") or getattr(report, "generated_at", "") or _hub._now_text())
     for site_id, site_name in scopes:

@@ -339,6 +339,8 @@ def test_single_image_source_uses_shared_alert_and_evidence_pipeline(
     video_thread,
     monkeypatch,
 ):
+    from yolov8.core.autonomous_mlops import AutonomousMLOps
+
     class Boxes:
         cls = np.array([0])
         conf = np.array([0.9])
@@ -369,6 +371,8 @@ def test_single_image_source_uses_shared_alert_and_evidence_pipeline(
     frame = np.zeros((20, 40, 3), dtype=np.uint8)
     buffered = []
     emitted = []
+    stats = []
+    mlops_batches = []
     alert_engine = AlertEngine()
     video_thread._engine = InferenceEngine()
     video_thread._alert_engine = alert_engine
@@ -376,11 +380,23 @@ def test_single_image_source_uses_shared_alert_and_evidence_pipeline(
     video_thread.detections_ready.connect(
         lambda _frame, detections: emitted.append(detections)
     )
+    video_thread.stats_updated.connect(stats.append)
     monkeypatch.setattr(video_thread_module.cv2, "imread", lambda _source: frame.copy())
     monkeypatch.setattr(
         video_thread,
         "_buffer_nvr_frame",
         lambda item: buffered.append(item.copy()),
+    )
+    monkeypatch.setattr(
+        AutonomousMLOps,
+        "existing_instance",
+        classmethod(
+            lambda _cls: type(
+                "FakeMLOps",
+                (),
+                {"record_batch_conf": lambda _self, values: mlops_batches.append(values)},
+            )()
+        ),
     )
 
     video_thread._run_single_image_source("image.jpg", 0.25, 0.45, 640)
@@ -390,3 +406,5 @@ def test_single_image_source_uses_shared_alert_and_evidence_pipeline(
     detections, camera_id = alert_engine.calls[0]
     assert camera_id == 0
     assert detections[0]["bbox"] == [0.05, 0.2, 0.25, 0.6]
+    assert stats[0]["confidences"] == [0.9]
+    assert mlops_batches == [[0.9]]

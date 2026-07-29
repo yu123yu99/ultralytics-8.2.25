@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 from dataclasses import asdict
 from pathlib import Path
@@ -34,6 +35,8 @@ __all__ = [
     "update_active_learning_sample_status",
     "export_active_learning_manifest",
 ]
+
+logger = logging.getLogger(__name__)
 
 def _active_dir(project_root: str | Path | None = None) -> Path:
     return _get_project_root(project_root) / "runs" / "active_learning"
@@ -190,7 +193,8 @@ def record_active_learning_batch(
                     project_root=project_root,
                 )
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to register active-learning sample %s: %s", image, exc)
             continue
     return samples
 

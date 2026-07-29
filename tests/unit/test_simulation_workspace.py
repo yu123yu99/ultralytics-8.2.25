@@ -9,13 +9,42 @@ def test_profile_resolution_prefers_explicit_project_root(tmp_path):
     package_root = tmp_path / "package"
     for root in (explicit_root, current_root, package_root):
         (root / "config").mkdir(parents=True)
-        (root / "config" / "simulation.yaml").write_text("profile: test", encoding="utf-8")
+        (root / "config" / "simulation.yaml").write_text(
+            "profile: test", encoding="utf-8"
+        )
 
     location = resolve_simulation_profile_location(
         "config/simulation.yaml",
         explicit_project_root=explicit_root,
         current_directory=current_root,
         package_project_root=package_root,
+    )
+
+    assert location.path == explicit_root / "config" / "simulation.yaml"
+    assert location.source_workspace_required is False
+
+
+def test_missing_profile_under_non_source_explicit_root_requires_workspace(tmp_path):
+    explicit_root = tmp_path / "runtime-data"
+    explicit_root.mkdir()
+
+    location = resolve_simulation_profile_location(
+        "config/simulation.yaml",
+        explicit_project_root=explicit_root,
+    )
+
+    assert location.path == explicit_root / "config" / "simulation.yaml"
+    assert location.source_workspace_required is True
+
+
+def test_missing_profile_under_source_explicit_root_remains_config_error(tmp_path):
+    explicit_root = tmp_path / "source"
+    (explicit_root / "yolov8").mkdir(parents=True)
+    (explicit_root / "tests").mkdir()
+
+    location = resolve_simulation_profile_location(
+        "config/simulation.yaml",
+        explicit_project_root=explicit_root,
     )
 
     assert location.path == explicit_root / "config" / "simulation.yaml"

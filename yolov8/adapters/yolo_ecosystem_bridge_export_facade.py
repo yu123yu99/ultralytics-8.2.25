@@ -19,7 +19,6 @@ from yolov8.adapters.yolo_ecosystem_bridge_common import (
     _ecosystem_run_name,
     _probe_paddle2onnx_runtime as _default_probe_paddle2onnx_runtime,
     _resolve_darknet_cfg,
-    _resolve_paddle_visible_devices,
     _resolve_ppyoloe_cfg,
     _resolve_ppyoloe_export_python,
     _resolve_runtime_relative,

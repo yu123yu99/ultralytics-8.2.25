@@ -15,8 +15,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import os
 import pickle
 import time
 import logging
@@ -25,6 +23,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from collections import OrderedDict
 
+from yolov8.utils.common.hashing import (
+    DEFAULT_SECURE_HASH,
+    SECURE_HASH_ALGORITHMS,
+    create_hasher,
+)
+from yolov8.utils.common.safe_pickle import safe_pickle_load
 from yolov8.utils.common.standardized_logger import get_logger
 
 # ✅ 统一错误处理导入
@@ -54,7 +58,7 @@ class PredictionCache:
         max_size: int = 1000,
         ttl: float = 3600.0,
         cache_dir: str = "cache/predictions",
-        hash_method: str = "md5",
+        hash_method: str = DEFAULT_SECURE_HASH,
         logger=None,
         enable_disk: bool = True,
     ):
@@ -62,7 +66,15 @@ class PredictionCache:
         self.max_size = int(max_size)
         self.ttl = float(ttl)
         self.cache_dir = Path(cache_dir)
-        self.hash_method = hash_method
+        requested_hash_method = str(hash_method or "").strip().lower()
+        if requested_hash_method not in SECURE_HASH_ALGORITHMS:
+            self.logger.warning(
+                "预测缓存哈希算法 %r 不安全或不受支持，已回退为 %s",
+                requested_hash_method,
+                DEFAULT_SECURE_HASH,
+            )
+            requested_hash_method = DEFAULT_SECURE_HASH
+        self.hash_method = requested_hash_method
         self.enable_disk = bool(enable_disk)
 
         self._store: "OrderedDict[str, CacheEntry]" = OrderedDict()
@@ -93,10 +105,7 @@ class PredictionCache:
         if not hasattr(self, "_key_cache"):
             self._key_cache = {}
         if raw not in self._key_cache:
-            try:
-                h = hashlib.new(self.hash_method)
-            except Exception:
-                h = hashlib.md5()
+            h = create_hasher(self.hash_method)
             h.update(raw.encode("utf-8"))
             self._key_cache[raw] = h.hexdigest()
             # 限制缓存大小，避免内存泄漏
@@ -133,7 +142,7 @@ class PredictionCache:
             if p.exists():
                 try:
                     with open(p, "rb") as f:
-                        value = pickle.load(f)
+                        value = safe_pickle_load(f)
                     self._set_memory(key, value)
                     self._hits += 1
                     return value
@@ -216,7 +225,7 @@ def create_prediction_cache(
     max_size: int = 1000,
     ttl: float = 3600.0,
     cache_dir: str = "cache/predictions",
-    hash_method: str = "md5",
+    hash_method: str = DEFAULT_SECURE_HASH,
     logger: Optional[logging.Logger] = None,
 ) -> PredictionCache:
     return PredictionCache(

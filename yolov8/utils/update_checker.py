@@ -12,6 +12,8 @@ from typing import Dict, Optional, Tuple
 from pathlib import Path
 import logging
 
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
+
 try:
     from yolov8.version import __version__, parse_version, compare_versions
 except ImportError:
@@ -45,10 +47,10 @@ def get_latest_release() -> Optional[Dict]:
     )
     
     try:
-        req = urllib.request.Request(url)
+        req = build_http_request(url)
         req.add_header("Accept", "application/vnd.github.v3+json")
         
-        with urllib.request.urlopen(req, timeout=5) as response:
+        with open_http_url(req, timeout=5) as response:
             data = json.loads(response.read().decode('utf-8'))
             return data
     

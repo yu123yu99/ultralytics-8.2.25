@@ -5,7 +5,7 @@
 将知识图谱的因果溯源发现转化为系统的主动干预动作。
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from yolov8.utils.common.event_bus import event_bus
 
 class CausalInterventionEngine:

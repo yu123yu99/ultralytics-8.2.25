@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -24,6 +27,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.widgets.acceptance_bundle_export_worker import (
+    AcceptanceBundleExportThread,
+)
+from yolov8.gui.widgets.acceptance_report_lifecycle_worker import (
+    AcceptanceReportLifecycleThread,
+)
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
 from yolov8.gui.widgets.ui_components import set_table_empty_state
 from yolov8.utils.ops_feature_hub import (
@@ -38,6 +48,12 @@ from yolov8.utils.ops_feature_hub import (
 
 logger = logging.getLogger(__name__)
 
+_LIFECYCLE_ACTIONS = {
+    "generate": ("生成验收报告", "生成新验收报告", "取消生成"),
+    "update": ("保存验收报告签字信息", "保存签字信息", "取消保存"),
+    "archive": ("归档验收报告", "归档当前报告", "取消归档"),
+}
+
 
 class AcceptanceReportCenterPage(QWidget):
     """独立验收报告中心。"""
@@ -47,6 +63,12 @@ class AcceptanceReportCenterPage(QWidget):
         self._project_root = project_root
         self._reports = []
         self._navigation_context: dict = {}
+        self._bundle_thread: AcceptanceBundleExportThread | None = None
+        self._lifecycle_thread: AcceptanceReportLifecycleThread | None = None
+        self._lifecycle_action = ""
+        self._bundle_shutdown_timeout_ms = get_gui_int_default(
+            "acceptance_report_center.background_thread_shutdown_timeout_ms"
+        )
         self._build_ui()
         self._refresh_reports()
 
@@ -64,7 +86,11 @@ class AcceptanceReportCenterPage(QWidget):
         self._detail_text.setPlainText(f"验收报告台账刷新失败：{message}")
 
     def _report_action_error(self, action_label: str, exc: Exception, *, reset_view: bool = False) -> None:
-        logger.exception("[AcceptanceReportCenter] %s failed", action_label)
+        logger.error(
+            "[AcceptanceReportCenter] %s failed",
+            action_label,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
         message = f"{action_label}失败：{exc}"
         if reset_view:
             self._set_empty_report_view(str(exc))
@@ -103,6 +129,7 @@ class AcceptanceReportCenterPage(QWidget):
         self._bundle_btn = QPushButton("批量导出")
         self._bundle_btn.setObjectName("BtnPrimary")
         self._bundle_btn.clicked.connect(self._on_export_bundle)
+        self._bundle_btn.setMinimumWidth(self._bundle_btn.sizeHint().width())
         header.addWidget(self._bundle_btn)
         root.addLayout(header)
 
@@ -219,6 +246,12 @@ class AcceptanceReportCenterPage(QWidget):
         self._detail_text.setReadOnly(True)
         detail_layout.addWidget(self._detail_text, 1)
         root.addWidget(detail_card, 1)
+
+        self._bundle_progress = QProgressBar()
+        self._bundle_progress.setRange(0, 100)
+        self._bundle_progress.setValue(0)
+        self._bundle_progress.setTextVisible(False)
+        root.addWidget(self._bundle_progress)
 
         self._status_lbl = QLabel("等待刷新验收报告台账")
         self._status_lbl.setObjectName("MutedText")
@@ -342,48 +375,148 @@ class AcceptanceReportCenterPage(QWidget):
         self._set_status(f"已加载验收报告：{Path(record.markdown_path).name}")
 
     def _on_generate_report(self) -> None:
-        try:
-            record = export_field_acceptance_report(project_root=self._project_root)
-        except Exception as exc:
-            self._report_action_error("生成验收报告", exc)
-            return
-        self._refresh_reports(select_report_id=record.report_id)
-        self._set_status("新的验收报告已生成")
-        ToastNotification.show_message("新的验收报告已生成", level="OK")
+        self._start_lifecycle_action(
+            "generate",
+            export_field_acceptance_report,
+            kwargs={"project_root": self._project_root},
+        )
 
     def _on_save_meta(self) -> None:
         record = self._selected_report()
         if record is None:
             self._report_action_warning("请先选择一份验收报告")
             return
-        try:
-            updated = update_field_acceptance_report(
-                record.report_id,
-                project_root=self._project_root,
-                signature_status=self._signature_combo.currentData() or self._signature_combo.currentText(),
-                signed_by=self._signer_edit.text().strip(),
-                note=self._note_edit.text().strip(),
-            )
-        except Exception as exc:
-            self._report_action_error("保存验收报告签字信息", exc)
-            return
-        self._refresh_reports(select_report_id=updated.report_id)
-        self._set_status("验收报告签字信息已保存")
-        ToastNotification.show_message("验收报告签字信息已保存", level="OK")
+        self._start_lifecycle_action(
+            "update",
+            update_field_acceptance_report,
+            args=(record.report_id,),
+            kwargs={
+                "project_root": self._project_root,
+                "signature_status": self._signature_combo.currentData() or self._signature_combo.currentText(),
+                "signed_by": self._signer_edit.text().strip(),
+                "note": self._note_edit.text().strip(),
+            },
+        )
 
     def _on_archive_report(self) -> None:
         record = self._selected_report()
         if record is None:
             self._report_action_warning("请先选择一份验收报告")
             return
+        self._start_lifecycle_action(
+            "archive",
+            archive_field_acceptance_report,
+            args=(record.report_id,),
+            kwargs={"project_root": self._project_root},
+        )
+
+    def _lifecycle_button(self, action: str):
+        return {
+            "generate": self._generate_btn,
+            "update": self._save_btn,
+            "archive": self._archive_btn,
+        }.get(action)
+
+    @staticmethod
+    def _thread_running(thread) -> bool:
+        if thread is None:
+            return False
         try:
-            updated = archive_field_acceptance_report(record.report_id, project_root=self._project_root)
-        except Exception as exc:
-            self._report_action_error("归档验收报告", exc)
+            return bool(thread.isRunning())
+        except RuntimeError:
+            return False
+
+    def _set_mutation_controls(self, *, active_button=None, cancelling: bool = False) -> None:
+        busy = active_button is not None
+        for button in (self._generate_btn, self._save_btn, self._archive_btn, self._bundle_btn):
+            button.setEnabled(not busy)
+        for control in (
+            self._refresh_btn,
+            self._keyword_edit,
+            self._signature_filter_combo,
+            self._archive_filter_combo,
+            self._table,
+            self._signature_combo,
+            self._signer_edit,
+            self._note_edit,
+            self._pdf_btn,
+            self._open_archive_btn,
+        ):
+            control.setEnabled(not busy)
+        if active_button is not None:
+            active_button.setEnabled(not cancelling)
+
+    def _start_lifecycle_action(self, action: str, operation, *, args=(), kwargs=None) -> None:
+        thread = self._lifecycle_thread
+        if self._thread_running(thread):
+            if action == self._lifecycle_action:
+                thread.cancel()
+                button = self._lifecycle_button(action)
+                self._set_mutation_controls(active_button=button, cancelling=True)
+                self._set_status(f"正在取消{_LIFECYCLE_ACTIONS[action][0]}...")
+            else:
+                self._report_action_warning("另一项验收报告任务正在执行，请等待其完成")
             return
-        self._refresh_reports(select_report_id=updated.report_id)
-        self._set_status("验收报告已归档")
-        ToastNotification.show_message("验收报告已归档", level="OK")
+        if self._thread_running(self._bundle_thread):
+            self._report_action_warning("验收报告批量导出正在执行，请等待其完成")
+            return
+        thread = AcceptanceReportLifecycleThread(
+            operation,
+            args=args,
+            kwargs=kwargs,
+            parent=self,
+        )
+        thread.progress_changed.connect(self._on_lifecycle_progress)
+        thread.completed.connect(self._on_lifecycle_completed)
+        thread.failed.connect(self._on_lifecycle_failed)
+        thread.cancelled.connect(self._on_lifecycle_cancelled)
+        thread.finished.connect(self._on_lifecycle_finished)
+        self._lifecycle_thread = thread
+        self._lifecycle_action = action
+        button = self._lifecycle_button(action)
+        button.setText(_LIFECYCLE_ACTIONS[action][2])
+        self._set_mutation_controls(active_button=button)
+        self._bundle_progress.setValue(0)
+        self._set_status(f"正在{_LIFECYCLE_ACTIONS[action][0]}...")
+        thread.start()
+
+    def _on_lifecycle_progress(self, percent: int, message: str) -> None:
+        self._bundle_progress.setValue(percent)
+        self._set_status(message)
+
+    def _on_lifecycle_completed(self, record) -> None:
+        action = self._lifecycle_action
+        self._bundle_progress.setValue(100)
+        self._refresh_reports(select_report_id=record.report_id)
+        messages = {
+            "generate": "新的验收报告已生成",
+            "update": "验收报告签字信息已保存",
+            "archive": "验收报告已归档",
+        }
+        message = messages.get(action, "验收报告任务已完成")
+        self._set_status(message)
+        ToastNotification.show_message(message, level="OK")
+
+    def _on_lifecycle_failed(self, exc: Exception) -> None:
+        action_label = _LIFECYCLE_ACTIONS.get(self._lifecycle_action, ("执行验收报告任务", "", ""))[0]
+        self._report_action_error(action_label, exc)
+
+    def _on_lifecycle_cancelled(self) -> None:
+        action_label = _LIFECYCLE_ACTIONS.get(self._lifecycle_action, ("验收报告任务", "", ""))[0]
+        message = f"{action_label}已取消"
+        self._set_status(message, "StatusWarningLabel")
+        ToastNotification.show_message(message, level="WARN")
+
+    def _on_lifecycle_finished(self) -> None:
+        thread = self._lifecycle_thread
+        action = self._lifecycle_action
+        self._lifecycle_thread = None
+        self._lifecycle_action = ""
+        if action in _LIFECYCLE_ACTIONS:
+            self._lifecycle_button(action).setText(_LIFECYCLE_ACTIONS[action][1])
+        self._set_mutation_controls()
+        if thread is not None:
+            thread.deleteLater()
 
     def _on_open_pdf_dir(self) -> None:
         record = self._selected_report()
@@ -422,23 +555,95 @@ class AcceptanceReportCenterPage(QWidget):
             ToastNotification.show_message(message, level="ERROR")
 
     def _on_export_bundle(self) -> None:
+        if self._thread_running(self._lifecycle_thread):
+            self._report_action_warning("验收报告生命周期任务正在执行，请等待其完成")
+            return
+        thread = self._bundle_thread
+        if thread is not None and thread.isRunning():
+            thread.cancel()
+            self._set_mutation_controls(active_button=self._bundle_btn, cancelling=True)
+            self._set_status("正在取消验收报告批量导出...")
+            return
         report_ids = self._checked_report_ids()
         if not report_ids:
             self._report_action_warning("请先勾选需要批量导出的报告")
             return
-        try:
-            bundle = export_field_acceptance_report_bundle(
-                report_ids,
-                project_root=self._project_root,
-            )
-        except Exception as exc:
-            self._report_action_error("批量导出验收报告", exc)
-            return
+        thread = AcceptanceBundleExportThread(
+            report_ids,
+            project_root=self._project_root,
+            exporter=export_field_acceptance_report_bundle,
+            parent=self,
+        )
+        thread.progress_changed.connect(self._on_bundle_export_progress)
+        thread.completed.connect(self._on_bundle_export_completed)
+        thread.failed.connect(self._on_bundle_export_failed)
+        thread.cancelled.connect(self._on_bundle_export_cancelled)
+        thread.finished.connect(self._on_bundle_export_finished)
+        self._bundle_thread = thread
+        self._bundle_btn.setText("取消导出")
+        self._set_mutation_controls(active_button=self._bundle_btn)
+        self._bundle_progress.setValue(0)
+        self._set_status("正在批量导出验收报告...")
+        thread.start()
+
+    def _on_bundle_export_progress(self, percent: int, message: str) -> None:
+        self._bundle_progress.setValue(percent)
+        self._set_status(message)
+
+    def _on_bundle_export_completed(self, bundle) -> None:
+        self._bundle_progress.setValue(100)
         if QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(bundle.bundle_dir)))):
             self._set_status(f"验收报告批量导出目录：{bundle.bundle_dir}")
         else:
             self._set_status("打开验收报告批量导出目录失败，请检查系统权限", "StatusErrorLabel")
         ToastNotification.show_message(f"已批量导出 {bundle.report_count} 份验收报告", level="OK")
+
+    def _on_bundle_export_failed(self, exc: Exception) -> None:
+        self._report_action_error("批量导出验收报告", exc)
+
+    def _on_bundle_export_cancelled(self) -> None:
+        self._set_status("验收报告批量导出已取消", "StatusWarningLabel")
+        ToastNotification.show_message("验收报告批量导出已取消", level="WARN")
+
+    def _on_bundle_export_finished(self) -> None:
+        thread = self._bundle_thread
+        self._bundle_thread = None
+        self._bundle_btn.setText("批量导出")
+        self._set_mutation_controls()
+        if thread is not None:
+            thread.deleteLater()
+
+    def shutdown_background_tasks(self) -> bool:
+        entries = (
+            ("_bundle_thread", self._bundle_thread),
+            ("_lifecycle_thread", self._lifecycle_thread),
+        )
+        running = [(name, thread) for name, thread in entries if self._thread_running(thread)]
+        for _name, thread in running:
+            thread.cancel()
+        deadline = time.monotonic() + self._bundle_shutdown_timeout_ms / 1000.0
+        all_stopped = True
+        for attr_name, thread in running:
+            remaining_ms = max(
+                0,
+                min(
+                    self._bundle_shutdown_timeout_ms,
+                    math.ceil((deadline - time.monotonic()) * 1000),
+                ),
+            )
+            if not thread.wait(remaining_ms):
+                all_stopped = False
+                continue
+            setattr(self, attr_name, None)
+            thread.deleteLater()
+        return all_stopped
+
+    def closeEvent(self, event) -> None:
+        if not self.shutdown_background_tasks():
+            self._set_status("验收报告后台任务仍在停止，请稍后再次关闭。", "StatusWarningLabel")
+            event.ignore()
+            return
+        super().closeEvent(event)
 
 
 __all__ = ["AcceptanceReportCenterPage"]

@@ -16,17 +16,22 @@ yolov8/core/nvr_clipper.py — NVR 事故取证视频切片引擎
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Deque, List, Optional
+from typing import Any, Callable, Deque, Optional
 
 import numpy as np
+
+from yolov8.apps.nvr_clip_worker import (
+    ClipTask,
+    ClipWorker as _ClipWorker,
+    FrameEntry as _FrameEntry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,195 +42,6 @@ _DEFAULT_POST_SEC  = 5.0    # 报警后继续录制秒数
 _DEFAULT_FPS       = 25     # 切片视频帧率
 _DEFAULT_WIDTH     = 640
 _DEFAULT_HEIGHT    = 480
-
-
-# ── 帧数据结构 ─────────────────────────────────────────────────────────────────
-
-@dataclass
-class _FrameEntry:
-    ts: float          # UNIX 时间戳
-    frame: np.ndarray  # BGR 帧 (H, W, 3)
-
-
-# ── 切片任务 ──────────────────────────────────────────────────────────────────
-
-@dataclass
-class ClipTask:
-    """一个待执行的取证切片任务。"""
-    alert_db_id: Optional[int]   # audit_logger 中的报警 ID（用于回写路径）
-    rule_id: str
-    rule_name: str
-    triggered_at: float
-    pre_frames: List[_FrameEntry]          # 已捕获的报警前帧列表
-    post_sec: float                        # 还需要继续录制多少秒（报警后段）
-    clips_dir: Path
-    fps: int
-    on_done: Optional[Callable[[int, str], None]] = None  # (alert_db_id, clip_path)
-    on_error: Optional[Callable[[Optional[int], str], None]] = None
-    task_id: str = ""
-
-
-# ── 后台切片工作线程 ───────────────────────────────────────────────────────────
-
-class _ClipWorker(threading.Thread):
-    """
-    消费 ClipTask 队列的后台线程。
-
-    每个 ClipTask 到来时：
-      1. 等待 post_sec 秒，同时从共享 RingBuffer 继续采样报警后帧
-      2. 将 pre_frames + post_frames 编码为 mp4
-      3. 调用 on_done 回调通知 AuditLogger 更新路径
-    """
-
-    def __init__(self, ring_ref: "NVRClipper") -> None:
-        super().__init__(daemon=True, name="NVRClipWorker")
-        self._ring = ring_ref
-        self._task_queue: queue.Queue[Optional[ClipTask]] = queue.Queue()
-        self._stop_event = threading.Event()
-
-    def submit(self, task: ClipTask) -> None:
-        if self._stop_event.is_set():
-            raise RuntimeError("NVR clip worker is stopping")
-        self._task_queue.put(task)
-
-    def stop(self) -> None:
-        self._stop_event.set()
-        self._task_queue.put(None)  # 哨兵
-
-    @property
-    def is_stopping(self) -> bool:
-        return self._stop_event.is_set()
-
-    def run(self) -> None:
-        while True:
-            task = self._task_queue.get()
-            if task is None:
-                break
-            if self._stop_event.is_set():
-                self._notify_error(task, "NVR clip worker stopped before encoding")
-                continue
-            try:
-                self._process(task)
-            except Exception as exc:
-                logger.error(f"[NVRClipper] 切片处理失败: {exc}", exc_info=True)
-                self._notify_error(task, str(exc))
-
-    def _process(self, task: ClipTask) -> None:
-        """等待 post_sec 后合并帧，编码输出 MP4。"""
-        # 采样报警后的帧
-        post_deadline = task.triggered_at + task.post_sec
-        post_frames: List[_FrameEntry] = []
-
-        while time.time() < post_deadline:
-            remaining = max(0.0, post_deadline - time.time())
-            if self._stop_event.wait(min(self._ring.sample_interval_sec, remaining)):
-                self._notify_error(task, "NVR clip worker stopped during post capture")
-                return
-            snap = self._ring.latest_frame
-            if snap and (not post_frames or snap.ts > post_frames[-1].ts):
-                post_frames.append(snap)
-
-        if self._stop_event.is_set():
-            self._notify_error(task, "NVR clip worker stopped before encoding")
-            return
-
-        all_frames = task.pre_frames + post_frames
-        if not all_frames:
-            logger.warning(f"[NVRClipper] 规则 {task.rule_id} 无有效帧，跳过切片")
-            self._notify_error(task, "No frames were available for evidence clip")
-            return
-
-        # 构建输出路径
-        date_str = datetime.fromtimestamp(task.triggered_at).strftime("%Y%m%d")
-        ts_str   = datetime.fromtimestamp(task.triggered_at).strftime("%H%M%S_%f")
-        safe_rule = "".join(c if c.isalnum() else "_" for c in task.rule_id)[:20]
-        clip_dir  = task.clips_dir / date_str
-        clip_dir.mkdir(parents=True, exist_ok=True)
-        correlation = str(task.alert_db_id) if task.alert_db_id is not None else task.task_id
-        clip_path = clip_dir / f"{safe_rule}_{ts_str}_{correlation}.mp4"
-
-        # 探测帧尺寸
-        h, w = all_frames[0].frame.shape[:2]
-
-        writer = None
-        encode_error = None
-        try:
-            import cv2
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(clip_path), fourcc, task.fps, (w, h))
-            if not writer.isOpened():
-                raise RuntimeError(f"无法创建取证视频: {clip_path}")
-            for entry in all_frames:
-                if self._stop_event.is_set():
-                    raise RuntimeError("NVR clip worker stopped during encoding")
-                frame = entry.frame.copy()
-                if frame.shape[:2] != (h, w):
-                    frame = cv2.resize(frame, (w, h), interpolation=cv2.INTER_LINEAR)
-                # 在右上角叠加时间水印
-                ts_label = datetime.fromtimestamp(entry.ts).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-                cv2.putText(
-                    frame, ts_label,
-                    (w - 280, 20), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.45, (0, 255, 200), 1, cv2.LINE_AA,
-                )
-                # 叠加规则名水印（左下角）
-                cv2.putText(
-                    frame, f"[ALERT] {task.rule_name}",
-                    (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5, (0, 80, 255), 1, cv2.LINE_AA,
-                )
-                writer.write(frame)
-        except ImportError:
-            encode_error = "cv2 is unavailable; cannot encode evidence clip"
-            logger.error("[NVRClipper] %s", encode_error)
-        except Exception as exc:
-            encode_error = str(exc)
-            logger.error(f"[NVRClipper] 编码 MP4 失败: {exc}", exc_info=True)
-        finally:
-            if writer is not None:
-                try:
-                    writer.release()
-                except Exception as exc:
-                    encode_error = encode_error or f"VideoWriter release failed: {exc}"
-                    logger.debug("[NVRClipper] VideoWriter 释放失败: %s", exc)
-
-        if encode_error is not None:
-            try:
-                clip_path.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("[NVRClipper] 失败残片清理失败: %s", exc)
-            self._notify_error(task, encode_error)
-            return
-
-        try:
-            if not clip_path.is_file() or clip_path.stat().st_size <= 0:
-                raise RuntimeError(f"Evidence clip was not created or is empty: {clip_path}")
-        except (OSError, RuntimeError) as exc:
-            try:
-                clip_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            self._notify_error(task, f"Evidence clip validation failed: {exc}")
-            return
-
-        logger.info(
-            f"[NVRClipper] 取证切片已保存: {clip_path} "
-            f"({len(all_frames)} 帧, {len(all_frames)/task.fps:.1f}s)"
-        )
-        if task.on_done and task.alert_db_id is not None:
-            try:
-                task.on_done(task.alert_db_id, str(clip_path))
-            except Exception as cb_exc:
-                logger.warning(f"[NVRClipper] on_done 回调失败: {cb_exc}")
-
-    @staticmethod
-    def _notify_error(task: ClipTask, error: str) -> None:
-        if task.on_error is None:
-            return
-        try:
-            task.on_error(task.alert_db_id, str(error))
-        except Exception as callback_error:
-            logger.warning("[NVRClipper] on_error 回调失败: %s", callback_error)
 
 
 # ── 核心引擎 ──────────────────────────────────────────────────────────────────
@@ -260,6 +76,12 @@ class NVRClipper:
         with cls._inst_lock:
             if cls._instance is None:
                 cls._instance = cls(**kwargs)
+            elif kwargs and not cls._instance._matches_configuration(kwargs):
+                if cls._instance.has_live_worker:
+                    raise RuntimeError(
+                        "Cannot reconfigure a running NVR clipper singleton"
+                    )
+                cls._instance = cls(**kwargs)
             return cls._instance
 
     @classmethod
@@ -285,6 +107,17 @@ class NVRClipper:
                 cfg.get("nvr.worker_join_timeout_sec")
             ),
             sample_interval_sec=float(cfg.get("nvr.sample_interval_sec")),
+            task_queue_maxsize=int(cfg.get("nvr.task_queue_maxsize")),
+            task_submit_timeout_sec=float(
+                cfg.get("nvr.task_submit_timeout_sec")
+            ),
+            staging_dirname=str(cfg.get("nvr.staging_dirname")),
+            staging_max_age_sec=float(
+                cfg.get("nvr.staging_max_age_sec")
+            ),
+            concurrent_clip_tasks=int(
+                cfg.get("nvr.concurrent_clip_tasks")
+            ),
         )
 
     def __init__(
@@ -296,22 +129,155 @@ class NVRClipper:
         max_buffer_frames: int = 500,
         worker_join_timeout_sec: float = 5.0,
         sample_interval_sec: float = 0.04,
+        task_queue_maxsize: int = 128,
+        task_submit_timeout_sec: float = 0.1,
+        staging_dirname: str = ".staging",
+        staging_max_age_sec: float = 86400.0,
+        concurrent_clip_tasks: int = 4,
     ) -> None:
-        self._pre_sec  = pre_sec
-        self._post_sec = post_sec
-        self._fps      = fps
-        self._clips_dir = Path(clips_dir)
+        self._pre_sec = self._validate_float("pre_sec", pre_sec, minimum=0.0)
+        self._post_sec = self._validate_float("post_sec", post_sec, minimum=0.0)
+        self._fps = self._validate_int("fps", fps, minimum=1)
+        max_buffer_frames = self._validate_int(
+            "max_buffer_frames",
+            max_buffer_frames,
+            minimum=1,
+        )
+        self._configured_max_buffer_frames = max_buffer_frames
+        self._worker_join_timeout_sec = self._validate_float(
+            "worker_join_timeout_sec",
+            worker_join_timeout_sec,
+            minimum=0.0,
+            inclusive=False,
+        )
+        self._sample_interval_sec = self._validate_float(
+            "sample_interval_sec",
+            sample_interval_sec,
+            minimum=0.0,
+            inclusive=False,
+        )
+        self._task_queue_maxsize = self._validate_int(
+            "task_queue_maxsize",
+            task_queue_maxsize,
+            minimum=1,
+        )
+        self._task_submit_timeout_sec = self._validate_float(
+            "task_submit_timeout_sec",
+            task_submit_timeout_sec,
+            minimum=0.0,
+        )
+        self._staging_max_age_sec = self._validate_float(
+            "staging_max_age_sec",
+            staging_max_age_sec,
+            minimum=0.0,
+            inclusive=False,
+        )
+        self._staging_dirname = self._validate_staging_dirname(staging_dirname)
+        self._concurrent_clip_tasks = self._validate_int(
+            "concurrent_clip_tasks",
+            concurrent_clip_tasks,
+            minimum=1,
+        )
+        clips_dir_text = str(clips_dir).strip()
+        if not clips_dir_text:
+            raise ValueError("clips_dir must not be empty")
+        self._clips_dir = Path(clips_dir_text).expanduser().resolve()
         self._clips_dir.mkdir(parents=True, exist_ok=True)
-        self._worker_join_timeout_sec = max(0.0, float(worker_join_timeout_sec))
-        self._sample_interval_sec = max(0.001, float(sample_interval_sec))
+        self._staging_dir = self._clips_dir / self._staging_dirname
 
-        max_buf = max(max_buffer_frames, int((pre_sec + post_sec) * fps * 1.5))
+        max_buf = max(
+            max_buffer_frames,
+            math.ceil((self._pre_sec + self._post_sec) * self._fps * 1.5),
+        )
         self._ring: Deque[_FrameEntry] = deque(maxlen=max_buf)
         self._ring_lock = threading.Lock()
 
         self._worker: Optional[_ClipWorker] = None
         self._lifecycle_lock = threading.Lock()
         self._enabled = True
+
+    @staticmethod
+    def _validate_float(
+        name: str,
+        value: Any,
+        *,
+        minimum: float,
+        inclusive: bool = True,
+    ) -> float:
+        try:
+            converted = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a finite number") from exc
+        if not math.isfinite(converted):
+            raise ValueError(f"{name} must be a finite number")
+        valid = converted >= minimum if inclusive else converted > minimum
+        if not valid:
+            relation = "at least" if inclusive else "greater than"
+            raise ValueError(f"{name} must be {relation} {minimum}")
+        return converted
+
+    @staticmethod
+    def _validate_int(name: str, value: Any, *, minimum: int) -> int:
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be an integer")
+        try:
+            converted = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+        if converted != value or converted < minimum:
+            raise ValueError(f"{name} must be an integer of at least {minimum}")
+        return converted
+
+    @staticmethod
+    def _validate_staging_dirname(value: Any) -> str:
+        name = str(value).strip()
+        path = Path(name)
+        if (
+            not name
+            or name in {".", ".."}
+            or path.is_absolute()
+            or len(path.parts) != 1
+        ):
+            raise ValueError("staging_dirname must be one relative directory name")
+        return name
+
+    def _matches_configuration(self, requested: dict[str, Any]) -> bool:
+        current: dict[str, Any] = {
+            "pre_sec": self._pre_sec,
+            "post_sec": self._post_sec,
+            "fps": self._fps,
+            "clips_dir": self._clips_dir,
+            "max_buffer_frames": self._configured_max_buffer_frames,
+            "worker_join_timeout_sec": self._worker_join_timeout_sec,
+            "sample_interval_sec": self._sample_interval_sec,
+            "task_queue_maxsize": self._task_queue_maxsize,
+            "task_submit_timeout_sec": self._task_submit_timeout_sec,
+            "staging_dirname": self._staging_dirname,
+            "staging_max_age_sec": self._staging_max_age_sec,
+            "concurrent_clip_tasks": self._concurrent_clip_tasks,
+        }
+        for key, value in requested.items():
+            if key == "clips_dir":
+                value = Path(str(value)).expanduser().resolve()
+            elif key in {"fps", "max_buffer_frames", "task_queue_maxsize"}:
+                value = int(value)
+            elif key != "staging_dirname":
+                value = float(value)
+            if current.get(key) != value:
+                return False
+        return True
+
+    def _cleanup_stale_staging_files(self) -> None:
+        if not self._staging_dir.is_dir():
+            return
+        cutoff = time.time() - self._staging_max_age_sec
+        for path in self._staging_dir.glob("*.part.mp4"):
+            try:
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    logger.info("[NVRClipper] 已清理过期暂存文件: %s", path.name)
+            except OSError as exc:
+                logger.warning("[NVRClipper] 暂存文件清理失败 %s: %s", path, exc)
 
     def start(self) -> None:
         """启动后台切片工作线程。"""
@@ -320,7 +286,13 @@ class NVRClipper:
                 if self._worker.is_stopping:
                     raise RuntimeError("NVR clip worker is still stopping")
                 return
-            self._worker = _ClipWorker(ring_ref=self)
+            self._cleanup_stale_staging_files()
+            self._worker = _ClipWorker(
+                ring_ref=self,
+                queue_maxsize=self._task_queue_maxsize,
+                submit_timeout_sec=self._task_submit_timeout_sec,
+                concurrent_tasks=self._concurrent_clip_tasks,
+            )
             self._worker.start()
         logger.info(f"[NVRClipper] 启动 (pre={self._pre_sec}s, post={self._post_sec}s, clips→{self._clips_dir})")
 
@@ -359,6 +331,8 @@ class NVRClipper:
             or frame.size == 0
         ):
             raise ValueError("NVR frame must be a non-empty BGR ndarray")
+        if frame.dtype != np.uint8:
+            raise ValueError("NVR frame must use uint8 pixel data")
 
         self.start()
         entry = _FrameEntry(ts=time.time(), frame=frame.copy())
@@ -382,9 +356,9 @@ class NVRClipper:
         rule_id: str,
         rule_name: str,
         triggered_at: float,
-        on_done: Optional[Callable[[int, str], None]] = None,
+        on_done: Optional[Callable[[Optional[int], str], None]] = None,
         on_error: Optional[Callable[[Optional[int], str], None]] = None,
-    ) -> None:
+    ) -> bool:
         """
         触发取证切片（非阻塞，后台执行）。
 
@@ -398,15 +372,43 @@ class NVRClipper:
         """
         if not self._enabled:
             if on_error is not None:
-                on_error(alert_db_id, "NVR clipper is disabled")
-            return
+                try:
+                    on_error(alert_db_id, "NVR clipper is disabled")
+                except Exception as exc:
+                    logger.warning("[NVRClipper] on_error 回调失败: %s", exc)
+            return False
+
+        rule_id = str(rule_id).strip()
+        rule_name = str(rule_name).strip()
+        if not rule_id:
+            raise ValueError("rule_id must not be empty")
+        if not rule_name:
+            raise ValueError("rule_name must not be empty")
+        triggered_at = self._validate_float(
+            "triggered_at",
+            triggered_at,
+            minimum=0.0,
+            inclusive=False,
+        )
+        if alert_db_id is not None and (
+            isinstance(alert_db_id, bool) or not isinstance(alert_db_id, int)
+        ):
+            raise TypeError("alert_db_id must be an integer or None")
+        if on_done is not None and not callable(on_done):
+            raise TypeError("on_done must be callable")
+        if on_error is not None and not callable(on_error):
+            raise TypeError("on_error must be callable")
 
         self.start()
 
         # 快照当前 RingBuffer 中的报警前帧
         cutoff = triggered_at - self._pre_sec
         with self._ring_lock:
-            pre_frames = [e for e in self._ring if e.ts >= cutoff]
+            pre_frames = [
+                entry
+                for entry in self._ring
+                if cutoff <= entry.ts <= triggered_at
+            ]
 
         task = ClipTask(
             alert_db_id=alert_db_id,
@@ -416,6 +418,7 @@ class NVRClipper:
             pre_frames=pre_frames,
             post_sec=self._post_sec,
             clips_dir=self._clips_dir,
+            staging_dir=self._staging_dir,
             fps=self._fps,
             on_done=on_done,
             on_error=on_error,
@@ -425,13 +428,25 @@ class NVRClipper:
             worker = self._worker
         if worker is None:
             raise RuntimeError("NVR clip worker failed to start")
-        worker.submit(task)
+        try:
+            worker.submit(task)
+        except queue.Full:
+            error = "NVR clip task queue is full"
+            logger.error("[NVRClipper] %s: rule=%s", error, rule_id)
+            _ClipWorker.notify_error(task, error)
+            return False
+        except RuntimeError as exc:
+            _ClipWorker.notify_error(task, str(exc))
+            return False
         logger.info(
             f"[NVRClipper] 取证切片任务已提交: rule={rule_id} "
             f"pre_frames={len(pre_frames)}"
         )
+        return True
 
     def set_enabled(self, enabled: bool) -> None:
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be boolean")
         self._enabled = enabled
 
     @property
@@ -448,12 +463,28 @@ class NVRClipper:
         return self._sample_interval_sec
 
     @property
+    def pending_task_count(self) -> int:
+        with self._lifecycle_lock:
+            worker = self._worker
+            if worker is None:
+                return 0
+            return worker.pending_task_count
+
+    @property
     def is_running(self) -> bool:
         with self._lifecycle_lock:
             return bool(
                 self._worker is not None
                 and self._worker.is_alive()
                 and not self._worker.is_stopping
+            )
+
+    @property
+    def has_live_worker(self) -> bool:
+        with self._lifecycle_lock:
+            return bool(
+                self._worker is not None
+                and self._worker.is_alive()
             )
 
 

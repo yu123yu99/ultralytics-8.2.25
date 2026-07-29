@@ -6,7 +6,7 @@
 """
 
 from yolov8.utils.common.standardized_logger import get_logger
-from typing import Dict, List, Optional, Any
+from typing import List
 from dataclasses import dataclass
 from enum import Enum
 

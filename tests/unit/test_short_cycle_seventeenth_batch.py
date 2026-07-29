@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import sys
 import types
 
@@ -36,7 +35,18 @@ class _Logger:
 
 
 def _cache_key(image_hash: str, prompt: str) -> str:
-    return f"{image_hash}_{hashlib.md5(prompt.encode()).hexdigest()}"
+    from yolov8.utils.common.hashing import hash_text
+
+    return f"{image_hash}_{hash_text(prompt)}"
+
+
+def _legacy_cache_key(image_hash: str, prompt: str) -> str:
+    from yolov8.utils.common.hashing import hash_text
+
+    return (
+        f"{image_hash}_"
+        f"{hash_text(prompt, algorithm='md5', used_for_security=False)}"
+    )
 
 
 def _install_database(monkeypatch, query_result=None, upserts=None) -> None:
@@ -110,6 +120,28 @@ def test_vlm_manager_uses_valid_l2_cache_without_backend_call(monkeypatch):
     assert manager.semantic_cache[_cache_key("image-hash", "inspect")] == (
         "cached-from-db"
     )
+
+
+def test_vlm_manager_migrates_legacy_memory_cache_key(monkeypatch):
+    from yolov8.vlm import vlm_manager as module
+
+    class Backend:
+        def analyze_image(self, _image_path: str, _prompt: str) -> str:
+            raise AssertionError("backend should not be called")
+
+    upserts = []
+    _install_database(monkeypatch, upserts=upserts)
+    manager = _manager(module, Backend())
+    legacy_key = _legacy_cache_key("image-hash", "inspect")
+    current_key = _cache_key("image-hash", "inspect")
+    manager.semantic_cache[legacy_key] = "legacy-result"
+
+    result = manager.analyze("frame.jpg", "inspect")
+
+    assert result == "[L1-Memory-Cached] legacy-result"
+    assert manager.semantic_cache[current_key] == "legacy-result"
+    assert legacy_key not in manager.semantic_cache
+    assert upserts == [(current_key, "legacy-result")]
 
 
 def test_vlm_structured_parse_failure_falls_back_to_next_backend(monkeypatch):

@@ -12,27 +12,29 @@ yolov8/core/reid_tracker.py — 跨镜 Re-ID 目标追踪融合引擎
 依赖：仅 numpy + opencv-python（不引入 Qt / torchreid 等重量级依赖）
 严禁在此模块引入任何 Qt / GUI 依赖。
 """
+
 from __future__ import annotations
 
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
-from typing import Any
 
 def _get_reid_config(cfg=None):
     if cfg is not None:
         return cfg
     try:
         from yolov8.utils.common.env_config import get_config_manager
+
         return get_config_manager()
     except Exception:
         return None
+
 
 def get_reid_param(name: str, default: Any, cfg=None) -> Any:
     config_obj = _get_reid_config(cfg)
@@ -55,17 +57,19 @@ def get_reid_param(name: str, default: Any, cfg=None) -> Any:
 
 # ── 数据结构 ─────────────────────────────────────────────────────────────────
 
+
 @dataclass
 class TrackedObject:
     """来自某个摄像头的已追踪目标。"""
+
     cam_id: int
     local_track_id: int
     class_name: str
-    bbox: Tuple[int, int, int, int]   # (x1, y1, x2, y2)
-    feature: np.ndarray               # 外观特征向量
+    bbox: Tuple[int, int, int, int]  # (x1, y1, x2, y2)
+    feature: np.ndarray  # 外观特征向量
     last_seen: float = field(default_factory=time.time)
     hit_count: int = 1
-    global_id: Optional[int] = None   # 跨镜全局 ID
+    global_id: Optional[int] = None  # 跨镜全局 ID
 
     @property
     def key(self) -> Tuple[int, int]:
@@ -75,8 +79,8 @@ class TrackedObject:
         return (now - self.last_seen) > max_age
 
 
-
 # ── Re-ID 特征提取 ────────────────────────────────────────────────────────────
+
 
 def extract_appearance_feature(
     frame: np.ndarray,
@@ -105,8 +109,10 @@ def extract_appearance_feature(
 
         h_frame, w_frame = frame.shape[:2]
         x1, y1, x2, y2 = bbox
-        x1 = max(0, x1); y1 = max(0, y1)
-        x2 = min(w_frame, x2); y2 = min(h_frame, y2)
+        x1 = max(0, x1)
+        y1 = max(0, y1)
+        x2 = min(w_frame, x2)
+        y2 = min(h_frame, y2)
         if x2 <= x1 or y2 <= y1:
             return np.zeros(feature_dim, dtype=np.float32)
 
@@ -160,6 +166,7 @@ def cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
 
 
 # ── 跨镜 Re-ID 引擎 ──────────────────────────────────────────────────────────
+
 
 class CrossCameraReID:
     """
@@ -276,8 +283,10 @@ class CrossCameraReID:
             return obj.global_id or self._assign_new_gid(obj)
 
     def get_global_id(self, cam_id: int, local_track_id: int) -> Optional[int]:
-        return self._objects.get((cam_id, local_track_id), None) and \
-               self._objects[(cam_id, local_track_id)].global_id
+        return (
+            self._objects.get((cam_id, local_track_id), None)
+            and self._objects[(cam_id, local_track_id)].global_id
+        )
 
     def get_all_objects(self) -> List[TrackedObject]:
         return list(self._objects.values())
@@ -303,7 +312,7 @@ class CrossCameraReID:
         best_dist = self.match_threshold
         best_obj: Optional[TrackedObject] = None
 
-        for key, candidate in self._objects.items():
+        for candidate in self._objects.values():
             if candidate.cam_id == new_obj.cam_id:
                 continue  # 同一摄像头不做跨镜匹配
             if candidate.global_id is None:
@@ -327,9 +336,14 @@ class CrossCameraReID:
             )
             for cb in self._event_callbacks:
                 try:
-                    cb(best_obj.cam_id, new_obj.cam_id, new_obj.class_name, new_obj.global_id)
-                except Exception:
-                    pass
+                    cb(
+                        best_obj.cam_id,
+                        new_obj.cam_id,
+                        new_obj.class_name,
+                        new_obj.global_id,
+                    )
+                except Exception as exc:
+                    logger.warning("[ReID] Camera transition callback failed: %s", exc)
         else:
             self._assign_new_gid(new_obj)
 

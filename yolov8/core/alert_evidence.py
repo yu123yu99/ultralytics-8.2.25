@@ -100,6 +100,10 @@ class AlertEvidenceCoordinator:
                 context,
                 resolver,
             ),
+            on_failed=lambda _record, error: self._on_audit_failed(
+                context,
+                error,
+            ),
         )
         if not accepted:
             logger.error(
@@ -152,7 +156,15 @@ class AlertEvidenceCoordinator:
         context: AlertEvidenceContext,
     ) -> None:
         if not self._audit_logger.patch_clip_path(alert_id, clip_path):
-            logger.error("Evidence path could not be patched for alert %s", alert_id)
+            error = f"Evidence clip path persistence failed: {clip_path}"
+            logger.error("%s for alert %s", error, alert_id)
+            if not self._audit_logger.patch_clip_error(alert_id, error):
+                logger.error(
+                    "Evidence failure status could not be patched for alert %s",
+                    alert_id,
+                )
+            self._notify(context, error)
+            return
         self._notify(context, clip_path)
 
     def _on_clip_failed(
@@ -162,8 +174,26 @@ class AlertEvidenceCoordinator:
         context: AlertEvidenceContext,
     ) -> None:
         if alert_id is not None:
-            self._audit_logger.patch_clip_error(alert_id, error)
+            if not self._audit_logger.patch_clip_error(alert_id, error):
+                logger.error(
+                    "Evidence error could not be patched for alert %s",
+                    alert_id,
+                )
         self._notify(context, f"Evidence generation failed: {error}")
+
+    def _on_audit_failed(
+        self,
+        context: AlertEvidenceContext,
+        error: str,
+    ) -> None:
+        message = f"Audit persistence failed: {error}"
+        logger.error(
+            "%s (rule=%s camera=%s)",
+            message,
+            context.rule_id,
+            context.camera_id,
+        )
+        self._notify(context, message)
 
     def _notify(
         self,

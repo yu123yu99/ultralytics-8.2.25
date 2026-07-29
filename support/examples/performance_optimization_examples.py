@@ -7,7 +7,6 @@
 
 import asyncio
 import time
-from pathlib import Path
 
 # 示例 1: 模型预热
 def example_warmup():
@@ -31,7 +30,7 @@ def example_warmup():
     
     stats = warmer.warmup_model(warmup_func, iterations=5)
     
-    print(f"\n预热统计:")
+    print("\n预热统计:")
     print(f"  平均时间: {stats['avg_time']*1000:.2f}ms")
     print(f"  最小时间: {stats['min_time']*1000:.2f}ms")
     print(f"  最大时间: {stats['max_time']*1000:.2f}ms")

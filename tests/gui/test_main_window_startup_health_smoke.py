@@ -65,7 +65,9 @@ def test_open_command_target_logs_readable_chinese_when_nav_sync_fails(caplog):
     assert window._layout_manager.switched == [("train", {})]
 
 
-def test_main_window_cancels_close_when_plugin_market_shutdown_is_incomplete(monkeypatch):
+def test_main_window_cancels_close_when_plugin_market_shutdown_is_incomplete(
+    monkeypatch,
+):
     notifications = []
     monkeypatch.setattr(
         main_window_module.ToastNotification,
@@ -102,6 +104,48 @@ def test_main_window_cancels_close_when_plugin_market_shutdown_is_incomplete(mon
 
     assert event.ignored is True
     assert notifications == [("插件设备仍在停止，请稍后再次关闭", "WARN")]
+
+
+def test_main_window_cancels_close_while_test_notification_is_running(monkeypatch):
+    notifications = []
+    monkeypatch.setattr(
+        main_window_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO": notifications.append((message, level)),
+    )
+
+    class _NotificationPage:
+        @staticmethod
+        def shutdown_background_tasks():
+            return False
+
+    class _LayoutManager:
+        _pages = {}
+
+        @staticmethod
+        def get_loaded_center_tab(center_page_id, tab_id):
+            if (center_page_id, tab_id) == (
+                "safety_audit_center",
+                "notification_hub",
+            ):
+                return _NotificationPage()
+            return None
+
+    class _Window:
+        _layout_manager = _LayoutManager()
+
+    class _CloseEvent:
+        ignored = False
+
+        def ignore(self):
+            self.ignored = True
+
+    event = _CloseEvent()
+
+    main_window_module.MainWindow.closeEvent(_Window(), event)
+
+    assert event.ignored is True
+    assert notifications == [("测试通知仍在发送，请稍后再次关闭", "WARN")]
 
 
 def test_main_window_cancels_close_when_validation_shutdown_is_incomplete(monkeypatch):
@@ -143,7 +187,48 @@ def test_main_window_cancels_close_when_validation_shutdown_is_incomplete(monkey
     assert notifications == [("模型验证或难例导出仍在停止，请稍后再次关闭", "WARN")]
 
 
-def test_main_window_cancels_close_when_model_comparison_shutdown_is_incomplete(monkeypatch):
+def test_main_window_cancels_close_when_model_export_shutdown_is_incomplete(monkeypatch):
+    notifications = []
+    monkeypatch.setattr(
+        main_window_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO": notifications.append((message, level)),
+    )
+
+    class _ExportPage:
+        @staticmethod
+        def shutdown_background_tasks():
+            return False
+
+    class _LayoutManager:
+        _pages = {}
+
+        @staticmethod
+        def get_loaded_center_tab(center_page_id, tab_id):
+            if (center_page_id, tab_id) == ("model_delivery_center", "export"):
+                return _ExportPage()
+            return None
+
+    class _Window:
+        _layout_manager = _LayoutManager()
+
+    class _CloseEvent:
+        ignored = False
+
+        def ignore(self):
+            self.ignored = True
+
+    event = _CloseEvent()
+
+    main_window_module.MainWindow.closeEvent(_Window(), event)
+
+    assert event.ignored is True
+    assert notifications == [("模型导出仍在停止，请稍后再次关闭", "WARN")]
+
+
+def test_main_window_cancels_close_when_model_comparison_shutdown_is_incomplete(
+    monkeypatch,
+):
     notifications = []
     monkeypatch.setattr(
         main_window_module.ToastNotification,
@@ -246,10 +331,13 @@ def test_main_window_close_releases_tray_manager(qtbot, monkeypatch):
     assert fake_tray.shutdown_called is True
     assert window._tray is None
     assert window._ops_policy_schedule_timer is None
+    assert window._startup_health_timer is None
     assert not window.status_bar._clock_timer.isActive()
 
 
-def test_main_window_close_waits_for_project_health_background_tasks(qtbot, monkeypatch):
+def test_main_window_close_waits_for_project_health_background_tasks(
+    qtbot, monkeypatch
+):
     _stub_health_page(monkeypatch)
     notifications = []
     monkeypatch.setattr(
@@ -286,6 +374,52 @@ def test_main_window_close_waits_for_project_health_background_tasks(qtbot, monk
     window.close()
 
 
+def test_main_window_close_waits_for_flywheel_background_tasks(
+    qtbot,
+    monkeypatch,
+):
+    _stub_health_page(monkeypatch)
+    notifications = []
+    monkeypatch.setattr(
+        main_window_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO": notifications.append((message, level)),
+    )
+    window = main_window_module.MainWindow()
+    qtbot.addWidget(window)
+    shutdown_calls = []
+    flywheel_page = SimpleNamespace(
+        shutdown_background_tasks=(
+            lambda: shutdown_calls.append(True) or False
+        )
+    )
+    window._layout_manager._pages["flywheel"] = flywheel_page
+
+    class _CloseEvent:
+        accepted = False
+        ignored = False
+
+        def accept(self):
+            self.accepted = True
+
+        def ignore(self):
+            self.ignored = True
+
+    event = _CloseEvent()
+    window.closeEvent(event)
+
+    assert shutdown_calls == [True]
+    assert event.ignored is True
+    assert event.accepted is False
+    assert notifications[-1] == (
+        "数据飞轮仍在停止，请稍后再次关闭",
+        "WARN",
+    )
+
+    flywheel_page.shutdown_background_tasks = lambda: True
+    window.close()
+
+
 def test_main_window_runs_due_ops_policy_schedules_in_background(qtbot, monkeypatch):
     _stub_health_page(monkeypatch)
     notifications = []
@@ -303,12 +437,19 @@ def test_main_window_runs_due_ops_policy_schedules_in_background(qtbot, monkeypa
     monkeypatch.setattr(
         main_window_module,
         "run_due_ops_policy_digest_schedules",
-        lambda: [SimpleNamespace(delivered_message_count=3), SimpleNamespace(delivered_message_count=0)],
+        lambda: [
+            SimpleNamespace(delivered_message_count=3),
+            SimpleNamespace(delivered_message_count=0),
+        ],
     )
 
     window = main_window_module.MainWindow()
     qtbot.addWidget(window)
-    monkeypatch.setattr(window._layout_manager.log_card, "append", lambda message, level="INFO": logs.append((message, level)))
+    monkeypatch.setattr(
+        window._layout_manager.log_card,
+        "append",
+        lambda message, level="INFO": logs.append((message, level)),
+    )
 
     assert window._ops_policy_schedule_timer is not None
     assert window._ops_policy_schedule_timer.isActive() is True
@@ -319,7 +460,10 @@ def test_main_window_runs_due_ops_policy_schedules_in_background(qtbot, monkeypa
         "\u7b56\u7565\u7f16\u6392\u81ea\u52a8\u8fd0\u884c\u5b8c\u6210\uff1a\u89e6\u53d1 1 \u6761\u6267\u884c\u6392\u7a0b\uff0c\u547d\u4e2d 2 \u6761\u6267\u884c\uff1b\u89e6\u53d1 2 \u6761\u62a5\u544a\u6392\u7a0b\uff0c\u751f\u6210 2 \u4efd\u62a5\u544a\uff0c\u6295\u9012\u6d88\u606f\u4e2d\u5fc3 3 \u6761\u3002",
         "OK",
     )
-    qtbot.waitUntil(lambda: bool(notifications) and window._ops_policy_schedule_thread is None, timeout=5000)
+    qtbot.waitUntil(
+        lambda: bool(notifications) and window._ops_policy_schedule_thread is None,
+        timeout=5000,
+    )
     assert notifications[-1] == expected
     assert logs[-1] == expected
     assert window._ops_policy_schedule_running is False
@@ -354,7 +498,14 @@ def test_main_window_startup_health_warning_opens_health_center(qtbot, monkeypat
 
     assert notifications[-1] == ("启动自检发现 1 项提醒，已打开项目健康中心。", "WARN")
     assert window.nav_bar._buttons["project_health"].isChecked() is True
-    assert window._layout_manager._stacked.currentWidget() is window._layout_manager.project_health_page
+    assert (
+        window._layout_manager._stacked.currentWidget()
+        is window._layout_manager.project_health_page
+    )
+    assert [
+        result.name for result in window._layout_manager.project_health_page._results
+    ] == ["配置路径", "Python 环境"]
+    assert window._layout_manager.project_health_page._health_refresh_thread is None
     window.close()
 
 
@@ -384,7 +535,10 @@ def test_main_window_startup_health_failure_uses_error_prompt(qtbot, monkeypatch
         timeout=5000,
     )
 
-    assert notifications[-1] == ("启动自检发现 1 项异常、1 项提醒，已打开项目健康中心。", "ERROR")
+    assert notifications[-1] == (
+        "启动自检发现 1 项异常、1 项提醒，已打开项目健康中心。",
+        "ERROR",
+    )
     assert window.nav_bar._buttons["project_health"].isChecked() is True
     window.close()
 
@@ -412,7 +566,13 @@ def test_main_window_startup_health_ok_stays_on_home(qtbot, monkeypatch):
     qtbot.waitUntil(lambda: window._startup_health_thread is None, timeout=5000)
 
     assert notifications == []
-    assert window._layout_manager._stacked.currentWidget() is window._layout_manager._dashboard_page
+    assert (
+        window._layout_manager._stacked.currentWidget()
+        is window._layout_manager._dashboard_page
+    )
+    health_page = window._layout_manager.project_health_page
+    assert health_page._results[0].detail == "解释器可用"
+    assert health_page._health_refresh_thread is None
     window.close()
 
 
@@ -460,12 +620,35 @@ def test_main_window_home_cards_do_not_overlap_at_minimum_size(qtbot, monkeypatc
         for right_name, right_rect in rects.items():
             if left_name >= right_name:
                 continue
-            assert not left_rect.intersects(right_rect), f"{left_name} overlaps {right_name}"
+            assert not left_rect.intersects(right_rect), (
+                f"{left_name} overlaps {right_name}"
+            )
 
     window.close()
 
 
-def test_main_window_trained_model_sync_refreshes_control_bar_and_validate_page(qtbot, monkeypatch):
+def test_main_window_dataset_navigation_does_not_open_legacy_modal_dialog():
+    calls = []
+
+    class _DummyLayout:
+        def switch_page(self, page_id):
+            calls.append(("switch", page_id))
+
+    class _DummyWindow:
+        def __init__(self):
+            self._layout_manager = _DummyLayout()
+
+        def open_dialog_by_name(self, name):
+            calls.append(("dialog", name))
+
+    main_window_module.MainWindow._on_page_changed(_DummyWindow(), "dataset")
+
+    assert calls == [("switch", "dataset")]
+
+
+def test_main_window_trained_model_sync_refreshes_control_bar_and_validate_page(
+    qtbot, monkeypatch
+):
     _stub_health_page(monkeypatch)
 
     window = main_window_module.MainWindow()
@@ -479,8 +662,14 @@ def test_main_window_trained_model_sync_refreshes_control_bar_and_validate_page(
         def refresh_preferred_model_path(self, *, force: bool = False):
             validate_forces.append(force)
 
-    monkeypatch.setattr(window.control_bar, "refresh_model_list", lambda: refreshed.append(True))
-    monkeypatch.setattr(window._layout_manager.log_card, "append", lambda message, level="INFO": logs.append((message, level)))
+    monkeypatch.setattr(
+        window.control_bar, "refresh_model_list", lambda: refreshed.append(True)
+    )
+    monkeypatch.setattr(
+        window._layout_manager.log_card,
+        "append",
+        lambda message, level="INFO": logs.append((message, level)),
+    )
     window._layout_manager._pages["validate"] = _ValidatePage()
 
     window._on_trained_model_synced("yolov8/weights/shape3_best.pt")
@@ -491,7 +680,9 @@ def test_main_window_trained_model_sync_refreshes_control_bar_and_validate_page(
     window.close()
 
 
-def test_main_window_project_health_archive_refreshes_control_bar_and_validate_page(qtbot, monkeypatch):
+def test_main_window_project_health_archive_refreshes_control_bar_and_validate_page(
+    qtbot, monkeypatch
+):
     _stub_health_page(monkeypatch)
 
     window = main_window_module.MainWindow()
@@ -510,15 +701,23 @@ def test_main_window_project_health_archive_refreshes_control_bar_and_validate_p
         def _refresh_models(self, show_toast: bool = False, *, preferred_path=None):
             model_library_refreshes.append((show_toast, preferred_path))
 
-    monkeypatch.setattr(window.control_bar, "refresh_model_list", lambda: refreshed.append(True))
-    monkeypatch.setattr(window._layout_manager.log_card, "append", lambda message, level="INFO": logs.append((message, level)))
+    monkeypatch.setattr(
+        window.control_bar, "refresh_model_list", lambda: refreshed.append(True)
+    )
+    monkeypatch.setattr(
+        window._layout_manager.log_card,
+        "append",
+        lambda message, level="INFO": logs.append((message, level)),
+    )
     window._layout_manager._pages["validate"] = _ValidatePage()
     window._layout_manager._pages["model_library"] = _ModelLibraryPage()
 
-    window._on_project_health_model_assets_updated([
-        "yolov8/weights/shape4_best.pt",
-        "yolov8/weights/shape2_best.pt",
-    ])
+    window._on_project_health_model_assets_updated(
+        [
+            "yolov8/weights/shape4_best.pt",
+            "yolov8/weights/shape2_best.pt",
+        ]
+    )
 
     assert refreshed == [True]
     assert validate_forces == [False]
@@ -547,6 +746,43 @@ def test_main_window_model_library_activation_refreshes_page():
     main_window_module.MainWindow._on_page_changed(_DummyWindow(), "model_library")
 
     assert calls == [
+        ("switch", "model_library"),
+        ("ensure", "model_library"),
+        ("refresh", "model_library"),
+    ]
+
+
+def test_main_window_model_library_first_activation_keeps_constructor_refresh():
+    calls = []
+
+    class _DummyLayout:
+        def __init__(self):
+            self._pages = {}
+
+        def get_loaded_page(self, page_id):
+            return self._pages.get(page_id)
+
+        def switch_page(self, page_id):
+            calls.append(("switch", page_id))
+            self._pages.setdefault(page_id, object())
+
+    class _DummyWindow:
+        def __init__(self):
+            self._layout_manager = _DummyLayout()
+
+        def _ensure_model_library_signal_connected(self):
+            calls.append(("ensure", "model_library"))
+
+        def _refresh_model_library_page(self):
+            calls.append(("refresh", "model_library"))
+
+    window = _DummyWindow()
+    main_window_module.MainWindow._on_page_changed(window, "model_library")
+    main_window_module.MainWindow._on_page_changed(window, "model_library")
+
+    assert calls == [
+        ("switch", "model_library"),
+        ("ensure", "model_library"),
         ("switch", "model_library"),
         ("ensure", "model_library"),
         ("refresh", "model_library"),
@@ -854,9 +1090,7 @@ def test_main_window_model_change_rejects_invalid_model_before_save(monkeypatch)
     assert refreshed == ["yolov8/weights/old.pt"]
     assert info_refreshes == [True]
     assert switching == [(False, None)]
-    assert logs == [
-        ("模型切换已取消: missing.pt (模型文件不存在)", "WARN")
-    ]
+    assert logs == [("模型切换已取消: missing.pt (模型文件不存在)", "WARN")]
     assert toasts == [
         ("模型切换已取消: missing.pt (模型文件不存在)", "WARN", "warning")
     ]
@@ -1078,8 +1312,8 @@ def test_main_window_runtime_model_reload_success_feedback():
                 "_ControlBar",
                 (),
                 {
-                    "set_model_switching": lambda _self, active, model_path=None: switching.append(
-                        (active, model_path)
+                    "set_model_switching": lambda _self, active, model_path=None: (
+                        switching.append((active, model_path))
                     )
                 },
             )()
@@ -1157,9 +1391,7 @@ def test_main_window_runtime_model_reload_failure_restores_default_and_feedback(
     ]
     assert refreshed == ["yolov8/weights/old.pt"]
     assert info_refreshes == [True]
-    assert logs == [
-        ("模型切换失败，已恢复: old.pt (broken.pt: load boom)", "WARN")
-    ]
+    assert logs == [("模型切换失败，已恢复: old.pt (broken.pt: load boom)", "WARN")]
     assert toasts == [
         ("模型切换失败，已恢复: old.pt (broken.pt: load boom)", "WARN", "warning")
     ]
@@ -1182,8 +1414,12 @@ def test_main_window_thread_finished_unlocks_model_switching():
 
     class _DummyLayout:
         def __init__(self):
-            self.video_card = type("_VideoCard", (), {"clear": lambda _self: cleared.append(True)})()
-            self.log_card = type("_LogCard", (), {"append": lambda *_args, **_kwargs: None})()
+            self.video_card = type(
+                "_VideoCard", (), {"clear": lambda _self: cleared.append(True)}
+            )()
+            self.log_card = type(
+                "_LogCard", (), {"append": lambda *_args, **_kwargs: None}
+            )()
 
         def set_inference_mode(self, enabled):
             return None
@@ -1225,7 +1461,9 @@ def test_main_window_thread_finished_unlocks_model_switching():
     assert window._video_thread is None
 
 
-def test_main_window_inference_stats_feed_bi_and_production_dashboard(qtbot, monkeypatch):
+def test_main_window_inference_stats_feed_bi_and_production_dashboard(
+    qtbot, monkeypatch
+):
     _stub_health_page(monkeypatch)
     captured_thread = {}
 
@@ -1271,7 +1509,9 @@ def test_main_window_inference_stats_feed_bi_and_production_dashboard(qtbot, mon
             return None
 
     monkeypatch.setattr(main_window_module, "VideoThread", _FakeVideoThread)
-    monkeypatch.setattr(main_window_module, "AlertOverlay", lambda *args, **kwargs: _FakeAlert())
+    monkeypatch.setattr(
+        main_window_module, "AlertOverlay", lambda *args, **kwargs: _FakeAlert()
+    )
     monkeypatch.setattr(
         main_window_module.ToastNotification,
         "show_message",
@@ -1299,7 +1539,9 @@ def test_main_window_inference_stats_feed_bi_and_production_dashboard(qtbot, mon
             self.live_mode = enabled
 
     window._layout_manager._pages["bi_dashboard"] = _StatsConsumer(bi_stats)
-    window._layout_manager._pages["production_dashboard"] = _StatsConsumer(dashboard_stats)
+    window._layout_manager._pages["production_dashboard"] = _StatsConsumer(
+        dashboard_stats
+    )
     window._layout_manager._pages["runtime_guard"] = _StatsConsumer(guard_stats)
     window._layout_manager._pages["vlm"] = _VLMPage()
 
@@ -1323,7 +1565,11 @@ def test_main_window_reports_vlm_live_bridge_errors(qtbot, monkeypatch):
     window = main_window_module.MainWindow()
     qtbot.addWidget(window)
     logs = []
-    monkeypatch.setattr(window._layout_manager.log_card, "append", lambda message, level="INFO": logs.append((message, level)))
+    monkeypatch.setattr(
+        window._layout_manager.log_card,
+        "append",
+        lambda message, level="INFO": logs.append((message, level)),
+    )
 
     class _Signal:
         def connect(self, slot):

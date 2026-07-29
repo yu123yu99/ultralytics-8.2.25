@@ -15,7 +15,7 @@ tests_root = Path(__file__).parent.absolute()
 if str(tests_root) not in sys.path:
     sys.path.insert(0, str(tests_root))
 
-from runtime_isolation import apply_test_runtime_environment
+from runtime_isolation import apply_test_runtime_environment  # noqa: E402
 
 apply_test_runtime_environment()
 

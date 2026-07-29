@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
@@ -42,6 +43,9 @@ from yolov8.gui.widgets.ui_components import (
     set_table_empty_state,
 )
 from yolov8.utils.config import get_config_manager
+
+
+logger = logging.getLogger(__name__)
 
 
 ActionCallable = Callable[[], Any]
@@ -158,15 +162,15 @@ def _configured_report_dirs() -> list[Path]:
     directories: list[Path] = []
     try:
         directories.append(Path(_industrial_service().settings.reports_dir))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Industrial service report directory is unavailable: %s", exc)
     try:
         config = _gui_config()
         smoke_reports_dir = config.get("experiments.industrial_defect.smoke.reports_dir", "")
         if smoke_reports_dir:
             directories.append(_resolve_configured_path(smoke_reports_dir, config))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Configured industrial report directory is unavailable: %s", exc)
 
     unique: list[Path] = []
     seen: set[str] = set()

@@ -2,7 +2,38 @@
 
 from __future__ import annotations
 
-from yolov8.utils.ops_acceptance_gate_common import *  # noqa: F403
+import logging
+
+from yolov8.utils.ops_acceptance_gate_common import (
+    DatasetQualityRecord,
+    ModelReleaseRiskAssessment,
+    Path,
+    ValidationReportRecord,
+    _get_project_root,
+    _list_records_from_index,
+    _model_release_risk_path,
+    _normalize_path_text,
+    _now_text,
+    _ops_center_dir,
+    _read_list_payload,
+    _same_dataset,
+    _sha1_text,
+    _to_float,
+    _write_list_payload,
+    asdict,
+    datetime,
+    json,
+    list_alert_tickets,
+    list_dataset_quality_rankings,
+    list_model_release_records,
+    list_resource_queue_items,
+    list_site_backup_records,
+    list_stability_inspections,
+    list_validation_report_records,
+)
+
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     '_split_alert_categories',
@@ -21,8 +52,8 @@ def _split_alert_categories(category_text: str) -> list[str]:
         parsed = json.loads(text)
         if isinstance(parsed, list):
             return [str(item) for item in parsed if str(item).strip()] or ["未分类"]
-    except Exception:
-        pass
+    except json.JSONDecodeError as exc:
+        logger.debug("Alert categories are not JSON; using delimiter parsing: %s", exc)
     separators = [",", "，", ";", "；", "|", "/"]
     values = [text]
     for sep in separators:

@@ -8,10 +8,11 @@ from pathlib import Path
 import subprocess
 import sys
 from typing import Sequence
-from xml.etree import ElementTree
+from defusedxml import ElementTree
 
 from yolov8.simulation.capabilities import CapabilityInspector, SuitePreflight
 from yolov8.simulation.profile import SimulationAcceptanceProfile, SimulationProfileError
+from yolov8.utils.common.process_utils import prepare_subprocess_command
 
 
 @dataclass(frozen=True)
@@ -163,9 +164,9 @@ class SimulationAcceptanceRunner:
             return self.failed_result(2, suite_ids, preflight)
 
         self.prepare_run(suite_ids)
-        command = self.build_command(suite_ids)
+        command = prepare_subprocess_command(self.build_command(suite_ids))
         try:
-            completed = subprocess.run(
+            completed = subprocess.run(  # noqa: S603 - executable resolved above
                 command,
                 cwd=self.profile.working_directory,
                 env=self.build_environment(),

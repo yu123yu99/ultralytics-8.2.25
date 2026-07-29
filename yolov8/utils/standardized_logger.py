@@ -8,6 +8,7 @@
 # 从实际位置导入并重新导出
 from yolov8.utils.common.standardized_logger import (
     get_logger,
+    setup_logger,
     setup_logging,
     StandardizedLogger,
     LogConfig,
@@ -15,9 +16,6 @@ from yolov8.utils.common.standardized_logger import (
     LoggerManager,
     SensitiveDataFilter,
 )
-
-# 兼容别名：部分测试导入 setup_logger
-setup_logger = setup_logging
 
 __all__ = [
     "get_logger",

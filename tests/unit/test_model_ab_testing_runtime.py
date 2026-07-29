@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from yolov8.utils.ai import ab_testing_support
 from yolov8.utils.ai.ab_testing_config import ABTestingSettings
 from yolov8.utils.ai.model_ab_testing import (
     ModelABTester,
@@ -16,6 +18,7 @@ from yolov8.utils.ai.model_ab_testing import (
     TestStatus,
     create_ab_tester,
 )
+from yolov8.utils.common.filesystem_retry import FilesystemRetrySettings
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -149,6 +152,33 @@ def _wait_until(predicate, timeout: float = 2.0) -> None:
             return
         time.sleep(0.01)
     raise AssertionError("condition did not become true before timeout")
+
+
+def test_report_write_retries_transient_sharing_conflict(tmp_path, monkeypatch):
+    real_replace = Path.replace
+    attempts = 0
+
+    def transient_replace(self, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("simulated sharing conflict")
+        return real_replace(self, destination)
+
+    monkeypatch.setattr(Path, "replace", transient_replace)
+
+    report_path = ab_testing_support.write_report(
+        logging.getLogger("test.ab.report.retry"),
+        str(tmp_path),
+        "transient",
+        {"status": "completed"},
+        FilesystemRetrySettings(2, 0),
+    )
+
+    assert attempts == 2
+    assert report_path == tmp_path / "transient.json"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["status"] == "completed"
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_ab_testing_config_is_identical_in_all_canonical_configs():
@@ -899,5 +929,24 @@ def test_offline_ab_test_rejects_missing_data_unknown_criteria_and_all_failures(
         config_manager=config,
         model_loader=lambda _path: _FakeModel(fail=True),
     )
-    with pytest.raises(RuntimeError, match="未产生成功结果"):
+    with pytest.raises(RuntimeError, match="paired comparison aborted"):
         failing.run_ab_test(str(first), str(second), [str(image)])
+
+
+def test_offline_ab_test_rejects_unpaired_prediction_results(tmp_path):
+    first, second = _model_files(tmp_path)
+    image = tmp_path / "image.jpg"
+    image.write_bytes(b"image")
+    models = {
+        first.name: _FakeModel([0.8]),
+        second.name: _FakeModel([0.7], fail=True),
+    }
+    service = ModelABTesting(
+        config_manager=_Config(tmp_path / "reports"),
+        model_loader=lambda path: models[Path(path).name],
+    )
+
+    with pytest.raises(RuntimeError, match="paired comparison aborted"):
+        service.run_ab_test(str(first), str(second), [str(image)])
+
+    assert all(model.closed for model in models.values())

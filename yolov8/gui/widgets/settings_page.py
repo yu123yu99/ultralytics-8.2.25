@@ -3,6 +3,7 @@
 """SettingsPage：系统设置与定时备份界面。"""
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
@@ -31,6 +32,9 @@ from yolov8.utils.ppyoloe_runtime import inspect_ppyoloe_runtime
 from yolov8.utils.ppyoloe_runtime_models import PPYOLOERuntimeState, load_ppyoloe_prepare_settings
 from yolov8.utils.yolo_family_adapter import build_yolo_support_matrix
 from yolov8.utils.yolo_legacy_runtime import LEGACY_YOLO_FAMILIES, discover_legacy_runtime
+
+
+logger = logging.getLogger(__name__)
 
 class SettingsPage(QWidget):
     """包含基础设置与定时备份的系统设置页面。"""
@@ -147,8 +151,8 @@ class SettingsPage(QWidget):
             self._bak_dir.setText(str(config.get("backup.dir", "data/backups")))
             self._bak_time.setText(str(config.get("backup.time_hhmm", "02:00")))
             self._bak_max.setValue(int(config.get("backup.max_count", 7)))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load backup settings: %s", exc)
 
     def _browse_legacy_runtime_dir(self, family: str) -> None:
         current = ""
@@ -294,7 +298,7 @@ class SettingsPage(QWidget):
             for col, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if 2 <= col <= 10:
-                    enabled = values[col] == "支持"
+                    enabled = value == "支持"
                     color_green = self._config.get("gui.theme_colors.status_ok", "#3FB950")
                     color_yellow = self._config.get("gui.theme_colors.status_warn", "#D29922")
                     item.setForeground(QBrush(QColor(color_green if enabled else color_yellow)))

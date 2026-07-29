@@ -11,9 +11,19 @@ def mock_cfg():
     def get_side_effect(key, default=None):
         return {
             "inference.img_size": 640,
+            "training.imgsz": 640,
             "data.camera_index": 0,
             "data.dataset_path": "datasets/test",
             "data.num_classes": 80,
+            "data_pipeline.preprocess.letterbox_fill_color": [114, 114, 114],
+            "data_pipeline.preprocess.normalize_mean": [0.0, 0.0, 0.0],
+            "data_pipeline.preprocess.normalize_std": [1.0, 1.0, 1.0],
+            "data_pipeline.preprocess.auto_orient": True,
+            "data_pipeline.preprocess.auto_pad": False,
+            "data_pipeline.preprocess.scale_fill": False,
+            "data_pipeline.preprocess.scale_up": True,
+            "data_pipeline.preprocess.stride": 32,
+            "data_pipeline.preprocess.output_color_order": "rgb",
         }.get(key, default)
     cfg.get.side_effect = get_side_effect
     return cfg
@@ -68,8 +78,7 @@ class TestPreprocessor:
         result = proc(image)
         
         assert len(result.shape) == 4
-        # 可能某些模型是 BHWC或BCHW，不论如何确保降维安全
-        assert result.shape == (1, 3, 640, 640) or result.shape == (1, 640, 640, 3) 
+        assert result.shape == (1, 3, 640, 640)
         assert result.dtype == np.float32
 
     def test_pixel_range_normalized(self, mock_cfg):

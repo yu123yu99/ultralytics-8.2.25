@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtGui import QColor
 from PySide6.QtCore import Qt
@@ -81,6 +82,21 @@ def test_export_page_result_updates_labels(qtbot, monkeypatch, tmp_path):
     assert page._btn_open.isEnabled() is True
     assert "MB" in page._result_size_lbl.text()
     assert notifications[-1][1] == "OK"
+
+
+def test_export_page_reports_recursive_directory_artifact_size(qtbot, tmp_path):
+    page = export_page_module.ExportPage()
+    qtbot.addWidget(page)
+    artifact = tmp_path / "model_openvino_model"
+    artifact.mkdir()
+    (artifact / "model.xml").write_bytes(b"x" * (1024 * 1024))
+    (artifact / "model.bin").write_bytes(b"x" * (512 * 1024))
+
+    page._set_exported_artifact(str(artifact))
+
+    assert page._result_path_lbl.text() == str(artifact)
+    assert page._result_size_lbl.text() == "产物大小: 1.50 MB"
+    assert page._btn_open.isEnabled() is True
 
 
 def test_export_page_feedback_uses_configured_preview_and_toast_duration(qtbot, monkeypatch):
@@ -222,14 +238,26 @@ def test_export_thread_rejects_missing_backend_artifact(monkeypatch, tmp_path):
     model_path = tmp_path / "model.pt"
     model_path.write_bytes(b"weights")
 
-    class _FakeModel:
-        def export(self, **_kwargs):
-            return str(missing_export)
+    from yolov8.gui.widgets.export_subprocess_protocol import (
+        encode_export_protocol_line,
+    )
+    from yolov8.utils.common.streaming_subprocess import StreamingSubprocessResult
+
+    def fake_runner(_command, *, on_line, **_kwargs):
+        on_line(
+            encode_export_protocol_line(
+                "result",
+                {
+                    "staged_path": str(missing_export),
+                    "destination_name": missing_export.name,
+                },
+            )
+        )
+        return StreamingSubprocessResult(returncode=0, output="")
 
     monkeypatch.setattr(
-        export_page_module._ExportThread,
-        "_load_export_model",
-        lambda self: _FakeModel(),
+        "yolov8.gui.widgets.export_page_helpers.run_streaming_subprocess",
+        fake_runner,
     )
 
     thread = export_page_module._ExportThread(
@@ -248,6 +276,150 @@ def test_export_thread_rejects_missing_backend_artifact(monkeypatch, tmp_path):
     assert results == []
     assert errors
     assert "missing.onnx" in errors[0]
+
+
+def test_export_thread_cancellation_retains_completed_artifact(monkeypatch, tmp_path):
+    export_path = tmp_path / "model.onnx"
+    model_path = tmp_path / "model.pt"
+    model_path.write_bytes(b"weights")
+
+    thread = export_page_module._ExportThread(
+        model_path=str(model_path),
+        fmt="onnx",
+        imgsz=320,
+        half=False,
+    )
+
+    from yolov8.gui.widgets.export_subprocess_protocol import (
+        encode_export_protocol_line,
+    )
+    from yolov8.utils.common.streaming_subprocess import StreamingSubprocessCancelled
+
+    def fake_runner(command, *, on_line, **_kwargs):
+        payload_path = Path(command[-1])
+        staged_path = payload_path.parent / export_path.name
+        staged_path.write_bytes(b"onnx")
+        on_line(
+            encode_export_protocol_line(
+                "result",
+                {
+                    "staged_path": str(staged_path),
+                    "destination_name": export_path.name,
+                },
+            )
+        )
+        thread.request_stop()
+        raise StreamingSubprocessCancelled("cancelled after completed marker")
+
+    monkeypatch.setattr(
+        "yolov8.gui.widgets.export_page_helpers.run_streaming_subprocess",
+        fake_runner,
+    )
+    results = []
+    cancelled = []
+    errors = []
+    thread.result_ready.connect(results.append)
+    thread.cancelled.connect(cancelled.append)
+    thread.error_occurred.connect(errors.append)
+
+    thread.run()
+
+    assert results == []
+    assert cancelled == [str(export_path)]
+    assert errors == []
+
+
+def test_export_page_shutdown_requests_stop_and_releases_thread(qtbot):
+    page = export_page_module.ExportPage()
+    qtbot.addWidget(page)
+
+    class _FakeThread:
+        def __init__(self):
+            self.running = True
+            self.stop_requested = False
+            self.deleted = False
+
+        def isRunning(self):
+            return self.running
+
+        def request_stop(self):
+            self.stop_requested = True
+
+        def wait(self, _timeout_ms):
+            self.running = False
+            return True
+
+        def deleteLater(self):
+            self.deleted = True
+
+    thread = _FakeThread()
+    page._thread = thread
+
+    assert page.shutdown_background_tasks(timeout_ms=100) is True
+    assert thread.stop_requested is True
+    assert thread.deleted is True
+    assert page._thread is None
+
+
+def test_export_thread_validates_tensorrt_engine_before_success(monkeypatch, tmp_path):
+    model_path = tmp_path / "model.pt"
+    model_path.write_bytes(b"weights")
+    request_dir = tmp_path / "request"
+    request_dir.mkdir()
+
+    from yolov8.gui.widgets import export_runtime
+
+    class _FakeModel:
+        def export(self, **_kwargs):
+            engine_path = request_dir / "model.engine"
+            engine_path.write_bytes(b"engine")
+            return str(engine_path)
+
+    monkeypatch.setattr(
+        export_runtime,
+        "_load_export_model",
+        lambda *_args: (_FakeModel(), False),
+    )
+    monkeypatch.setattr(
+        export_runtime,
+        "canonicalize_runtime_device_key",
+        lambda _device: "cpu",
+    )
+    monkeypatch.setattr(
+        export_runtime,
+        "GUIConfigManager",
+        lambda: object(),
+    )
+    monkeypatch.setattr(
+        export_runtime,
+        "load_tensorrt_validation_settings",
+        lambda _config: object(),
+    )
+    calls = []
+    monkeypatch.setattr(
+        export_runtime,
+        "validate_tensorrt_engine",
+        lambda path, settings: calls.append((path, settings))
+        or SimpleNamespace(input_count=1, output_count=1),
+    )
+
+    request = export_runtime.ExportJobRequest(
+        model_path=model_path,
+        request_dir=request_dir,
+        export_format="engine",
+        imgsz=32,
+        half=False,
+        device="cpu",
+    )
+    progress = []
+    artifact = export_runtime.execute_staged_export(
+        request,
+        progress=lambda value, message: progress.append((value, message)),
+    )
+
+    assert calls and calls[0][0] == artifact.path
+    assert any(value == 85 and "TensorRT" in message for value, message in progress)
+    assert artifact.path.is_file()
 
 
 def test_export_page_disables_button_for_sam_model(qtbot, monkeypatch):

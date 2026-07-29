@@ -37,7 +37,6 @@ class _Depth3DThread(QThread):
     def run(self) -> None:
         try:
             from yolov8.vision.depth_utils import enrich_detections_with_3d
-            from yolov8.vision.holographic_radar import HolographicRadar
 
             # 1. 深度估计 (双目 vs 单目)
             if self._cfg.get("vision.stereo.enable", False):

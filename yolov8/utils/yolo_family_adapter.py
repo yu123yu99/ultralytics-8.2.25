@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """YOLO 家族统一适配层。"""
+
+# Adapter extensions resolve runtime bridge hooks from this host namespace.
+# ruff: noqa: F401
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+
+from yolov8.utils.yolo_family_adapter_extensions import (
+    install_yolo_family_adapter_extensions,
+)
 
 from yolov8.utils.yolo_legacy_runtime import (
     LEGACY_YOLO_FAMILIES,
@@ -71,6 +78,7 @@ from yolov8.utils.yolo_family_adapter_support import (
     support_matrix_model_specs,
 )
 
+
 def is_legacy_yolo_family(family: str | None) -> bool:
     return str(family or "").strip().lower() in LEGACY_YOLO_FAMILIES
 
@@ -79,11 +87,8 @@ def is_external_yolo_family(family: str | None) -> bool:
     return str(family or "").strip().lower() in EXTERNAL_YOLO_FAMILIES
 
 
-
 def _build_disabled_capability(reason: str) -> YoloCapability:
     return YoloCapability(enabled=False, reason=reason)
-
-
 
 
 def _capability_matrix_from_loaded_model(
@@ -94,7 +99,9 @@ def _capability_matrix_from_loaded_model(
 ) -> dict[str, YoloCapability]:
     if is_legacy_yolo_family(family):
         runtime = discover_legacy_runtime(family)
-        return _capability_matrix_from_family(family=family, task_type=task_type, runtime=runtime)
+        return _capability_matrix_from_family(
+            family=family, task_type=task_type, runtime=runtime
+        )
 
     base = _capability_matrix_from_family(family=family, task_type=task_type)
     task_label = task_type_to_label(task_type)
@@ -102,7 +109,8 @@ def _capability_matrix_from_loaded_model(
         "train": callable(getattr(model, "train", None)),
         "validate": callable(getattr(model, "val", None)),
         "predict": callable(getattr(model, "predict", None)),
-        "track": callable(getattr(model, "track", None)) and task_type in _DETECTION_LIKE_TASKS,
+        "track": callable(getattr(model, "track", None))
+        and task_type in _DETECTION_LIKE_TASKS,
         "export": callable(getattr(model, "export", None)),
     }
     for capability, is_available in callable_map.items():
@@ -123,15 +131,15 @@ def _capability_matrix_from_loaded_model(
     )
     base["ab_test"] = YoloCapability(
         enabled=base["validate"].enabled and base["predict"].enabled,
-        reason="" if base["validate"].enabled and base["predict"].enabled else base["validate"].reason or base["predict"].reason,
+        reason=""
+        if base["validate"].enabled and base["predict"].enabled
+        else base["validate"].reason or base["predict"].reason,
     )
     base["release"] = YoloCapability(
         enabled=base["predict"].enabled,
         reason="" if base["predict"].enabled else base["predict"].reason,
     )
     return base
-
-
 
 
 def _capability_matrix_from_family(
@@ -153,15 +161,27 @@ def _capability_matrix_from_family(
             task_type=task_type,
             runtime=runtime,
         )
-        bridge_reason = "" if bridge_ready else build_legacy_bridge_reason(runtime, task_type=task_type)
+        bridge_reason = (
+            ""
+            if bridge_ready
+            else build_legacy_bridge_reason(runtime, task_type=task_type)
+        )
         detect_like = task_type in _DETECTION_LIKE_TASKS
         matrix["train"] = YoloCapability(
             runtime.can_train and bridge_ready,
-            "" if runtime.can_train and bridge_ready else runtime_missing_reason if not runtime.can_train else bridge_reason,
+            ""
+            if runtime.can_train and bridge_ready
+            else runtime_missing_reason
+            if not runtime.can_train
+            else bridge_reason,
         )
         matrix["validate"] = YoloCapability(
             runtime.can_val and bridge_ready,
-            "" if runtime.can_val and bridge_ready else runtime_missing_reason if not runtime.can_val else bridge_reason,
+            ""
+            if runtime.can_val and bridge_ready
+            else runtime_missing_reason
+            if not runtime.can_val
+            else bridge_reason,
         )
         matrix["predict"] = _build_disabled_capability(
             f"{runtime.display_name} legacy runtime 当前尚未接入统一推理桥接入口。"
@@ -176,11 +196,15 @@ def _capability_matrix_from_family(
         )
         matrix["report"] = YoloCapability(
             matrix["validate"].enabled,
-            "" if matrix["validate"].enabled else matrix["validate"].reason or "当前无法生成验证报告。",
+            ""
+            if matrix["validate"].enabled
+            else matrix["validate"].reason or "当前无法生成验证报告。",
         )
         matrix["leaderboard"] = YoloCapability(
             matrix["validate"].enabled,
-            "" if matrix["validate"].enabled else matrix["validate"].reason or "当前无法进入排行榜。",
+            ""
+            if matrix["validate"].enabled
+            else matrix["validate"].reason or "当前无法进入排行榜。",
         )
         matrix["ab_test"] = _build_disabled_capability(
             f"{runtime.display_name} legacy runtime 当前尚未接入统一推理入口，暂不纳入 A/B 实验链路。"
@@ -202,7 +226,11 @@ def _capability_matrix_from_family(
         )
         runtime_missing_reason = runtime.describe()
         can_detect = task_type == "detect"
-        unresolved_reason = runtime_missing_reason if not runtime.available else (detect_only_reason if not can_detect else bridge_reason)
+        unresolved_reason = (
+            runtime_missing_reason
+            if not runtime.available
+            else (detect_only_reason if not can_detect else bridge_reason)
+        )
         for capability in _CAPABILITY_ORDER:
             matrix[capability] = _build_disabled_capability(unresolved_reason)
         return matrix
@@ -216,7 +244,9 @@ def _capability_matrix_from_family(
         matrix["export"] = _build_disabled_capability("SAM 当前未接入统一导出入口。")
         matrix["report"] = _build_disabled_capability(disabled_reason)
         matrix["leaderboard"] = _build_disabled_capability(disabled_reason)
-        matrix["ab_test"] = _build_disabled_capability("SAM 当前不纳入模型 A/B 实验链路。")
+        matrix["ab_test"] = _build_disabled_capability(
+            "SAM 当前不纳入模型 A/B 实验链路。"
+        )
         matrix["release"] = YoloCapability(enabled=True, reason="")
         return matrix
 
@@ -227,9 +257,13 @@ def _capability_matrix_from_family(
         matrix["predict"] = YoloCapability(enabled=True, reason="")
         matrix["track"] = YoloCapability(
             enabled=task_type in _DETECTION_LIKE_TASKS,
-            reason="" if task_type in _DETECTION_LIKE_TASKS else f"{task_label} 不适用于统一跟踪入口。",
+            reason=""
+            if task_type in _DETECTION_LIKE_TASKS
+            else f"{task_label} 不适用于统一跟踪入口。",
         )
-        matrix["export"] = _build_disabled_capability("YOLO-World 当前未接入统一导出入口。")
+        matrix["export"] = _build_disabled_capability(
+            "YOLO-World 当前未接入统一导出入口。"
+        )
         matrix["report"] = YoloCapability(enabled=True, reason="")
         matrix["leaderboard"] = YoloCapability(enabled=True, reason="")
         matrix["ab_test"] = YoloCapability(
@@ -243,11 +277,15 @@ def _capability_matrix_from_family(
         matrix["train"] = _build_disabled_capability("FastSAM 当前不纳入统一训练入口。")
         matrix["validate"] = YoloCapability(enabled=True, reason="")
         matrix["predict"] = YoloCapability(enabled=True, reason="")
-        matrix["track"] = _build_disabled_capability("FastSAM 不适用于统一目标跟踪入口。")
+        matrix["track"] = _build_disabled_capability(
+            "FastSAM 不适用于统一目标跟踪入口。"
+        )
         matrix["export"] = YoloCapability(enabled=True, reason="")
         matrix["report"] = YoloCapability(enabled=True, reason="")
         matrix["leaderboard"] = YoloCapability(enabled=True, reason="")
-        matrix["ab_test"] = _build_disabled_capability("FastSAM 当前不纳入模型 A/B 实验链路。")
+        matrix["ab_test"] = _build_disabled_capability(
+            "FastSAM 当前不纳入模型 A/B 实验链路。"
+        )
         matrix["release"] = YoloCapability(enabled=True, reason="")
         return matrix
 
@@ -258,7 +296,9 @@ def _capability_matrix_from_family(
     matrix["predict"] = YoloCapability(enabled=True, reason="")
     matrix["track"] = YoloCapability(
         enabled=track_enabled,
-        reason="" if track_enabled else f"{family_label} 的 {task_label} 不适用于统一目标跟踪入口。",
+        reason=""
+        if track_enabled
+        else f"{family_label} 的 {task_label} 不适用于统一目标跟踪入口。",
     )
     matrix["export"] = YoloCapability(
         enabled=export_enabled,
@@ -271,13 +311,25 @@ def _capability_matrix_from_family(
     return matrix
 
 
-def capability_matrix_to_flags(capabilities: dict[str, YoloCapability]) -> dict[str, bool]:
+def capability_matrix_to_flags(
+    capabilities: dict[str, YoloCapability],
+) -> dict[str, bool]:
     return {
-        "supports_train": bool(capabilities.get("train", YoloCapability(False)).enabled),
-        "supports_val": bool(capabilities.get("validate", YoloCapability(False)).enabled),
-        "supports_predict": bool(capabilities.get("predict", YoloCapability(False)).enabled),
-        "supports_export": bool(capabilities.get("export", YoloCapability(False)).enabled),
-        "supports_track": bool(capabilities.get("track", YoloCapability(False)).enabled),
+        "supports_train": bool(
+            capabilities.get("train", YoloCapability(False)).enabled
+        ),
+        "supports_val": bool(
+            capabilities.get("validate", YoloCapability(False)).enabled
+        ),
+        "supports_predict": bool(
+            capabilities.get("predict", YoloCapability(False)).enabled
+        ),
+        "supports_export": bool(
+            capabilities.get("export", YoloCapability(False)).enabled
+        ),
+        "supports_track": bool(
+            capabilities.get("track", YoloCapability(False)).enabled
+        ),
     }
 
 
@@ -294,7 +346,9 @@ def build_model_profile(model_path: str | Path, config=None) -> YoloModelProfile
         loader_name = "LegacyRuntimeBridge"
         source_module = runtime.root_dir
         if runtime.available:
-            notes.append(f"已发现 {runtime.display_name} runtime，可通过 legacy 桥接完成训练/验证。")
+            notes.append(
+                f"已发现 {runtime.display_name} runtime，可通过 legacy 桥接完成训练/验证。"
+            )
             notes.extend(runtime.discovery_notes)
         else:
             notes.append(runtime.missing_reason)
@@ -305,7 +359,9 @@ def build_model_profile(model_path: str | Path, config=None) -> YoloModelProfile
         loader_name = "EcosystemRuntimeRegistry"
         source_module = runtime.root_dir
         if runtime.available:
-            notes.append(f"已识别到 {runtime.display_name} 外部生态 runtime，可纳入统一能力矩阵治理。")
+            notes.append(
+                f"已识别到 {runtime.display_name} 外部生态 runtime，可纳入统一能力矩阵治理。"
+            )
             notes.extend(runtime.discovery_notes)
         else:
             notes.append(runtime.missing_reason)
@@ -314,9 +370,13 @@ def build_model_profile(model_path: str | Path, config=None) -> YoloModelProfile
     elif family == "sam":
         notes.append("SAM 更偏交互式分割模型，不属于标准 YOLO 训练/验证/发布链路。")
     elif family == "yolo_world":
-        notes.append("YOLO-World 更适合开放词汇检测，建议配合类别文本与检测任务数据集使用。")
+        notes.append(
+            "YOLO-World 更适合开放词汇检测，建议配合类别文本与检测任务数据集使用。"
+        )
 
-    capabilities = _capability_matrix_from_family(family=family, task_type=task_type, runtime=runtime)
+    capabilities = _capability_matrix_from_family(
+        family=family, task_type=task_type, runtime=runtime
+    )
     capabilities = _apply_external_ecosystem_bridge_capabilities_v2(
         family=family,
         task_type=task_type,
@@ -340,7 +400,10 @@ def build_model_profile(model_path: str | Path, config=None) -> YoloModelProfile
 
 
 def build_yolo_support_matrix(config=None) -> list[YoloModelProfile]:
-    return [build_model_profile(model_name, config=config) for _, _, model_name in support_matrix_model_specs()]
+    return [
+        build_model_profile(model_name, config=config)
+        for _, _, model_name in support_matrix_model_specs()
+    ]
 
 
 def _load_ultralytics_registry() -> tuple[Any, dict[str, Any]]:
@@ -387,7 +450,9 @@ def _infer_loaded_model_family(model_path: str | Path, model: Any) -> str:
 
     yaml_info = getattr(getattr(model, "model", None), "yaml", None)
     if isinstance(yaml_info, dict):
-        inferred = infer_model_family(yaml_info.get("yaml_file") or yaml_info.get("yaml") or "")
+        inferred = infer_model_family(
+            yaml_info.get("yaml_file") or yaml_info.get("yaml") or ""
+        )
         if inferred != "generic":
             return inferred
 
@@ -402,19 +467,27 @@ def _infer_loaded_model_family(model_path: str | Path, model: Any) -> str:
     return fallback_family
 
 
-def describe_loaded_model(model_path: str | Path, model: Any, *, loader_name: str = "") -> YoloModelProfile:
+def describe_loaded_model(
+    model_path: str | Path, model: Any, *, loader_name: str = ""
+) -> YoloModelProfile:
     family = _infer_loaded_model_family(model_path, model)
     task_type = infer_model_task_type(model_path, model)
     source_module = str(getattr(model.__class__, "__module__", "") or "")
     notes: list[str] = []
     if is_legacy_yolo_family(family):
-        notes.append("旧版家族建议通过专用 runtime 训练；统一入口主要用于识别与能力判断。")
+        notes.append(
+            "旧版家族建议通过专用 runtime 训练；统一入口主要用于识别与能力判断。"
+        )
     if family == "sam":
         notes.append("SAM 更偏交互式分割模型，不属于标准 YOLO 训练/验证/发布链路。")
     if family == "yolo_world":
-        notes.append("YOLO-World 更适合开放词汇检测，建议配合类别文本与检测任务数据集使用。")
+        notes.append(
+            "YOLO-World 更适合开放词汇检测，建议配合类别文本与检测任务数据集使用。"
+        )
 
-    capabilities = _capability_matrix_from_loaded_model(family=family, task_type=task_type, model=model)
+    capabilities = _capability_matrix_from_loaded_model(
+        family=family, task_type=task_type, model=model
+    )
     flags = capability_matrix_to_flags(capabilities)
     return YoloModelProfile(
         family=family,
@@ -492,7 +565,9 @@ def _apply_external_ecosystem_bridge_capabilities_v2(
     patched["predict"] = YoloCapability(enabled=predict_ready, reason=predict_reason)
     patched["track"] = YoloCapability(
         enabled=track_ready,
-        reason="" if track_ready else (predict_reason or f"{runtime_name} 当前尚未接入统一跟踪桥接入口。"),
+        reason=""
+        if track_ready
+        else (predict_reason or f"{runtime_name} 当前尚未接入统一跟踪桥接入口。"),
     )
     patched["export"] = YoloCapability(enabled=export_ready, reason=export_reason)
     patched["report"] = YoloCapability(enabled=True, reason="")
@@ -519,7 +594,10 @@ def build_capability_hint(profile: YoloModelProfile, capability: str) -> str:
         return f"{profile.version}（{profile.task_label}）暂未声明 {capability_to_label(capability)} 能力。"
     if state.enabled:
         return f"{profile.version}（{profile.task_label}）支持{capability_to_label(capability)}。"
-    return state.reason or f"{profile.version}（{profile.task_label}）当前不支持{capability_to_label(capability)}。"
+    return (
+        state.reason
+        or f"{profile.version}（{profile.task_label}）当前不支持{capability_to_label(capability)}。"
+    )
 
 
 def _apply_external_ecosystem_bridge_capabilities(
@@ -584,16 +662,20 @@ def _apply_external_ecosystem_bridge_capabilities(
     patched["predict"] = YoloCapability(enabled=predict_ready, reason=predict_reason)
     patched["track"] = YoloCapability(
         enabled=track_ready,
-        reason="" if track_ready else (predict_reason or f"{runtime_name} 当前尚未接入统一跟踪桥接入口。"),
+        reason=""
+        if track_ready
+        else (predict_reason or f"{runtime_name} 当前尚未接入统一跟踪桥接入口。"),
     )
     patched["export"] = YoloCapability(enabled=export_ready, reason=export_reason)
     patched["report"] = YoloCapability(enabled=True, reason="")
     patched["leaderboard"] = YoloCapability(enabled=True, reason="")
-    patched["ab_test"] = _build_disabled_capability(f"{runtime_name} 当前尚未接入统一 A/B 实验桥接入口。")
-    patched["release"] = _build_disabled_capability(f"{runtime_name} 当前尚未接入统一发布桥接入口。")
+    patched["ab_test"] = _build_disabled_capability(
+        f"{runtime_name} 当前尚未接入统一 A/B 实验桥接入口。"
+    )
+    patched["release"] = _build_disabled_capability(
+        f"{runtime_name} 当前尚未接入统一发布桥接入口。"
+    )
     return patched
-
-
 
 
 def load_yolo_family_model(model_path: str | Path) -> tuple[Any, YoloModelProfile]:
@@ -629,7 +711,5 @@ __all__ = [
     "task_prefers_directory_dataset",
     "task_type_to_label",
 ]
-
-from yolov8.utils.yolo_family_adapter_extensions import install_yolo_family_adapter_extensions
 
 install_yolo_family_adapter_extensions(globals())

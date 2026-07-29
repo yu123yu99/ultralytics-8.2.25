@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
+import pytest
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -15,8 +17,10 @@ from yolov8.vision.radar_filter import Radar3DTracker
 
 
 class _Config:
+    values: ClassVar[dict[str, float]] = {"vision.radar.measurement_depth_coeff": 0.0}
+
     def get(self, key: str, default=None):
-        return default
+        return self.values.get(key, default)
 
 
 def _detection(x: float, y: float, z: float, track_id=None) -> dict:
@@ -118,6 +122,7 @@ def test_adaptive_tracking_and_vel_damping() -> None:
                 "vision.radar.assoc_dist_m": 2.0,
                 "vision.radar.adaptive_assoc": True,
                 "vision.radar.assoc_depth_coeff": 0.2,
+                "vision.radar.measurement_depth_coeff": 0.0,
                 "vision.radar.weight_x": 1.0,
                 "vision.radar.weight_z": 0.5,
                 "vision.radar.vel_damping": 0.1,
@@ -132,7 +137,7 @@ def test_adaptive_tracking_and_vel_damping() -> None:
     tracker.update([_detection(0.0, 0.0, 10.0, track_id=1)])
     
     # 强制让其有一次预测（增加 age，变为 1）
-    for tid, track in tracker.tracks.items():
+    for track in tracker.tracks.values():
         track["kf"].predict()
         track["age"] = 1
         
@@ -158,6 +163,15 @@ def test_adaptive_tracking_and_vel_damping() -> None:
     
     # 预测后的速度应当被阻尼衰减：vx_after_predict = vx_initial * (1.0 - vel_damping)
     assert abs(vx_after_predict - vx_initial * 0.9) < 1e-4
+
+
+@pytest.mark.parametrize("value", [None, True, -0.1, float("inf"), float("nan")])
+def test_tracker_rejects_invalid_measurement_depth_coeff(value) -> None:
+    class _InvalidConfig(_Config):
+        values: ClassVar[dict[str, float]] = {"vision.radar.measurement_depth_coeff": value}
+
+    with pytest.raises(ValueError, match="measurement_depth_coeff"):
+        Radar3DTracker(_InvalidConfig())
 
 
 def main() -> int:

@@ -39,15 +39,21 @@ def get_cpu_info(cached_cpu_info: Optional[Dict] = None) -> Dict[str, any]:
                         break
         elif platform.system() == "Windows":
             import subprocess
+
+            from yolov8.utils.common.process_utils import resolve_executable
             
             try:
                 # 使用更安全的方式获取CPU信息，避免栈溢出
-                result = subprocess.run(
-                    ["wmic", "cpu", "get", "name"],
+                wmic = resolve_executable(
+                    "wmic", windows_system_subdir="System32/wbem"
+                )
+                result = subprocess.run(  # noqa: S603 - trusted Windows utility
+                    [wmic, "cpu", "get", "name"],
                     capture_output=True,
                     text=True,
                     timeout=5,
                     creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                    check=False,
                 )
                 if result.returncode == 0 and result.stdout:
                     lines = result.stdout.strip().split("\n")
@@ -62,9 +68,12 @@ def get_cpu_info(cached_cpu_info: Optional[Dict] = None) -> Dict[str, any]:
                     logger.debug("通过platform.processor获取CPU信息失败: %s", exc, exc_info=True)
         elif platform.system() == "Darwin":  # macOS
             import subprocess
-            
-            result = subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5
+
+            from yolov8.utils.common.process_utils import resolve_executable
+
+            sysctl = resolve_executable("sysctl")
+            result = subprocess.run(  # noqa: S603 - resolved executable, fixed arguments
+                [sysctl, "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5, check=True
             )
             cpu_info["brand"] = result.stdout.strip()
     except Exception as e:
@@ -161,8 +170,13 @@ def get_storage_info() -> Dict[str, float]:
         if platform.system() == "Linux":
             try:
                 import subprocess
-                
-                result = subprocess.run(["df", "-h", "/"], capture_output=True, text=True, timeout=5)
+
+                from yolov8.utils.common.process_utils import resolve_executable
+
+                df = resolve_executable("df")
+                result = subprocess.run(  # noqa: S603 - resolved executable, fixed arguments
+                    [df, "-h", "/"], capture_output=True, text=True, timeout=5, check=True
+                )
                 lines = result.stdout.split("\n")
                 if len(lines) > 1:
                     parts = lines[1].split()

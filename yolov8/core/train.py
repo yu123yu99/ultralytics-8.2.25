@@ -588,7 +588,13 @@ def main(
         # 10. Execution
         logger.info("正在设置性能预测器...")
         sys.stdout.flush()
-        setup_performance_predictor(config, logger, data_config, model_path, train_params)
+        performance_predictor = setup_performance_predictor(
+            config,
+            logger,
+            data_config,
+            model_path,
+            train_params,
+        )
 
         exp_id = None
         if experiment_manager:
@@ -734,6 +740,15 @@ def main(
 
         training_time = time.time() - training_start
         update_training_stats(training_time, train_params, results)
+        if performance_predictor is not None:
+            try:
+                performance_predictor.complete_training_run(
+                    training_time,
+                    batch_size=train_params.get("batch"),
+                )
+                logger.info("✓ 实际训练耗时已写入性能预测历史")
+            except Exception as exc:
+                logger.warning("写入性能预测历史失败: %s", exc)
         logger.info(f"训练耗时: {format_duration(training_time)}")
 
         if experiment_manager and exp_id and results:

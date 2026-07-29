@@ -81,7 +81,8 @@ class SpotLight(Light):
     
     def __init__(self, position: np.ndarray, direction: np.ndarray,
                  color: np.ndarray = None, intensity: float = 1.0,
-                 cutoff_angle: float = 12.5, outer_cutoff_angle: float = 17.5):
+                 cutoff_angle: float = 12.5, outer_cutoff_angle: float = 17.5,
+                 attenuation: Tuple[float, float, float] = (1.0, 0.09, 0.032)):
         if color is None:
             color = np.array([1.0, 1.0, 1.0])
         super().__init__(
@@ -92,6 +93,7 @@ class SpotLight(Light):
         self.direction = _normalize_vector(direction, fallback=np.array([0.0, 0.0, -1.0]))
         self.cutoff_angle = cutoff_angle
         self.outer_cutoff_angle = outer_cutoff_angle
+        self.attenuation = attenuation
 
 
 class LightingSystem:
@@ -245,14 +247,17 @@ class LightingSystem:
         else:
             edge_width = outer_cutoff_rad - cutoff_rad
             intensity = np.clip((outer_cutoff_rad - theta) / edge_width, 0.0, 1.0)
+
+        const, linear, quad = light.attenuation
+        attenuation = 1.0 / (const + linear * distance + quad * distance * distance)
         
         # 漫反射
         diff = max(np.dot(normal, light_dir), 0.0)
-        diffuse = light.color * diff * light.intensity * intensity
+        diffuse = light.color * diff * light.intensity * intensity * attenuation
         
         # 镜面反射
         reflect_dir = 2 * np.dot(normal, light_dir) * normal - light_dir
         spec = max(np.dot(view_dir, reflect_dir), 0.0) ** 32
-        specular = light.color * spec * light.intensity * intensity * 0.5
+        specular = light.color * spec * light.intensity * intensity * attenuation * 0.5
         
         return diffuse + specular

@@ -1,34 +1,23 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-关键点标注校验器 (KeypointValidator)
-校验 YOLO Pose 格式（每行 class_id cx cy bw bh kp1x kp1y kp1v ... kpNx kpNy kpNv）的合法性。
-所有配置从 config.yaml 读取，禁止硬编码。
-"""
+"""Validation for normalized YOLO pose annotations."""
+
+from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import List, Dict, Any, Optional
+import math
+from typing import Any, Optional
+
+from yolov8.data.validators._label_validation import (
+    atomic_write_lines,
+    collect_label_files,
+    normalize_labels_directory,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class KeypointValidator:
-    """
-    YOLO Pose/Keypoint 格式标注校验器。
+    """Validate YOLO pose rows with ``x, y, visibility`` keypoints."""
 
-    YOLO 关键点格式（每行）：
-        class_id  cx cy bw bh  kp1x kp1y kp1v  kp2x kp2y kp2v  ...  kpNx kpNy kpNv
-
-    校验项：
-    - 字段数合法性检查（应为 5 + num_kpts * 3）
-    - BBox 坐标范围检查（cx, cy, bw, bh ∈ [0,1]）
-    - 关键点坐标范围检查（kpx, kpy ∈ [0,1]）
-    - 关键点可见性值检查（kpv ∈ {0, 1, 2}）
-    - 全遮挡关键点检测（所有点 v==0 时告警）
-    """
-
-    # 可见性值定义（同 YOLO Pose 规范）
     VISIBILITY_ABSENT = 0
     VISIBILITY_OCCLUDED = 1
     VISIBILITY_VISIBLE = 2
@@ -37,117 +26,159 @@ class KeypointValidator:
         self,
         labels_dir: str,
         num_keypoints: int = 17,
-        classes: Optional[List[str]] = None,
-    ):
-        """
-        Args:
-            labels_dir:     标签目录
-            num_keypoints:  每个实例的关键点数量（COCO 人体为 17）
-        """
-        self.labels_dir = Path(labels_dir)
+        classes: Optional[list[str]] = None,
+    ) -> None:
+        self.labels_dir = normalize_labels_directory(labels_dir)
+        if isinstance(num_keypoints, bool) or not isinstance(
+            num_keypoints,
+            int,
+        ):
+            raise TypeError("num_keypoints must be an integer")
+        if num_keypoints <= 0:
+            raise ValueError("num_keypoints must be greater than zero")
+        if isinstance(classes, str):
+            raise TypeError("classes must be a sequence of class names")
         self.num_keypoints = num_keypoints
-        self.classes = classes or []
+        self.classes = tuple(classes or ())
         self.logger = logging.getLogger(self.__class__.__name__)
 
-    def validate(self, auto_fix: bool = False) -> Dict[str, Any]:
-        """
-        验证所有关键点标注文件。
-
-        Returns:
-            dict 包含 errors, warnings, fixed, stats
-        """
+    def validate(self, auto_fix: bool = False) -> dict[str, Any]:
+        if not isinstance(auto_fix, bool):
+            raise TypeError("auto_fix must be a boolean")
         expected_fields = 5 + self.num_keypoints * 3
-
-        txt_files = list(self.labels_dir.glob("*.txt"))
-        errors: List[str] = []
-        warnings: List[str] = []
-        fixed: List[str] = []
+        txt_files, errors = collect_label_files(self.labels_dir)
+        warnings: list[str] = []
+        fixed: list[str] = []
         total_instances = 0
         all_occluded_count = 0
+        if not txt_files and not errors:
+            warnings.append(f"标签目录中未发现 .txt 文件: {self.labels_dir}")
 
         for txt in txt_files:
             try:
                 lines = txt.read_text(encoding="utf-8").splitlines()
-                new_lines: List[str] = []
+            except (OSError, UnicodeError) as exc:
+                errors.append(f"{txt.name} 读取失败: {exc}")
+                continue
 
-                for lno, line in enumerate(lines, 1):
-                    parts = line.strip().split()
-                    if not parts:
-                        continue
+            output_lines = list(lines)
+            file_fixes: list[str] = []
+            for line_index, line in enumerate(lines):
+                line_number = line_index + 1
+                parts = line.strip().split()
+                if not parts:
+                    continue
+                if len(parts) != expected_fields:
+                    errors.append(
+                        f"{txt.name}:{line_number} 字段数错误：期望 "
+                        f"{expected_fields}，实际 {len(parts)}"
+                    )
+                    continue
+                try:
+                    class_id = int(parts[0])
+                    bbox = [float(value) for value in parts[1:5]]
+                    keypoints = [float(value) for value in parts[5:]]
+                except ValueError as exc:
+                    errors.append(
+                        f"{txt.name}:{line_number} 数值解析失败: {exc}"
+                    )
+                    continue
+                if not all(
+                    math.isfinite(value) for value in bbox + keypoints
+                ):
+                    errors.append(
+                        f"{txt.name}:{line_number} 标注包含 NaN 或 Inf"
+                    )
+                    continue
 
-                    # ── 字段数检查 ──────────────────────────────────
-                    if len(parts) != expected_fields:
+                total_instances += 1
+                if class_id < 0 or (
+                    self.classes and class_id >= len(self.classes)
+                ):
+                    errors.append(
+                        f"{txt.name}:{line_number} class_id={class_id} "
+                        "超出类别范围"
+                    )
+
+                bbox_out_of_range = [
+                    value for value in bbox if not 0.0 <= value <= 1.0
+                ]
+                line_changed = False
+                if bbox_out_of_range:
+                    if auto_fix:
+                        bbox = [
+                            max(0.0, min(1.0, value)) for value in bbox
+                        ]
+                        line_changed = True
+                        file_fixes.append(
+                            f"{txt.name}:{line_number} BBox 坐标裁剪"
+                        )
+                    else:
                         errors.append(
-                            f"{txt.name}:{lno} 字段数错误 —— "
-                            f"期望 {expected_fields} 个字段（对应 {self.num_keypoints} 个关键点），"
-                            f"实际 {len(parts)} 个"
+                            f"{txt.name}:{line_number} "
+                            "BBox 坐标超出 [0,1]"
+                        )
+                if bbox[2] <= 0.0 or bbox[3] <= 0.0:
+                    errors.append(
+                        f"{txt.name}:{line_number} BBox 宽高必须大于零"
+                    )
+
+                visible_count = 0
+                for keypoint_index in range(self.num_keypoints):
+                    offset = keypoint_index * 3
+                    x = keypoints[offset]
+                    y = keypoints[offset + 1]
+                    visibility_value = keypoints[offset + 2]
+                    if visibility_value not in (0.0, 1.0, 2.0):
+                        errors.append(
+                            f"{txt.name}:{line_number} 关键点 "
+                            f"{keypoint_index + 1} 可见性值 "
+                            f"{visibility_value} 不合法"
                         )
                         continue
-
-                    try:
-                        class_id = int(parts[0])
-                        bbox = list(map(float, parts[1:5]))
-                        kpts_flat = list(map(float, parts[5:]))
-                    except ValueError as e:
-                        errors.append(f"{txt.name}:{lno} 数值解析失败: {e}")
+                    if visibility_value == 0.0:
                         continue
 
-                    total_instances += 1
-
-                    # ── 类别 ID 检查 ─────────────────────────────────
-                    if self.classes and class_id >= len(self.classes):
-                        errors.append(f"{txt.name}:{lno} class_id={class_id} 超出类别范围")
-
-                    # ── BBox 检查 ────────────────────────────────────
-                    cx, cy, bw, bh = bbox
-                    if not (0 <= cx <= 1 and 0 <= cy <= 1 and 0 <= bw <= 1 and 0 <= bh <= 1):
+                    visible_count += 1
+                    if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
                         if auto_fix:
-                            bbox = [max(0.0, min(1.0, v)) for v in bbox]
-                            fixed.append(f"{txt.name}:{lno} BBox 坐标裁剪")
+                            keypoints[offset] = max(0.0, min(1.0, x))
+                            keypoints[offset + 1] = max(0.0, min(1.0, y))
+                            line_changed = True
+                            file_fixes.append(
+                                f"{txt.name}:{line_number} "
+                                f"kp{keypoint_index + 1} 坐标裁剪"
+                            )
                         else:
-                            errors.append(f"{txt.name}:{lno} BBox 坐标超出 [0,1]")
-
-                    # ── 关键点检查 ────────────────────────────────────
-                    n_visible = 0
-                    for ki in range(self.num_keypoints):
-                        offset = ki * 3
-                        kpx = kpts_flat[offset]
-                        kpy = kpts_flat[offset + 1]
-                        kpv = kpts_flat[offset + 2]
-
-                        # 可见性值
-                        if int(round(kpv)) not in (0, 1, 2):
-                            warnings.append(
-                                f"{txt.name}:{lno} 关键点 {ki+1} 可见性值 {kpv} 不合法（应为 0/1/2）"
+                            errors.append(
+                                f"{txt.name}:{line_number} 关键点 "
+                                f"{keypoint_index + 1} 坐标超出 [0,1]"
                             )
 
-                        # 坐标范围（仅可见或遮挡时校验）
-                        if kpv > 0:
-                            n_visible += 1
-                            if not (0 <= kpx <= 1 and 0 <= kpy <= 1):
-                                if auto_fix:
-                                    kpts_flat[offset] = max(0.0, min(1.0, kpx))
-                                    kpts_flat[offset + 1] = max(0.0, min(1.0, kpy))
-                                    fixed.append(f"{txt.name}:{lno} kp{ki+1} 坐标裁剪")
-                                else:
-                                    errors.append(
-                                        f"{txt.name}:{lno} 关键点 {ki+1} 坐标超出 [0,1]"
-                                    )
+                if visible_count == 0:
+                    all_occluded_count += 1
+                    warnings.append(
+                        f"{txt.name}:{line_number} "
+                        "该实例所有关键点均为遮挡/缺失状态"
+                    )
+                if line_changed:
+                    bbox_text = " ".join(
+                        f"{value:.6f}" for value in bbox
+                    )
+                    keypoint_text = " ".join(
+                        f"{value:.6f}" for value in keypoints
+                    )
+                    output_lines[line_index] = (
+                        f"{class_id} {bbox_text} {keypoint_text}"
+                    )
 
-                    if n_visible == 0:
-                        all_occluded_count += 1
-                        warnings.append(f"{txt.name}:{lno} 该实例所有关键点均为遮挡/缺失状态")
-
-                    # 重新构建行
-                    bbox_str = " ".join(f"{v:.6f}" for v in bbox)
-                    kpts_str = " ".join(f"{v:.6f}" for v in kpts_flat)
-                    new_lines.append(f"{class_id} {bbox_str} {kpts_str}")
-
-                if auto_fix and fixed:
-                    txt.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-
-            except Exception as e:
-                errors.append(f"{txt.name} 读取失败: {e}")
+            if auto_fix and file_fixes:
+                try:
+                    atomic_write_lines(txt, output_lines)
+                except OSError as exc:
+                    errors.append(f"{txt.name} 自动修复写入失败: {exc}")
+                else:
+                    fixed.extend(file_fixes)
 
         return {
             "total_files": len(txt_files),
@@ -157,5 +188,8 @@ class KeypointValidator:
             "errors": errors,
             "warnings": warnings,
             "fixed": fixed,
-            "is_valid": len(errors) == 0,
+            "is_valid": not errors,
         }
+
+
+__all__ = ["KeypointValidator"]

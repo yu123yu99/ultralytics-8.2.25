@@ -78,7 +78,10 @@ def record_model_switch_audit(
             operator=resolve_ops_operator(operator),
         )
         target = audit_logger or AuditLogger.instance()
-        target.log_ops_event(MODEL_SWITCH_EVENT_TYPE, record.to_payload())
+        accepted = target.log_ops_event(MODEL_SWITCH_EVENT_TYPE, record.to_payload())
+        if accepted is False:
+            logger.warning("Model switch audit event was rejected: %s", operation_id)
+            return False
         return True
     except Exception as exc:
         logger.warning("Failed to record model switch audit event: %s", exc, exc_info=True)

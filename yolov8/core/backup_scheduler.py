@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -94,8 +93,8 @@ class BackupScheduler:
         if self._cfg:
             try:
                 return self._cfg.get(key, default=default)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("[BackupScheduler] Failed to read config key %s: %s", key, exc)
         return default
 
     @property

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 def _make_rule_panel(self) -> QWidget:
     w = QFrame()
@@ -67,11 +68,10 @@ def _make_rule_panel(self) -> QWidget:
     self._rule_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     layout.addWidget(self._rule_table, 1)
 
-    op_row = QHBoxLayout()
+    op_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     save_btn = self._btn("保存规则到文件", "BtnSecondary")
     save_btn.clicked.connect(self._on_save_rules)
     op_row.addWidget(save_btn)
-    op_row.addStretch()
 
     enable_all = self._btn("全部启用", "BtnPrimary")
     enable_all.clicked.connect(lambda: self._toggle_all(True))
@@ -85,7 +85,7 @@ def _make_rule_panel(self) -> QWidget:
     test_box.setObjectName("AlertRuleTestGroup")
     tl = QVBoxLayout(test_box)
     tl.setSpacing(6)
-    row = QHBoxLayout()
+    row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._test_class = QLineEdit()
     self._test_class.setObjectName("AlertRuleFilterInput")
     self._test_class.setPlaceholderText("类名（如 no_helmet）")
@@ -112,7 +112,7 @@ def _make_rule_panel(self) -> QWidget:
     row.addWidget(self._replay_active_learning_btn)
     tl.addLayout(row)
 
-    filter_row = QHBoxLayout()
+    filter_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     filter_row.addWidget(QLabel("开始:"))
     self._replay_start_edit = QDateTimeEdit(
         QDateTime.currentDateTime().addDays(-get_gui_int_default("alert_rules.replay_lookback_days"))
@@ -190,15 +190,15 @@ def _make_event_panel(self) -> QWidget:
 def _stat_card(self, title: str, value: str, value_object_name: str) -> QFrame:
     f = QFrame()
     f.setObjectName("AlertRuleStatCard")
-    l = QVBoxLayout(f)
-    l.setContentsMargins(10, 8, 10, 8)
-    l.setSpacing(2)
+    layout = QVBoxLayout(f)
+    layout.setContentsMargins(10, 8, 10, 8)
+    layout.setSpacing(2)
     t = QLabel(title)
     t.setObjectName("MetricLabel")
-    l.addWidget(t)
+    layout.addWidget(t)
     v = QLabel(value)
     v.setObjectName(value_object_name)
-    l.addWidget(v)
+    layout.addWidget(v)
     f._val_lbl = v
     return f
 

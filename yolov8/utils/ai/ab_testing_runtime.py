@@ -33,6 +33,7 @@ from yolov8.utils.ai.ab_testing_types import (
     TestMetrics,
     TestStatus,
 )
+from yolov8.utils.common.filesystem_retry import load_filesystem_retry_settings
 from yolov8.utils.config import get_config_manager
 
 def _default_model_loader(model_path: str) -> Any:
@@ -59,9 +60,14 @@ class ModelABTester:
             config_manager if config_manager is not None else get_config_manager()
         )
         self.settings = ABTestingSettings.from_config(self._config_manager)
+        self._filesystem_retry_settings = load_filesystem_retry_settings(
+            self._config_manager
+        )
         self._model_loader = model_loader or _default_model_loader
         self._switch_callback = switch_callback
-        self._rng = random_generator or random.Random(self.settings.random_seed)
+        self._rng = random_generator or random.Random(  # noqa: S311 - traffic allocation
+            self.settings.random_seed
+        )
         self._monotonic = monotonic
         self._lock = threading.RLock()
 
@@ -615,6 +621,7 @@ class ModelABTester:
                 self.settings.report_directory,
                 test_id,
                 report,
+                self._filesystem_retry_settings,
             )
             if report_path is None:
                 return None

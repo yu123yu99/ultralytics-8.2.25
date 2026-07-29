@@ -9,6 +9,7 @@ from typing import Callable
 
 import yaml
 
+from yolov8.utils.common.process_utils import prepare_subprocess_command
 from yolov8.utils.common.runtime_paths import to_project_config_path
 from yolov8.utils.yolo_ecosystem_runtime_constants import _CONFIG_KEY_MAP
 
@@ -52,8 +53,9 @@ def _run_capture_command(
 ) -> str:
     if on_step is not None:
         on_step(f"执行命令：{' '.join(command)}")
-    result = subprocess.run(
-        command,
+    arguments = prepare_subprocess_command(command)
+    result = subprocess.run(  # noqa: S603 - executable resolved above
+        arguments,
         cwd=str(cwd),
         capture_output=True,
         text=True,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,9 @@ from yolov8.utils.ops_feature_hub_records import (
     OpsConfigChangeApprovalRecord,
 )
 from yolov8.utils.ops_operator import resolve_ops_operator
+
+
+logger = logging.getLogger(__name__)
 
 
 class _LazyOpsFeatureHub:
@@ -299,8 +303,8 @@ def _generate_ops_config_approval_sla_reminders_impl(
     if reminders:
         try:
             _hub.sync_ops_message_inbox(project_root=root)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to synchronize config approval reminders to inbox: %s", exc)
     return reminders
 
 

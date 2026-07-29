@@ -2,6 +2,10 @@
 # -*- coding: utf-8 -*-
 """Compatibility facade for DatasetPage augmentation tabs."""
 
+# Split implementations resolve these facade attributes at runtime so tests and
+# integrations can replace them without importing the implementation modules.
+# ruff: noqa: F401
+
 from __future__ import annotations
 
 from yolov8.gui.widgets.dataset_page_augment_presets import (
@@ -12,7 +16,10 @@ from yolov8.gui.widgets.dataset_page_augment_presets import (
     _save_augmentation_preset as _save_augmentation_preset_impl,
     _set_augmentation_controls_from_payload as _set_augmentation_controls_from_payload_impl,
 )
-from yolov8.gui.widgets.dataset_page_augment_run import _on_augment_run as _on_augment_run_impl
+from yolov8.gui.widgets.dataset_page_augment_run import (
+    _on_augment_cancel as _on_augment_cancel_impl,
+    _on_augment_run as _on_augment_run_impl,
+)
 from yolov8.gui.widgets.dataset_page_augment_sections import (
     _augment_task_type_items,
     _build_augment_tab as _build_augment_tab_impl,
@@ -97,6 +104,10 @@ def _on_augment_run(self) -> None:
     return _on_augment_run_impl(self)
 
 
+def _on_augment_cancel(self) -> None:
+    return _on_augment_cancel_impl(self)
+
+
 def install_dataset_page_augment_tab(dataset_page_cls) -> None:
     """Attach augment tab methods to DatasetPage."""
     for fn in [
@@ -108,6 +119,7 @@ def install_dataset_page_augment_tab(dataset_page_cls) -> None:
         _apply_augmentation_preset,
         _compare_augmentation_preset,
         _on_augment_run,
+        _on_augment_cancel,
     ]:
         setattr(dataset_page_cls, fn.__name__, fn)
 

@@ -12,7 +12,6 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.gui.widgets.yolo_support_panel import (
     create_yolo_support_panel,
     populate_yolo_support_panel,
@@ -86,7 +86,6 @@ class MultiSiteBatchReportPage(QWidget):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("批量任务报告汇总页")
         title.setObjectName("PageTitle")
@@ -95,7 +94,8 @@ class MultiSiteBatchReportPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+        header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._task_type_combo = QComboBox()
         self._task_type_combo.addItem("全部类型", "")

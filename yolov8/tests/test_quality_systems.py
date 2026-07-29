@@ -7,16 +7,13 @@
 
 import pytest
 import tempfile
-import json
 from pathlib import Path
-from typing import Tuple, List, Dict, Any, Optional
-from unittest.mock import patch, MagicMock
 
 # 导入要测试的模块
 from yolov8.utils.common.error_management import (
     EnhancedErrorHandler, ErrorCategory, handle_model_errors
 )
-from yolov8.utils.common.standardized_logger import get_logger, LogConfig, SensitiveDataFilter
+from yolov8.utils.common.standardized_logger import get_logger, SensitiveDataFilter
 from yolov8.utils.config_validator import ConfigValidator, SystemConfig
 from yolov8.utils.resource_manager import ResourceManager, ResourceThresholds
 from yolov8.utils.module_registry import ModuleRegistry
@@ -257,10 +254,10 @@ class TestClass:
 
 import os
 import sys
-''')
+''', encoding="utf-8")
             
             registry = ModuleRegistry()
-            modules = registry.scan_modules(str(temp_path))
+            modules = registry.scan_modules(str(temp_path), exclude_patterns=[])
             
             assert len(modules) >= 1
             assert "test_module" in modules

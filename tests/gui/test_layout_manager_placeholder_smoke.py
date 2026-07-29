@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QWidget
 
 from yolov8.gui.main_window.layout_manager import LayoutManager
 
@@ -8,15 +8,16 @@ from yolov8.gui.main_window.layout_manager import LayoutManager
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_dialog_page_placeholder_uses_semantic_theme_roles(qtbot):
-    placeholder = LayoutManager._make_placeholder("market")
-    qtbot.addWidget(placeholder)
+def test_home_empty_state_uses_semantic_theme_roles(qtbot):
+    host = QWidget()
+    qtbot.addWidget(host)
+    empty_state = LayoutManager._create_home_empty_state(host)
 
-    assert placeholder.objectName() == "DialogPagePlaceholder"
-    assert placeholder.findChild(QLabel, "DialogPagePlaceholderIcon") is not None
-    title = placeholder.findChild(QLabel, "DialogPagePlaceholderTitle")
-    detail = placeholder.findChild(QLabel, "DialogPagePlaceholderDetail")
-    assert title is not None and title.text() == "模型市场"
+    assert empty_state.objectName() == "EmptyStatePanel"
+    assert empty_state.findChild(QLabel, "EmptyStateBadge") is not None
+    title = empty_state.findChild(QLabel, "HomeEmptyStateTitle")
+    detail = empty_state.findChild(QLabel, "HomeEmptyStateDetail")
+    assert title is not None and title.text()
     assert detail is not None and detail.text()
 
     source = (
@@ -25,10 +26,10 @@ def test_dialog_page_placeholder_uses_semantic_theme_roles(qtbot):
     assert ".setStyleSheet(" not in source
 
     required_selectors = (
-        "QWidget#DialogPagePlaceholder",
-        "QLabel#DialogPagePlaceholderIcon",
-        "QLabel#DialogPagePlaceholderTitle",
-        "QLabel#DialogPagePlaceholderDetail",
+        "QFrame#EmptyStatePanel",
+        "QLabel#EmptyStateBadge",
+        "QLabel#HomeEmptyStateTitle",
+        "QLabel#HomeEmptyStateDetail",
     )
     for theme_name in ("command_center.qss", "command_center_light.qss"):
         qss = (
@@ -36,3 +37,31 @@ def test_dialog_page_placeholder_uses_semantic_theme_roles(qtbot):
         ).read_text(encoding="utf-8")
         for selector in required_selectors:
             assert selector in qss
+        assert "DialogPagePlaceholder" not in qss
+
+
+def test_home_runtime_status_tracks_inference_lifecycle(qtbot):
+    host = QWidget()
+    qtbot.addWidget(host)
+    manager = LayoutManager(host)
+
+    manager.set_inference_mode(True)
+    assert manager.home_empty_state.objectName() == "LoadingStatePanel"
+    assert manager._home_status_badge.objectName() == "LoadingStateBadge"
+    assert manager._home_status_badge.text() == "LIVE"
+    assert manager._home_status_title.text() == "推理中 · 实时画面已连接"
+
+    manager.set_home_runtime_status("Reconnecting")
+    assert manager._home_status_badge.text() == "RETRY"
+    assert "正在重连" in manager._home_status_title.text()
+
+    manager.set_home_runtime_status("Error")
+    assert manager.home_empty_state.objectName() == "ErrorStatePanel"
+    assert manager._home_status_badge.objectName() == "ErrorStateBadge"
+    assert manager._home_status_badge.text() == "ERROR"
+
+    manager.set_inference_mode(False)
+    assert manager.home_empty_state.objectName() == "EmptyStatePanel"
+    assert manager._home_status_badge.objectName() == "EmptyStateBadge"
+    assert manager._home_status_badge.text() == "READY"
+    assert manager._home_status_title.text() == "待机 · 当前没有活动推理流"

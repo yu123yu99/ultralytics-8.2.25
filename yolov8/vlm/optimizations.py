@@ -7,10 +7,11 @@ VLM 性能优化模块
 
 import torch
 from typing import Optional, Dict, Any, List
-import hashlib
 import json
 from pathlib import Path
 import logging
+
+from yolov8.utils.common.hashing import hash_text
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +151,7 @@ class ResultCache:
         """
         # 使用图像路径、提示词和模型名称生成唯一键
         content = f"{image_path}:{prompt}:{model}"
-        return hashlib.md5(content.encode()).hexdigest()
+        return hash_text(content)
     
     def get(self, image_path: str, prompt: str, model: str = "default") -> Optional[str]:
         """

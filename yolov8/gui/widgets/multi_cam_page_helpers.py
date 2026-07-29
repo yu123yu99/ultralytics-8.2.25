@@ -95,9 +95,7 @@ class _MultiCamThread(QThread):
             self._runtime = None
 
     def _run_loop(self, runtime: Any) -> None:
-        startup_timeout = float(
-            self.config.get("multi_camera.startup_timeout_sec")
-        )
+        startup_timeout = _resolve_startup_timeout(self.config, runtime)
         idle_wait = float(self.config.get("multi_camera.idle_wait_sec"))
         stats_interval = float(
             self.config.get("multi_camera.stats_interval_sec")
@@ -175,6 +173,18 @@ class _MultiCamThread(QThread):
 
             if not batch:
                 self._stop_event.wait(idle_wait)
+
+
+def _resolve_startup_timeout(config: Any, runtime: Any) -> float:
+    configured_timeout = float(config.get("multi_camera.startup_timeout_sec"))
+    manager = getattr(runtime, "manager", None)
+    manager_timeout = float(
+        getattr(manager, "rtsp_startup_timeout_sec", 0.0) or 0.0
+    )
+    manager_grace = float(
+        config.get("multi_camera.startup_manager_grace_sec", 0.0) or 0.0
+    )
+    return max(configured_timeout, manager_timeout + manager_grace)
 
 
 def _bgr_to_qimage(frame: np.ndarray) -> QImage:

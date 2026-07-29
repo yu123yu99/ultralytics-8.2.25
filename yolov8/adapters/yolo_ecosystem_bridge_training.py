@@ -575,7 +575,9 @@ def build_ecosystem_train_command(
             command.append("--resume")
         return command, str(Path(project) / name)
 
-    raise RuntimeError(f"{runtime.display_name} 的执行桥接尚未实现。")
+    raise AssertionError(
+        f"Bridge readiness accepted unsupported training family: {runtime.display_name} ({family})"
+    )
 
 def build_ecosystem_val_command(
     runtime: EcosystemRuntimeInfo,
@@ -718,4 +720,6 @@ def build_ecosystem_val_command(
         ]
         return command, str(Path(project) / name)
 
-    raise RuntimeError(f"{runtime.display_name} 的执行桥接尚未实现。")
+    raise AssertionError(
+        f"Bridge readiness accepted unsupported validation family: {runtime.display_name} ({family})"
+    )

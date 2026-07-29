@@ -21,7 +21,9 @@ from yolov8.deployment.isolated_install import (  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Verify a wheel in an isolated PySide6 runtime")
+    parser = argparse.ArgumentParser(
+        description="Verify a wheel in an isolated PySide6 runtime"
+    )
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
     parser.add_argument("--target", type=Path)
@@ -40,8 +42,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Isolated installation acceptance failed: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(asdict(result.report), ensure_ascii=False, indent=2))
-    print(f"GUI launcher: {result.launcher_path}")
-    print(f"Isolated installation acceptance passed: {result.target_root}")
+    if result.artifacts_preserved:
+        print(f"GUI launcher: {result.launcher_path}")
+        print(f"Isolated installation acceptance passed: {result.target_root}")
+    else:
+        print(
+            "Isolated installation acceptance passed; temporary artifacts were cleaned"
+        )
     return 0
 
 

@@ -6,6 +6,7 @@ import gc
 import json
 import os
 import time
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -225,7 +226,7 @@ def test_real_video_model_hot_switch_failure_recovery_and_audit(qtbot, tmp_path)
     assert len(frame_times) >= 4
     assert all(
         current["frame_idx"] > previous["frame_idx"]
-        for previous, current in zip(stats, stats[1:])
+        for previous, current in pairwise(stats)
     )
 
     rows = audit.query_ops_events(0, time.time() + 1, event_type=MODEL_SWITCH_EVENT_TYPE)
@@ -240,7 +241,7 @@ def test_real_video_model_hot_switch_failure_recovery_and_audit(qtbot, tmp_path)
 
     if len(frame_times) > 1:
         metrics["max_frame_interval_ms"] = round(
-            max(current - previous for previous, current in zip(frame_times, frame_times[1:]))
+            max(current - previous for previous, current in pairwise(frame_times))
             * 1000,
             2,
         )

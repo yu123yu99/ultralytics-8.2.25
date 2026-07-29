@@ -3,7 +3,7 @@
 测试CLI模块的基本功能
 """
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from click.testing import CliRunner
 
 

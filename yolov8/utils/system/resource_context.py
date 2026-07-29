@@ -6,7 +6,7 @@
 """
 import torch
 from pathlib import Path
-from typing import Optional, Any
+from typing import Any
 import logging
 
 logger = logging.getLogger(__name__)
@@ -303,7 +303,8 @@ class MemoryOrchestrator:
         
         if free_gb < required_gb or fragmentation > 0.3:
             logger.warning(
-                f"[MemoryOrchestrator] 显存资源受限 (Free: {free_gb:.1f}GB, Frag: {fragmentation:.1%})，"
+                f"[MemoryOrchestrator] 显存资源受限 (Free: {free_gb:.1f}/{total_gb:.1f}GB, "
+                f"Frag: {fragmentation:.1%})，"
                 f"启动系统自愈清理..."
             )
             self.force_collect()

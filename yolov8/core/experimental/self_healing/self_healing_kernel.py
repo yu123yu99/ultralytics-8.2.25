@@ -5,9 +5,8 @@
 实时监控系统线程健康度，执行僵死线程重启与资源隔离。
 """
 
-import threading
 import time
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any
 from yolov8.utils.common.event_bus import event_bus
 
 class SelfHealingKernel:

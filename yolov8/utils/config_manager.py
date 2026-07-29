@@ -1,9 +1,12 @@
 """Compatibility wrapper around the unified configuration manager."""
 
+import logging
 from pathlib import Path
 from typing import Union
 
 from yolov8.utils.common.env_config import ConfigManager as UnifiedConfigManager
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigManager(UnifiedConfigManager):
@@ -24,8 +27,8 @@ class ConfigManager(UnifiedConfigManager):
         for callback in list(self._reload_callbacks):
             try:
                 callback(self.data)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.exception("Configuration reload callback failed: %s", exc)
 
     def stop_hot_reload(self):
         self.enable_hot_reload = False

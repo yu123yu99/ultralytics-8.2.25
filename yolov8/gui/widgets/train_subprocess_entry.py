@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import sys
 import threading
 import time
@@ -95,6 +97,16 @@ def _optional_path(value) -> Path | None:
     return Path(text).expanduser() if text else None
 
 
+def _require_explicit_model_file(model_path: Path) -> Path:
+    if model_path.is_file():
+        return model_path
+    raise FileNotFoundError(
+        errno.ENOENT,
+        os.strerror(errno.ENOENT),
+        str(model_path),
+    )
+
+
 def _callback_owner(state_obj):
     trainer = getattr(state_obj, "trainer", None)
     return trainer if trainer is not None else state_obj
@@ -158,6 +170,7 @@ def main() -> int:
     resume = bool(payload.get("resume", False))
     aug_params = dict(payload.get("aug_params", {}) or {})
     stop_flag_path = _optional_path(payload.get("stop_flag_path"))
+    progress = {"running": False}
 
     try:
         _emit_log("INFO", "训练环境导入完成，正在准备训练参数...")
@@ -220,6 +233,8 @@ def main() -> int:
             if not resume_state.resumable:
                 raise RuntimeError(format_non_resumable_reason(resume_state))
 
+        if model_pt:
+            model_path = _require_explicit_model_file(model_path)
         _emit_log("INFO", f"加载模型元信息: {model_path}")
         model, profile = load_yolo_family_model(str(model_path))
         if not profile.supports_train:
@@ -296,8 +311,8 @@ def main() -> int:
                         return float(tloss.mean())
                     if isinstance(tloss, (list, tuple)) and tloss:
                         return float(sum(float(v) for v in tloss) / len(tloss))
-                except Exception:
-                    pass
+                except (TypeError, ValueError) as exc:
+                    _emit_log("DEBUG", f"Unable to derive current training loss from tloss: {exc}")
             return _safe_float(getattr(trainer, "loss", 0.0), 0.0)
 
         def on_pretrain_routine_end(trainer):
@@ -563,10 +578,7 @@ def main() -> int:
             )
         return 0
     except Exception as exc:
-        try:
-            progress["running"] = False
-        except Exception:
-            pass
+        progress["running"] = False
         traceback.print_exc()
         _emit_error(str(exc))
         return 1

@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-import pytest
 from unittest.mock import MagicMock, patch
 from yolov8.apps.vlm_rule_engine import VLMRule, VLMRuleEngine
 from yolov8.vlm.prompt_templates import VLMPromptTemplateManager
@@ -114,9 +113,6 @@ def test_vlm_rule_engine_template_integration(tmp_path):
     mock_vlm.analyze.return_value = "是的，发现了违规行为。"
     
     mock_vlm_mgr_cls = MagicMock(return_value=mock_vlm)
-    
-    # 模拟 YOLO 检测到人
-    detections = [{"class_name": "person", "conf": 0.8}]
     
     # 我们用 patch 拦截 VLMManager 实例化和后台线程池异步调用
     with patch("yolov8.vlm.vlm_manager.VLMManager", mock_vlm_mgr_cls), \

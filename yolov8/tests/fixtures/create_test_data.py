@@ -4,7 +4,6 @@
 创建测试数据
 生成测试所需的示例文件
 """
-import os
 import sys
 from pathlib import Path
 import numpy as np

@@ -1,23 +1,96 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Project-relative path helpers for optional runtime integrations."""
+"""Runtime path helpers shared by source and installed distributions."""
 
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = PACKAGE_ROOT.parent
 CONFIG_PATH_ATTRS = ("_config_file", "config_path", "_path", "path")
 GLOBAL_RUNTIME_SEARCH_ROOT_KEY = "runtime_discovery.search_roots"
 GLOBAL_RUNTIME_SEARCH_ROOT_ENV = "YOLO_RUNTIME_SEARCH_ROOTS"
+PROJECT_ROOT_ENV = "YOLOV8_PROJECT_ROOT"
+RUNTIME_HOME_ENV = "YOLOV8_HOME"
 
 
 def get_project_root(project_root: str | Path | None = None) -> Path:
-    """Return the explicit project root or this repository root."""
-    return Path(project_root).expanduser().resolve() if project_root else PROJECT_ROOT
+    """Return an explicit root or the active writable runtime root."""
+    if project_root is not None:
+        return Path(project_root).expanduser().resolve()
+    return get_runtime_root()
+
+
+def get_package_root() -> Path:
+    """Return the directory containing the installed ``yolov8`` package."""
+    return PACKAGE_ROOT.resolve()
+
+
+def is_source_checkout(project_root: str | Path | None = None) -> bool:
+    """Return whether the package is running from a source checkout."""
+    root = (
+        Path(project_root).expanduser().resolve()
+        if project_root is not None
+        else get_package_root().parent
+    )
+    return (
+        (root / "pyproject.toml").is_file()
+        and (root / "yolov8" / "__init__.py").is_file()
+    )
+
+
+def get_runtime_root() -> Path:
+    """Return the writable root used for config, logs, data, and outputs."""
+    explicit_project_root = os.environ.get(PROJECT_ROOT_ENV, "").strip()
+    if explicit_project_root:
+        return Path(explicit_project_root).expanduser().resolve()
+
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+
+    explicit_home = os.environ.get(RUNTIME_HOME_ENV, "").strip()
+    if explicit_home:
+        return Path(explicit_home).expanduser().resolve()
+
+    source_root = get_package_root().parent
+    if is_source_checkout(source_root):
+        return source_root
+
+    return (Path.home() / ".yolov8").resolve()
+
+
+def resolve_runtime_path(
+    path_like: str | Path,
+    *,
+    runtime_root: str | Path | None = None,
+    package_fallback: bool = True,
+) -> Path:
+    """Resolve a relative runtime path, with read-only package asset fallback."""
+    path = Path(path_like).expanduser()
+    if path.is_absolute():
+        return path
+
+    root = (
+        Path(runtime_root).expanduser().resolve()
+        if runtime_root is not None
+        else get_runtime_root()
+    )
+    runtime_candidate = (root / path).resolve()
+    if runtime_candidate.exists() or not package_fallback:
+        return runtime_candidate
+
+    parts = path.parts
+    if parts and parts[0].casefold() == "yolov8":
+        package_candidate = get_package_root().joinpath(*parts[1:]).resolve()
+        if package_candidate.exists():
+            return package_candidate
+
+    return runtime_candidate
 
 
 def resolve_configured_path(
@@ -35,7 +108,10 @@ def resolve_configured_path(
     if path.is_absolute():
         return path
     base_dir = _config_base_dir(config)
-    return (base_dir or get_project_root(project_root)) / path
+    return resolve_runtime_path(
+        path,
+        runtime_root=base_dir or get_project_root(project_root),
+    )
 
 
 def to_project_config_path(path_like: str | Path, *, project_root: str | Path | None = None) -> str:
@@ -174,10 +250,17 @@ __all__ = [
     "CONFIG_PATH_ATTRS",
     "GLOBAL_RUNTIME_SEARCH_ROOT_ENV",
     "GLOBAL_RUNTIME_SEARCH_ROOT_KEY",
+    "PACKAGE_ROOT",
     "PROJECT_ROOT",
+    "PROJECT_ROOT_ENV",
+    "RUNTIME_HOME_ENV",
     "build_runtime_root_candidates",
+    "get_package_root",
     "get_project_root",
+    "get_runtime_root",
+    "is_source_checkout",
     "resolve_configured_path",
+    "resolve_runtime_path",
     "split_config_path_list",
     "to_project_config_path",
     "unique_paths",

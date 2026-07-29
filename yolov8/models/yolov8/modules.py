@@ -11,12 +11,8 @@ import torch.nn as nn
 # 从layers导入基础组件
 try:
     from ..layers.conv import Conv
-    from ..layers.c3_modules import C2f
-    from ..layers.pooling import SPPF
 except ImportError:
     from yolov8.models.layers.conv import Conv
-    from yolov8.models.layers.c3_modules import C2f
-    from yolov8.models.layers.pooling import SPPF
 
 
 # ==================== YOLOv8检测头 ====================
@@ -124,7 +120,12 @@ class Proto(nn.Module):
 def make_anchors(feats, strides, grid_cell_offset=0.5):
     """Generate anchors from features."""
     anchor_points, stride_tensor = [], []
-    assert feats is not None
+    if not feats:
+        raise ValueError("feats must contain at least one feature map")
+    if len(feats) != len(strides):
+        raise ValueError(
+            f"feature map count {len(feats)} does not match strides {len(strides)}"
+        )
     dtype, device = feats[0].dtype, feats[0].device
     for i, stride in enumerate(strides):
         _, _, h, w = feats[i].shape

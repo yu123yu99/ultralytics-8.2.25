@@ -8,6 +8,18 @@ from typing import Any, Dict, Optional, Tuple, Type
 logger = logging.getLogger(__name__)
 
 
+def _validate_engine_for_runtime(engine_path: Path, config: Any) -> None:
+    from yolov8.deployment.tensorrt_validation import (
+        load_tensorrt_validation_settings,
+        validate_tensorrt_engine,
+    )
+
+    validate_tensorrt_engine(
+        engine_path,
+        load_tensorrt_validation_settings(config),
+    )
+
+
 def _config_get(config: Any, key: str, default: Any) -> Any:
     try:
         return config.get(key, default=default)
@@ -117,8 +129,13 @@ class TensorRTExporter:
 class TensorRTPredictor:
     """TensorRT inference wrapper backed by Ultralytics YOLO."""
 
-    def __init__(self, engine_path: str):
+    def __init__(self, engine_path: str, config_manager: Optional[Any] = None):
         self.engine_path = Path(engine_path)
+        if config_manager is None:
+            from yolov8.utils.config_manager import ConfigManager
+
+            config_manager = ConfigManager()
+        self.config = config_manager
         self.engine = None
         self.context = None
         self.model = None
@@ -129,6 +146,7 @@ class TensorRTPredictor:
         try:
             from ultralytics import YOLO
 
+            _validate_engine_for_runtime(self.engine_path, self.config)
             self.model = YOLO(str(self.engine_path))
             logger.info("TensorRT engine loaded: %s", self.engine_path)
         except Exception as exc:
@@ -167,8 +185,17 @@ def auto_select_backend(model_path: str, config: Dict[str, Any]) -> str:
     if tensorrt_enabled:
         engine_path = Path(model_path).with_suffix(".engine")
         if engine_path.exists():
-            logger.info("Using TensorRT backend: %s", engine_path)
-            return "tensorrt"
+            try:
+                _validate_engine_for_runtime(engine_path, config)
+            except Exception as exc:
+                logger.warning(
+                    "Ignoring incompatible TensorRT engine %s: %s",
+                    engine_path,
+                    exc,
+                )
+            else:
+                logger.info("Using TensorRT backend: %s", engine_path)
+                return "tensorrt"
 
     onnx_path = Path(model_path).with_suffix(".onnx")
     if onnx_path.exists():

@@ -4,7 +4,6 @@
 手势与语音联动意图路由器测试用例
 """
 import time
-import pytest
 from yolov8.plugins.gesture_command_router import GestureCommandRouter, CommandExecRecord
 
 class DummyConfig:

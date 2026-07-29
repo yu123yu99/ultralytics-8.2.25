@@ -262,12 +262,56 @@ class GestureCommandRouter:
             qos = int(action.get("qos", self._mqtt_defaults.get("qos", 0)) or 0)
             client = MQTTClient(
                 MQTTConfig(
-                    host=str(action.get("host") or action.get("broker") or self._mqtt_defaults.get("broker") or ""),
-                    port=int(action.get("port") or self._mqtt_defaults.get("port") or 0),
-                    client_id=str(self._mqtt_defaults.get("client_id") or "gesture_command_router"),
+                    host=str(
+                        action.get("host")
+                        or action.get("broker")
+                        or self._mqtt_defaults.get("broker")
+                        or ""
+                    ),
+                    port=int(
+                        action.get("port")
+                        or self._mqtt_defaults.get("port")
+                        or 0
+                    ),
+                    client_id=str(
+                        self._mqtt_defaults.get("client_id")
+                        or "gesture_command_router"
+                    ),
+                    keepalive=self._mqtt_defaults.get("keepalive", 60),
+                    username=str(self._mqtt_defaults.get("username") or ""),
+                    password=str(self._mqtt_defaults.get("password") or ""),
+                    use_tls=self._mqtt_defaults.get("use_tls", False),
                     qos_default=qos,
+                    clean_session=self._mqtt_defaults.get(
+                        "clean_session",
+                        True,
+                    ),
+                    tls_ca_file=str(
+                        self._mqtt_defaults.get("tls_ca_file") or ""
+                    ),
+                    tls_cert_file=str(
+                        self._mqtt_defaults.get("tls_cert_file") or ""
+                    ),
+                    tls_key_file=str(
+                        self._mqtt_defaults.get("tls_key_file") or ""
+                    ),
+                    tls_insecure=self._mqtt_defaults.get(
+                        "tls_insecure",
+                        False,
+                    ),
+                    will_topic=str(
+                        self._mqtt_defaults.get("will_topic") or ""
+                    ),
+                    will_payload=self._mqtt_defaults.get("will_payload", ""),
+                    will_qos=self._mqtt_defaults.get("will_qos", 0),
+                    will_retain=self._mqtt_defaults.get(
+                        "will_retain",
+                        False,
+                    ),
                 )
             )
+            if not client.connect():
+                raise RuntimeError("MQTT connect failed")
             if not client.publish(topic=topic, payload=str(action.get("payload", "")), qos=qos):
                 raise RuntimeError(f"MQTT publish failed: {topic}")
             logger.info(
@@ -280,8 +324,8 @@ class GestureCommandRouter:
             if client is not None:
                 try:
                     client.disconnect()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("[GestureCommandRouter] MQTT disconnect failed: %s", exc)
 
     def _do_tts(self, text: str) -> None:
         try:
@@ -293,7 +337,8 @@ class GestureCommandRouter:
 
     def _do_webhook(self, action: dict, intent: str) -> None:
         import json
-        import urllib.request
+
+        from yolov8.utils.common.http_utils import build_http_request, open_http_url
         url = action.get("url", "")
         if not url:
             return
@@ -302,12 +347,12 @@ class GestureCommandRouter:
             "ts": time.time(),
             "source": "gesture_command_router",
         }).encode()
-        req = urllib.request.Request(
+        req = build_http_request(
             url, data=payload,
             headers={"Content-Type": "application/json"},
         )
         try:
-            urllib.request.urlopen(req, timeout=5)
+            open_http_url(req, timeout=5)
         except Exception as exc:
             logger.debug(f"[GestureCommandRouter] Webhook 失败: {exc}")
 

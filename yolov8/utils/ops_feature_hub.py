@@ -1,61 +1,44 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """GUI-facing ops feature hub facade."""
+
+# Imports populate HUB_EXPORTS and the legacy split-module compatibility namespace.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import csv
-import sqlite3
-import time
 from datetime import timedelta
 from importlib import import_module
 
 from yolov8.utils.model_artifacts import list_unified_models, resolve_project_path
+from yolov8.utils.ops_feature_hub_exports import HUB_EXPORTS
 from yolov8.utils.ops_feature_hub_constants import *  # noqa: F403
 from yolov8.utils.ops_feature_hub_records import *  # noqa: F403
 from yolov8.utils.ops_feature_hub_extra_records import *  # noqa: F403
-from yolov8.utils.ops_feature_hub_asset_lifecycle import _build_ops_asset_lifecycle_records_core
-from yolov8.utils.ops_feature_hub_inbox_sync import _sync_ops_message_inbox_base
 from yolov8.utils.ops_feature_hub_model_recommendation import (
-    _extract_class_metrics,
-    _metric_value,
-    _recency_bonus,
-    _record_metric_label,
-    _record_metric_score,
     apply_model_recommendation,
     build_dataset_quality_leaderboard_text,
     recommend_model_for_dataset,
 )
 from yolov8.utils.ops_feature_hub_multisite_facade import (
-    _match_multi_site_sync_health_filter,
-    _normalize_health_status_text,
     build_multi_site_topology_snapshot,
     process_multi_site_batch_queue,
     run_multi_site_health_prediction_followups,
     save_multi_site_registry_sites,
 )
 from yolov8.utils.ops_feature_hub_payloads import (
-    _OPS_LEDGER_MODULE_LABELS,
-    _OPS_LEDGER_TARGET_PAGES,
     _coerce_ops_policy_rule,
-    _coerce_record_payload,
-    _ops_ledger_module_label,
-    _ops_ledger_target_page,
     _ops_policy_report_window,
 )
 from yolov8.utils.ops_feature_hub_release_risk import assess_model_release_risk
 from yolov8.utils.ops_feature_hub_compat_core import (
-    _first_present,
     _get_project_root,
-    _issue_count,
-    _normalize_path_text,
     _now_text,
     _parse_time,
     _read_json,
-    _same_dataset,
     _sha1_text,
     _slug,
     _to_float,
-    _to_int,
     _write_json,
 )
 from yolov8.utils.ops_validation_reports import (
@@ -80,7 +63,9 @@ from yolov8.utils.ops_camera_resource import (
 )
 
 
-def _reexport_ops_module_api(module_name: str, *, replace_existing: bool = False) -> None:
+def _reexport_ops_module_api(
+    module_name: str, *, replace_existing: bool = False
+) -> None:
     module = import_module(module_name)
     for name in getattr(module, "__all__", ()):
         if replace_existing or name not in globals():
@@ -90,6 +75,8 @@ def _reexport_ops_module_api(module_name: str, *, replace_existing: bool = False
 def _initialize_feature_hub():
     for _ops_module_name in (
         "yolov8.utils.ops_asset",
+        "yolov8.utils.ops_feature_hub_asset_lifecycle",
+        "yolov8.utils.ops_feature_hub_inbox_sync",
         "yolov8.utils.ops_inbox",
         "yolov8.utils.ops_policy",
         "yolov8.utils.ops_governance_acceptance",
@@ -142,7 +129,9 @@ def _initialize_feature_hub():
         "_sort_time_key",
         "_upsert_ops_ledger_records",
     ):
-        if _compat_name not in globals() and hasattr(_ops_feature_hub_compat, _compat_name):
+        if _compat_name not in globals() and hasattr(
+            _ops_feature_hub_compat, _compat_name
+        ):
             globals()[_compat_name] = getattr(_ops_feature_hub_compat, _compat_name)
 
     for _compat_private_name in dir(_ops_feature_hub_compat):
@@ -150,17 +139,26 @@ def _initialize_feature_hub():
             continue
         if _compat_private_name in globals():
             continue
-        globals()[_compat_private_name] = getattr(_ops_feature_hub_compat, _compat_private_name)
+        globals()[_compat_private_name] = getattr(
+            _ops_feature_hub_compat, _compat_private_name
+        )
 
     from yolov8.utils.ops_multi_site_effect import (
         build_multi_site_effect_comparison_report,
         list_multi_site_effect_comparison_reports,
     )
-    globals()["build_multi_site_effect_comparison_report"] = build_multi_site_effect_comparison_report
-    globals()["list_multi_site_effect_comparison_reports"] = list_multi_site_effect_comparison_reports
+
+    globals()["build_multi_site_effect_comparison_report"] = (
+        build_multi_site_effect_comparison_report
+    )
+    globals()["list_multi_site_effect_comparison_reports"] = (
+        list_multi_site_effect_comparison_reports
+    )
 
     globals()["classify_log_anomalies"] = _ops_feature_hub_compat.classify_log_anomalies
-    globals()["link_runtime_guard_alerts"] = _ops_feature_hub_compat.link_runtime_guard_alerts
+    globals()["link_runtime_guard_alerts"] = (
+        _ops_feature_hub_compat.link_runtime_guard_alerts
+    )
 
     from yolov8.utils.ops_model_rollback import (
         approve_model_rollback_approval,
@@ -171,6 +169,7 @@ def _initialize_feature_hub():
         reject_model_rollback_approval,
         rollback_latest_gray_release,
     )
+
     for name in (
         "approve_model_rollback_approval",
         "execute_model_rollback_approval",
@@ -183,7 +182,6 @@ def _initialize_feature_hub():
         globals()[name] = locals()[name]
 
 
-from yolov8.utils.ops_feature_hub_exports import HUB_EXPORTS
-
+_initialize_feature_hub()
 
 __all__ = list(HUB_EXPORTS)

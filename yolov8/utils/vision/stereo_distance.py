@@ -5,7 +5,6 @@
 基于视差原理计算目标的真实物理距离 (Z轴深度)。
 """
 
-import numpy as np
 
 
 class StereoMeasurer:

@@ -4,7 +4,21 @@
 
 from __future__ import annotations
 
-from yolov8.gui.widgets.train_page_helpers_common import *  # noqa: F403
+from typing import ClassVar
+
+from yolov8.gui.widgets.train_page_helpers_common import (
+    GUIConfigManager,
+    QDoubleSpinBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+    Qt,
+    logger,
+)
 
 class _AugParamPanel(QWidget):
     """
@@ -14,7 +28,7 @@ class _AugParamPanel(QWidget):
     """
 
     # 参数定义：(内部 key, 显示名, 最小值, 最大值, 默认值, 步长, 小数位, 提示文字)
-    _PARAMS = [
+    _PARAMS: ClassVar[list[tuple]] = [
         ("mosaic",      "Mosaic 概率",      0.0, 1.0, 1.0,  0.05, 2, "马赛克拼贴概率（推荐保持 1.0，对复杂场景效果最佳）"),
         ("mixup",       "MixUp 概率",       0.0, 1.0, 0.0,  0.05, 2, "MixUp 图像混合概率（阶段二微调建议降低至 0.0–0.1）"),
         ("copy_paste",  "CopyPaste 概率",   0.0, 1.0, 0.0,  0.05, 2, "Copy-Paste 实例混贴概率（适合实例稀少的类别如'动物'）"),
@@ -124,15 +138,15 @@ class _AugParamPanel(QWidget):
 
     def _load_from_config(self):
         """从 config.yaml 读取已存储的增强参数并更新控件。"""
-        for key, _, vmin, vmax, vdef, step, _, _ in self._PARAMS:
+        for key, _, vmin, vmax, vdef, _step, _, _ in self._PARAMS:
             cfg_val = self._config.get(f"training.augmentation.{key}", vdef)
             try:
                 val = float(cfg_val)
                 val = max(vmin, min(vmax, val))
                 spin = self._spins[key]
                 spin.setValue(val)
-            except Exception:
-                pass
+            except (TypeError, ValueError) as exc:
+                logger.warning("Ignoring invalid augmentation value for %s: %s", key, exc)
 
     def _save_to_config(self):
         """将当前控件值写入 config.yaml。"""
@@ -147,7 +161,7 @@ class _AugParamPanel(QWidget):
 
     def _reset_defaults(self):
         """恢复所有参数到内置默认值。"""
-        for key, _, _, _, vdef, step, _, _ in self._PARAMS:
+        for key, _, _, _, vdef, _step, _, _ in self._PARAMS:
             self._spins[key].setValue(vdef)
 
     def get_aug_params(self) -> dict:

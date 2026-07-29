@@ -5,6 +5,152 @@
 # 命令：cp config.example.yaml config.yaml
 # ==========================================
 
+duplicate_cleanup:
+  project_root: .
+  utils_dir: yolov8/utils
+  backup_dir: runs/maintenance/utils_duplicate_backups
+  guide_path: runs/maintenance/utils_migration_report.md
+  confirmation_token: REMOVE_VERIFIED_DUPLICATES
+  scan_roots:
+  - yolov8
+  - tests
+  - support
+  excluded_directories:
+  - __pycache__
+  - build
+  - dist
+  - deploy_package
+  - pytest_tmp
+  candidate_groups: {}
+
+asset_deduplicator:
+  project_root: .
+  quarantine_dir: runs/maintenance/asset_duplicate_quarantine
+  confirmation_token: QUARANTINE_VERIFIED_DUPLICATES
+  chunk_size: 1048576
+  max_files: 100000
+  keep_policy: newest
+  model_extensions:
+  - .pt
+  - .onnx
+  - .engine
+  - .pth
+  model_directories:
+  - models
+  - ptfiles
+  - weights
+  - runs/train
+  data_directories:
+  - data/images
+  - data/JPEGImages
+  excluded_directories:
+  - .git
+  - __pycache__
+  - pytest_tmp
+  - asset_duplicate_quarantine
+
+data_miner:
+  project_root: .
+  output_dir: datasets/mined_data
+  frame_width: 64
+  frame_height: 64
+  histogram_bins: 64
+  redundancy_threshold: 0.98
+  hard_confidence_min: 0.3
+  hard_confidence_max: 0.6
+  image_extension: .jpg
+  jpeg_quality: 95
+  default_prefix: hard
+  max_prefix_length: 64
+
+hard_example_mining:
+  project_root: .
+  root_dir: data/hard_examples
+  confidence_min: 0.2
+  confidence_max: 0.45
+  max_samples_per_run: 100
+  max_storage_mb: 10240
+  min_free_disk_ratio: 0.05
+  image_extension: .jpg
+  jpeg_quality: 95
+
+auto_augmentation_selector:
+  sample_size: 100
+  sample_method: random
+  parallel_quality_check: false
+  max_workers: 0
+  imbalance_ratio_threshold: 10.0
+  legacy_imbalance_score_threshold: 0.5
+  low_quality_score_threshold: 70.0
+  quality_issue_ratio_threshold: 0.1
+  class_balance_score: 0.8
+  quality_enhancement_score: 0.7
+  basic_augmentation_score: 0.6
+  weighted_sampling: true
+  brightness_delta: 0.2
+  contrast_delta: 0.2
+  flip_probability: 0.5
+  rotation_degrees: 10.0
+  scale_delta: 0.2
+
+data_pipeline:
+  image:
+    extensions:
+    - .jpg
+    - .jpeg
+    - .png
+    - .bmp
+    - .tiff
+    - .tif
+    - .webp
+  preprocess:
+    letterbox_fill_color:
+    - 114
+    - 114
+    - 114
+    normalize_mean:
+    - 0.0
+    - 0.0
+    - 0.0
+    normalize_std:
+    - 1.0
+    - 1.0
+    - 1.0
+    auto_orient: true
+    auto_pad: false
+    scale_fill: false
+    scale_up: true
+    stride: 32
+    output_color_order: rgb
+
+performance_utils:
+  parallel_workers: 0
+  batch_size: 32
+  batch_workers: 4
+  clear_cache_every: 10
+  progressive_cache_size: 100
+
+experiment_comparison:
+  experiments_dir: runs/experiments
+  primary_metric: map50
+  repository_filename: experiments_metadata.json
+  legacy_metadata_filename: experiment_metadata.json
+  legacy_results_filename: results.json
+  model_patterns:
+  - weights/best*.pt
+  - best*.pt
+  - '**/best*.pt'
+  minimize_metric_tokens:
+  - loss
+  - error
+  - latency
+  - time
+  - duration
+  - size
+  - memory
+  metric_directions: {}
+  report_precision: 4
+
 auto_setup:
   requirements_file: yolov8/requirements.txt
   directories:
@@ -39,6 +185,7 @@ auto_setup:
 
 # 训练配置
 training:
+  imgsz: 640
   # 数据加载workers数量（根据系统调整）
   max_workers_windows: 2  # Windows系统推荐值：2-4
   max_workers: 4          # Linux/Mac系统推荐值：4-16
@@ -59,6 +206,86 @@ training:
     enabled: true        # 启用AMP，训练速度2-3倍
     init_scale: 65536.0  # 初始损失缩放因子
     growth_interval: 2000  # 缩放因子增长间隔
+  performance_prediction:
+    enabled: false
+    history_file: runs/performance_history.json
+    reference_input_size: 640
+    default_model_profile: yolov8n
+    default_device: auto
+    supported_devices: [cpu, cuda]
+    history:
+      max_records: 500
+      nearest_neighbors: 5
+      medium_confidence_samples: 3
+      high_confidence_samples: 5
+      maximum_weight: 0.85
+      distance_floor: 0.05
+      distance_weights:
+        dataset_size: 0.25
+        batch_size: 0.5
+        input_size: 0.5
+        model_mismatch: 1.0
+        device_mismatch: 2.0
+    scaling:
+      batch_efficiency_exponent: 0.8
+      memory_fixed_fraction: 0.4
+    resource:
+      reference_batch_size: 16
+      checkpoint_interval_epochs: 10
+      extra_checkpoint_count: 2
+      log_space_gb: 0.1
+      cpu_memory_multiplier: 2.0
+    pricing:
+      hourly_usd:
+        cpu: 0.0
+        cuda: 0.5
+      currency: USD
+    gpu:
+      not_required_label: 无需 GPU
+      overflow_label: 需要多 GPU 或数据中心级 GPU
+      tiers:
+        - capacity_gb: 4
+          label: GTX 1660 / RTX 3050
+        - capacity_gb: 6
+          label: RTX 3060 / RTX 4060
+        - capacity_gb: 8
+          label: RTX 3070 / RTX 4070
+        - capacity_gb: 12
+          label: RTX 3080 / RTX 4080
+        - capacity_gb: 24
+          label: RTX 3090 / RTX 4090 / A100
+    recommendations:
+      small_batch_threshold: 8
+      large_batch_threshold: 64
+      cpu_dataset_threshold: 1000
+      small_dataset_threshold: 500
+      large_model_profiles: [yolov8l, yolov8x]
+    models:
+      yolov8n:
+        weights_size_mb: 6.2
+        training_seconds_per_batch: {cpu: 3.0, cuda: 0.6}
+        inference_batch_latency_ms: {cpu: 66.6667, cuda: 5.0}
+        gpu_memory_gb_at_reference_batch: 4.0
+      yolov8s:
+        weights_size_mb: 21.5
+        training_seconds_per_batch: {cpu: 4.5, cuda: 0.9}
+        inference_batch_latency_ms: {cpu: 100.0, cuda: 6.6667}
+        gpu_memory_gb_at_reference_batch: 8.0
+      yolov8m:
+        weights_size_mb: 49.7
+        training_seconds_per_batch: {cpu: 7.5, cuda: 1.5}
+        inference_batch_latency_ms: {cpu: 166.6667, cuda: 10.0}
+        gpu_memory_gb_at_reference_batch: 12.0
+      yolov8l:
+        weights_size_mb: 83.7
+        training_seconds_per_batch: {cpu: 12.0, cuda: 2.4}
+        inference_batch_latency_ms: {cpu: 250.0, cuda: 14.2857}
+        gpu_memory_gb_at_reference_batch: 16.0
+      yolov8x:
+        weights_size_mb: 136.7
+        training_seconds_per_batch: {cpu: 18.0, cuda: 3.6}
+        inference_batch_latency_ms: {cpu: 333.3333, cuda: 20.0}
+        gpu_memory_gb_at_reference_batch: 24.0
   
   # 说明：
   # - 如遇"can't start new thread"错误，请降低workers值
@@ -70,6 +297,73 @@ training:
 
 # 模型优化配置（长期研究）
 optimization:
+  imgsz: 640
+  fp16: false
+  onnx_half: false
+  auto_tuner:
+    benchmark_runs: 50
+    warmup_runs: 3
+    imgsz: 640
+    conf: 0.25
+    iou: 0.7
+    device: auto
+    cpu_backends: [pytorch]
+    gpu_backends: [pytorch, onnx, tensorrt]
+    export_if_missing: true
+    minimum_artifact_bytes: 1024
+    export:
+      onnx_opset: 12
+      onnx_dynamic: false
+      onnx_simplify: false
+      openvino_dynamic: true
+      openvino_half: false
+      tensorrt_half: true
+      tensorrt_workspace_gb: 4
+    batch_search:
+      start_batch: 1
+      max_batch: 128
+    config_generation:
+      output_path: config_auto.yaml
+      model_size: n
+      task: train
+      supported_model_sizes: [n, s, m, l, x]
+      supported_tasks: [train, predict]
+      print_summary: true
+    hardware_recommendation:
+      primary_gpu_index: 0
+      cpu_fallback_batch: 4
+      default_gpu_batch: 4
+      model_size_multipliers:
+        n: 1.0
+        s: 0.7
+        m: 0.5
+        l: 0.3
+        x: 0.2
+      gpu_memory_batch_tiers:
+        - minimum_gb: 24
+          batch_size: 32
+        - minimum_gb: 16
+          batch_size: 24
+        - minimum_gb: 12
+          batch_size: 16
+        - minimum_gb: 8
+          batch_size: 12
+        - minimum_gb: 6
+          batch_size: 8
+      workers:
+        windows_max: 4
+        windows_core_divisor: 2
+        other_max: 8
+      precision:
+        fp16_min_compute_capability: 6.0
+      backends:
+        cpu: pytorch
+        gpu: tensorrt
+        gpu_fallback: pytorch
+        module_names:
+          onnx: onnxruntime
+          openvino: openvino
+          tensorrt: tensorrt
   fp16_export_device: 0
   auto_calibration:
     source_dir: yolov8/mined_samples
@@ -108,6 +402,7 @@ paths:
 
 # Industrial defect experiment loop
 experiments:
+  manager_dir: runs/experiments
   industrial_defect:
     dataset_root: datasets
     default_dataset_name: industrial_defect_v1
@@ -267,6 +562,7 @@ workflow_reporter:
   - smtp
   notification_force: false
   notification_rule_id: workflow_daily_report
+  delivery_state_suffix: .delivery.json
 multi_gpu_inference:
   load_balancing: performance_based
   enable_failover: true
@@ -314,13 +610,161 @@ compression_pipeline:
     conf_threshold: 0.001
     iou_threshold: 0.6
     plots: false
+incremental_training:
+  forgetting_threshold_pct: 5.0
+  learning_rate_scale: 0.1
+  require_baseline_evaluation: true
+  training_verbose: true
+  validation_verbose: false
+  device: auto
+  imgsz: 640
+  workers: 0
+  plots: false
+  validation_batch: 16
+  project: runs/incremental
+  run_name: train
+  exist_ok: false
+  optimizer: SGD
+  distillation:
+    temperature: 4.0
+    feature_matching: true
+asset_cleaner:
+  archive_overwrite: false
+  allowed_archive_formats: [zip, tar]
+  rules:
+  - name: temporary_files
+    path: temp
+    pattern: '*'
+    max_age_days: 7
+  - name: log_files
+    path: logs
+    pattern: '*.log'
+    max_age_days: 30
+    max_size_mb: 1000
+  - name: detection_results
+    path: runs/detect
+    pattern: '*'
+    max_age_days: 14
+  - name: training_cache
+    path: runs/train
+    pattern: '*.cache'
+    max_age_days: 30
+  - name: preprocessing_cache
+    path: temp/preprocessing_cache
+    pattern: '*'
+    max_age_days: 7
+dataset_mixer:
+  publish_retry_attempts: 5
+  publish_retry_delay_seconds: 0.1
+task_queue:
+  default_max_workers: 4
+  default_max_queue_size: 1000
+  worker_poll_interval_seconds: 0.1
+  shutdown_timeout_seconds: 5.0
+  enqueue_timeout_seconds: 1.0
+  retry_delay_seconds: 0.1
+  history_retention_multiplier: 2
+task_scheduler:
+  default_max_workers: 4
+  default_max_queue_size: 1000
+  scheduler_poll_interval_seconds: 0.1
+  worker_poll_interval_seconds: 0.1
+  shutdown_timeout_seconds: 5.0
+  default_retry_delay_seconds: 1.0
+  history_retention_multiplier: 2
+intelligent_detection_analyzer:
+  confidence_bins: [0.0, 0.3, 0.5, 0.7, 0.9, 1.0]
+  low_confidence_threshold: 0.5
+  confidence_anomaly_zscore: 2.0
+  bbox_anomaly_zscore: 3.0
+  class_imbalance_threshold: 0.5
+  low_confidence_ratio_threshold: 0.3
+  cluster_min_detections: 10
+  cluster_relative_std_threshold: 0.3
+  burst_min_detections: 20
+  burst_class_percentage_threshold: 80.0
+  burst_confidence_threshold: 0.4
+  unusual_class_percentage_threshold: 5.0
+  temporal_bin_count: 10
+  temporal_trend_ratio_threshold: 0.2
+code_analyzer:
+  default_root: yolov8
+  max_source_file_bytes: 2000000
+  minimum_test_files: 10
+  type_hint_target_ratio: 0.5
+  config_usage_target_ratio: 0.3
+  include_test_files: false
+open_vocab_detector:
+  world_weights: yolov8/weights/yolov8s-world.pt
+  fallback_weights: yolov8/weights/yolov8n.pt
+  max_prompts: 64
+  vlm_max_tokens: 1024
+  allow_vlm_fallback: true
+  fallback_on_inference_error: true
+  confidence: 0.25
+  iou: 0.45
+  image_size: 640
+  device: auto
+  half: false
+
+model_explainer:
+  output_dir: runs/explanations
+  image_size: 640
+  device: auto
+  confidence: 0.25
+  iou: 0.45
+  gradcam_alpha: 0.4
+  attention_alpha: 0.4
+  attention_blur_kernel: 21
+  attention_sigma_scale: 0.35
+  medium_confidence_threshold: 0.5
+  low_uncertainty_threshold: 0.8
+  fallback_to_detection_heatmap: true
+
+interaction_system:
+  ray_epsilon: 1.0e-9
+  ground_parallel_epsilon: 1.0e-6
+  ground_plane_z: 0.0
+  label_offset: [0.0, 0.0, 1.0]
+  max_measurements: 1000
+model_experimental:
+  default_model_family: yolov8
+  legacy_default_stride: 32.0
+  nms_max_detections: 100
+  nms_iou_threshold: 0.45
+  nms_score_threshold: 0.25
+  nms_max_wh: 640.0
+  default_num_classes: 80
 prediction:
+  batch_optimization:
+    enabled: false
+    initial_batch_size: 8
+    min_batch_size: 1
+    max_batch_size: 32
+    memory_threshold: 0.9
+    auto_adjust: true
+    warmup_iterations: 3
+    benchmark_iterations: 5
+    history_size: 100
+    growth_factor: 1.2
+    shrink_factor: 0.8
+    oom_shrink_factor: 0.5
+    stability_window: 3
+    throughput_tolerance: 0.1
+    search_max_iterations: 10
   conf: 0.25           # 置信度阈值（0.0-1.0）
   iou: 0.7             # NMS IoU阈值
+  remote_image_timeout_sec: 10.0
   batch_size: 1        # 批处理大小
   auto_batch: true     # 自动调整批大小
   enable_cache: true   # 启用预测缓存
   cache_ttl: 3600      # 缓存有效期（秒）
+  cache:
+    enabled: false
+    dir: cache/predictions
+    max_size: 1000
+    ttl: 3600
+    hash_method: sha256
   export_format: null  # 导出格式：json, csv, xml, coco
   
   # ✅ 新增：推理后端配置（性能优化）
@@ -337,9 +781,33 @@ prediction:
       num_calibration_samples: 100  # 校准样本数量
 
 # 视频处理配置
+inference:
+  source: "0"
+  rtsp_startup_timeout_sec: 25.0
+  rtsp_reconnect_startup_timeout_sec: 25.0
+  rtsp_reconnect_probe_enabled: true
+  rtsp_reconnect_probe_timeout_sec: 0.25
+  rtsp_reconnect_probe_retry_sec: 0.5
 video:
+  hardware_acceleration: auto
+  open_retry_attempts: 3
+  open_retry_initial_delay_seconds: 1.0
+  max_reconnect_attempts: 3
   fps: 30              # 输出帧率
   codec: mp4v          # 视频编码器
+  frame_skip: 0
+  output_dir: runs/detect/video
+  output_suffix: _detected
+  output_extension: .mp4
+  output_timestamp_format: "%Y%m%d_%H%M%S_%f"
+  screenshot_timestamp_format: "%Y%m%d_%H%M%S_%f"
+  queue_size: 128
+  queue_backpressure_threshold: 0.8
+  queue_webcam_backpressure_sleep_seconds: 0.01
+  queue_file_backpressure_sleep_seconds: 0.05
+  queue_put_timeout_seconds: 2.0
+  queue_read_timeout_seconds: 2.0
+  queue_join_timeout_seconds: 1.0
   save_frames: false   # 是否保存单帧图片
   skip_frames: 0       # 跳帧数（0=不跳帧，1=每2帧处理1帧）
 
@@ -354,6 +822,8 @@ vlm:
   default_backend: gemini  # 后端：minicpm, llava, claude, gemini, openai
   enable_cache: true
   cache_dir: .cache/vlm
+  prompt: "请详细描述并且用中文分析给定画面中的行为特征及其可能的风险隐患。"
+  label_prompt: "请识别图中所有目标，每行严格输出：目标名称|置信度(0-1)|x1|y1|x2|y2；坐标必须归一化到[0,1]范围。"
   
   # API密钥（建议使用环境变量）
   api_keys:
@@ -376,9 +846,54 @@ gui:
       compact_breakpoint_px: 720
       quick_actions_three_column_breakpoint_px: 1120
       quick_actions_two_column_breakpoint_px: 680
+      video_card_min_width_px: 420
+      video_card_min_height_px: 360
       grid_height_wide_px: 600
       grid_height_compact_px: 1120
       grid_height_single_px: 1900
+    flywheel:
+      background_thread_shutdown_timeout_ms: 3000
+    pseudo_label_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+    advanced_dataset_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+    batch_process_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+    dataset_factory_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+      process_terminate_timeout_ms: 1000
+    hardware_profiler_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+      default_device: auto
+      default_image_size: 640
+      image_size_min: 32
+      image_size_max: 2048
+      image_size_step: 32
+      start_batch: 1
+      cpu_max_batch_limit: 16
+      gpu_max_batch_limit: 256
+      batch_growth_factor: 1.5
+      latency_warmup_iterations: 10
+      latency_iterations: 30
+    precision_align_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+      confidence_threshold: 0.25
+      match_iou_threshold: 0.5
+      perfect_iou_threshold: 0.98
+      perfect_box_mae_px: 1.0
+      perfect_match_ratio: 0.98
+      high_fidelity_iou_threshold: 0.9
+      high_fidelity_match_ratio: 0.9
+    remote_sync_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+      default_port: 22
+      default_remote_path: /mnt/data/v1_dataset.zip
+      anonymizer_target_classes: [0]
+      anonymizer_confidence: 0.5
+    model_marketplace_dialog:
+      background_thread_shutdown_timeout_ms: 3000
+    model_optimizer_dialog:
+      background_thread_shutdown_timeout_ms: 3000
     validation:
       background_thread_shutdown_timeout_ms: 3000
     compare_eval_page:
@@ -406,6 +921,34 @@ gui:
       toast_warning_duration_ms: 3000
       toast_error_duration_ms: 4000
       toast_cancel_duration_ms: 3000
+    acceptance_report_center:
+      background_thread_shutdown_timeout_ms: 3000
+    deploy_page:
+      background_thread_shutdown_timeout_ms: 3000
+      toast_error_message_max_chars: 40
+      toast_start_duration_ms: 3000
+      toast_success_duration_ms: 3000
+      toast_warning_duration_ms: 3000
+      toast_error_duration_ms: 4000
+      toast_info_duration_ms: 3000
+      process_poll_interval_ms: 100
+      process_terminate_timeout_ms: 1000
+      subprocess_output_max_chars: 20000
+      staging_dir_name: .yolov8_deploy_staging
+      auxiliary_staging_dir_name: .yolov8_deploy_aux_staging
+    export_page:
+      background_thread_shutdown_timeout_ms: 3000
+      status_error_preview_max_chars: 80
+      toast_error_message_max_chars: 40
+      toast_start_duration_ms: 3000
+      toast_success_duration_ms: 3000
+      toast_warning_duration_ms: 3000
+      toast_error_duration_ms: 4000
+      process_poll_interval_ms: 100
+      process_terminate_timeout_ms: 1000
+      subprocess_output_max_chars: 20000
+      staging_dir_name: .yolov8_export_staging
+      device: auto
     profiler:
       default_device: cpu
       image_sizes: [320, 416, 640, 1280]
@@ -472,6 +1015,34 @@ system:
   num_threads: null    # CPU线程数（null=自动检测）
   cudnn_benchmark: true
 
+# 运维配置
+ops:
+  default_operator: 系统
+  field_acceptance_reports:
+    output_dir: runs/ops_center/field_acceptance_reports
+    archive_dir_name: archive
+    staging_dir_name: .field_acceptance_report_staging
+    lock_filename: .field-acceptance-report.lock
+    lock_timeout_ms: 30000
+    lock_poll_ms: 50
+    max_records: 100
+    io_chunk_bytes: 1048576
+  acceptance_bundle_export:
+    output_dir: runs/ops_center/field_acceptance_bundles
+    staging_dir_name: .field_acceptance_bundle_staging
+    lock_filename: .field-acceptance-export.lock
+    lock_timeout_ms: 30000
+    lock_poll_ms: 50
+    compression_level: 6
+    io_chunk_bytes: 1048576
+  operation_gate:
+    report_dir: runs/ops_center/gate_check_reports
+    staging_dir_name: .operation_gate_staging
+    lock_filename: .operation-gate.lock
+    lock_timeout_ms: 30000
+    lock_poll_ms: 50
+    max_records: 200
+
 # 进度跟踪
 progress:
   enabled: true
@@ -486,6 +1057,65 @@ visualization:
   
 # 部署配置
 deployment:
+  export_cli:
+    default_format: onnx
+    auto_detect: true
+    overwrite_output: false
+  package_dir: deploy_package
+  package_name: yolov8_deploy_package
+  include_dependencies: true
+  compress: false
+  validate_after_deploy: true
+  verify_process_timeout_sec: 180
+  verify_runner_timeout_sec: 120
+  verify_terminate_timeout_sec: 1
+  verification:
+    max_archive_entries: 10000
+    max_archive_uncompressed_bytes: 1073741824
+  preflight:
+    min_model_size_mb: 0.1
+    max_model_size_mb: 1000.0
+  package_build:
+    lock_filename: .deployment-package.lock
+    lock_timeout_ms: 30000
+    lock_poll_ms: 50
+    filesystem_retry_attempts: 5
+    filesystem_retry_delay_seconds: 0.1
+  tensorrt_tuning:
+    workspace_sizes_gb: [2, 4, 8]
+    warmup_runs: 10
+  field_package:
+    output_dir: runs/deployment_packages
+    include_health: true
+    compress: true
+  upgrade_assistant:
+    report_dir: runs/ops_center/deployment_upgrade_reports
+  site_backup:
+    output_dir: runs/site_backups
+    backup_staging_dir_name: .site_backup_staging
+    restore_staging_dir: runs/.site_restore_staging
+    lock_filename: .site-backup.lock
+    lock_timeout_ms: 30000
+    lock_poll_ms: 50
+    max_backup_records: 100
+    max_restore_records: 300
+    compression_level: 6
+    include_weights_default: true
+  inference:
+    source: ""
+    conf: 0.25
+    iou: 0.45
+    imgsz: 640
+    device: auto
+    save: true
+    show: false
+    project: runs/deployment
+    run_name: predict
+    max_frames: 0
+  runtime_requirements:
+    onnx: onnxruntime>=1.16,<2
+    openvino: openvino>=2024,<2027
+    tensorrt: tensorrt-cu11>=10,<11
   onnx:
     opset: 12
     dynamic: false
@@ -544,6 +1174,64 @@ holographic_radar:
   scan_speed: 180.0
   target_lifetime: 2.0
 
+vision:
+  calibration_quality:
+    quality:
+      rms_excellent_px: 0.5
+      rms_good_px: 1.0
+      rms_warn_px: 2.0
+      rms_balance_max_delta_px: 0.5
+      distortion_probe_radius_normalized: 0.5
+      distortion_relative_displacement_max: 0.2
+      baseline_min_m: 0.000001
+      baseline_max_m: 1.0
+      q_baseline_epsilon: 0.000000001
+    synthetic:
+      pattern_cols: 9
+      pattern_rows: 6
+      square_size_m: 0.025
+      image_width: 640
+      image_height: 480
+      num_images: 20
+      seed: 42
+      focal_length_px: 720.0
+      baseline_m: 0.06
+      grid_border_squares: 2
+      supersample_scale: 8
+      rotation_xy_max_rad: 0.15
+      rotation_z_max_rad: 0.1
+      translation_xy_max_m: 0.05
+      depth_min_m: 0.8
+      depth_max_m: 1.2
+      minimum_pairs: 10
+      persistence_atol: 0.00000001
+  depth:
+    model: midas
+    model_path: yolov8/weights/midas_v21_small_256.pt
+    device: cuda
+    output_scale: 1.0
+    export:
+      repository: intel-isl/MiDaS
+      hub_model: MiDaS_small
+      model_name: midas_small
+      input_size: [384, 384]
+      opset: 12
+      fp16: true
+      workspace_gb: 2
+      export_dir: yolov8/weights/depth
+  radar:
+    filter_dt: 0.033
+    process_noise: 0.1
+    measurement_noise: 0.3
+    measurement_depth_coeff: 0.0
+    max_track_age: 10
+    assoc_dist_m: 2.0
+    adaptive_assoc: true
+    assoc_depth_coeff: 0.15
+    weight_x: 1.0
+    weight_z: 0.5
+    vel_damping: 0.05
+
 # ========================================
 # 工业协议客户端配置
 # ========================================
@@ -574,6 +1262,16 @@ opcua:
 # 可选交互插件配置
 # ========================================
 plugins:
+  ocr:
+    enabled: false
+    lang: ch
+    use_angle_cls: true
+    use_gpu: true
+    fallback_mode: vlm
+    roi_classes: []
+    conf_threshold: 0.5
+    vlm_prompt: "Extract and output any characters, codes, numbers or text visible in this image region directly, without adding any conversational filler."
+    vlm_confidence: 0.9
   gesture:
     enabled: false
     camera_index: 0
@@ -676,3 +1374,722 @@ prune_page:
   model_dialog_initial_dir: .
   dataset_dialog_initial_dir: .
   shutdown_timeout_ms: 3000
+cluster:
+  consistency_secret_env: YOLOV8_CLUSTER_SECRET
+error_recovery:
+  permission_directories: [runs, logs, data, config]
+  directory_mode: 493
+experimental:
+  federated:
+    aligner:
+      max_spatial_distance: 0.5
+      min_cosine_similarity: 0.7
+      spatial_weight: 0.4
+      feature_weight: 0.6
+    aggregator:
+      min_nodes: 5
+      privacy_epsilon: 1.0
+      clip_norm: 1.0
+    client:
+      privacy_epsilon: 1.0
+      l1_clip_norm: 1.0
+      global_learning_rate: 0.1
+    server:
+      num_clients: 10
+      min_clients_per_round: 1
+      aggregation_method: fedavg
+      global_learning_rate: 0.1
+      default_quality_weight: 1.0
+ai:
+  adversarial_testing:
+    device: auto
+    image_size: 640
+    attacks:
+      supported: [fgsm, pgd, cw]
+      default: fgsm
+      epsilon: 0.03
+      max_epsilon: 0.3
+      objective_top_k: 20
+      minimum_objective_improvement: 0.00000001
+      fgsm:
+        max_backtracks: 6
+      pgd:
+        steps: 10
+        step_size: 0.01
+        random_start: true
+      cw:
+        steps: 40
+        learning_rate: 0.01
+        l2_weight: 0.01
+        attack_weight: 1.0
+    prediction:
+      confidence_threshold: 0.25
+      confidence_metric: max
+      relative_confidence_drop: 0.5
+      absolute_confidence_drop: 0.2
+      minimum_original_confidence: 0.25
+      class_change_counts_as_success: true
+    data:
+      image_extensions: [.jpg, .jpeg, .png, .bmp]
+      recursive: false
+      default_num_samples: null
+      random_seed: 0
+    output:
+      directory: null
+      prefix: adv_
+      extension: .png
+    report:
+      low_robustness_attack_rate: 0.5
+      strong_robustness_attack_rate: 0.2
+  curriculum_learning:
+    data:
+      image_extensions: [.jpg, .jpeg, .png, .bmp]
+      recursive: false
+      default_sample_size: null
+      random_seed: 0
+      max_reported_errors: 100
+    scoring:
+      weights:
+        object_count: 0.2
+        object_size: 0.25
+        object_density: 0.15
+        occlusion: 0.15
+        image_complexity: 0.15
+        class_diversity: 0.1
+      references:
+        object_count: 10
+        object_area: 0.1
+        object_density: 0.5
+        class_diversity: 5
+        texture_variance: 1000
+      edges:
+        low_threshold: 50
+        high_threshold: 150
+      complexity_weights:
+        edge: 0.6
+        texture: 0.4
+    planning:
+      supported_strategies: [linear, exponential, adaptive]
+      default_strategy: linear
+      default_num_stages: 5
+      exponential_growth: 2.0
+    schedule:
+      epochs_per_stage: 10
+      warmup_epochs: 3
+data:
+  embedding_visualizer:
+    recursive: true
+    max_images: 5000
+    backend: auto
+    hog:
+      image_size: 64
+      cell_size: 8
+      block_size: 16
+      block_stride: 8
+      bins: 9
+    torch:
+      model: resnet18
+      device: auto
+      batch_size: 8
+      input_size: 224
+      pretrained: true
+      allow_weight_download: false
+      normalization_mean: [0.485, 0.456, 0.406]
+      normalization_std: [0.229, 0.224, 0.225]
+    reduction:
+      method: umap
+      random_seed: 42
+      standardization_epsilon: 1.0e-8
+      umap_n_neighbors: 15
+      umap_n_jobs: 1
+      umap_min_dist: 0.1
+      tsne_perplexity: 30.0
+    outlier:
+      contamination: 0.05
+      neighbors: 20
+      distance_std_multiplier: 2.0
+    max_error_records: 200
+    ui:
+      max_display_paths: 30
+  annotation_heatmap:
+    canvas_size: 512
+    canvas_size_min: 128
+    canvas_size_max: 1024
+    canvas_size_step: 128
+    sigma: 15.0
+    sigma_min: 1.0
+    sigma_max: 80.0
+    center_min: 0.25
+    center_max: 0.75
+    edge_margin: 0.2
+    split_position: 0.5
+    center_bias_threshold: 0.7
+    edge_bias_threshold: 0.3
+    directional_bias_threshold: 0.15
+    annotation_format: auto
+    max_error_records: 200
+  deduplicate:
+    phash_threshold: 8
+    cosine_threshold: 0.96
+    recursive: true
+    fail_on_unreadable: true
+    max_images: 100000
+    max_candidate_pairs: 5000000
+    hash_size: 8
+    thumbnail_size: 32
+    progress_interval: 100
+    ui_phash_threshold_max: 20
+    label_extension: .txt
+    quarantine_suffix: _dedup_quarantine
+    quarantine_manifest_filename: quarantine_manifest.json
+    transaction_retry_attempts: 5
+    transaction_retry_delay_seconds: 0.1
+  drift:
+    bins: 64
+    max_samples: 2000
+    random_seed: 42
+    recursive: true
+    min_successful_samples: 1
+    minimum_coverage: 0.8
+    max_failure_records: 100
+    epsilon: 1.0e-12
+    feature_weights: [0.3, 0.2, 0.3, 0.2]
+    aspect_ratio_log_min: -3.0
+    aspect_ratio_log_max: 3.0
+    primary_metric: jensen_shannon_distance
+    warning_threshold: 0.12
+    severe_threshold: 0.25
+    calibration_enabled: true
+    calibration_min_samples: 8
+    calibration_trials: 64
+    calibration_quantile: 0.95
+    calibration_margin: 1.25
+    calibration_floor: 0.03
+    calibration_ceiling: 0.35
+    calibration_severe_multiplier: 2.0
+    baseline_file: runs/drift/baseline.json
+    baseline_overwrite: false
+    report_dir: runs/drift/reports
+    history_file: runs/drift/history.json
+    max_history_records: 200
+    persist_reports: true
+    alert_enabled: true
+    alert_topic: DATA_DRIFT
+    alert_min_level: moderate
+    retrain:
+      enabled: false
+      data_config: ''
+      ticket_file: runs/drift/pending_retrain.json
+      min_level: severe
+    ui:
+      width: 760
+      height: 560
+      min_width: 620
+      min_height: 460
+      close_wait_ms: 5000
+  ingest:
+    recursive: true
+    overwrite: false
+    create_empty_labels: true
+    include_crowd: false
+    classes_filename: classes.txt
+    report_filename: conversion_report.json
+    coordinate_precision: 6
+    max_json_bytes: 536870912
+    max_source_files: 1000000
+    max_error_records: 200
+    transaction_retry_attempts: 5
+    transaction_retry_delay_seconds: 0.1
+    ui:
+      width: 760
+      height: 560
+      min_width: 620
+      min_height: 460
+      close_wait_ms: 5000
+  versioning:
+    repo_dir: runs/dataset_snapshots
+    rollback_backup_dir: runs/dataset_snapshots/rollback_backups
+    keep_rollback_backup: true
+    compression_level: 6
+    max_files: 1000000
+    max_uncompressed_bytes: 1099511627776
+    io_chunk_bytes: 1048576
+    repository_lock_timeout_ms: 30000
+    repository_lock_poll_ms: 50
+    filesystem_retry_attempts: 5
+    filesystem_retry_delay_seconds: 0.1
+    timestamp_format: '%Y%m%d_%H%M%S'
+    created_at_format: '%Y-%m-%d %H:%M:%S'
+    semantic_repository_subdir: versions
+    semantic_snapshot_subdir: snapshots
+    semantic_backup_subdir: rollback_backups
+    semantic_metadata_filename: versions_metadata.json
+    semantic_snapshot_metadata_filename: metadata.json
+    semantic_classes_filename: classes.txt
+    ui:
+      width: 760
+      height: 560
+      min_width: 620
+      min_height: 460
+      close_wait_ms: 5000
+active_learning:
+  budget: 100
+  report_dir: runs/flywheel
+  conf_low: 0.25
+  conf_high: 0.60
+  inference_conf: 0.001
+  device: cpu
+  no_detection_uncertainty: 0.50
+  include_no_detections: true
+  recursive_scan: true
+  random_seed: 42
+  max_reported_failures: 25
+  pseudo_conf_threshold: 0.75
+  min_box_area: 400
+  pseudo_label:
+    ignore_edge_margin: 5
+    image_size: 640
+  commit:
+    allow_overwrite: false
+    retry_attempts: 5
+    retry_delay_seconds: 0.1
+  finetune_threshold: 100
+  enable_vlm_verify: false
+  entropy_epsilon: 1.0e-10
+  diversity:
+    feature_grid_size: 16
+    histogram_bins: 16
+  hybrid:
+    uncertainty_weight: 0.60
+    diversity_weight: 0.40
+    representativeness_weight: 0.0
+  classification:
+    input_size: 640
+    device: cpu
+    normalization_mean: [0.485, 0.456, 0.406]
+    normalization_std: [0.229, 0.224, 0.225]
+  system:
+    max_candidates_per_round: 1000
+    retrain_epochs: 5
+    retrain_learning_rate: 0.001
+  ui:
+    max_budget: 2000
+    max_display_paths: 50
+data_convert:
+  overwrite: false
+  recursive: false
+  create_empty_labels: false
+  include_crowd: false
+  fail_on_partial: true
+  coordinate_precision: 6
+  max_source_files: 1000000
+  max_json_bytes: 536870912
+  max_error_records: 200
+  transaction_retry_attempts: 5
+  transaction_retry_delay_seconds: 0.1
+
+  classes_filename: classes.txt
+  report_filename: conversion_report.json
+  data_yaml_filename: data.yaml
+  voc:
+    enabled: false
+    input_dir: data/VOCdevkit/VOC2007/Annotations
+    output_dir: data/labels
+    classes_file: ''
+    default_classes:
+      - aeroplane
+      - bicycle
+      - bird
+      - boat
+      - bottle
+      - bus
+      - car
+      - cat
+      - chair
+      - cow
+      - diningtable
+      - dog
+      - horse
+      - motorbike
+      - person
+      - pottedplant
+      - sheep
+      - sofa
+      - train
+      - tvmonitor
+  coco:
+    enabled: false
+    input_json: data/annotations/instances_train2017.json
+    output_dir: data/yolo_output
+    images_dir: data/images
+    copy_images: true
+    create_data_yaml: false
+    dataset_yaml:
+      path: data/yolo_output
+      train: images/train
+      val: images/val
+      test: images/test
+data_split:
+  enabled: false
+  images_dir: data/images
+  labels_dir: data/labels
+  output_dir: data/VOCdevkit
+  train_rate: 0.8
+  val_rate: 0.1
+  test_rate: 0.1
+  random_seed: 42
+  use_hardlinks: false
+  hardlink_fallback_to_copy: true
+  recursive: true
+  overwrite: false
+  reuse_if_unchanged: true
+  fail_on_unmatched: true
+  minimum_per_nonzero_split: 1
+  max_source_files: 1000000
+  progress_interval: 100
+  transaction_retry_attempts: 5
+  transaction_retry_delay_seconds: 0.1
+  label_extension: .txt
+  ignored_label_filenames:
+    - classes.txt
+  manifest_filename: split_manifest.json
+  report_filename: split_report.json
+  gui_output_dirname: _split_output
+data_augmentation:
+  recursive: true
+  fail_on_unreadable: true
+  fail_on_missing_labels: true
+  fail_on_invalid_labels: true
+  write_empty_labels: true
+  max_images: 100000
+  max_augmentations_per_image: 20
+  default_augmentations_per_image: 1
+  copy_original: true
+  default_task_type: detect
+  supported_task_types: [detect, generic]
+  overwrite: false
+  reuse_if_unchanged: true
+  output_dirname: augmented
+  images_dirname: images
+  labels_dirname: labels
+  label_extension: .txt
+  manifest_filename: augmentation_manifest.json
+  report_filename: augmentation_report.json
+  random_seed: 42
+  jpeg_quality: 95
+  png_compression: 3
+  progress_interval: 20
+  transaction_retry_attempts: 5
+  transaction_retry_delay_seconds: 0.1
+  flip_h_probability: 0.5
+  flip_v_probability: 0.5
+  rotate_max_degrees: 15.0
+  brightness_beta: 40
+  brightness_alpha_min: 0.7
+  brightness_alpha_max: 1.3
+  hsv_hue_delta: 18.0
+  hsv_scale_min: 0.7
+  hsv_scale_max: 1.3
+  noise_stddev: 12.0
+  blur_probability: 0.6
+  blur_kernels: [3, 5]
+  motion_blur_min: 5
+  motion_blur_max: 11
+  scale_min: 0.85
+  scale_max: 1.15
+  min_box_size: 0.01
+  cutout_count_min: 1
+  cutout_count_max: 3
+  cutout_fraction_min: 0.1
+  cutout_fraction_max: 0.2
+  mosaic_sample_count: 4
+data_auto_label:
+  recursive: true
+  write_empty_labels: true
+  fail_on_duplicate_stems: true
+  fail_on_invalid_predictions: true
+  max_images: 100000
+  max_detections_per_image: 10000
+  overwrite: false
+  reuse_if_unchanged: true
+  output_dirname: auto_labels
+  label_extension: .txt
+  classes_filename: classes.txt
+  manifest_filename: auto_label_manifest.json
+  report_filename: auto_label_report.json
+  device: auto
+  iou_threshold: 0.45
+  image_size: 640
+  progress_interval: 50
+  transaction_retry_attempts: 5
+  transaction_retry_delay_seconds: 0.1
+data_merge:
+  recursive: true
+  split_names:
+    - train
+    - val
+    - test
+  source_aliases:
+    - a
+    - b
+  label_extension: .txt
+  data_yaml_filenames:
+    - data.yaml
+    - dataset.yaml
+  require_data_yaml: false
+  require_matching_classes: true
+  fail_on_unmatched: true
+  max_source_files: 1000000
+  overwrite: false
+  reuse_if_unchanged: true
+  use_hardlinks: false
+  hardlink_fallback_to_copy: true
+  manifest_filename: merge_manifest.json
+  report_filename: merge_report.json
+  data_yaml_filename: data.yaml
+  progress_interval: 100
+  transaction_retry_attempts: 5
+  transaction_retry_delay_seconds: 0.1
+
+api:
+  reload: false
+  oom_memory_threshold_gb: 1.0
+  alert_history_max_limit: 2000
+  max_requests: 100
+  time_window: 60.0
+  rate_limit_max_clients: 10000
+  max_concurrent_requests: 4
+  max_queue_requests: 10
+  model_service:
+    oom_memory_threshold_gb: 1.0
+    load_wait_timeout_sec: 60.0
+    loader_shutdown_timeout_sec: 5.0
+    warmup_enabled: true
+    max_name_length: 128
+    max_tags: 32
+    max_tag_length: 64
+  health:
+    memory_usage_threshold_pct: 90.0
+    gpu_device_index: 0
+    require_ready_model: true
+  inference_proxy:
+    url: http://127.0.0.1:8080/inference
+    timeout_sec: 2.0
+    redirect_levels: [critical, warning]
+    allowed_hosts: [127.0.0.1, localhost, "::1"]
+    max_frame_pixels: 16777216
+    max_encoded_image_bytes: 10485760
+    max_metadata_bytes: 262144
+    max_response_bytes: 4194304
+    response_chunk_bytes: 65536
+    jpeg_quality: 90
+  max_detection_upload_bytes: 52428800
+  detection_upload_chunk_bytes: 1048576
+  max_detection_batch_files: 16
+  max_model_upload_bytes: 524288000
+  model_upload_chunk_bytes: 1048576
+  stream_client_id_prefix: client
+  max_stream_frame_bytes: 10485760
+  stream_image_size: 640
+  stream_idle_timeout_sec: 30.0
+  stream_shutdown_timeout_sec: 5.0
+  auxiliary_shutdown_timeout_sec: 5.0
+  allowed_result_export_formats: [json, csv, excel, xml, yolo]
+  max_export_results: 10000
+  max_export_text_length: 4096
+  system_status_cpu_interval_sec: 0.0
+  system_status_max_cpu_interval_sec: 1.0
+  system_status_disk_path: .
+  max_thread_id_length: 256
+  max_api_key_id_length: 128
+  max_api_key_permissions: 16
+  max_api_key_expiration_sec: 31536000
+  bootstrap_key_id: default
+  bootstrap_key_env: YOLOV8_API_KEY
+  bootstrap_key_permissions: ["*"]
+  bootstrap_key_min_length: 32
+  allow_ephemeral_bootstrap_key: true
+  allowed_api_key_permissions: [read, detect, admin, "*"]
+  allowed_clip_extensions: [.mp4, .avi, .mov, .mkv]
+  allowed_model_extensions:
+    - .pt
+    - .onnx
+    - .engine
+    - .torchscript
+    - .tflite
+    - .pb
+    - .xml
+    - .bin
+  grpc:
+    bind_host: "[::]"
+    port: 50051
+    max_workers: 10
+    max_batch_size: 8
+    max_receive_message_bytes: 16777216
+    max_send_message_bytes: 16777216
+    max_image_pixels: 40000000
+    shutdown_grace_sec: 1.0
+    device: auto
+    stop_poll_interval_sec: 0.2
+
+remote_sync:
+  allow_mock_fallback: false
+  timeout_sec: 10.0
+  mock_total_size_bytes: 52428800
+  mock_chunk_size_bytes: 1048576
+  mock_sleep_sec: 0.1
+
+filesystem_persistence:
+  retry_attempts: 5
+  retry_delay_seconds: 0.1
+
+model_manager:
+  max_cached_models: 2
+
+nvr:
+  clip_dir: data/nvr_clips
+  pre_sec: 5.0
+  post_sec: 5.0
+  fps: 25
+  max_buffer_frames: 500
+  worker_join_timeout_sec: 5.0
+  sample_interval_sec: 0.04
+  task_queue_maxsize: 128
+  task_submit_timeout_sec: 0.1
+  staging_dirname: .staging
+  staging_max_age_sec: 86400.0
+  concurrent_clip_tasks: 4
+
+audit:
+  db_path: data/audit.db
+  sqlite_timeout_sec: 5.0
+  queue_get_timeout_sec: 0.5
+  batch_size: 50
+  flush_interval_sec: 0.5
+  writer_join_timeout_sec: 5.0
+  queue_maxsize: 10000
+  alert_enqueue_timeout_sec: 0.25
+  clip_error_max_chars: 1000
+  write_retry_attempts: 3
+  write_retry_initial_delay_sec: 0.05
+  write_retry_backoff: 2.0
+  write_retry_max_delay_sec: 1.0
+  alert_query_limit: 1000
+  detection_query_limit: 5000
+  protocol_query_limit: 2000
+  ops_query_limit: 2000
+
+notification:
+  cooldown_min: 5.0
+  timeout_sec: 10.0
+  worker_count: 4
+  queue_maxsize: 256
+  enqueue_timeout_sec: 0.1
+  shutdown_timeout_sec: 20.0
+  pending_timeout_sec: 120.0
+  template: ''
+  wxwork:
+    enabled: false
+    webhook_url: ''
+  dingtalk:
+    enabled: false
+    webhook_url: ''
+    at_mobiles: ''
+  smtp:
+    enabled: false
+    host: ''
+    port: 465
+    username: ''
+    password: ''
+    to: ''
+    subject: 【工业AI】安全报警通知
+    security: ssl
+    auth_enabled: true
+    verify_tls: true
+    timeout_sec: 15.0
+
+retention:
+  max_days: 30
+  min_free_gb: 10.0
+  check_interval_h: 1.0
+  initial_delay_sec: 30.0
+  shutdown_timeout_sec: 5.0
+  sqlite_timeout_sec: 30.0
+  clean_missing_db_references: true
+
+jetson:
+  command_timeout_seconds: 5.0
+  commands:
+    dpkg: dpkg
+    nvcc: nvcc
+  environment_markers: [TEGRA_ROOT, JETSON_MODEL]
+  device_marker_paths:
+    - /etc/nv_tegra_release
+    - /sys/module/tegra_fuse
+  device_model_path: /proc/device-tree/model
+  paths:
+    tensorrt:
+      - /usr/lib/aarch64-linux-gnu/libnvinfer.so
+      - /usr/local/lib/libnvinfer.so
+      - /usr/lib/x86_64-linux-gnu/libnvinfer.so
+    cuda:
+      - /usr/local/cuda
+      - /usr/local/cuda-11.0
+      - /usr/local/cuda-11.4
+      - /usr/local/cuda-12.0
+  tensorrt_package_names: [tensorrt, libnvinfer]
+
+model_encryption:
+  enabled: false
+  bind_machine: false
+  encrypted_model_dir: yolov8/weights/encrypted
+  minimum_passphrase_bytes: 16
+  max_model_bytes: 2147483648
+  temporary_plaintext_directory: ""
+
+canary:
+  traffic_pct: 10.0
+  eval_window_frames: 500
+  eval_window_sec: 300.0
+  min_conf_delta: -2.0
+  auto_promote: true
+  auto_rollback: true
+  watcher_poll_sec: 0.25
+  shutdown_timeout_sec: 5.0
+
+asset_hub:
+  target_path: yolov8/weights
+  cloud_manifest_url: ""
+  request_timeout_sec: 5.0
+  max_manifest_bytes: 1048576
+  max_manifest_models: 10000
+  hash_chunk_bytes: 1048576
+  allowed_extensions:
+    - .pt
+    - .engine
+  core_models:
+    - yolov8n.pt
+    - yolov8s.pt
+
+release:
+  isolated_install:
+    pip_timeout_seconds: 300
+    probe_timeout_seconds: 180
+    terminate_timeout_seconds: 5
+    output_max_chars: 8000
+    minimum_stylesheet_characters: 1000
+    max_wheel_bytes: 4294967296
+    max_report_bytes: 1048576
+    stylesheet_name: command_center
+    qt_platform: offscreen
+    site_packages_directory: site-packages
+    runtime_directory: runtime
+    report_filename: isolated_install_report.json
+    temporary_prefix: yolov8-isolated-install-
+    required_gui_entrypoint: yolov8-industrial
+    required_gui_entrypoint_target: yolov8.gui.main:main
+    required_navigation_pages: [project_health]
+    event_process_iterations: 5
+    event_process_interval_ms: 50
+    disable_auto_install: true
+    enable_system_tray: false

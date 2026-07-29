@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.gui.widgets.yolo_support_panel import (
     create_yolo_support_panel,
     populate_yolo_support_panel,
@@ -167,7 +167,6 @@ class MultiSiteTopologyPage(QWidget):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("多站点运维地图/拓扑页")
         title.setObjectName("PageTitle")
@@ -176,7 +175,8 @@ class MultiSiteTopologyPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+        header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._group_combo = QComboBox()
         self._group_combo.currentIndexChanged.connect(self._apply_filters)

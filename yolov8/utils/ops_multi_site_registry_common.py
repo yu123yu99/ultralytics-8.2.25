@@ -41,7 +41,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     yaml,
 )
 
-_COMPAT_NAMES = (
+__all__ = [
     "Any",
     "CameraInferencePolicy",
     "MultiSiteOpsSnapshot",
@@ -77,7 +77,7 @@ _COMPAT_NAMES = (
     "json",
     "list_camera_inference_policies",
     "yaml",
-)
+]
 
 def _facade():
     return sys.modules["yolov8.utils.ops_multi_site_registry"]
@@ -89,8 +89,8 @@ def _resolve_local_site_identity(project_root: str | Path | None = None) -> tupl
         try:
             if Path(item.project_root).resolve() == root.resolve():
                 return item.site_id, item.site_name
-        except Exception:
-            continue
+        except OSError:
+            continue  # noqa: S112 - an inaccessible remote site path cannot identify the local site
     return "local", (root.name or "本站点")
 
 
@@ -212,7 +212,7 @@ def _count_alert_rule_differences(
     target_signatures = {json.dumps(item, ensure_ascii=False, sort_keys=True) for item in target_rules}
     return len(source_signatures.symmetric_difference(target_signatures))
 
-__all__ = list(_COMPAT_NAMES) + [
+__all__ += [
     "_facade",
     "_resolve_local_site_identity",
     "_resolve_site_group_name",

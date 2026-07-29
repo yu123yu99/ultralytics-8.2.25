@@ -182,7 +182,10 @@ def test_vlm_manager_init_and_proxy_methods(monkeypatch) -> None:
 
     class Backend:
         def analyze_batch(self, images, prompts):
-            return [f"{image}:{prompt}" for image, prompt in zip(images, prompts)]
+            return [
+                f"{image}:{prompt}"
+                for image, prompt in zip(images, prompts, strict=True)
+            ]
 
         def generate_report(self, images, context):
             return f"report:{len(images)}:{context['site']}"
@@ -665,7 +668,10 @@ def test_minicpm_analyze_image_generate_report_and_optimized_queue(monkeypatch, 
             self.calls.append((images, prompts))
             if self.fail:
                 raise RuntimeError("batch failed")
-            return [f"{image}:{prompt}" for image, prompt in zip(images, prompts)]
+            return [
+                f"{image}:{prompt}"
+                for image, prompt in zip(images, prompts, strict=True)
+            ]
 
     state = {"backend": BatchBackend()}
 
@@ -1115,7 +1121,18 @@ def test_dataset_version_manager_snapshot_list_and_rollback(tmp_path, monkeypatc
     original.write_text("before", encoding="utf-8")
     monkeypatch.setattr(time, "strftime", lambda fmt: "20260527_120000" if "%H" in fmt else "2026-05-27 12:00:00")
 
-    manager = DatasetVersionManager(str(dataset), str(repo))
+    manager = DatasetVersionManager(
+        str(dataset),
+        str(repo),
+        cfg={
+            "data": {
+                "versioning": {
+                    "rollback_backup_dir": str(tmp_path / "rollback_backups"),
+                    "keep_rollback_backup": True,
+                }
+            }
+        },
+    )
     snapshot = manager.create_snapshot(message="baseline")
     original.write_text("after", encoding="utf-8")
     rollback = manager.rollback_to(snapshot["version_id"])
@@ -1151,6 +1168,23 @@ def test_dataset_version_manager_keeps_same_second_snapshots(tmp_path, monkeypat
     assert (repo / f"{second['version_id']}.zip").exists()
 
 
+def test_dataset_version_manager_ignores_invalid_metadata(tmp_path, caplog) -> None:
+    from yolov8.data.version_manager import DatasetVersionManager
+
+    repo = tmp_path / "snapshots"
+    manager = DatasetVersionManager(str(tmp_path / "dataset"), str(repo))
+    (repo / "v_valid.json").write_text('{"version_id": "v_valid", "message": "ok"}', encoding="utf-8")
+    (repo / "v_valid.zip").write_bytes(b"snapshot")
+    (repo / "missing-id.json").write_text('{"message": "invalid"}', encoding="utf-8")
+    (repo / "corrupt.json").write_text("{", encoding="utf-8")
+
+    snapshots = manager.list_snapshots()
+
+    assert snapshots == [{"version_id": "v_valid", "message": "ok"}]
+    assert "missing-id.json" in caplog.text
+    assert "corrupt.json" in caplog.text
+
+
 def test_dataset_version_manager_error_tolerance_paths(monkeypatch, tmp_path) -> None:
     from yolov8.data import version_manager as module
 
@@ -1183,6 +1217,8 @@ def test_dataset_version_manager_error_tolerance_paths(monkeypatch, tmp_path) ->
     (repo / "bad.json").write_text("{bad-json", encoding="utf-8")
     (repo / "v_2.json").write_text('{"version_id": "v_2"}', encoding="utf-8")
     (repo / "v_1.json").write_text('{"version_id": "v_1"}', encoding="utf-8")
+    (repo / "v_2.zip").write_bytes(b"snapshot-2")
+    (repo / "v_1.zip").write_bytes(b"snapshot-1")
     assert [item["version_id"] for item in manager.list_snapshots()] == ["v_2", "v_1"]
 
     (repo / "broken.zip").write_text("not a zip", encoding="utf-8")
@@ -1249,6 +1285,7 @@ def test_data_retention_thread_lifecycle_and_free_space_cleanup(monkeypatch, tmp
     cfg = DictConfig(
         {
             "nvr.clip_dir": str(clip_dir),
+            "nvr.staging_dirname": ".staging",
             "audit.db_path": str(tmp_path / "audit.sqlite"),
             "retention.max_days": 365,
             "retention.min_free_gb": 2.0,
@@ -1298,6 +1335,7 @@ def test_data_retention_missing_config_and_callback_failure_are_isolated(monkeyp
     cfg = DictConfig(
         {
             "nvr.clip_dir": str(clip_dir),
+            "nvr.staging_dirname": ".staging",
             "audit.db_path": str(tmp_path / "audit.sqlite"),
             "retention.max_days": 365,
             "retention.min_free_gb": 0.0,

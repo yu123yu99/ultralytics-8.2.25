@@ -16,10 +16,7 @@ class TTSPlugin(BasePlugin):
         from yolov8.utils.common.env_config import get_config_manager
 
         if cfg is None:
-            try:
-                cfg = get_config_manager()
-            except Exception:
-                pass
+            cfg = get_config_manager()
         self._default_cfg = cfg if isinstance(cfg, ConfigManager) else get_config_manager()
         super().__init__(cfg)
         self._engine_name = str(self._require_config("plugins.tts.engine"))

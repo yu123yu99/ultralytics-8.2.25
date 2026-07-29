@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, asdict, field
-from typing import Dict, Optional
+from typing import Dict
 
 from PySide6.QtCore import QThread, Signal
 

@@ -6,6 +6,7 @@ VLM 进度条支持
 """
 
 from typing import List, Callable, Any
+from importlib import import_module
 import sys
 
 
@@ -35,7 +36,7 @@ class ProgressBar:
     def _check_tqdm(self) -> bool:
         """检查 tqdm 是否可用"""
         try:
-            import tqdm
+            import_module("tqdm")
 
             return True
         except ImportError:

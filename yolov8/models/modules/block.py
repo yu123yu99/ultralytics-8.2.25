@@ -114,9 +114,10 @@ class HGBlock(nn.Module):
     https://github.com/PaddlePaddle/PaddleDetection/blob/develop/ppdet/modeling/backbones/hgnet_v2.py
     """
 
-    def __init__(self, c1, cm, c2, k=3, n=6, lightconv=False, shortcut=False, act=nn.ReLU()):
+    def __init__(self, c1, cm, c2, k=3, n=6, lightconv=False, shortcut=False, act=None):
         """Initializes a CSP Bottleneck with 1 convolution using specified input and output channels."""
         super().__init__()
+        act = nn.ReLU() if act is None else act
         block = LightConv if lightconv else Conv
         self.m = nn.ModuleList(block(c1 if i == 0 else cm, cm, k=k, act=act) for i in range(n))
         self.sc = Conv(c1 + n * cm, c2 // 2, 1, 1, act=act)  # squeeze conv
@@ -484,9 +485,18 @@ class ImagePoolingAttn(nn.Module):
     def forward(self, x, text):
         """Executes attention mechanism on input tensor x and guide tensor."""
         bs = x[0].shape[0]
-        assert len(x) == self.nf
+        if len(x) != self.nf:
+            raise ValueError(f"expected {self.nf} feature maps, received {len(x)}")
         num_patches = self.k**2
-        x = [pool(proj(x)).view(bs, -1, num_patches) for (x, proj, pool) in zip(x, self.projections, self.im_pools)]
+        x = [
+            pool(proj(feature)).view(bs, -1, num_patches)
+            for feature, proj, pool in zip(
+                x,
+                self.projections,
+                self.im_pools,
+                strict=True,
+            )
+        ]
         x = torch.cat(x, dim=-1).transpose(1, 2)
         q = self.query(text)
         k = self.key(x)

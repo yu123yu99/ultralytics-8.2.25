@@ -1,3 +1,4 @@
+import errno
 import json
 from datetime import datetime
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from yolov8.utils import ops_validation_reports as validation_reports
+from yolov8.utils.common import staged_artifact_transaction
 from yolov8.utils.model_artifacts import record_model_validation_result
 from yolov8.utils.ops_feature_hub import (
     build_validation_report_preview,
@@ -216,6 +218,85 @@ def test_validation_report_bundle_rolls_back_partial_files_on_writer_failure(tmp
             checked_at=datetime(2026, 4, 20, 10, 0, 0),
         )
 
+    assert output_dir.is_dir()
+    assert list(output_dir.iterdir()) == []
+
+
+def test_validation_report_bundle_retries_transient_commit_conflict(
+    tmp_path,
+    monkeypatch,
+):
+    _prepare_model(tmp_path, "factory_best.pt")
+    output_dir = tmp_path / "reports"
+    real_replace = staged_artifact_transaction.os.replace
+    attempts = 0
+
+    def transient_replace(source, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("simulated sharing conflict")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(
+        staged_artifact_transaction.os,
+        "replace",
+        transient_replace,
+    )
+
+    bundle = generate_validation_report_bundle(
+        "yolov8/weights/factory_best.pt",
+        "data/factory.yaml",
+        {"mAP50": 0.91},
+        output_dir=output_dir,
+        project_root=tmp_path,
+        checked_at=datetime(2026, 4, 20, 10, 0, 0),
+    )
+
+    assert attempts == 5
+    assert all(
+        Path(path).is_file()
+        for path in (
+            bundle.markdown_path,
+            bundle.html_path,
+            bundle.pdf_path,
+            bundle.json_path,
+        )
+    )
+    assert not list(output_dir.glob(".*.tmp.*"))
+    assert not list(output_dir.glob(".*.backup_*"))
+
+
+def test_validation_report_bundle_rolls_back_late_commit_failure(
+    tmp_path,
+    monkeypatch,
+):
+    _prepare_model(tmp_path, "factory_best.pt")
+    output_dir = tmp_path / "reports"
+    real_replace = staged_artifact_transaction.os.replace
+
+    def fail_html_commit(source, destination):
+        if Path(destination).suffix == ".html":
+            raise OSError(errno.ENOSPC, "simulated full disk")
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(
+        staged_artifact_transaction.os,
+        "replace",
+        fail_html_commit,
+    )
+
+    with pytest.raises(OSError) as raised:
+        generate_validation_report_bundle(
+            "yolov8/weights/factory_best.pt",
+            "data/factory.yaml",
+            {"mAP50": 0.91},
+            output_dir=output_dir,
+            project_root=tmp_path,
+            checked_at=datetime(2026, 4, 20, 10, 0, 0),
+        )
+
+    assert raised.value.errno == errno.ENOSPC
     assert output_dir.is_dir()
     assert list(output_dir.iterdir()) == []
 

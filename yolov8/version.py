@@ -5,7 +5,7 @@ YOLOv8 项目版本管理模块
 提供语义化版本号和版本比较工具
 """
 import re
-from typing import Tuple, Optional
+from typing import Optional
 from dataclasses import dataclass
 
 # === 版本号定义 ===
@@ -19,7 +19,7 @@ VERSION = __version__
 VERSION_INFO = __version_info__
 
 
-@dataclass
+@dataclass(frozen=True)
 class SemanticVersion:
     """语义化版本号"""
     major: int
@@ -53,10 +53,17 @@ class SemanticVersion:
             return False
         return self.to_tuple() == other.to_tuple()
 
-    def to_tuple(self) -> Tuple[int, int, int, str]:
-        # 预发布版本排在正式版本之前
-        prerelease = self.prerelease or "zzzzzz"  # 无预发布 = 最后
-        return (self.major, self.minor, self.patch, prerelease)
+    def __hash__(self) -> int:
+        return hash(self.to_tuple())
+
+    def to_tuple(self) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
+        if self.prerelease is None:
+            return (self.major, self.minor, self.patch, 1, ())
+        identifiers = tuple(
+            (0, int(part)) if part.isdigit() else (1, part)
+            for part in self.prerelease.split(".")
+        )
+        return (self.major, self.minor, self.patch, 0, identifiers)
 
 
 def parse_version(version_string: str) -> SemanticVersion:
@@ -73,17 +80,24 @@ def parse_version(version_string: str) -> SemanticVersion:
         ValueError: 如果版本号格式无效
     """
     # 正则匹配语义化版本
-    pattern = r'^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z0-9.-]+))?(?:\+([a-zA-Z0-9.-]+))?$'
+    pattern = r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([a-zA-Z0-9.-]+))?(?:\+([a-zA-Z0-9.-]+))?$'
     match = re.match(pattern, version_string.strip())
     
     if not match:
+        raise ValueError(f"无效的版本号格式: {version_string}")
+
+    prerelease = match.group(4)
+    if prerelease and any(
+        not part or (part.isdigit() and len(part) > 1 and part.startswith("0"))
+        for part in prerelease.split(".")
+    ):
         raise ValueError(f"无效的版本号格式: {version_string}")
 
     return SemanticVersion(
         major=int(match.group(1)),
         minor=int(match.group(2)),
         patch=int(match.group(3)),
-        prerelease=match.group(4),
+        prerelease=prerelease,
         build=match.group(5),
     )
 

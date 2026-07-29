@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """统一模型目录的可视化管理页面。"""
+# Split modules resolve injected dependencies through this host module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import logging

@@ -1,156 +1,111 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-模型生命周期后台服务调度器 (model_service.py)
-由部署智能体维护 — 严禁修改模型结构或训练代码
-
-职责：
-  - 为 yolov8/api/server.py 提供线程安全的全局模型单例托管
-  - 实现 Lazy Loading（首次请求时才加载）与 Warm-up（预热推理）策略
-  - 监控显存使用，在低于配置阈值（oom_memory_threshold_gb）时自动释放闲置模型
-  - 支持显式的 Hot-swap 模型热切换（不重启服务替换权重）
-
-所有模型路径和配置参数均从 ConfigManager 读取，禁止硬编码。
-"""
+"""Thread-safe lifecycle manager for shared YOLO model instances."""
 
 from __future__ import annotations
 
 import gc
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
+
 from yolov8.utils.inference_config import build_inference_params
+from yolov8.utils.model.model_service_config import (
+    ModelServiceConfig,
+    resolve_model_service_config,
+)
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# 配置辅助
-# ---------------------------------------------------------------------------
-
 try:
-    from yolov8.utils.config import ConfigManager, config as _global_cfg
+    from yolov8.utils.config import config as _global_cfg
 except ImportError:
     _global_cfg = None
 
 
-def _cfg_get(cfg: Any, key: str, default=None):
-    if cfg is None:
-        return default
-    try:
-        return cfg.get(key, default=default)
-    except Exception:
-        return default
-
-
-# ---------------------------------------------------------------------------
-# 数据结构
-# ---------------------------------------------------------------------------
-
 class ModelSlotState(Enum):
-    """模型槽位的生命周期状态。"""
-    EMPTY = "empty"         # 未加载
-    LOADING = "loading"     # 正在加载
-    READY = "ready"         # 可对外服务
-    WARMING_UP = "warming"  # 预热中
-    SWAPPING = "swapping"   # 热切换中
-    ERROR = "error"         # 加载/推理失败
+    EMPTY = "empty"
+    LOADING = "loading"
+    READY = "ready"
+    WARMING_UP = "warming"
+    SWAPPING = "swapping"
+    ERROR = "error"
 
 
 @dataclass
 class ModelSlot:
-    """一个已注册的模型槽位，保存模型实例及其元信息。"""
-    name: str                        # 逻辑名称，如 "default", "fast"
-    model_path: str                  # 实际权重文件路径
+    name: str
+    model_path: str
     state: ModelSlotState = ModelSlotState.EMPTY
-    model: Optional[Any] = None      # YOLO 模型实例
+    model: Optional[Any] = None
     loaded_at: Optional[float] = None
     last_used_at: Optional[float] = None
     request_count: int = 0
     error_message: Optional[str] = None
     warmup_done: bool = False
     tags: List[str] = field(default_factory=list)
+    generation: int = 0
+    revision: int = 0
+    warmup_error: Optional[str] = None
 
     def mark_used(self) -> None:
         self.last_used_at = time.time()
         self.request_count += 1
 
 
-# ---------------------------------------------------------------------------
-# ModelService 核心类
-# ---------------------------------------------------------------------------
+@dataclass
+class _SwapOperation:
+    event: threading.Event = field(default_factory=threading.Event)
+    error: Optional[BaseException] = None
+
 
 class ModelService:
-    """
-    模型生命周期后台服务调度器（线程安全单例托管）。
-
-    设计原则：
-      1. 单例模式 — API server 启动时调用 ModelService.get_instance()，
-         后续所有调用共享同一个服务对象。
-      2. RLock 保护 — 所有读写操作均在可重入锁（RLock）保护下执行，
-         适配 FastAPI asyncio 线程池模型。
-      3. Lazy Loading — 模型首次被 get_model() 请求时才真正加载权重，
-         减少 API 冷启动耗时。
-      4. Warm-up 预热 — 模型加载后立即用随机噪声图推理一次，消除首请求延迟抖动。
-      5. OOM 保护 — 当 GPU/CPU 可用内存低于阈值时，释放最久未使用的模型权重。
-
-    示例::
-
-        svc = ModelService.get_instance()
-        svc.register("default", "yolov8/weights/yolov8n.pt")
-        model = svc.get_model("default")
-        results = model("image.jpg", verbose=False)
-    """
+    """Own shared model slots and coordinate every model lifecycle transition."""
 
     _instance: Optional["ModelService"] = None
     _singleton_lock = threading.Lock()
 
-    # ------------------------------------------------------------------
-    # 单例入口
-    # ------------------------------------------------------------------
-
     @classmethod
     def get_instance(cls, cfg: Optional[Any] = None) -> "ModelService":
-        """获取全局单例（线程安全）。"""
-        if cls._instance is None:
-            with cls._singleton_lock:
-                if cls._instance is None:
-                    cls._instance = cls(cfg=cfg)
-        return cls._instance
+        with cls._singleton_lock:
+            if cls._instance is None or cls._instance._closed:
+                cls._instance = cls(cfg=cfg)
+            return cls._instance
 
-    # ------------------------------------------------------------------
-    # 初始化
-    # ------------------------------------------------------------------
+    @classmethod
+    def get_existing_instance(cls) -> Optional["ModelService"]:
+        with cls._singleton_lock:
+            if cls._instance is None or cls._instance._closed:
+                return None
+            return cls._instance
 
     def __init__(self, cfg: Optional[Any] = None) -> None:
-        self._cfg = cfg or _global_cfg
+        self._cfg = cfg if cfg is not None else _global_cfg
+        self._settings: ModelServiceConfig = resolve_model_service_config(self._cfg)
         self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
         self._slots: Dict[str, ModelSlot] = {}
+        self._loader_threads: set[threading.Thread] = set()
+        self._generation = 0
+        self._closed = False
 
-        # 从配置读取参数
-        self._oom_threshold_gb: float = float(
-            _cfg_get(self._cfg, "api.oom_memory_threshold_gb", default=1.0)
-        )
-        self._max_concurrent: int = int(
-            _cfg_get(self._cfg, "api.max_concurrent_requests", default=4)
-        )
-        inference_params = build_inference_params(self._cfg or {})
-        self._imgsz: int = int(inference_params["imgsz"])
-        self._device: str = self._resolve_device(inference_params["device"])
-        self._enable_warmup: bool = True
+        inference_params = build_inference_params(self._cfg)
+        self._imgsz = int(inference_params["imgsz"])
+        self._device = self._resolve_device(str(inference_params["device"]))
+        self._oom_threshold_gb = self._settings.oom_memory_threshold_gb
+        self._enable_warmup = self._settings.warmup_enabled
 
         logger.info(
-            f"[ModelService] 初始化完成: "
-            f"device={self._device}, oom_threshold={self._oom_threshold_gb}GB, "
-            f"max_concurrent={self._max_concurrent}"
+            "[ModelService] initialized: device=%s, oom_threshold=%sGB, warmup=%s",
+            self._device,
+            self._oom_threshold_gb,
+            self._enable_warmup,
         )
-
-    # ------------------------------------------------------------------
-    # 注册与卸载
-    # ------------------------------------------------------------------
 
     def register(
         self,
@@ -159,210 +114,192 @@ class ModelService:
         tags: Optional[List[str]] = None,
         preload: bool = False,
     ) -> None:
-        """
-        注册一个模型槽位。
+        resolved_name = self._validate_name(name)
+        resolved_path = self._validate_model_path(model_path)
+        resolved_tags = self._validate_tags(tags)
 
-        Args:
-            name:       逻辑名称（如 "default", "fp16"）。
-            model_path: 权重文件路径。
-            tags:       可选的标签列表，用于筛选。
-            preload:    True 则立即异步加载（而非 Lazy Loading）。
-        """
-        with self._lock:
-            if name in self._slots:
-                logger.warning(f"[ModelService] 槽位 '{name}' 已存在，将被覆盖")
+        old_slot = None
+        with self._condition:
+            self._ensure_running()
+            self._generation += 1
             slot = ModelSlot(
-                name=name,
-                model_path=model_path,
-                tags=tags or [],
+                name=resolved_name,
+                model_path=resolved_path,
+                generation=self._generation,
+                tags=resolved_tags,
             )
-            self._slots[name] = slot
-            logger.info(f"[ModelService] 已注册模型槽位: name={name}, path={model_path}")
+            old_slot = self._slots.get(resolved_name)
+            self._slots[resolved_name] = slot
+            self._condition.notify_all()
 
+        if old_slot is not None:
+            logger.warning("[ModelService] replacing existing slot %r", resolved_name)
+            self._release_slot(old_slot)
+
+        logger.info("[ModelService] registered slot %s -> %s", resolved_name, resolved_path)
         if preload:
-            t = threading.Thread(
-                target=self._load_slot,
-                args=(name,),
-                daemon=True,
-                name=f"ModelService-preload-{name}",
-            )
-            t.start()
+            self._start_slot_load(resolved_name, slot)
 
     def unregister(self, name: str) -> bool:
-        """卸载并移除模型槽位，释放显存。"""
-        with self._lock:
-            if name not in self._slots:
+        with self._condition:
+            slot = self._slots.pop(name, None)
+            if slot is None:
                 return False
-            slot = self._slots.pop(name)
-            self._release_slot(slot)
-            logger.info(f"[ModelService] 已卸载模型槽位: {name}")
-            return True
+            slot.revision += 1
+            self._condition.notify_all()
 
-    # ------------------------------------------------------------------
-    # 获取模型
-    # ------------------------------------------------------------------
+        self._release_slot(slot)
+        logger.info("[ModelService] unregistered slot %s", name)
+        return True
 
     def get_model(self, name: Optional[str] = None) -> Any:
-        """
-        获取指定名称的 YOLO 模型实例（线程安全）。
-        若模型尚未加载（Lazy），则同步加载后返回。
-
-        Args:
-            name: 槽位名称。None 则返回第一个 READY 的模型，或默认注册路径。
-
-        Returns:
-            YOLO 模型实例。
-
-        Raises:
-            RuntimeError: 没有可用的模型槽位。
-            ValueError:   指定的 name 不存在。
-        """
-        with self._lock:
+        with self._condition:
+            self._ensure_running()
             target_name = name or self._pick_default_name()
             if target_name is None:
-                raise RuntimeError("[ModelService] 没有可用的模型槽位，请先调用 register()")
+                raise RuntimeError("[ModelService] no model slots are registered")
+            slot = self._slots.get(target_name)
+            if slot is None:
+                raise ValueError(f"[ModelService] unknown model slot: {target_name}")
+            should_start = slot.state in (ModelSlotState.EMPTY, ModelSlotState.ERROR)
 
-            if target_name not in self._slots:
-                raise ValueError(f"[ModelService] 未知模型槽位: {target_name}")
+        if should_start:
+            self._start_slot_load(target_name, slot)
 
-            slot = self._slots[target_name]
-
-        # 若未加载则触发同步加载
-        if slot.state in (ModelSlotState.EMPTY, ModelSlotState.ERROR):
-            self._load_slot(target_name)
-
-        # 等待加载中的槽位（最多 60 秒）
-        deadline = time.time() + 60
-        while True:
-            with self._lock:
-                slot = self._slots.get(target_name)
-                if slot is None:
-                    raise RuntimeError(f"[ModelService] 槽位 {target_name} 已被卸载")
+        deadline = time.monotonic() + self._settings.load_wait_timeout_sec
+        with self._condition:
+            while True:
+                self._ensure_running()
+                current = self._slots.get(target_name)
+                if current is None:
+                    raise RuntimeError(f"[ModelService] slot {target_name} was unregistered")
+                if current is not slot:
+                    raise RuntimeError(f"[ModelService] slot {target_name} was replaced while loading")
                 if slot.state == ModelSlotState.READY:
+                    if slot.model is None:
+                        raise RuntimeError(f"[ModelService] slot {target_name} is ready without a model")
                     slot.mark_used()
                     return slot.model
                 if slot.state == ModelSlotState.ERROR:
                     raise RuntimeError(
-                        f"[ModelService] 模型 '{target_name}' 加载失败: {slot.error_message}"
+                        f"[ModelService] model {target_name!r} failed to load: {slot.error_message}"
                     )
-            if time.time() > deadline:
-                raise TimeoutError(f"[ModelService] 等待模型 '{target_name}' 加载超时")
-            time.sleep(0.1)
 
-    # ------------------------------------------------------------------
-    # Hot-swap 热切换
-    # ------------------------------------------------------------------
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"[ModelService] timed out waiting for model {target_name!r}")
+                self._condition.wait(timeout=remaining)
 
     def hot_swap(self, name: str, new_model_path: str) -> None:
-        """
-        在不停服的情况下替换指定槽位的模型权重。
+        resolved_path = self._validate_model_path(new_model_path)
+        operation = _SwapOperation()
 
-        流程：先标记为 SWAPPING 状态（禁止新请求进入），
-        待新模型加载完成后，原子切换并释放旧模型。
+        with self._condition:
+            self._ensure_running()
+            slot = self._slots.get(name)
+            if slot is None:
+                raise ValueError(f"[ModelService] hot-swap slot does not exist: {name}")
+            if slot.state in (
+                ModelSlotState.LOADING,
+                ModelSlotState.WARMING_UP,
+                ModelSlotState.SWAPPING,
+            ):
+                raise RuntimeError(f"[ModelService] slot {name!r} is busy")
+            old_state = ModelSlotState.READY if slot.model is not None else ModelSlotState.EMPTY
+            slot.revision += 1
+            revision = slot.revision
+            slot.state = ModelSlotState.SWAPPING
+            slot.error_message = None
+            self._condition.notify_all()
 
-        Args:
-            name:           要热切换的槽位名称。
-            new_model_path: 新的权重文件路径。
-        """
-        logger.info(f"[ModelService] 热切换开始: {name} -> {new_model_path}")
-        with self._lock:
-            if name not in self._slots:
-                raise ValueError(f"[ModelService] 热切换：槽位 '{name}' 不存在")
-            old_slot = self._slots[name]
-            old_slot.state = ModelSlotState.SWAPPING
+        thread = threading.Thread(
+            target=self._hot_swap_worker,
+            args=(slot, revision, resolved_path, old_state, operation),
+            daemon=True,
+            name=f"ModelService-swap-{name}-{revision}",
+        )
+        self._start_tracked_thread(thread, slot, old_state)
 
-        # 加载新模型
-        new_model = self._do_load(new_model_path)
-
-        with self._lock:
-            slot = self._slots[name]
-            old_model = slot.model
-            slot.model = new_model
-            slot.model_path = new_model_path
-            slot.loaded_at = time.time()
-            slot.warmup_done = False
-            slot.state = ModelSlotState.WARMING_UP
-
-        # 预热新模型
-        if self._enable_warmup:
-            self._do_warmup(new_model)
-
-        with self._lock:
-            self._slots[name].state = ModelSlotState.READY
-            self._slots[name].warmup_done = True
-
-        # 释放旧模型显存
-        if old_model is not None:
-            try:
-                del old_model
-                gc.collect()
-                self._try_empty_gpu_cache()
-            except Exception as exc:
-                logger.warning(f"[ModelService] 释放旧模型显存失败: {exc}")
-
-        logger.info(f"[ModelService] 热切换完成: {name} -> {new_model_path}")
-
-    # ------------------------------------------------------------------
-    # OOM 保护：释放最久未使用的模型
-    # ------------------------------------------------------------------
+        if not operation.event.wait(timeout=self._settings.load_wait_timeout_sec):
+            with self._condition:
+                current = self._slots.get(name)
+                if (
+                    current is slot
+                    and slot.revision == revision
+                    and slot.state == ModelSlotState.READY
+                    and slot.model_path == resolved_path
+                ):
+                    return
+                if (
+                    current is slot
+                    and slot.revision == revision
+                    and slot.state == ModelSlotState.SWAPPING
+                ):
+                    slot.revision += 1
+                    slot.state = old_state
+                    slot.error_message = "hot-swap timed out"
+                    self._condition.notify_all()
+            raise TimeoutError(f"[ModelService] hot-swap timed out for slot {name!r}")
+        if operation.error is not None:
+            raise RuntimeError(f"[ModelService] hot-swap failed for slot {name!r}") from operation.error
 
     def check_and_evict_oom(self) -> int:
-        """
-        检测可用 GPU 显存，若低于阈值则释放最久未使用的模型。
-
-        Returns:
-            本次实际释放的模型数量。
-        """
-        available_gb = self._get_available_gpu_memory_gb()
-        if available_gb >= self._oom_threshold_gb:
+        if not self._uses_cuda_device():
+            return 0
+        if self._get_available_gpu_memory_gb() >= self._oom_threshold_gb:
             return 0
 
-        logger.warning(
-            f"[ModelService] GPU 显存告警: 可用 {available_gb:.2f}GB < "
-            f"阈值 {self._oom_threshold_gb}GB，开始 OOM 保护驱逐"
-        )
-
-        # 按最后使用时间升序排序（最久未用的优先释放）
-        with self._lock:
+        with self._condition:
             candidates = [
-                slot for slot in self._slots.values()
+                slot
+                for slot in self._slots.values()
                 if slot.state == ModelSlotState.READY and slot.model is not None
             ]
-        candidates.sort(key=lambda s: s.last_used_at or 0)
+        candidates.sort(key=lambda item: item.last_used_at or 0.0)
 
         evicted = 0
-        for slot in candidates:
+        for candidate in candidates:
             if self._get_available_gpu_memory_gb() >= self._oom_threshold_gb:
                 break
-            with self._lock:
-                if slot.name in self._slots and self._slots[slot.name].state == ModelSlotState.READY:
-                    logger.info(f"[ModelService] OOM 驱逐: {slot.name}")
-                    self._release_slot(self._slots[slot.name])
-                    self._slots[slot.name].state = ModelSlotState.EMPTY
-                    evicted += 1
-
+            with self._condition:
+                current = self._slots.get(candidate.name)
+                if current is not candidate or candidate.state != ModelSlotState.READY:
+                    continue
+                model = self._detach_slot_model(candidate)
+                candidate.state = ModelSlotState.EMPTY
+                candidate.revision += 1
+                self._condition.notify_all()
+            self._release_model(model)
+            evicted += 1
+            logger.info("[ModelService] evicted slot %s for memory pressure", candidate.name)
         return evicted
 
-    # ------------------------------------------------------------------
-    # 状态查询
-    # ------------------------------------------------------------------
-
     def status(self) -> Dict[str, Any]:
-        """返回所有槽位的当前状态快照。"""
-        with self._lock:
+        available_gb = (
+            self._get_available_gpu_memory_gb()
+            if self._uses_cuda_device()
+            else float("inf")
+        )
+        serialized_available_gb = available_gb if math.isfinite(available_gb) else None
+        now = time.time()
+        with self._condition:
             return {
-                "gpu_available_gb": self._get_available_gpu_memory_gb(),
+                "closed": self._closed,
+                "device": self._device,
+                "gpu_available_gb": serialized_available_gb,
                 "oom_threshold_gb": self._oom_threshold_gb,
                 "registered_slots": len(self._slots),
+                "active_loader_threads": sum(thread.is_alive() for thread in self._loader_threads),
                 "slots": {
                     name: {
                         "state": slot.state.value,
                         "model_path": slot.model_path,
+                        "generation": slot.generation,
                         "warmup_done": slot.warmup_done,
+                        "warmup_error": slot.warmup_error,
                         "request_count": slot.request_count,
                         "last_used_ago_sec": (
-                            round(time.time() - slot.last_used_at, 1)
-                            if slot.last_used_at else None
+                            round(now - slot.last_used_at, 1) if slot.last_used_at is not None else None
                         ),
                         "error": slot.error_message,
                     }
@@ -370,123 +307,380 @@ class ModelService:
                 },
             }
 
-    # ------------------------------------------------------------------
-    # 私有实现
-    # ------------------------------------------------------------------
+    def shutdown(self) -> bool:
+        with self._singleton_lock:
+            if type(self)._instance is self:
+                type(self)._instance = None
+
+        with self._condition:
+            if self._closed:
+                return not any(thread.is_alive() for thread in self._loader_threads)
+            self._closed = True
+            slots = list(self._slots.values())
+            self._slots.clear()
+            for slot in slots:
+                slot.revision += 1
+            threads = list(self._loader_threads)
+            self._condition.notify_all()
+
+        for slot in slots:
+            self._release_slot(slot)
+
+        deadline = time.monotonic() + self._settings.loader_shutdown_timeout_sec
+        for thread in threads:
+            if thread is threading.current_thread():
+                continue
+            remaining = max(0.0, deadline - time.monotonic())
+            thread.join(timeout=remaining)
+
+        stopped = not any(thread.is_alive() for thread in threads)
+        if not stopped:
+            logger.warning("[ModelService] loader threads did not stop before shutdown timeout")
+        return stopped
+
+    close = shutdown
+
+    def __enter__(self) -> "ModelService":
+        self._ensure_running()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.shutdown()
 
     def _pick_default_name(self) -> Optional[str]:
-        """选择第一个 READY 的槽位；否则返回第一个已注册的槽位名称。"""
         for name, slot in self._slots.items():
             if slot.state == ModelSlotState.READY:
                 return name
-        if self._slots:
-            return next(iter(self._slots))
-        return None
+        return next(iter(self._slots), None)
+
+    def _start_slot_load(self, name: str, expected_slot: ModelSlot) -> bool:
+        with self._condition:
+            current = self._slots.get(name)
+            if current is not expected_slot or self._closed:
+                return False
+            if expected_slot.state in (
+                ModelSlotState.LOADING,
+                ModelSlotState.READY,
+                ModelSlotState.WARMING_UP,
+                ModelSlotState.SWAPPING,
+            ):
+                return False
+            expected_slot.state = ModelSlotState.LOADING
+            expected_slot.error_message = None
+            expected_slot.warmup_error = None
+            expected_slot.revision += 1
+            revision = expected_slot.revision
+            self._condition.notify_all()
+
+        thread = threading.Thread(
+            target=self._slot_load_worker,
+            args=(expected_slot, revision),
+            daemon=True,
+            name=f"ModelService-load-{name}-{revision}",
+        )
+        self._start_tracked_thread(thread, expected_slot, ModelSlotState.ERROR)
+        return True
 
     def _load_slot(self, name: str) -> None:
-        """同步加载一个槽位的模型权重并做预热。"""
-        with self._lock:
-            if name not in self._slots:
+        with self._condition:
+            slot = self._slots.get(name)
+            if slot is None or self._closed:
                 return
-            slot = self._slots[name]
-            if slot.state in (ModelSlotState.LOADING, ModelSlotState.READY, ModelSlotState.WARMING_UP):
+            if slot.state in (
+                ModelSlotState.LOADING,
+                ModelSlotState.READY,
+                ModelSlotState.WARMING_UP,
+                ModelSlotState.SWAPPING,
+            ):
                 return
             slot.state = ModelSlotState.LOADING
+            slot.error_message = None
+            slot.warmup_error = None
+            slot.revision += 1
+            revision = slot.revision
+            self._condition.notify_all()
+        self._execute_slot_load(slot, revision)
 
+    def _slot_load_worker(self, slot: ModelSlot, revision: int) -> None:
+        try:
+            self._execute_slot_load(slot, revision)
+        finally:
+            self._finish_tracked_thread()
+
+    def _execute_slot_load(self, slot: ModelSlot, revision: int) -> None:
+        model = None
         try:
             model = self._do_load(slot.model_path)
-            with self._lock:
-                self._slots[name].model = model
-                self._slots[name].loaded_at = time.time()
-                self._slots[name].state = ModelSlotState.WARMING_UP
+            with self._condition:
+                if not self._slot_operation_is_current(slot, revision, ModelSlotState.LOADING):
+                    return
+                slot.state = ModelSlotState.WARMING_UP
+                self._condition.notify_all()
 
-            if self._enable_warmup:
-                self._do_warmup(model)
-
-            with self._lock:
-                self._slots[name].state = ModelSlotState.READY
-                self._slots[name].warmup_done = True
-
-            logger.info(f"[ModelService] 模型加载完成: {name} ({slot.model_path})")
-
+            warmup_done, warmup_error = self._warmup_model(model)
+            with self._condition:
+                if not self._slot_operation_is_current(slot, revision, ModelSlotState.WARMING_UP):
+                    return
+                slot.model = model
+                model = None
+                slot.loaded_at = time.time()
+                slot.state = ModelSlotState.READY
+                slot.error_message = None
+                slot.warmup_done = warmup_done
+                slot.warmup_error = warmup_error
+                self._condition.notify_all()
+            logger.info("[ModelService] loaded slot %s (%s)", slot.name, slot.model_path)
         except Exception as exc:
-            with self._lock:
-                if name in self._slots:
-                    self._slots[name].state = ModelSlotState.ERROR
-                    self._slots[name].error_message = str(exc)
-            logger.error(f"[ModelService] 模型加载失败: {name} — {exc}")
+            with self._condition:
+                if self._slot_operation_is_current(
+                    slot,
+                    revision,
+                    (ModelSlotState.LOADING, ModelSlotState.WARMING_UP),
+                ):
+                    slot.state = ModelSlotState.ERROR
+                    slot.error_message = str(exc)
+                    slot.warmup_done = False
+                    self._condition.notify_all()
+            logger.exception("[ModelService] failed to load slot %s", slot.name)
+        finally:
+            if model is not None:
+                self._release_model(model)
+
+    def _hot_swap_worker(
+        self,
+        slot: ModelSlot,
+        revision: int,
+        new_model_path: str,
+        old_state: ModelSlotState,
+        operation: _SwapOperation,
+    ) -> None:
+        new_model = None
+        old_model = None
+        try:
+            new_model = self._do_load(new_model_path)
+            warmup_done, warmup_error = self._warmup_model(new_model)
+            with self._condition:
+                if not self._slot_operation_is_current(slot, revision, ModelSlotState.SWAPPING):
+                    raise RuntimeError("hot-swap operation was cancelled")
+                old_model = slot.model
+                slot.model = new_model
+                new_model = None
+                slot.model_path = new_model_path
+                slot.loaded_at = time.time()
+                slot.state = ModelSlotState.READY
+                slot.error_message = None
+                slot.warmup_done = warmup_done
+                slot.warmup_error = warmup_error
+                self._condition.notify_all()
+            operation.event.set()
+            self._release_model(old_model)
+            old_model = None
+            logger.info("[ModelService] hot-swapped slot %s -> %s", slot.name, new_model_path)
+        except BaseException as exc:
+            operation.error = exc
+            with self._condition:
+                if self._slot_operation_is_current(slot, revision, ModelSlotState.SWAPPING):
+                    slot.state = old_state
+                    slot.error_message = f"hot-swap failed: {exc}"
+                    self._condition.notify_all()
+            logger.exception("[ModelService] hot-swap failed for slot %s", slot.name)
+        finally:
+            if new_model is not None:
+                self._release_model(new_model)
+            if old_model is not None:
+                self._release_model(old_model)
+            operation.event.set()
+            self._finish_tracked_thread()
+
+    def _start_tracked_thread(
+        self,
+        thread: threading.Thread,
+        slot: ModelSlot,
+        failure_state: ModelSlotState,
+    ) -> None:
+        with self._condition:
+            self._loader_threads.add(thread)
+        try:
+            thread.start()
+        except Exception as exc:
+            with self._condition:
+                self._loader_threads.discard(thread)
+                current = self._slots.get(slot.name)
+                if current is slot:
+                    slot.state = failure_state
+                    slot.error_message = f"unable to start loader thread: {exc}"
+                    self._condition.notify_all()
+            raise
+
+    def _finish_tracked_thread(self) -> None:
+        current_thread = threading.current_thread()
+        with self._condition:
+            self._loader_threads.discard(current_thread)
+            self._condition.notify_all()
+
+    def _slot_operation_is_current(
+        self,
+        slot: ModelSlot,
+        revision: int,
+        expected_state: ModelSlotState | Sequence[ModelSlotState],
+    ) -> bool:
+        states = (expected_state,) if isinstance(expected_state, ModelSlotState) else tuple(expected_state)
+        return (
+            not self._closed
+            and self._slots.get(slot.name) is slot
+            and slot.revision == revision
+            and slot.state in states
+        )
+
+    def _warmup_model(self, model: Any) -> tuple[bool, Optional[str]]:
+        if not self._enable_warmup:
+            return False, None
+        try:
+            self._do_warmup(model)
+            return True, None
+        except Exception as exc:
+            logger.warning("[ModelService] warm-up failed: %s", exc)
+            return False, str(exc)
 
     def _do_load(self, model_path: str) -> Any:
-        """实际加载 YOLO 模型权重。"""
         path = Path(model_path)
-        if not path.exists():
-            raise FileNotFoundError(f"模型文件不存在: {model_path}")
+        if not path.is_file():
+            raise FileNotFoundError(f"model file does not exist: {model_path}")
         from ultralytics import YOLO
+
         model = YOLO(str(path))
-        logger.debug(f"[ModelService] 权重已加载: {model_path}")
+        try:
+            model.to(self._device)
+        except Exception:
+            self._release_model(model)
+            raise
+        logger.debug("[ModelService] loaded weights %s", model_path)
         return model
 
     def _do_warmup(self, model: Any) -> None:
-        """用随机噪声图对模型执行一次预热推理，消除首请求开销。"""
-        try:
-            import numpy as np
-            dummy = np.random.randint(0, 255, (self._imgsz, self._imgsz, 3), dtype=np.uint8)
-            model(dummy, verbose=False)
-            logger.debug("[ModelService] Warm-up 推理完成")
-        except Exception as exc:
-            logger.warning(f"[ModelService] Warm-up 推理失败（模型可能仍可用）: {exc}")
+        import numpy as np
+
+        dummy = np.zeros((self._imgsz, self._imgsz, 3), dtype=np.uint8)
+        model(dummy, verbose=False)
 
     @staticmethod
-    def _release_slot(slot: ModelSlot) -> None:
-        """释放槽位的模型实例并触发 GC。"""
-        if slot.model is not None:
-            try:
-                del slot.model
-                slot.model = None
-                gc.collect()
-                ModelService._try_empty_gpu_cache()
-            except Exception as exc:
-                logger.warning(f"[ModelService] 释放模型实例失败: {exc}")
+    def _detach_slot_model(slot: ModelSlot) -> Any:
+        model = slot.model
+        slot.model = None
+        slot.loaded_at = None
+        slot.last_used_at = None
+        slot.warmup_done = False
+        slot.warmup_error = None
+        slot.error_message = None
+        return model
+
+    @classmethod
+    def _release_slot(cls, slot: ModelSlot) -> None:
+        cls._release_model(cls._detach_slot_model(slot))
+
+    @staticmethod
+    def _release_model(model: Any) -> None:
+        if model is None:
+            return
+        targets = (model, getattr(model, "model", None))
+        visited: set[int] = set()
+        for target in targets:
+            if target is None or id(target) in visited:
+                continue
+            visited.add(id(target))
+            close = getattr(target, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.exception("[ModelService] failed to close model resource")
+        del model
+        gc.collect()
+        ModelService._try_empty_gpu_cache()
 
     @staticmethod
     def _try_empty_gpu_cache() -> None:
-        """尝试释放 PyTorch CUDA 缓存（有 GPU 时才执行）。"""
         try:
             import torch
+
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Unable to release CUDA cache: %s", exc)
 
     @staticmethod
     def _get_available_gpu_memory_gb() -> float:
-        """返回当前 GPU0 可用显存（GB）；无 GPU 时返回一个大值（不触发 OOM 保护）。"""
         try:
             import torch
+
             if torch.cuda.is_available():
                 free, _ = torch.cuda.mem_get_info(0)
-                return free / (1024 ** 3)
-        except Exception:
-            pass
-        return 99.0  # CPU 环境，不做 OOM 保护
+                return free / (1024**3)
+        except Exception as exc:
+            logger.debug("Unable to query available CUDA memory: %s", exc)
+        return float("inf")
 
     @staticmethod
     def _resolve_device(device_str: str) -> str:
-        if device_str == "auto":
+        normalized = device_str.strip().lower()
+        if not normalized:
+            raise ValueError("inference device must not be empty")
+        if normalized == "auto":
             try:
                 import torch
+
                 return "cuda:0" if torch.cuda.is_available() else "cpu"
             except ImportError:
                 return "cpu"
-        return device_str
+        if normalized.isdigit():
+            return f"cuda:{normalized}"
+        return normalized
 
+    def _uses_cuda_device(self) -> bool:
+        return self._device == "cuda" or self._device.startswith("cuda:")
 
-# ---------------------------------------------------------------------------
-# 模块级快捷函数
-# ---------------------------------------------------------------------------
+    def _validate_name(self, name: Any) -> str:
+        if not isinstance(name, str):
+            raise TypeError("model slot name must be a string")
+        if not name or name != name.strip():
+            raise ValueError("model slot name must be non-empty and trimmed")
+        if len(name) > self._settings.max_name_length:
+            raise ValueError("model slot name exceeds the configured length limit")
+        return name
+
+    @staticmethod
+    def _validate_model_path(model_path: Any) -> str:
+        if not isinstance(model_path, (str, Path)):
+            raise TypeError("model path must be a string or Path")
+        resolved = str(model_path)
+        if not resolved or resolved != resolved.strip():
+            raise ValueError("model path must be non-empty and trimmed")
+        return resolved
+
+    def _validate_tags(self, tags: Optional[List[str]]) -> List[str]:
+        if tags is None:
+            return []
+        if isinstance(tags, (str, bytes)) or not isinstance(tags, Sequence):
+            raise TypeError("model tags must be a sequence of strings")
+        if len(tags) > self._settings.max_tags:
+            raise ValueError("model tag count exceeds the configured limit")
+        resolved = []
+        for tag in tags:
+            if not isinstance(tag, str):
+                raise TypeError("model tags must contain only strings")
+            if not tag or tag != tag.strip():
+                raise ValueError("model tags must be non-empty and trimmed")
+            if len(tag) > self._settings.max_tag_length:
+                raise ValueError("model tag exceeds the configured length limit")
+            resolved.append(tag)
+        return resolved
+
+    def _ensure_running(self) -> None:
+        if self._closed:
+            raise RuntimeError("[ModelService] service is closed")
+
 
 def get_model_service(cfg: Optional[Any] = None) -> ModelService:
-    """快速获取全局 ModelService 单例。"""
     return ModelService.get_instance(cfg=cfg)
 
 

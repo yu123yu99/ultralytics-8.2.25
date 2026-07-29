@@ -5,7 +5,6 @@
 利用 CLIP 模型实现“自然语言找图”功能。
 """
 
-import os
 import torch
 import numpy as np
 from PIL import Image
@@ -34,7 +33,6 @@ class SemanticSearchEngine:
     def index_samples(self):
         """对样本库进行离线索引特征化"""
         self._lazy_load_clip()
-        import clip
 
         valid_exts = (".jpg", ".png", ".jpeg")
         img_list = [f for f in self.samples_dir.iterdir() if f.suffix.lower() in valid_exts]

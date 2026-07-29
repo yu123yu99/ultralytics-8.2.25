@@ -83,7 +83,7 @@ def check_dependencies():
     # P0: Windows 特殊依赖检查 (bitsandbytes)
     if sys.platform == "win32":
         try:
-            import bitsandbytes
+            __import__("bitsandbytes")
             print("  ✅ bitsandbytes (Windows 已就绪)")
         except ImportError:
             print("\n  ⚠️  检测到 Windows 环境且缺少 bitsandbytes (VLM 本地推理必需)")
@@ -141,7 +141,7 @@ def configure_vlm_backend():
             download = get_input("是否下载模型?", default="y", choices=["y", "n"])
             
             if download == "y":
-                print(f"\n  请运行以下命令下载模型:")
+                print("\n  请运行以下命令下载模型:")
                 print(f"    python tools/download_vlm_models.py --model {backend_name}")
     
     # 配置 API 密钥
@@ -165,7 +165,7 @@ def configure_vlm_backend():
                 env_file = project_root / ".env"
                 with open(env_file, "a") as f:
                     f.write(f"\n{env_var}={api_key}\n")
-                print(f"  ✅ API 密钥已保存到 .env 文件")
+                print("  ✅ API 密钥已保存到 .env 文件")
     
     return config
 

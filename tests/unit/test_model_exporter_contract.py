@@ -10,6 +10,7 @@ import torch
 
 import yolov8.optimization.exporter as exporter_module
 from yolov8.optimization.exporter import ModelExporter
+from yolov8.utils.common.filesystem_retry import FilesystemRetrySettings
 
 
 class _ExportModel:
@@ -27,6 +28,7 @@ class _WarningExportModel(_ExportModel):
         warnings.warn(
             "Converting a tensor to a Python boolean might cause the trace to be incorrect.",
             torch.jit.TracerWarning,
+            stacklevel=2,
         )
         return super().export(**kwargs)
 
@@ -47,7 +49,21 @@ def _build_exporter(model_path, export_result):
     exporter = object.__new__(ModelExporter)
     exporter.model_path = str(model_path)
     exporter.model = _ExportModel(export_result)
-    exporter.config = None
+    exporter.config = {
+        "optimization": {
+            "tensorrt_device": 0,
+            "tensorrt_cache": {
+                "reuse_enabled": True,
+                "require_runtime_fingerprint": True,
+                "validate_engine_on_reuse": True,
+            },
+            "tensorrt_validation": {
+                "minimum_engine_bytes": 1,
+                "minimum_inputs": 1,
+                "minimum_outputs": 1,
+            }
+        }
+    }
     exporter.logger = logging.getLogger("test.model_exporter_contract")
     exporter._total_exports = 0
     return exporter
@@ -160,6 +176,38 @@ def test_secure_delivery_reports_rollback_failure(
     assert "无法回滚" in caplog.text
 
 
+def test_secure_delivery_retries_transient_inventory_conflict(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "model.engine"
+    source.write_bytes(b"engine")
+    exporter = _build_exporter(source, None)
+    exporter._filesystem_retry_settings = FilesystemRetrySettings(2, 0)
+    real_replace = os.replace
+    inventory_attempts = 0
+
+    def transient_inventory_replace(source_path, destination_path):
+        nonlocal inventory_attempts
+        if Path(destination_path).name == "inventory.json":
+            inventory_attempts += 1
+            if inventory_attempts == 1:
+                raise PermissionError("simulated sharing conflict")
+        return real_replace(source_path, destination_path)
+
+    monkeypatch.setattr(
+        exporter_module.os,
+        "replace",
+        transient_inventory_replace,
+    )
+
+    result = Path(exporter._secure_delivery(str(source), "tensorrt", "fp16"))
+
+    assert inventory_attempts == 2
+    assert result.is_file()
+    assert (tmp_path / "inventory.json").is_file()
+
+
 def test_exporter_initialization_and_statistics(tmp_path, monkeypatch):
     model = object()
     config = {}
@@ -243,14 +291,39 @@ def test_export_tensorrt_uses_path_returned_by_backend(tmp_path, monkeypatch):
     exported_path = tmp_path / "backend-output.engine"
     exported_path.write_bytes(b"engine")
     exporter = _build_exporter(model_path, str(exported_path))
-    exporter._secure_delivery = lambda file_path, *_: str(file_path)
+    exporter._secure_delivery = lambda file_path, *_, **__: str(file_path)
     monkeypatch.setitem(sys.modules, "tensorrt", SimpleNamespace(__version__="10.13.0"))
+    monkeypatch.setattr(
+        exporter_module,
+        "validate_tensorrt_engine",
+        lambda *_args: SimpleNamespace(
+            input_count=1,
+            output_count=1,
+            dynamic_input_count=0,
+            serialized_size_bytes=1024,
+            runtime_version="10.13.0",
+        ),
+    )
+    monkeypatch.setattr(
+        exporter_module,
+        "build_tensorrt_runtime_fingerprint",
+        lambda *_args: SimpleNamespace(
+            to_dict=lambda: {"tensorrt_version": "10.13.0"},
+            cache_key="runtime-key",
+        ),
+    )
 
     result = exporter.export_tensorrt()
 
     assert result == str(exported_path)
     assert exporter.model.calls == [
-        {"format": "engine", "imgsz": 640, "half": False, "workspace": 4}
+        {
+            "format": "engine",
+            "imgsz": 640,
+            "half": False,
+            "workspace": 4,
+            "device": 0,
+        }
     ]
 
 
@@ -260,14 +333,40 @@ def test_export_tensorrt_forwards_int8_when_requested(tmp_path, monkeypatch):
     exported_path = tmp_path / "backend-output.engine"
     exported_path.write_bytes(b"engine")
     exporter = _build_exporter(model_path, str(exported_path))
-    exporter._secure_delivery = lambda file_path, *_: str(file_path)
+    exporter._secure_delivery = lambda file_path, *_, **__: str(file_path)
     monkeypatch.setitem(sys.modules, "tensorrt", SimpleNamespace(__version__="10.13.0"))
+    monkeypatch.setattr(
+        exporter_module,
+        "validate_tensorrt_engine",
+        lambda *_args: SimpleNamespace(
+            input_count=1,
+            output_count=1,
+            dynamic_input_count=0,
+            serialized_size_bytes=1024,
+            runtime_version="10.13.0",
+        ),
+    )
+    monkeypatch.setattr(
+        exporter_module,
+        "build_tensorrt_runtime_fingerprint",
+        lambda *_args: SimpleNamespace(
+            to_dict=lambda: {"tensorrt_version": "10.13.0"},
+            cache_key="runtime-key",
+        ),
+    )
 
     result = exporter.export_tensorrt(fp16=False, int8=True)
 
     assert result == str(exported_path)
     assert exporter.model.calls == [
-        {"format": "engine", "imgsz": 640, "half": False, "workspace": 4, "int8": True}
+        {
+            "format": "engine",
+            "imgsz": 640,
+            "half": False,
+            "workspace": 4,
+            "device": 0,
+            "int8": True,
+        }
     ]
 
 
@@ -278,7 +377,7 @@ def test_export_tensorrt_rejects_missing_backend_artifact(tmp_path, monkeypatch)
     exporter = _build_exporter(model_path, str(missing_path))
     monkeypatch.setitem(sys.modules, "tensorrt", SimpleNamespace(__version__="10.13.0"))
 
-    with pytest.raises(RuntimeError, match="TensorRT.*有效产物"):
+    with pytest.raises(RuntimeError, match=r"TensorRT.*有效产物"):
         exporter.export_tensorrt()
 
 
@@ -288,7 +387,7 @@ def test_export_tensorrt_rejects_incompatible_runtime_version(tmp_path, monkeypa
     exporter = _build_exporter(model_path, None)
     monkeypatch.setitem(sys.modules, "tensorrt", SimpleNamespace(__version__="11.0.0"))
 
-    with pytest.raises(RuntimeError, match="TensorRT 11.0.0.*不兼容"):
+    with pytest.raises(RuntimeError, match=r"TensorRT 11.0.0.*不兼容"):
         exporter.export_tensorrt()
 
     assert exporter.model.calls == []
@@ -340,7 +439,7 @@ def test_export_openvino_rejects_missing_backend_artifact(tmp_path, monkeypatch)
         "yolov8.optimization.exporter.is_openvino_available", lambda: True
     )
 
-    with pytest.raises(RuntimeError, match="OpenVINO.*有效产物"):
+    with pytest.raises(RuntimeError, match=r"OpenVINO.*有效产物"):
         exporter.export_openvino()
 
 
@@ -379,7 +478,7 @@ def test_export_torchscript_rejects_missing_backend_artifact(tmp_path):
     missing_path = tmp_path / "missing.torchscript"
     exporter = _build_exporter(model_path, str(missing_path))
 
-    with pytest.raises(RuntimeError, match="TorchScript.*有效产物"):
+    with pytest.raises(RuntimeError, match=r"TorchScript.*有效产物"):
         exporter.export_torchscript()
 
 

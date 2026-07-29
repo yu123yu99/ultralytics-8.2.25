@@ -1,6 +1,8 @@
 """Helpers for cooperatively stopping a single GUI worker thread."""
 from __future__ import annotations
 
+import time
+
 
 def thread_is_running(thread) -> bool:
     """Return whether a Qt thread is running, tolerating deleted wrappers."""
@@ -33,7 +35,9 @@ def delete_thread_later(thread) -> None:
     if thread is None:
         return
     try:
-        thread.deleteLater()
+        delete_later = getattr(thread, "deleteLater", None)
+        if callable(delete_later):
+            delete_later()
     except RuntimeError:
         return
 
@@ -50,15 +54,45 @@ def shutdown_thread(thread, timeout_ms: int) -> bool:
         timeout = 0
     if timeout > 0:
         try:
-            thread.wait(timeout)
+            wait = getattr(thread, "wait", None)
+            if callable(wait):
+                wait(timeout)
         except RuntimeError:
             return True
+        except (AttributeError, TypeError):
+            pass
     return not thread_is_running(thread)
+
+
+def shutdown_thread_attributes(owner, attr_names, timeout_ms: int) -> bool:
+    """Stop several thread attributes within one shared timeout budget."""
+    try:
+        timeout = max(0, int(timeout_ms))
+    except (TypeError, ValueError, OverflowError):
+        timeout = 0
+    deadline = time.monotonic() + timeout / 1000.0
+    all_stopped = True
+
+    for attr_name in tuple(attr_names):
+        thread = getattr(owner, attr_name, None)
+        if thread is None:
+            continue
+        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        stopped = shutdown_thread(thread, remaining_ms)
+        if not stopped:
+            all_stopped = False
+            continue
+        if getattr(owner, attr_name, None) is thread:
+            setattr(owner, attr_name, None)
+        delete_thread_later(thread)
+
+    return all_stopped
 
 
 __all__ = [
     "delete_thread_later",
     "request_thread_stop",
     "shutdown_thread",
+    "shutdown_thread_attributes",
     "thread_is_running",
 ]

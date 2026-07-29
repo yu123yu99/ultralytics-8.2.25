@@ -6,7 +6,7 @@
 import numpy as np
 import cv2
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 from yolov8.plugins import BasePlugin, PluginNotAvailable
 
 logger = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ class AnomalyDetectorPlugin(BasePlugin):
         except Exception as e:
             logger.error(f"异常检测插件启动失败: {e}", exc_info=True)
             self._enabled = False
-            raise PluginNotAvailable(f"异常检测插件启动失败: {e}")
+            raise PluginNotAvailable(f"异常检测插件启动失败: {e}") from e
 
     def _init_vlm_backend(self) -> None:
         """加载 VLM 推理后端"""
@@ -244,11 +244,11 @@ class AnomalyDetectorPlugin(BasePlugin):
 
     def _detect_mock(self, img: np.ndarray) -> Dict[str, Any]:
         """Mock 后端用于测试或高容灾情况"""
-        import random
-        # 简单确定性 Mock：根据图像的均值计算基础分数，加入小幅随机波动
-        gray_val = float(np.mean(img[0:10, 0:10]))
+        patch = img[0:10, 0:10].astype(np.float32)
+        gray_val = float(np.mean(patch))
         base_score = (gray_val / 255.0) * 0.4
-        score = min(1.0, base_score + random.uniform(0.0, 0.2))
+        texture_score = (float(np.std(patch)) / 255.0) * 0.2
+        score = min(1.0, base_score + texture_score)
         has_anomaly = score >= self.anomaly_threshold
 
         return {

@@ -3,6 +3,7 @@
 """Project health check facade (GUI proxy)."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from yolov8.utils.health_check import (
@@ -83,25 +84,45 @@ def _check_runtime_version_alignment(root: Path) -> HealthCheckResult:
     return HealthCheckResult("运行时版本", status, detail, suggestion)
 
 
-def collect_project_health(project_root: Path | None = None) -> list[HealthCheckResult]:
+def collect_project_health(
+    project_root: Path | None = None,
+    *,
+    stop_requested: Callable[[], bool] | None = None,
+) -> list[HealthCheckResult]:
     root = (project_root or get_project_root()).resolve()
-    return [
-        globals().get("_check_project_root", _check_project_root)(root),
-        globals().get("_check_python_environment", _check_python_environment)(),
-        globals().get("_check_runtime_version_alignment", _check_runtime_version_alignment)(root),
-        globals().get("_check_config_file", _check_config_file)(root),
-        globals().get("_check_config_paths", _check_config_paths)(root),
-        globals().get("_check_config_consistency", _check_config_consistency)(root),
-        globals().get("_check_pytest_config", _check_pytest_config)(root),
-        globals().get("_check_model_assets", _check_model_assets)(root),
-        globals().get("_check_runtime_dirs", _check_runtime_dirs)(root),
-        globals().get("_check_report_writable", _check_report_writable)(root),
-        globals().get("_check_disk_space", _check_disk_space)(root),
-        globals().get("_check_requirement_files", _check_requirement_files)(root),
-        globals().get("_check_required_packages", _check_required_packages)(),
-        globals().get("_check_cuda_runtime", _check_cuda_runtime)(),
-        globals().get("_check_text_integrity", _check_text_integrity)(root),
-    ]
+    checks = (
+        ("_check_project_root", _check_project_root, (root,), False),
+        ("_check_python_environment", _check_python_environment, (), False),
+        (
+            "_check_runtime_version_alignment",
+            _check_runtime_version_alignment,
+            (root,),
+            False,
+        ),
+        ("_check_config_file", _check_config_file, (root,), False),
+        ("_check_config_paths", _check_config_paths, (root,), False),
+        ("_check_config_consistency", _check_config_consistency, (root,), False),
+        ("_check_pytest_config", _check_pytest_config, (root,), False),
+        ("_check_model_assets", _check_model_assets, (root,), False),
+        ("_check_runtime_dirs", _check_runtime_dirs, (root,), False),
+        ("_check_report_writable", _check_report_writable, (root,), False),
+        ("_check_disk_space", _check_disk_space, (root,), False),
+        ("_check_requirement_files", _check_requirement_files, (root,), False),
+        ("_check_required_packages", _check_required_packages, (), False),
+        ("_check_cuda_runtime", _check_cuda_runtime, (), False),
+        ("_check_text_integrity", _check_text_integrity, (root,), True),
+    )
+    results: list[HealthCheckResult] = []
+    for name, fallback, args, supports_cancellation in checks:
+        if stop_requested is not None and stop_requested():
+            break
+        check = globals().get(name, fallback)
+        if supports_cancellation and check is fallback:
+            result = check(*args, stop_requested=stop_requested)
+        else:
+            result = check(*args)
+        results.append(result)
+    return results
 
 
 def collect_field_diagnostics(project_root: Path | None = None) -> list[HealthCheckResult]:

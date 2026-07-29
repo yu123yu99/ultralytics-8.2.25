@@ -84,12 +84,17 @@ CONFIG_PATH_ENTRIES = (
     ("深度模型", "vision.depth.model_path"),
 )
 
+OPTIONAL_CONFIG_PATH_KEYS = frozenset(
+    {
+        "vision.depth.model_path",
+    }
+)
+
 def get_project_root() -> Path:
     """返回仓库根目录（支持打包环境与源码环境自动适配）。"""
-    import sys
-    if getattr(sys, 'frozen', False):
-        return Path(sys.executable).parent.resolve()
-    return Path(__file__).resolve().parents[3]
+    from yolov8.utils.common.runtime_paths import get_runtime_root
+
+    return get_runtime_root()
 
 def status_to_text(status: str) -> str:
     return {
@@ -114,6 +119,7 @@ __all__ = [
     "HealthCheckResult",
     "KNOWN_MOJIBAKE_TOKENS",
     "MODEL_ASSET_SUFFIXES",
+    "OPTIONAL_CONFIG_PATH_KEYS",
     "SKIP_DIR_NAMES",
     "STATUS_FAIL",
     "STATUS_OK",

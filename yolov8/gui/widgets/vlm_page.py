@@ -46,6 +46,7 @@ class VLMPage(QWidget):
         self._thread: Optional[_VLMThread] = None
         self._image_path = ""
         self._temporal_ctx = None
+        self._push_counter = 0
         self._build_ui()
 
     def _on_choose_image(self) -> None:
@@ -113,8 +114,8 @@ class VLMPage(QWidget):
                 tmp = self._new_temp_artifact_path("mosaic")
                 if cv2.imwrite(str(tmp), mosaic):
                     mosaic_path = str(tmp)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to create temporal-analysis mosaic: %s", exc)
 
         image_path = mosaic_path or self._image_path
         if not image_path:
@@ -134,11 +135,11 @@ class VLMPage(QWidget):
             jpeg_b64 = base64.b64encode(img_path.read_bytes()).decode()
             snapshot = FrameSnapshot(
                 ts=time.time(),
-                frame_id=getattr(self, "_push_counter", 0),
+                frame_id=self._push_counter,
                 detections=detections,
                 jpeg_b64=jpeg_b64,
             )
-            setattr(self, "_push_counter", getattr(self, "_push_counter", 0) + 1)
+            self._push_counter += 1
             ctx = self._get_temporal_ctx()
             ctx.push(snapshot)
             self._frame_count_lbl.setText(f"已缓存: {ctx.frame_count} 帧")

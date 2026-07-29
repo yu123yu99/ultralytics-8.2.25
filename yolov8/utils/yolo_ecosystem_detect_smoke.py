@@ -6,11 +6,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
-import urllib.request
 
 import torch
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
 from yolov8.utils.yolo_ecosystem_bridge import (
     run_ecosystem_training,
     run_ecosystem_validation,
@@ -101,14 +101,14 @@ def _download_file(url: str, target: Path, on_step=None) -> str:
         return str(target)
     if on_step is not None:
         on_step(f"下载权重：{target.name}")
-    request = urllib.request.Request(
+    request = build_http_request(
         url,
         headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Codex/YOLO-Smoke",
             "Accept": "*/*",
         },
     )
-    with urllib.request.urlopen(request) as response, target.open("wb") as handle:
+    with open_http_url(request) as response, target.open("wb") as handle:
         shutil.copyfileobj(response, handle)
     return str(target)
 
@@ -221,7 +221,6 @@ def run_ecosystem_detect_runtime_smoke(
     if normalized_family not in _SMOKE_CASES:
         raise ValueError(f"不支持的外部生态 detect smoke 家族：{family}")
 
-    case = _SMOKE_CASES[normalized_family]
     runtime = _resolve_runtime(
         normalized_family,
         config=config,

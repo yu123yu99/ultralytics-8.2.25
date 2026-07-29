@@ -3,7 +3,9 @@
 """Small reusable Qt widgets used by GUI pages."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from typing import ClassVar, Literal
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -26,6 +28,15 @@ from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 
 ActionDefinition = tuple[str, Callable[[], None], str]
 KeyboardHint = tuple[str, str]
+ActionButtonRole = Literal["primary", "secondary", "danger", "success", "warning"]
+
+_ACTION_BUTTON_OBJECT_NAMES: dict[ActionButtonRole, str] = {
+    "primary": "BtnPrimary",
+    "secondary": "BtnSecondary",
+    "danger": "BtnDanger",
+    "success": "BtnSuccess",
+    "warning": "BtnWarning",
+}
 
 
 def muted_label(text: str, *, word_wrap: bool = False, parent: QWidget | None = None) -> QLabel:
@@ -42,15 +53,38 @@ def section_title(text: str, parent: QWidget | None = None) -> QLabel:
 
 
 def primary_button(text: str, *, width: int | None = None, parent: QWidget | None = None) -> QPushButton:
-    return _button(text, "BtnPrimary", width=width, parent=parent)
+    return action_button(text, role="primary", width=width, parent=parent)
 
 
 def secondary_button(text: str, *, width: int | None = None, parent: QWidget | None = None) -> QPushButton:
-    return _button(text, "BtnSecondary", width=width, parent=parent)
+    return action_button(text, role="secondary", width=width, parent=parent)
 
 
 def danger_button(text: str, *, width: int | None = None, parent: QWidget | None = None) -> QPushButton:
-    return _button(text, "BtnDanger", width=width, parent=parent)
+    return action_button(text, role="danger", width=width, parent=parent)
+
+
+def success_button(text: str, *, width: int | None = None, parent: QWidget | None = None) -> QPushButton:
+    return action_button(text, role="success", width=width, parent=parent)
+
+
+def warning_button(text: str, *, width: int | None = None, parent: QWidget | None = None) -> QPushButton:
+    return action_button(text, role="warning", width=width, parent=parent)
+
+
+def action_button(
+    text: str,
+    *,
+    role: ActionButtonRole = "secondary",
+    width: int | None = None,
+    parent: QWidget | None = None,
+) -> QPushButton:
+    """Create a consistently sized action button styled by its semantic role."""
+    try:
+        object_name = _ACTION_BUTTON_OBJECT_NAMES[role]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported action button role: {role}") from exc
+    return _button(text, object_name, width=width, parent=parent)
 
 
 def _button(
@@ -312,6 +346,34 @@ def configure_data_table(
     return table
 
 
+@contextmanager
+def batch_table_update(
+    table: QTableWidget,
+    *,
+    block_signals: bool = False,
+) -> Iterator[None]:
+    """Populate a data table without repeated column measurement and repaint work."""
+    header = table.horizontalHeader()
+    resize_modes = [
+        header.sectionResizeMode(column)
+        for column in range(table.columnCount())
+    ]
+    signals_were_blocked = table.signalsBlocked()
+    updates_were_enabled = table.updatesEnabled()
+    if block_signals:
+        table.blockSignals(True)
+    table.setUpdatesEnabled(False)
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+    try:
+        yield
+    finally:
+        for column, resize_mode in enumerate(resize_modes):
+            header.setSectionResizeMode(column, resize_mode)
+        table.setUpdatesEnabled(updates_were_enabled)
+        if block_signals:
+            table.blockSignals(signals_were_blocked)
+
+
 def create_data_table(
     headers: Iterable[str],
     *,
@@ -387,7 +449,7 @@ def set_table_empty_state(
 class StatePanel(QFrame):
     """Reusable empty/loading/error state panel that avoids dead-end screens."""
 
-    _BADGE_TEXT = {
+    _BADGE_TEXT: ClassVar[dict[str, str]] = {
         "empty": "待处理",
         "loading": "加载中",
         "error": "需处理",
@@ -464,10 +526,13 @@ def error_state_widget(
 
 __all__ = [
     "ActionDefinition",
+    "ActionButtonRole",
     "BatchActionBar",
     "KeyboardHint",
     "StatePanel",
     "apply_accessibility_basics",
+    "action_button",
+    "batch_table_update",
     "button_bar",
     "card_frame",
     "create_action_toolbar",
@@ -488,4 +553,6 @@ __all__ = [
     "section_title",
     "set_table_empty_state",
     "workflow_step_button",
+    "success_button",
+    "warning_button",
 ]

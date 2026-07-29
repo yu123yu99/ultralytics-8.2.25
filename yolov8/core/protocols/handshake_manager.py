@@ -97,9 +97,12 @@ class OPCUAHandshakeManager:
         if self._client:
             try:
                 self._client.unsubscribe(self.trigger_node)
+            except Exception as exc:
+                logger.warning("[Handshake] Failed to unsubscribe trigger node: %s", exc)
+            try:
                 self._client.write_node(self.done_node, False, sync=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.error("[Handshake] Failed to reset Done node while stopping: %s", exc)
         self._state = "IDLE"
         logger.info("[Handshake] 双向握手监听已停止")
 
@@ -165,5 +168,5 @@ class OPCUAHandshakeManager:
                 self._state = "IDLE"
                 try:
                     self._client.write_node(self.done_node, False, sync=True)
-                except Exception:
-                    pass
+                except Exception as reset_exc:
+                    logger.error("[Handshake] Failed to reset Done node after error: %s", reset_exc)

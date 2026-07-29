@@ -124,6 +124,7 @@ class MainWindow(
         self._tray: TrayManager | None = None
         self._drag_pos: QPoint | None = None
         self._startup_health_thread: _StartupHealthCheckThread | None = None
+        self._startup_health_timer: QTimer | None = None
         self._startup_health_checked = False
         self._ops_policy_schedule_timer: QTimer | None = None
         self._ops_policy_schedule_thread: _OpsPolicyScheduleThread | None = None
@@ -153,7 +154,9 @@ class MainWindow(
         screen = self.screen()
         if screen is not None:
             available = screen.availableGeometry()
-            width, height = settings.fit_to_available(available.width(), available.height())
+            width, height = settings.fit_to_available(
+                available.width(), available.height()
+            )
         self.setMinimumSize(settings.min_width, settings.min_height)
         self.resize(width, height)
 
@@ -482,6 +485,29 @@ class MainWindow(
             return
 
         try:
+            pages = getattr(self._layout_manager, "_pages", {})
+            flywheel_page = (
+                pages.get("flywheel") if isinstance(pages, dict) else None
+            )
+            shutdown_flywheel = getattr(
+                flywheel_page,
+                "shutdown_background_tasks",
+                None,
+            )
+            if callable(shutdown_flywheel) and not shutdown_flywheel():
+                logger.warning("数据飞轮后台任务尚未结束，本次关闭已取消")
+                ToastNotification.show_message(
+                    "数据飞轮仍在停止，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理数据飞轮后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
             get_loaded_tab = getattr(
                 self._layout_manager, "get_loaded_center_tab", None
             )
@@ -533,6 +559,30 @@ class MainWindow(
             get_loaded_tab = getattr(
                 self._layout_manager, "get_loaded_center_tab", None
             )
+            for tab_id, label in (("export", "模型导出"), ("deploy", "边缘部署")):
+                page = (
+                    get_loaded_tab("model_delivery_center", tab_id)
+                    if callable(get_loaded_tab)
+                    else None
+                )
+                shutdown = getattr(page, "shutdown_background_tasks", None)
+                if callable(shutdown) and not shutdown():
+                    logger.warning("%s后台任务尚未结束，本次关闭已取消", label)
+                    ToastNotification.show_message(
+                        f"{label}仍在停止，请稍后再次关闭",
+                        level="WARN",
+                    )
+                    event.ignore()
+                    return
+        except Exception as exc:
+            logger.exception("清理模型交付中心后台任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            get_loaded_tab = getattr(
+                self._layout_manager, "get_loaded_center_tab", None
+            )
             for tab_id, label in (("compare", "模型对比"), ("profiler", "性能分析")):
                 page = (
                     get_loaded_tab("model_evaluation_center", tab_id)
@@ -553,10 +603,42 @@ class MainWindow(
             event.ignore()
             return
 
+        try:
+            notification_page = self._layout_manager.get_loaded_center_tab(
+                "safety_audit_center", "notification_hub"
+            )
+            shutdown_notifications = getattr(
+                notification_page, "shutdown_background_tasks", None
+            )
+            if callable(shutdown_notifications) and not shutdown_notifications():
+                logger.warning("测试通知仍在发送，本次关闭已取消")
+                ToastNotification.show_message(
+                    "测试通知仍在发送，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("清理通知中心测试任务失败: %s", exc)
+            event.ignore()
+            return
+
+        try:
+            alert_rule_page = self._layout_manager.get_loaded_center_tab(
+                "safety_audit_center", "alert_rule"
+            )
+            if alert_rule_page is not None:
+                alert_rule_page.close()
+        except Exception as exc:
+            logger.warning("清理告警规则页面失败: %s", exc)
+
         # 0. 停止策略编排自动排程轮询，避免窗口销毁后仍触发后台动作
         if self._ops_policy_schedule_timer is not None:
             self._ops_policy_schedule_timer.stop()
             self._ops_policy_schedule_timer = None
+        if self._startup_health_timer is not None:
+            self._startup_health_timer.stop()
+            self._startup_health_timer = None
         if (
             self._ops_policy_schedule_thread
             and self._ops_policy_schedule_thread.isRunning()
@@ -685,9 +767,25 @@ class MainWindow(
         try:
             from yolov8.core.twin_websocket_streamer import TwinWebSocketStreamer
 
-            TwinWebSocketStreamer.instance().stop()
+            TwinWebSocketStreamer.shutdown_instance()
         except Exception as exc:
             logger.warning("停止 TwinWebSocketStreamer 失败: %s", exc)
+
+        try:
+            from yolov8.core.notification_hub import NotificationHub
+
+            if not NotificationHub.shutdown_instance():
+                logger.warning("通知投递队列尚未排空，本次关闭已取消")
+                ToastNotification.show_message(
+                    "通知投递仍在收尾，请稍后再次关闭",
+                    level="WARN",
+                )
+                event.ignore()
+                return
+        except Exception as exc:
+            logger.exception("停止 NotificationHub 失败: %s", exc)
+            event.ignore()
+            return
 
         event.accept()
 

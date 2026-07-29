@@ -6,13 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from yolov8.utils.health_check.check_models import (
-    STATUS_FAIL,
-    STATUS_OK,
-    STATUS_WARN,
     HealthCheckResult,
     get_project_root,
-    status_to_text,
-    summarize_results,
 )
 from yolov8.utils.health_check.config_checks import (
     _check_config_consistency,

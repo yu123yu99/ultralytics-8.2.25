@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from yolov8.utils.ops_feature_hub_compat import (
     Any,
     ModelReleaseObservationRecord,
@@ -27,6 +29,9 @@ from yolov8.utils.ops_feature_hub_compat import (
     timedelta,
 )
 from yolov8.utils.ops_operator import resolve_ops_operator
+
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "rollback_latest_gray_release",
@@ -152,8 +157,8 @@ def _upsert_model_rollback_approval(
         if cm:
             required_approvers = int(cm.get("ops.rollback.required_approvers", 2))
             expire_hours = float(cm.get("ops.rollback.expire_hours", 2.0))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to load rollback approval settings; using defaults: %s", exc)
 
     if approval_payload is None:
         approval_payload = {

@@ -12,7 +12,14 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.utils.open_path import open_path
+from yolov8.gui.widgets.background_thread_lifecycle import (
+    delete_thread_later,
+    request_thread_stop,
+    shutdown_thread_attributes,
+    thread_is_running,
+)
 from yolov8.gui.widgets.export_page_helpers import _ExportThread
+from yolov8.gui.widgets.export_runtime import export_artifact_size_bytes
 from yolov8.gui.widgets.export_page_sections import install_export_page_sections
 from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.gui.widgets.operation_status import (
@@ -263,6 +270,10 @@ class ExportPage(QWidget):
 
     def _on_export(self) -> None:
         if self._thread and self._thread.isRunning():
+            request_thread_stop(self._thread)
+            self._btn_export.setEnabled(False)
+            self._btn_export.setText("正在取消...")
+            self._status_lbl.setText("正在终止导出进程并清理临时产物...")
             return
 
         model_path = self._model_path or self._resolve_default_model_path()
@@ -299,9 +310,12 @@ class ExportPage(QWidget):
         )
         self._thread.progress_changed.connect(self._on_progress)
         self._thread.result_ready.connect(self._on_result)
+        self._thread.cancelled.connect(self._on_cancelled)
         self._thread.error_occurred.connect(self._on_error)
         self._thread.finished.connect(self._on_finished)
         self._thread.start()
+        self._btn_export.setEnabled(True)
+        self._btn_export.setText("取消导出")
         self._show_export_toast(f"已开始导出 {fmt.upper()}。", "INFO", "start")
 
     def _on_progress(self, pct: int, msg: str) -> None:
@@ -309,20 +323,24 @@ class ExportPage(QWidget):
         self._status_lbl.setText(msg)
 
     def _on_result(self, path: str) -> None:
-        self._exported_path = path
-        self._result_path_lbl.setText(path)
+        self._set_exported_artifact(path)
         set_status_label(
             self._result_status_lbl,
             f"Ready: exported {Path(path).name}",
             STATUS_SUCCESS,
         )
-        try:
-            size_mb = Path(path).stat().st_size / 1024 / 1024
-            self._result_size_lbl.setText(f"文件大小: {size_mb:.2f} MB")
-        except Exception:
-            pass
-        self._btn_open.setEnabled(True)
         self._show_export_toast(f"导出完成: {Path(path).name}", "OK", "success")
+
+    def _set_exported_artifact(self, path: str) -> None:
+        self._exported_path = path
+        self._result_path_lbl.setText(path)
+        self._btn_open.setEnabled(True)
+        try:
+            size_mb = export_artifact_size_bytes(path) / 1024 / 1024
+            self._result_size_lbl.setText(f"产物大小: {size_mb:.2f} MB")
+        except OSError as exc:
+            self._result_size_lbl.setText("产物大小: 无法读取")
+            logger.warning("Unable to read exported artifact size for %s: %s", path, exc)
 
     def _on_error(self, msg: str) -> None:
         self._status_lbl.setText(
@@ -341,9 +359,43 @@ class ExportPage(QWidget):
             "error",
         )
 
+    def _on_cancelled(self, artifact_path: str) -> None:
+        self._progress.setValue(0)
+        self._exported_path = artifact_path
+        self._btn_open.setEnabled(bool(artifact_path))
+        if artifact_path:
+            self._set_exported_artifact(artifact_path)
+            message = f"取消请求在导出完成后生效，已保留产物：{Path(artifact_path).name}"
+        else:
+            self._result_path_lbl.setText("—")
+            self._result_size_lbl.setText("产物大小: —")
+            message = "模型导出已取消"
+        self._status_lbl.setText(message)
+        set_status_label(self._result_status_lbl, message, STATUS_WARNING)
+        self._show_export_toast(message, "WARN", "warning")
+
     def _on_finished(self) -> None:
+        thread = self.sender()
+        if thread is self._thread:
+            self._thread = None
+            delete_thread_later(thread)
         self._refresh_model_capability_state()
         self._btn_export.setText("开始导出")
+
+    def shutdown_background_tasks(self, timeout_ms: int | None = None) -> bool:
+        if not thread_is_running(self._thread):
+            return shutdown_thread_attributes(self, ("_thread",), 0)
+        if timeout_ms is None:
+            timeout_ms = _export_page_default_int(
+                "background_thread_shutdown_timeout_ms"
+            )
+        return shutdown_thread_attributes(self, ("_thread",), timeout_ms)
+
+    def closeEvent(self, event) -> None:
+        if not self.shutdown_background_tasks():
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def _on_open_dir(self) -> None:
         if not self._exported_path:

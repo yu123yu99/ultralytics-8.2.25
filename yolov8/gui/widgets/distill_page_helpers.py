@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """DistillPage 的后台训练线程。"""
+
 from __future__ import annotations
 
 import logging
@@ -46,27 +47,7 @@ class _DistillThread(QThread):
             use_intermediate = getattr(self, "_use_intermediate", False)
 
             if use_intermediate:
-                self.log_msg.emit(
-                    "模式：已启用中间特征蒸馏。"
-                )
-                try:
-                    from yolov8.core.intermediate_distillation import (
-                        create_layer_pairs_preset,
-                    )
-
-                    layer_pairs = create_layer_pairs_preset("yolov8")
-                    self.log_msg.emit(
-                        f"层配对预设已加载：{len(layer_pairs)} 对。"
-                    )
-                    self.log_msg.emit(
-                        "将附加中间层对齐元数据，"
-                        "当前运行时仍会回退到输出蒸馏。"
-                    )
-                except Exception as exc:
-                    self.log_msg.emit(
-                        f"[警告] 加载层配对预设失败: {exc}。"
-                        "已回退到输出蒸馏。"
-                    )
+                self.log_msg.emit("模式：输出蒸馏 + 多尺度检测特征注意力蒸馏。")
 
             from yolov8.core.knowledge_distillation import (
                 DistillationConfig,
@@ -96,6 +77,8 @@ class _DistillThread(QThread):
                 batch_size=self.batch,
                 learning_rate=self.lr,
             )
+            if not result.get("success"):
+                raise RuntimeError(result.get("error") or "知识蒸馏训练失败")
             stats = trainer.get_statistics()
             self.log_msg.emit(
                 "蒸馏完成。"

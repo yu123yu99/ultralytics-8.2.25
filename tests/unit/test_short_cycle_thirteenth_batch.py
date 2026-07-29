@@ -36,9 +36,12 @@ def test_active_sampler_handles_missing_dirs_zero_budget_and_bad_conf(tmp_path) 
     fallback = sampler.uncertainty_sampling(budget=5, conf_low=float("nan"), conf_high=-1.0)
 
     assert len(diversity["sampled_paths"]) == 1
-    assert fallback["strategy"] == "random_fallback"
-    assert len(fallback["sampled_paths"]) == 2
-    assert fallback["scores"] == [0.5, 0.5]
+    assert fallback["strategy"] == "uncertainty"
+    assert fallback["status"] == "failed"
+    assert fallback["sampled_paths"] == []
+    assert fallback["scores"] == []
+    assert fallback["failed_count"] == 2
+    assert fallback["failures"][0]["stage"] == "model_load"
 
 
 def test_drift_tracker_normalizes_bins_samples_and_kl_inputs(tmp_path) -> None:

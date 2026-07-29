@@ -3,6 +3,7 @@
 """长期运行守护中心页面。"""
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -86,6 +87,9 @@ from yolov8.utils.runtime_guard_alert_policy import (
     save_runtime_guard_alert_policy,
 )
 from yolov8.utils.yolo_family_adapter import build_model_profile
+
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_history_windows(value) -> list[tuple[str, int]]:
@@ -989,8 +993,8 @@ class RuntimeGuardPage(QWidget):
     def feed_stats(self, stats: dict, cam_id: int = 0) -> None:
         try:
             self._latest_fps = float(stats.get("fps", self._latest_fps) or self._latest_fps)
-        except Exception:
-            pass
+        except (TypeError, ValueError) as exc:
+            logger.debug("Ignoring invalid runtime-guard FPS value: %s", exc)
 
     def closeEvent(self, event) -> None:
         self._refresh_timer.stop()

@@ -36,6 +36,7 @@ from yolov8.gui.widgets.ui_components import (
     secondary_button,
     section_title,
 )
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 
 def _build_ui(self) -> None:
@@ -70,8 +71,8 @@ def _build_ui(self) -> None:
     root.addWidget(scroll, 1)
 
 
-def _build_header(self) -> QHBoxLayout:
-    row = QHBoxLayout()
+def _build_header(self) -> QVBoxLayout:
+    row = QVBoxLayout()
 
     title_box = QVBoxLayout()
     title = QLabel("模型库管理")
@@ -81,23 +82,25 @@ def _build_header(self) -> QHBoxLayout:
     subtitle = QLabel("集中查看 yolov8/weights 下的模型资产，并管理默认模型、标签备注与历史归档")
     subtitle.setObjectName("MutedText")
     title_box.addWidget(subtitle)
-    row.addLayout(title_box, 1)
+    row.addLayout(title_box)
+    actions = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
     self._open_dir_btn = secondary_button("打开模型目录")
     self._open_dir_btn.clicked.connect(self._open_model_dir)
-    row.addWidget(self._open_dir_btn)
+    actions.addWidget(self._open_dir_btn)
 
     self._model_market_btn = secondary_button("模型市场")
     self._model_market_btn.clicked.connect(self._on_open_model_marketplace)
-    row.addWidget(self._model_market_btn)
+    actions.addWidget(self._model_market_btn)
 
     self._import_btn = secondary_button("导入历史训练模型")
     self._import_btn.clicked.connect(self._on_import_historical_models)
-    row.addWidget(self._import_btn)
+    actions.addWidget(self._import_btn)
 
     self._refresh_btn = primary_button("刷新模型库")
     self._refresh_btn.clicked.connect(lambda: self._refresh_models(show_toast=True))
-    row.addWidget(self._refresh_btn)
+    actions.addWidget(self._refresh_btn)
+    row.addLayout(actions)
     return row
 
 
@@ -106,9 +109,10 @@ def _build_filter_panel(self) -> QFrame:
     frame.setMinimumHeight(240)
     layout.addWidget(section_title("筛选与操作"))
 
-    filter_row = QHBoxLayout()
+    filter_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._keyword_edit = QLineEdit()
     self._keyword_edit.setPlaceholderText("按模型名、标签或备注筛选，例如：shape / 夜间 / 产线")
+    self._keyword_edit.setMinimumWidth(280)
     self._keyword_edit.textChanged.connect(self._apply_filters)
     filter_row.addWidget(self._keyword_edit, 1)
 
@@ -153,7 +157,7 @@ def _build_filter_panel(self) -> QFrame:
         widget.setMinimumHeight(30)
     layout.addLayout(filter_row)
 
-    action_row = QHBoxLayout()
+    action_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._set_prediction_btn = primary_button("设为推理默认")
     self._set_prediction_btn.setMinimumWidth(126)
     self._set_prediction_btn.clicked.connect(self._on_set_prediction_default)
@@ -173,10 +177,9 @@ def _build_filter_panel(self) -> QFrame:
     self._recommend_btn.setMinimumWidth(150)
     self._recommend_btn.clicked.connect(self._on_recommend_default_model)
     action_row.addWidget(self._recommend_btn)
-    action_row.addStretch()
     layout.addLayout(action_row)
 
-    release_row = QHBoxLayout()
+    release_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     self._publish_release_btn = secondary_button("灰度发布到生产")
     self._publish_release_btn.setMinimumWidth(138)
     self._publish_release_btn.clicked.connect(self._on_publish_gray_release)
@@ -203,10 +206,9 @@ def _build_filter_panel(self) -> QFrame:
     self._rollback_reason_edit.setPlaceholderText("回滚时填写")
     self._rollback_reason_edit.setFixedWidth(120)
     release_row.addWidget(self._rollback_reason_edit)
-    release_row.addStretch()
     layout.addLayout(release_row)
 
-    cleanup_row = QHBoxLayout()
+    cleanup_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     cleanup_row.addWidget(QLabel("保留最近归档组"))
     self._cleanup_keep_spin = QSpinBox()
     self._cleanup_keep_spin.setRange(0, 999)
@@ -225,10 +227,9 @@ def _build_filter_panel(self) -> QFrame:
     self._delete_btn.setMinimumWidth(126)
     self._delete_btn.clicked.connect(self._on_delete_selected)
     cleanup_row.addWidget(self._delete_btn)
-    cleanup_row.addStretch()
     layout.addLayout(cleanup_row)
 
-    ab_row = QHBoxLayout()
+    ab_row = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
     ab_row.addWidget(QLabel("A/B 站点"))
     self._ab_site_edit = QLineEdit()
     self._ab_site_edit.setPlaceholderText("例如：一号站点")
@@ -253,7 +254,6 @@ def _build_filter_panel(self) -> QFrame:
     self._ab_apply_btn = secondary_button("按 A/B 采纳候选")
     self._ab_apply_btn.clicked.connect(self._on_apply_ab_candidate)
     ab_row.addWidget(self._ab_apply_btn)
-    ab_row.addStretch()
     layout.addLayout(ab_row)
     return frame
 

@@ -1,424 +1,514 @@
-"""
-VOC格式转换为YOLO格式
-将VOC格式的标注文件（XML）转换为YOLO格式（TXT）
-"""
-import xml.etree.ElementTree as ET
-import math
-import os
-from pathlib import Path
-from typing import List, Tuple, Dict, Any
+"""Compatibility Pascal VOC-to-YOLO converter with transactional batches."""
+
+from __future__ import annotations
+
 import argparse
+import json
+import logging
+import math
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
 
-# ✅ 统一初始化通用模块
-from yolov8.utils.common_init import init_common_modules
-from yolov8.utils.common.error_management import error_handler, ErrorHandler
+import yaml
+from defusedxml import ElementTree as ET
 
-# ✅ 统一初始化（避免重复初始化）
-config, logger, path_helper = init_common_modules()
+from yolov8.data.conversion_artifact_store import (
+    ConversionArtifactStore,
+    atomic_write_text,
+)
+from yolov8.data.legacy_conversion_config import LegacyConversionSettings
 
 
-def _normalize_class_names(classes: Any) -> List[str]:
+logger = logging.getLogger(__name__)
+
+
+def _normalize_class_names(classes: Any) -> list[str]:
     if not isinstance(classes, (list, tuple)):
         raise ValueError("classes must be a non-empty list")
-
-    normalized: List[str] = []
-    seen = set()
-    for name in classes:
-        class_name = str(name).strip()
-        if not class_name or class_name in seen:
-            continue
-        seen.add(class_name)
-        normalized.append(class_name)
-
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw_name in classes:
+        name = str(raw_name).strip()
+        if name and name not in seen:
+            normalized.append(name)
+            seen.add(name)
     if not normalized:
         raise ValueError("classes must contain at least one valid class name")
     return normalized
 
 
 class VOCToYOLOConverter:
-    """VOC到YOLO格式转换器"""
+    """Convert Pascal VOC XML bounding boxes to YOLO text labels."""
 
-    def __init__(self, classes: List[str]):
-        """
-        初始化转换器
-
-        Args:
-            classes: 类别名称列表
-        """
+    def __init__(
+        self,
+        classes: list[str],
+        *,
+        cfg: Any = None,
+        overwrite: bool | None = None,
+        store: ConversionArtifactStore | None = None,
+    ) -> None:
         self.classes = _normalize_class_names(classes)
-        self.class_to_id = {
-            cls_name: idx
-            for idx, cls_name in enumerate(self.classes)
-        }
+        self.class_to_id = {name: index for index, name in enumerate(self.classes)}
         self.logger = logger
-        
-        # ✅ 新增：转换统计
+        self.settings = LegacyConversionSettings.from_config(cfg)
+        self.overwrite = (
+            self.settings.overwrite if overwrite is None else bool(overwrite)
+        )
+        self.store = store or ConversionArtifactStore(
+            self.settings.filesystem_retry_policy
+        )
         self._total_conversions = 0
         self._total_conversion_time = 0.0
         self._successful_conversions = 0
         self._failed_conversions = 0
         self._total_files_converted = 0
 
-    def parse_xml(self, xml_path: str) -> Tuple[Tuple[int, int], List[Tuple[int, float, float, float, float]]]:
-        """
-        解析VOC格式的XML文件
+    def _filesystem_retry_policy(self):
+        settings = getattr(self, "settings", None)
+        if settings is None:
+            settings = LegacyConversionSettings.from_config()
+        return settings.filesystem_retry_policy
 
-        Args:
-            xml_path: XML文件路径
-
-        Returns:
-            (图像尺寸, 标注列表) 其中标注列表格式为: [(class_id, x_center, y_center, width, height), ...]
-        """
-        tree = ET.parse(xml_path)
-        root = tree.getroot()
-
-        # 获取图像尺寸
-        size = root.find('size')
-        if size is None or size.find('width') is None or size.find('height') is None:
+    def _parse_xml_detailed(
+        self, xml_path: str
+    ) -> tuple[
+        tuple[int, int],
+        list[tuple[int, float, float, float, float]],
+        int,
+        list[str],
+    ]:
+        root = ET.parse(xml_path).getroot()
+        size = root.find("size")
+        width_node = size.find("width") if size is not None else None
+        height_node = size.find("height") if size is not None else None
+        if width_node is None or height_node is None:
             raise ValueError(f"VOC XML missing image size: {xml_path}")
         try:
-            img_width = int(float(size.find('width').text))
-            img_height = int(float(size.find('height').text))
+            image_width = int(float(width_node.text))
+            image_height = int(float(height_node.text))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"VOC XML has invalid image size: {xml_path}") from exc
-        if img_width <= 0 or img_height <= 0:
+        if image_width <= 0 or image_height <= 0:
             raise ValueError(f"VOC XML image size must be positive: {xml_path}")
 
-        # 解析所有目标
-        annotations = []
-        for obj in root.findall('object'):
-            # 获取类别
-            name_node = obj.find('name')
-            class_name = name_node.text.strip() if name_node is not None and name_node.text else ""
+        annotations: list[tuple[int, float, float, float, float]] = []
+        skipped = 0
+        issues: list[str] = []
+        for object_node in root.findall("object"):
+            name_node = object_node.find("name")
+            class_name = (
+                name_node.text.strip()
+                if name_node is not None and name_node.text
+                else ""
+            )
             if not class_name:
-                self.logger.warning(f"跳过缺失类别名的VOC目标: {xml_path}")
+                skipped += 1
+                issues.append("object class name is missing")
+                self.logger.warning("Skipping VOC object with no class name: %s", xml_path)
                 continue
-
-            if class_name not in self.class_to_id:
-                self.logger.warning(f"未知类别 '{class_name}' 在文件 {xml_path} 中")
+            class_id = self.class_to_id.get(class_name)
+            if class_id is None:
+                skipped += 1
+                issues.append(f"unknown class: {class_name}")
+                self.logger.warning("Unknown VOC class %r in %s", class_name, xml_path)
                 continue
-
-            class_id = self.class_to_id[class_name]
-
-            # 获取边界框
-            bbox = obj.find('bndbox')
-            if bbox is None:
-                self.logger.warning(f"跳过缺失bndbox的VOC目标: {xml_path}")
+            box_node = object_node.find("bndbox")
+            if box_node is None:
+                skipped += 1
+                issues.append("object bndbox is missing")
+                self.logger.warning("Skipping VOC object with no bndbox: %s", xml_path)
                 continue
             try:
-                xmin = float(bbox.find('xmin').text)
-                ymin = float(bbox.find('ymin').text)
-                xmax = float(bbox.find('xmax').text)
-                ymax = float(bbox.find('ymax').text)
+                values = [
+                    float(box_node.find(name).text)  # type: ignore[union-attr]
+                    for name in ("xmin", "ymin", "xmax", "ymax")
+                ]
             except (AttributeError, TypeError, ValueError) as exc:
-                self.logger.warning(f"跳过无效VOC bndbox: {xml_path}, error={exc}")
+                skipped += 1
+                issues.append(f"invalid bndbox: {exc}")
+                self.logger.warning("Skipping invalid VOC bndbox in %s: %s", xml_path, exc)
                 continue
-            if not all(math.isfinite(value) for value in [xmin, ymin, xmax, ymax]):
-                self.logger.warning(f"跳过非有限VOC bndbox: {xml_path}")
+            if not all(math.isfinite(value) for value in values):
+                skipped += 1
+                issues.append("bndbox contains non-finite values")
+                self.logger.warning("Skipping non-finite VOC bndbox in %s", xml_path)
                 continue
-            xmin, xmax = sorted((xmin, xmax))
-            ymin, ymax = sorted((ymin, ymax))
-            xmin = max(0.0, min(xmin, float(img_width)))
-            xmax = max(0.0, min(xmax, float(img_width)))
-            ymin = max(0.0, min(ymin, float(img_height)))
-            ymax = max(0.0, min(ymax, float(img_height)))
-            if xmax <= xmin or ymax <= ymin:
-                self.logger.warning(f"跳过退化VOC bndbox: {xml_path}")
+            x_min, x_max = sorted((values[0], values[2]))
+            y_min, y_max = sorted((values[1], values[3]))
+            x_min = max(0.0, min(float(image_width), x_min))
+            x_max = max(0.0, min(float(image_width), x_max))
+            y_min = max(0.0, min(float(image_height), y_min))
+            y_max = max(0.0, min(float(image_height), y_max))
+            if x_max <= x_min or y_max <= y_min:
+                skipped += 1
+                issues.append("bndbox is empty after clipping")
+                self.logger.warning("Skipping empty VOC bndbox in %s", xml_path)
                 continue
+            annotations.append(
+                (
+                    class_id,
+                    (x_min + x_max) / 2.0 / image_width,
+                    (y_min + y_max) / 2.0 / image_height,
+                    (x_max - x_min) / image_width,
+                    (y_max - y_min) / image_height,
+                )
+            )
+        return (image_width, image_height), annotations, skipped, issues
 
-            # 转换为YOLO格式（归一化坐标）
-            x_center = (xmin + xmax) / 2.0 / img_width
-            y_center = (ymin + ymax) / 2.0 / img_height
-            width = (xmax - xmin) / img_width
-            height = (ymax - ymin) / img_height
+    def parse_xml(
+        self, xml_path: str
+    ) -> tuple[tuple[int, int], list[tuple[int, float, float, float, float]]]:
+        """Parse one VOC XML file using the hardened XML parser."""
 
-            annotations.append((class_id, x_center, y_center, width, height))
+        dimensions, annotations, _, _ = self._parse_xml_detailed(xml_path)
+        return dimensions, annotations
 
-        return (img_width, img_height), annotations
+    def _label_content(
+        self, annotations: list[tuple[int, float, float, float, float]]
+    ) -> str:
+        precision = self.settings.coordinate_precision
+        return "".join(
+            f"{class_id} {center_x:.{precision}f} {center_y:.{precision}f} "
+            f"{width:.{precision}f} {height:.{precision}f}\n"
+            for class_id, center_x, center_y, width, height in annotations
+        )
 
-    def convert(self, xml_path: str, output_txt_path: str):
-        """
-        转换单个XML文件为YOLO格式
+    def convert(self, xml_path: str, output_txt_path: str) -> bool:
+        """Convert one XML file and atomically replace its output label."""
 
-        Args:
-            xml_path: 输入XML文件路径
-            output_txt_path: 输出TXT文件路径
-        """
-        _, annotations = self.parse_xml(xml_path)
+        _, annotations, _, _ = self._parse_xml_detailed(xml_path)
+        atomic_write_text(
+            Path(output_txt_path),
+            self._label_content(annotations),
+            filesystem_retry_settings=self._filesystem_retry_policy(),
+        )
+        return True
 
-        # 写入YOLO格式文件
-        with open(output_txt_path, 'w', encoding='utf-8') as f:
-            for class_id, x_center, y_center, width, height in annotations:
-                f.write(f"{class_id} {x_center:.6f} {y_center:.6f} {width:.6f} {height:.6f}\n")
+    def _classes_content(self) -> str:
+        return "".join(f"{name}\n" for name in self.classes)
 
-    def convert_dir(self, xml_dir: str, output_dir: str):
-        """
-        转换目录中的所有XML文件
-
-        Args:
-            xml_dir: 输入XML目录
-            output_dir: 输出TXT目录
-        """
-        import time
-        conversion_start = time.time()
-        self._total_conversions += 1
-        
-        xml_path = Path(xml_dir)
-        output_path = Path(output_dir)
-
-        # 创建输出目录
-        output_path.mkdir(parents=True, exist_ok=True)
-
-        if not xml_path.exists() or not xml_path.is_dir():
-            self.logger.error(f"VOC XML目录不存在或不是目录: {xml_dir}")
-            self._failed_conversions += 1
-            return
-
-        # 获取所有XML文件
-        xml_files = list(xml_path.glob('*.xml'))
-
-        if not xml_files:
-            self.logger.warning(f"在目录 {xml_dir} 中未找到XML文件")
-            self._failed_conversions += 1
-            return
-
-        self.logger.info(f"找到 {len(xml_files)} 个XML文件")
-
-        # 转换每个文件
-        converted_count = 0
-        failed_before = self._failed_conversions
-        for xml_file in xml_files:
-            try:
-                txt_file = output_path / f"{xml_file.stem}.txt"
-                self.convert(str(xml_file), str(txt_file))
-                converted_count += 1
-            except Exception as e:
-                self.logger.error(f"转换文件失败 {xml_file}: {e}")
-                self._failed_conversions += 1
-        
-        # ✅ 新增：更新统计
-        conversion_time = time.time() - conversion_start
-        self._total_conversion_time += conversion_time
-        self._total_files_converted += converted_count
-        if converted_count > 0:
+    def _finish_statistics(self, started_at: float, result: dict[str, Any]) -> None:
+        elapsed = time.monotonic() - started_at
+        self._total_conversion_time += elapsed
+        converted = int(result.get("converted_files", 0) or 0)
+        self._total_files_converted += converted
+        if result.get("status") == "ok":
             self._successful_conversions += 1
-        elif self._failed_conversions == failed_before:
+        else:
             self._failed_conversions += 1
 
-        self.logger.info(f"转换完成！输出目录: {output_dir}")
+    def convert_dir(
+        self,
+        xml_dir: str,
+        output_dir: str,
+        *,
+        overwrite: bool | None = None,
+    ) -> dict[str, Any]:
+        """Convert a directory and atomically commit labels and evidence."""
 
-    def create_classes_txt(self, output_path: str):
-        """
-        创建classes.txt文件
+        started_at = time.monotonic()
+        self._total_conversions += 1
+        source_root = Path(xml_dir).expanduser()
+        output_path = Path(output_dir).expanduser().resolve()
+        if not source_root.is_dir():
+            self.logger.error("VOC XML directory does not exist: %s", source_root)
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": f"VOC XML directory does not exist: {source_root}",
+                "converted_files": 0,
+                "failed_count": 1,
+                "failures": [],
+                "output_dir": str(output_path),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+        source_root = source_root.resolve()
+        iterator = (
+            source_root.rglob("*.xml")
+            if self.settings.recursive
+            else source_root.glob("*.xml")
+        )
+        xml_files = sorted(
+            (path for path in iterator if path.is_file()),
+            key=lambda path: path.relative_to(source_root).as_posix(),
+        )
+        if not xml_files:
+            self.logger.warning("No VOC XML files found in %s", source_root)
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": f"No VOC XML files found in {source_root}",
+                "converted_files": 0,
+                "failed_count": 0,
+                "failures": [],
+                "output_dir": str(output_path),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+        if len(xml_files) > self.settings.max_source_files:
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": "VOC XML file count exceeds the configured limit",
+                "converted_files": 0,
+                "failed_count": 0,
+                "failures": [],
+                "output_dir": str(output_path),
+            }
+            self._finish_statistics(started_at, result)
+            return result
 
-        Args:
-            output_path: 输出文件路径
-        """
-        with open(output_path, 'w', encoding='utf-8') as f:
-            for cls in self.classes:
-                f.write(f"{cls}\n")
+        output_root = output_path.parent
+        labels_prefix = Path(output_path.name)
+        text_artifacts: dict[Path, str] = {}
+        failures: list[dict[str, str]] = []
+        annotations_written = 0
+        annotations_skipped = 0
+        empty_labels = 0
+        for xml_path in xml_files:
+            try:
+                _, annotations, skipped, issues = self._parse_xml_detailed(
+                    str(xml_path)
+                )
+                relative = xml_path.relative_to(source_root).with_suffix(".txt")
+                content = self._label_content(annotations)
+                text_artifacts[labels_prefix / relative] = content
+                annotations_written += len(annotations)
+                annotations_skipped += skipped
+                for issue in issues:
+                    if len(failures) >= self.settings.max_error_records:
+                        break
+                    failures.append(
+                        {
+                            "source": str(xml_path),
+                            "stage": "voc_object",
+                            "reason": issue,
+                        }
+                    )
+                if not content:
+                    empty_labels += 1
+            except Exception as exc:
+                if len(failures) < self.settings.max_error_records:
+                    failures.append(
+                        {
+                            "source": str(xml_path),
+                            "stage": "voc_parse",
+                            "reason": str(exc),
+                        }
+                    )
+                self.logger.error("Failed to convert %s: %s", xml_path, exc)
 
-        self.logger.info(f"类别文件已创建: {output_path}")
-    
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取VOC转换统计信息（增强版：新增功能）
-        
-        Returns:
-            统计字典
-        """
-        stats = {
-            'total_conversions': self._total_conversions,
-            'successful_conversions': self._successful_conversions,
-            'failed_conversions': self._failed_conversions,
-            'success_rate': self._successful_conversions / self._total_conversions if self._total_conversions > 0 else 0.0,
-            'total_files_converted': self._total_files_converted,
-            'average_files_per_conversion': self._total_files_converted / self._total_conversions if self._total_conversions > 0 else 0.0,
-            'total_conversion_time': self._total_conversion_time,
-            'average_conversion_time': self._total_conversion_time / self._total_conversions if self._total_conversions > 0 else 0.0
+        converted_files = len(text_artifacts)
+        if converted_files == 0:
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": "VOC conversion produced no label files",
+                "converted_files": 0,
+                "failed_count": len(failures),
+                "failures": failures,
+                "output_dir": str(output_path),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+
+        status = "partial" if failures else "ok"
+        report = {
+            "schema_version": 1,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "format": "voc",
+            "status": status,
+            "source": str(source_root),
+            "output_dir": str(output_path),
+            "total_sources": len(xml_files),
+            "converted_files": converted_files,
+            "empty_labels": empty_labels,
+            "annotations_written": annotations_written,
+            "annotations_skipped": annotations_skipped,
+            "failed_count": len(failures),
+            "failures": failures,
+            "classes": list(self.classes),
         }
-        return stats
-    
-    def __enter__(self):
-        """上下文管理器入口（增强版：新增功能）"""
+        text_artifacts[Path(self.settings.classes_filename)] = self._classes_content()
+        text_artifacts[Path(self.settings.report_filename)] = (
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+        )
+        try:
+            self.store.commit(
+                output_root,
+                text_artifacts,
+                overwrite=self.overwrite if overwrite is None else bool(overwrite),
+            )
+        except (OSError, ValueError) as exc:
+            result = {
+                **report,
+                "success": False,
+                "status": "failed",
+                "error": str(exc),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+        result = {**report, "success": True}
+        self._finish_statistics(started_at, result)
+        self.logger.info("VOC conversion completed: %s", output_path)
+        return result
+
+    def create_classes_txt(self, output_path: str) -> str:
+        destination = atomic_write_text(
+            Path(output_path),
+            self._classes_content(),
+            filesystem_retry_settings=self._filesystem_retry_policy(),
+        )
+        self.logger.info("Class list created: %s", destination)
+        return str(destination)
+
+    def get_statistics(self) -> dict[str, Any]:
+        total = self._total_conversions
+        return {
+            "total_conversions": total,
+            "successful_conversions": self._successful_conversions,
+            "failed_conversions": self._failed_conversions,
+            "success_rate": self._successful_conversions / total if total else 0.0,
+            "total_files_converted": self._total_files_converted,
+            "average_files_per_conversion": self._total_files_converted / total if total else 0.0,
+            "total_conversion_time": self._total_conversion_time,
+            "average_conversion_time": self._total_conversion_time / total if total else 0.0,
+        }
+
+    def __enter__(self) -> "VOCToYOLOConverter":
         return self
-    
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口（增强版：新增功能）"""
-        if self.logger:
-            self.logger.info("VOC转换器退出。")
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        self.logger.info("VOC converter closed")
         return False
-    
-    def reset_statistics(self):
-        """重置统计信息（增强版：新增功能）"""
+
+    def reset_statistics(self) -> None:
         self._total_conversions = 0
         self._successful_conversions = 0
         self._failed_conversions = 0
         self._total_files_converted = 0
         self._total_conversion_time = 0.0
-        self.logger.info("VOC转换器统计信息已重置。")
 
 
-def load_classes_from_yaml(yaml_path: str) -> List[str]:
-    """
-    从YAML配置文件加载类别
-
-    Args:
-        yaml_path: YAML文件路径
-
-    Returns:
-        类别列表
-    """
-    import yaml
-
-    with open(yaml_path, 'r', encoding='utf-8') as f:
-        data = yaml.safe_load(f)
-
-    if not isinstance(data, dict) or 'names' not in data:
-        raise ValueError("YAML文件中未找到 'names' 字段")
-
-    names = data['names']
+def load_classes_from_yaml(yaml_path: str) -> list[str]:
+    with open(yaml_path, "r", encoding="utf-8") as stream:
+        data = yaml.safe_load(stream)
+    if not isinstance(data, dict) or "names" not in data:
+        raise ValueError("YAML class file must contain a names field")
+    names = data["names"]
     if isinstance(names, dict):
-        names = [
-            name for _, name in sorted(names.items(), key=lambda item: int(item[0]))
-        ]
+        try:
+            names = [name for _, name in sorted(names.items(), key=lambda item: int(item[0]))]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("YAML class IDs must be integers") from exc
     if not isinstance(names, list):
-        raise ValueError("YAML文件中的 'names' 必须是列表或字典")
-
+        raise ValueError("YAML names must be a list or integer-keyed mapping")
     return _normalize_class_names(names)
 
 
-def load_classes_from_txt(txt_path: str) -> List[str]:
-    """
-    从TXT文件加载类别
-
-    Args:
-        txt_path: TXT文件路径
-
-    Returns:
-        类别列表
-    """
-    with open(txt_path, 'r', encoding='utf-8') as f:
+def load_classes_from_txt(txt_path: str) -> list[str]:
+    with open(txt_path, "r", encoding="utf-8") as stream:
         classes = [
             line.strip()
-            for line in f
+            for line in stream
             if line.strip() and not line.lstrip().startswith("#")
         ]
-
     return _normalize_class_names(classes)
 
 
-def main():
-    """主函数"""
-    parser = argparse.ArgumentParser(
-        description='VOC格式转YOLO格式',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-示例用法:
-  # 使用命令行参数
-  python voc_yolo.py --input Annotations/ --output labels/ --classes classes.txt
+def _runtime_config() -> Any:
+    from yolov8.utils.common.env_config import get_config_manager
 
-  # 使用配置文件（只需修改config.yaml）
-  python voc_yolo.py --config
+    return get_config_manager()
 
-注意：--config 参数从 config.yaml 的 data_convert.voc 部分读取配置
-        """
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Convert Pascal VOC annotations to YOLO")
+    parser.add_argument("--input", help="VOC XML input file or directory")
+    parser.add_argument("--output", help="YOLO label output file or directory")
+    parser.add_argument("--classes", help="Class list in TXT or YAML format")
+    parser.add_argument("--config", action="store_true", help="Use data_convert.voc configuration")
+    parser.add_argument(
+        "--overwrite",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow replacing existing conversion artifacts",
     )
-    parser.add_argument('--input', type=str, help='输入XML文件或目录')
-    parser.add_argument('--output', type=str, help='输出TXT文件或目录')
-    parser.add_argument('--classes', type=str, help='类别文件或YAML配置文件')
-    parser.add_argument('--config', action='store_true', help='从config.yaml读取配置')
-
-    args = parser.parse_args()
-
-    # 如果指定了--config，从配置文件读取
-    if args.config:
-        # ✅ 统一使用common_init获取配置
-        from yolov8.utils.common_init import init_common_modules
-        config, _, _ = init_common_modules()
-
-        input_dir = config.get('data_convert.voc.input_dir', default='Annotations')
-        output_dir = config.get('data_convert.voc.output_dir', default='labels')
-        classes_file = config.get('data_convert.voc.classes_file', default=None)
-
-        logger.info("=" * 60)
-        logger.info("VOC转YOLO格式（配置驱动）")
-        logger.info("=" * 60)
-        logger.info(f"输入目录: {input_dir}")
-        logger.info(f"输出目录: {output_dir}")
-        logger.info(f"类别文件: {classes_file if classes_file else '使用配置文件中的默认类别'}")
-        logger.info("=" * 60)
-
-        # 加载类别
-        if classes_file:
-            if classes_file.endswith('.yaml'):
-                classes = load_classes_from_yaml(classes_file)
-            elif classes_file.endswith('.txt'):
-                classes = load_classes_from_txt(classes_file)
-            else:
-                logger.error("类别文件必须是 .yaml 或 .txt 格式")
-                return
-        else:
-            # 从配置文件读取默认类别
-            classes = config.get('data_convert.voc.default_classes', default=['person', 'car', 'dog', 'cat'])
-            logger.info(f"使用默认类别: {classes}")
-
-        # 创建转换器
-        converter = VOCToYOLOConverter(classes)
-
-        # 创建classes.txt
-        classes_txt_path = Path(output_dir).parent / 'classes.txt'
-        converter.create_classes_txt(str(classes_txt_path))
-
-        # 判断输入是文件还是目录
-        if os.path.isfile(input_dir):
-            converter.convert(input_dir, output_dir)
-        elif os.path.isdir(input_dir):
-            converter.convert_dir(input_dir, output_dir)
-        else:
-            logger.error(f"输入路径不存在 {input_dir}")
-
-        logger.info("\n格式转换完成!")
-        return
-
-    # 否则使用命令行参数
-    if not args.input or not args.output:
-        parser.print_help()
-        return
-
-    # 加载类别
-    if args.classes:
-        if args.classes.endswith('.yaml'):
-            classes = load_classes_from_yaml(args.classes)
-        elif args.classes.endswith('.txt'):
-            classes = load_classes_from_txt(args.classes)
-        else:
-            logger.error("类别文件必须是 .yaml 或 .txt 格式")
-            return
-    else:
-        # 从配置文件读取默认类别
-        # ✅ 统一使用common_init获取配置
-        from yolov8.utils.common_init import init_common_modules
-        config, _, _ = init_common_modules()
-        classes = config.get('data_convert.voc.default_classes', default=['person', 'car', 'dog', 'cat'])
-        logger.info(f"使用默认类别: {classes}")
-
-    # 创建转换器
-    converter = VOCToYOLOConverter(classes)
-
-    # 创建classes.txt
-    if os.path.isdir(args.output):
-        classes_txt_path = Path(args.output).parent / 'classes.txt'
-        converter.create_classes_txt(str(classes_txt_path))
-
-    # 判断输入是文件还是目录
-    if os.path.isfile(args.input):
-        converter.convert(args.input, args.output)
-    elif os.path.isdir(args.input):
-        converter.convert_dir(args.input, args.output)
-    else:
-        logger.error(f"输入路径不存在 {args.input}")
+    return parser
 
 
-if __name__ == '__main__':
-    main()
+def _load_classes(path: str, defaults: tuple[str, ...]) -> list[str]:
+    if not path:
+        return list(defaults)
+    suffix = Path(path).suffix.lower()
+    if suffix in {".yaml", ".yml"}:
+        return load_classes_from_yaml(path)
+    if suffix == ".txt":
+        return load_classes_from_txt(path)
+    raise ValueError("Class file must use .txt, .yaml, or .yml")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        runtime_config = _runtime_config()
+        settings = LegacyConversionSettings.from_config(runtime_config)
+        input_value = settings.voc_input_dir if args.config else str(args.input or "").strip()
+        output_value = settings.voc_output_dir if args.config else str(args.output or "").strip()
+        classes_path = settings.voc_classes_file if args.config else str(args.classes or "").strip()
+        if not input_value or not output_value:
+            parser.print_usage()
+            logger.error("Both VOC input and output paths are required")
+            return 2
+        classes = _load_classes(classes_path, settings.voc_default_classes)
+        converter = VOCToYOLOConverter(
+            classes,
+            cfg=runtime_config,
+            overwrite=args.overwrite,
+        )
+        input_path = Path(input_value).expanduser()
+        if input_path.is_dir():
+            result = converter.convert_dir(
+                str(input_path), output_value, overwrite=args.overwrite
+            )
+            if not result.get("success"):
+                logger.error("VOC conversion failed: %s", result.get("error", result))
+                return 1
+            if result.get("status") == "partial" and settings.fail_on_partial:
+                logger.error("VOC conversion completed partially; see the conversion report")
+                return 1
+            return 0
+        if input_path.is_file():
+            output_path = Path(output_value).expanduser()
+            output_file = (
+                output_path
+                if output_path.suffix.lower() == ".txt"
+                else output_path / f"{input_path.stem}.txt"
+            )
+            converter.convert(str(input_path), str(output_file))
+            converter.create_classes_txt(
+                str(output_file.parent / settings.classes_filename)
+            )
+            return 0
+        logger.error("VOC input path does not exist: %s", input_path)
+        return 1
+    except (OSError, ValueError, ET.ParseError, yaml.YAMLError) as exc:
+        logger.error("VOC conversion failed: %s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "VOCToYOLOConverter",
+    "load_classes_from_txt",
+    "load_classes_from_yaml",
+    "main",
+]

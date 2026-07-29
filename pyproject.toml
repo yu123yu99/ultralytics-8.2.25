@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=65.5.1,<67.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,10 +7,13 @@ name = "yolov8-industrial"
 description = "Industrial YOLO training, inference, deployment, and operations platform"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
-dynamic = ["version", "dependencies"]
+dynamic = ["version", "dependencies", "optional-dependencies"]
 
 [project.gui-scripts]
 yolov8-industrial = "yolov8.gui.main:main"
+
+[project.scripts]
+yolov8 = "yolov8.cli:cli"
 
 [tool.setuptools]
 include-package-data = true
@@ -23,11 +26,16 @@ exclude = [
     "yolov8.test_assets*",
     "yolov8.test_data*",
     "yolov8.weights.hub*",
+    "yolov8.__pycache__*",
+    "yolov8*.__pycache__*",
 ]
 
 [tool.setuptools.dynamic]
 version = { attr = "yolov8.version.__version__" }
 dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.dynamic.optional-dependencies]
+gui = { file = ["requirements-gui.txt"] }
 
 [tool.setuptools.package-data]
 yolov8 = [
@@ -43,6 +51,8 @@ yolov8 = [
     "deployment/package/*.txt",
     "deployment/package/configs/*.yaml",
     "gui/styles/*.qss",
+    "weights/_model_library_meta.json",
+    "weights/yolov8n.pt",
 ]
 
 [tool.black]

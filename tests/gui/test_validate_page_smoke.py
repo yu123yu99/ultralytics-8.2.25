@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,6 +7,7 @@ from PySide6.QtCore import Qt
 from yolov8.gui.widgets import validate_page as validate_page_module
 from yolov8.gui.widgets import validate_page_helpers as validate_helpers_module
 from yolov8.gui.widgets import validate_page_run as validate_page_run_module
+from yolov8.core.hard_example_export import ValidationImageSample
 from yolov8.utils.common import path as path_module
 from yolov8.utils.yolo_legacy_runtime import LegacyRuntimeInfo, LegacyValResult
 
@@ -214,6 +216,87 @@ def test_validate_page_hard_export_requires_ultralytics_detection_profile(qtbot)
     assert page._can_export_hard_examples() is True
 
 
+def test_hard_export_reports_partial_result_without_false_success(
+    qtbot, monkeypatch, tmp_path
+):
+    del qtbot
+    import ultralytics
+
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    images.mkdir()
+    labels.mkdir()
+    good_image = images / "good.jpg"
+    bad_image = images / "bad.jpg"
+    good_image.write_bytes(b"good")
+    bad_image.write_bytes(b"bad")
+    good_label = labels / "good.txt"
+    bad_label = labels / "bad.txt"
+    good_label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    bad_label.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    samples = [
+        ValidationImageSample(bad_image, bad_label, Path("bad.jpg")),
+        ValidationImageSample(good_image, good_label, Path("good.jpg")),
+    ]
+
+    class _Model:
+        @staticmethod
+        def predict(*, source, **_kwargs):
+            if Path(source).name == "bad.jpg":
+                raise RuntimeError("decode failed")
+            return [SimpleNamespace(boxes=None, orig_shape=(100, 100))]
+
+    monkeypatch.setattr(
+        validate_helpers_module,
+        "resolve_validation_image_samples",
+        lambda _path: samples,
+    )
+    monkeypatch.setattr(
+        validate_helpers_module, "infer_model_family", lambda _path: "yolov8"
+    )
+    monkeypatch.setattr(
+        validate_helpers_module,
+        "resolve_validation_device",
+        lambda *_args: "cpu",
+    )
+    monkeypatch.setattr(ultralytics, "YOLO", lambda _path: _Model())
+
+    output_dir = tmp_path / "output"
+    partial: list[tuple[str, int, int, str]] = []
+    successes: list[tuple[str, int]] = []
+    errors: list[str] = []
+    thread = validate_helpers_module._MisDetectExportThread(
+        model_path="demo.pt",
+        data_config="data.yaml",
+        output_dir=str(output_dir),
+        iou_threshold=0.5,
+        conf_threshold=0.25,
+        max_export=0,
+    )
+    thread.partial_result.connect(
+        lambda output, count, failed, report: partial.append(
+            (output, count, failed, report)
+        )
+    )
+    thread.finished_ok.connect(
+        lambda output, count: successes.append((output, count))
+    )
+    thread.error_occurred.connect(errors.append)
+
+    thread.run()
+
+    assert successes == []
+    assert errors == []
+    assert partial and partial[0][1:3] == (1, 1)
+    report = json.loads(Path(partial[0][3]).read_text(encoding="utf-8"))
+    assert report["status"] == "partial"
+    assert report["processed_images"] == 1
+    assert report["failed_images"] == 1
+    assert report["failures"][0]["image"].endswith("bad.jpg")
+    assert (output_dir / "images" / "good.jpg").read_bytes() == b"good"
+    assert (output_dir / "labels" / "good.txt").is_file()
+
+
 def test_validate_thread_uses_validation_config(monkeypatch):
     class _DummyConfig:
         def get(self, key: str, default=None):
@@ -246,12 +329,75 @@ def test_validate_thread_uses_validation_config(monkeypatch):
     assert thread.workers == 3
 
 
+def test_validate_thread_reports_prestart_cancellation_separately():
+    thread = validate_helpers_module._ValidateThread(
+        model_path="weights/demo.pt",
+        data_config="data/demo.yaml",
+    )
+    cancelled = []
+    errors = []
+    thread.cancelled.connect(lambda: cancelled.append(True))
+    thread.error_occurred.connect(errors.append)
+
+    thread.request_stop()
+    thread.run()
+
+    assert cancelled == [True]
+    assert errors == []
+
+
+def test_validate_thread_cancels_modern_validation_at_batch_boundary(monkeypatch):
+    callbacks = {}
+
+    class _FakeModel:
+        def add_callback(self, event_name, callback):
+            callbacks[event_name] = callback
+
+        def val(self, **_kwargs):
+            thread.request_stop()
+            callbacks["on_val_batch_start"](self)
+            raise AssertionError("cancel callback must stop validation")
+
+    profile = SimpleNamespace(
+        supports_val=True,
+        task_type="detect",
+        task_label="目标检测",
+        family="yolov8",
+        version="YOLOv8",
+        loader_name="YOLO",
+    )
+    monkeypatch.setattr(validate_helpers_module, "infer_model_family", lambda _path: "yolov8")
+    monkeypatch.setattr(validate_helpers_module, "infer_model_task_type", lambda _path: "detect")
+    monkeypatch.setattr(
+        validate_helpers_module,
+        "load_yolo_family_model",
+        lambda _path: (_FakeModel(), profile),
+    )
+    thread = validate_helpers_module._ValidateThread(
+        model_path="weights/demo.pt",
+        data_config="data/demo.yaml",
+    )
+    cancelled = []
+    results = []
+    errors = []
+    thread.cancelled.connect(lambda: cancelled.append(True))
+    thread.result_ready.connect(results.append)
+    thread.error_occurred.connect(errors.append)
+
+    thread.run()
+
+    assert cancelled == [True]
+    assert results == []
+    assert errors == []
+
+
 def test_validate_page_start_lets_thread_resolve_config_imgsz(qtbot, monkeypatch):
     class _DummyThread:
         def __init__(self, **kwargs):
             captured.update(kwargs)
             self.progress_changed = SimpleNamespace(connect=lambda *_args, **_kwargs: None)
             self.result_ready = SimpleNamespace(connect=lambda *_args, **_kwargs: None)
+            self.cancelled = SimpleNamespace(connect=lambda *_args, **_kwargs: None)
             self.error_occurred = SimpleNamespace(connect=lambda *_args, **_kwargs: None)
             self.finished = SimpleNamespace(connect=lambda *_args, **_kwargs: None)
 
@@ -285,6 +431,30 @@ def test_validate_page_start_lets_thread_resolve_config_imgsz(qtbot, monkeypatch
     assert captured["data_config"] == "data/demo.yaml"
     assert "imgsz" not in captured
     assert captured["started"] is True
+
+
+def test_validate_page_running_validation_button_requests_stop(qtbot):
+    class _Worker:
+        requested = False
+
+        @staticmethod
+        def isRunning():
+            return True
+
+        def request_stop(self):
+            self.requested = True
+
+    page = validate_page_module.ValidatePage()
+    qtbot.addWidget(page)
+    worker = _Worker()
+    page._thread = worker
+
+    page._on_start()
+
+    assert worker.requested is True
+    assert page._btn_val.isEnabled() is False
+    assert page._btn_val.text() == "正在停止..."
+    assert "当前验证批次" in page._progress_msg.text()
 
 
 def test_validate_page_support_matrix_visible(qtbot, monkeypatch):

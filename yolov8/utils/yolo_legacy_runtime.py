@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Compatibility facade for legacy YOLO runtimes."""
+# Split runtime modules resolve testable command and runner hooks from this module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import shutil

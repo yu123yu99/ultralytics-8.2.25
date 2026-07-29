@@ -3,9 +3,8 @@
 协调各个专门的设备检测器,提供统一的检测接口
 """
 import logging
-from typing import Dict, Any, Optional
+from typing import ClassVar, Dict, Any, Optional
 
-from .base import BaseDeviceDetector
 from .jetson_detector import JetsonDetector
 from .raspberry_detector import RaspberryDetector
 from .gpu_detector import GPUDetector
@@ -18,7 +17,7 @@ class DeviceDetector:
     自动检测设备类型并返回详细信息
     """
     
-    DEVICE_TYPES = {
+    DEVICE_TYPES: ClassVar[dict[str, str]] = {
         "jetson": "NVIDIA Jetson 设备 (推荐TensorRT)",
         "raspberry": "树莓派设备 (推荐ONNX)",
         "x86": "x86边缘设备 (推荐OpenVINO)",

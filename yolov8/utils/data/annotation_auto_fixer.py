@@ -6,7 +6,6 @@
 """
 
 import cv2
-import numpy as np
 from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
 import logging
@@ -98,10 +97,12 @@ class AnnotationAutoFixer:
             raise FileNotFoundError(f"标签目录不存在: {labels_dir}")
 
         # 加载类别
-        classes = []
+        class_count = None
         if classes_file and Path(classes_file).exists():
             with open(classes_file, "r", encoding="utf-8") as f:
                 classes = [line.strip() for line in f if line.strip()]
+            if classes:
+                class_count = len(classes)
 
         # 创建备份
         if self.backup:
@@ -133,10 +134,17 @@ class AnnotationAutoFixer:
             annotations = self._read_yolo_label(label_file)
 
             # 修复标注
-            fixed_annotations, errors = self._fix_annotation_file(annotations, w, h, fix_types)
+            fixed_annotations, errors = self._fix_annotation_file(
+                annotations,
+                w,
+                h,
+                fix_types,
+                class_count=class_count,
+            )
 
             if errors:
                 result.errors_found += len(errors)
+                self._total_errors_found += len(errors)
                 result.warnings.extend(errors)
 
             # 如果有修复，保存文件
@@ -172,11 +180,11 @@ class AnnotationAutoFixer:
         try:
             with open(label_file, "r", encoding="utf-8") as f:
                 for line in f:
-                    line = line.strip()
-                    if not line:
+                    stripped_line = line.strip()
+                    if not stripped_line:
                         continue
 
-                    parts = line.split()
+                    parts = stripped_line.split()
                     if len(parts) != 5:
                         continue
 
@@ -212,6 +220,7 @@ class AnnotationAutoFixer:
         img_width: int,
         img_height: int,
         fix_types: Optional[List[str]] = None,
+        class_count: Optional[int] = None,
     ) -> Tuple[List[Tuple[int, float, float, float, float]], List[str]]:
         """
         修复单个标注文件
@@ -260,6 +269,10 @@ class AnnotationAutoFixer:
 
             # 检查有效性
             if "invalid" in fix_types:
+                if class_id < 0 or (class_count is not None and class_id >= class_count):
+                    valid_max = class_count - 1 if class_count is not None else "∞"
+                    errors.append(f"无效的类别 ID: class_id={class_id}, 有效范围=0..{valid_max}")
+                    continue
                 if not (0 <= x_center <= 1 and 0 <= y_center <= 1 and 0 < width <= 1 and 0 < height <= 1):
                     errors.append(f"无效的标注值: x={x_center}, y={y_center}, w={width}, h={height}")
                     continue

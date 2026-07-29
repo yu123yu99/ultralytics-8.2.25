@@ -31,11 +31,20 @@ from yolov8.optimization.export_request import (
     SUPPORTED_EXPORT_FORMATS,
     precision_capabilities,
 )
+from yolov8.gui.widgets.background_thread_lifecycle import (
+    delete_thread_later,
+    request_thread_stop,
+    shutdown_thread,
+    thread_is_running,
+)
+from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 
 
 class ModelOptimizerThread(QThread):
     finished_signal = Signal(str)
     failed_signal = Signal(str)
+    cancelled_signal = Signal()
 
     def __init__(
         self,
@@ -44,16 +53,23 @@ class ModelOptimizerThread(QThread):
         use_int8: bool,
         use_fp16: bool,
         optimize_func: Callable[..., Any] | None = None,
+        parent=None,
     ) -> None:
-        super().__init__()
+        super().__init__(parent)
         self.model_path = model_path
         self.export_format = export_format
         self.use_int8 = use_int8
         self.use_fp16 = use_fp16
         self._optimize_func = optimize_func
 
+    def request_stop(self) -> None:
+        self.requestInterruption()
+
     def run(self) -> None:  # pragma: no cover
         try:
+            if self.isInterruptionRequested():
+                self.cancelled_signal.emit()
+                return
             optimize_model = self._optimize_func
             if optimize_model is None:
                 from yolov8.model_optimizer import optimize_model
@@ -64,9 +80,15 @@ class ModelOptimizerThread(QThread):
                 int8=self.use_int8,
                 fp16=self.use_fp16,
             )
-            self.finished_signal.emit(str(result))
+            if self.isInterruptionRequested():
+                self.cancelled_signal.emit()
+            else:
+                self.finished_signal.emit(str(result))
         except Exception as exc:
-            self.failed_signal.emit(str(exc))
+            if self.isInterruptionRequested():
+                self.cancelled_signal.emit()
+            else:
+                self.failed_signal.emit(str(exc))
 
 
 class ModelOptimizerDialog(QDialog):
@@ -104,6 +126,7 @@ class ModelOptimizerDialog(QDialog):
         browse_row.addWidget(self.model_path_edit)
 
         browse_button = QPushButton("浏览", self)
+        browse_button.setObjectName("BtnSecondary")
         browse_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
         )
@@ -124,17 +147,31 @@ class ModelOptimizerDialog(QDialog):
         button_row.addStretch()
 
         self.optimize_button = QPushButton("开始优化", self)
+        self.optimize_button.setObjectName("BtnPrimary")
         self.optimize_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
         )
         self.optimize_button.clicked.connect(self.start_optimization)
+        apply_action_button_metrics(self.optimize_button)
         button_row.addWidget(self.optimize_button)
 
+        self.cancel_button = QPushButton("取消优化", self)
+        self.cancel_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop)
+        )
+        self.cancel_button.setObjectName("BtnWarning")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_optimization)
+        apply_action_button_metrics(self.cancel_button)
+        button_row.addWidget(self.cancel_button)
+
         self.close_button = QPushButton("关闭", self)
+        self.close_button.setObjectName("BtnSecondary")
         self.close_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DialogCloseButton)
         )
         self.close_button.clicked.connect(self.close)
+        apply_action_button_metrics(self.close_button)
         button_row.addWidget(self.close_button)
         layout.addLayout(button_row)
 
@@ -175,9 +212,11 @@ class ModelOptimizerDialog(QDialog):
             export_format=request.export_format,
             use_int8=request.int8,
             use_fp16=request.fp16,
+            parent=self,
         )
         self.process_thread.finished_signal.connect(self._on_optimization_finished)
         self.process_thread.failed_signal.connect(self._on_optimization_failed)
+        self.process_thread.cancelled_signal.connect(self._on_optimization_cancelled)
         self.process_thread.finished.connect(self._on_thread_finished)
         self._set_running_state(True)
         self.process_thread.start()
@@ -191,12 +230,21 @@ class ModelOptimizerDialog(QDialog):
         self.status_label.setText("优化失败，请检查模型、格式和运行环境")
         QMessageBox.warning(self, "优化失败", error_message or "模型优化未成功完成。")
 
+    def cancel_optimization(self) -> None:
+        if not thread_is_running(self.process_thread):
+            return
+        request_thread_stop(self.process_thread)
+        self.cancel_button.setEnabled(False)
+        self.status_label.setText("正在取消，等待当前导出步骤结束...")
+
+    def _on_optimization_cancelled(self) -> None:
+        self.status_label.setText("模型优化已取消。")
+
     def _on_thread_finished(self) -> None:
         thread = self.process_thread
         self.process_thread = None
         self._set_running_state(False)
-        if thread is not None:
-            thread.deleteLater()
+        delete_thread_later(thread)
 
     def _set_running_state(self, running: bool) -> None:
         self.model_path_edit.setEnabled(not running)
@@ -208,6 +256,8 @@ class ModelOptimizerDialog(QDialog):
         )
         self.fp16_checkbox.setEnabled(not running)
         self.optimize_button.setEnabled(not running)
+        self.cancel_button.setEnabled(running)
+        self.close_button.setEnabled(True)
         self.progress_bar.setVisible(running)
         if running:
             self.status_label.setText("正在导出并校验模型产物...")
@@ -229,13 +279,41 @@ class ModelOptimizerDialog(QDialog):
             self.int8_checkbox.setChecked(False)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.process_thread is not None and self.process_thread.isRunning():
+        if not self.shutdown_background_tasks():
             QMessageBox.information(
-                self, "优化进行中", "模型导出完成前不能关闭此窗口。"
+                self,
+                "优化进行中",
+                "当前导出步骤仍在停止，请稍后再次关闭。",
             )
             event.ignore()
             return
         super().closeEvent(event)
+
+    def reject(self) -> None:
+        if not self.shutdown_background_tasks():
+            QMessageBox.information(
+                self,
+                "优化进行中",
+                "当前导出步骤仍在停止，请稍后再次关闭。",
+            )
+            return
+        super().reject()
+
+    def shutdown_background_tasks(self, timeout_ms: int | None = None) -> bool:
+        thread = self.process_thread
+        if thread is None:
+            return True
+        if timeout_ms is None:
+            timeout_ms = get_gui_int_default(
+                "model_optimizer_dialog.background_thread_shutdown_timeout_ms"
+            )
+        if not shutdown_thread(thread, timeout_ms):
+            return False
+        if self.process_thread is thread:
+            self.process_thread = None
+        delete_thread_later(thread)
+        self._set_running_state(False)
+        return True
 
 
 __all__ = ["ModelOptimizerDialog", "ModelOptimizerThread"]

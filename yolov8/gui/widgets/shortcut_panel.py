@@ -8,8 +8,9 @@
 """
 from __future__ import annotations
 
+from typing import ClassVar
+
 from PySide6.QtCore    import Qt, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui     import QKeySequence
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
     QGridLayout, QPushButton, QGraphicsOpacityEffect, QWidget
@@ -27,7 +28,7 @@ class ShortcutPanel(QFrame):
     """
 
     # 快捷键列表：(按键描述, 功能说明)
-    _SHORTCUTS: list[tuple[str, str]] = [
+    _SHORTCUTS: ClassVar[list[tuple[str, str]]] = [
         ("Space",    "开始 / 停止推理"),
         ("F  /  F11","全屏 / 退出全屏"),
         ("S",        "截取当前帧并保存"),

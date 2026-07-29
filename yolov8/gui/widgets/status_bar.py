@@ -6,18 +6,25 @@
 显示当前运行状态（彩色指示点）、FPS（含小趋势折线图）、检测数量、
 实时显存占用、当前时间。
 """
+
 from __future__ import annotations
 
 import datetime
 from collections import deque
 
-from PySide6.QtCore    import Qt, QTimer, QPropertyAnimation, QEasingCurve, Property
-from PySide6.QtGui     import QPainter, QPen, QColor, QPalette
+from PySide6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve, Property
+from PySide6.QtGui import QPainter, QPen, QColor, QPalette
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSpacerItem, QSizePolicy, QWidget,
-    QGraphicsOpacityEffect
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSpacerItem,
+    QSizePolicy,
+    QWidget,
+    QGraphicsOpacityEffect,
 )
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.version import __version__
 
 
 def get_gui_int_default(key: str) -> int:
@@ -66,9 +73,9 @@ class _FpsTrend(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         w, h = self.width(), self.height()
-        data  = list(self._data)
-        n     = len(data)
-        peak  = max(data) or 1.0
+        data = list(self._data)
+        n = len(data)
+        peak = max(data) or 1.0
 
         # 背景
         palette = self.palette()
@@ -90,8 +97,7 @@ class _FpsTrend(QWidget):
         painter.setPen(pen)
 
         pts = [
-            (int(i / (n - 1) * (w - 1)),
-             int((1 - v / peak) * (h - 2)) + 1)
+            (int(i / (n - 1) * (w - 1)), int((1 - v / peak) * (h - 2)) + 1)
             for i, v in enumerate(data)
         ]
         for i in range(len(pts) - 1):
@@ -158,8 +164,8 @@ class StatusBarWidget(QFrame):
         )
 
         # 版本标识
-        ver = self._make_pill("YOLO 视觉中枢  v1.0.0")
-        layout.addWidget(ver)
+        self._version_label = self._make_pill(f"YOLO 视觉中枢  v{__version__}")
+        layout.addWidget(self._version_label)
 
         # 实时时钟
         self._clock_label = self._make_pill("")
@@ -187,7 +193,7 @@ class StatusBarWidget(QFrame):
 
     def update_stats(self, stats: dict) -> None:
         """更新 FPS、检测数量、趋势图、显存。"""
-        fps   = stats.get("fps",   0.0)
+        fps = stats.get("fps", 0.0)
         count = stats.get("count", 0)
 
         self._fps_label.setText(f"FPS: {fps:.1f}")
@@ -198,7 +204,11 @@ class StatusBarWidget(QFrame):
         vram = stats.get("vram_pct")
         if vram is not None:
             warning, danger = self._vram_thresholds
-            status = "danger" if vram >= danger else ("warning" if vram >= warning else "normal")
+            status = (
+                "danger"
+                if vram >= danger
+                else ("warning" if vram >= warning else "normal")
+            )
             self._vram_label.setProperty("status", status)
             self._vram_label.setText(f"显存: {vram}%")
         else:
@@ -232,7 +242,10 @@ class StatusBarWidget(QFrame):
     def _start_dot_pulse(self) -> None:
         """对状态点启动 1.2s 正弦脉冲动画。"""
         # [稳定性] 如果动画正在运行，则无需重复启动
-        if self._dot_anim and self._dot_anim.state() == QPropertyAnimation.State.Running:
+        if (
+            self._dot_anim
+            and self._dot_anim.state() == QPropertyAnimation.State.Running
+        ):
             return
 
         # 如果已有动画但未运行，则重新启动

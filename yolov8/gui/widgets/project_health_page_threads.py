@@ -4,13 +4,17 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from yolov8.gui.widgets.project_health_page_helpers import collect_field_diagnostics
+from yolov8.gui.widgets.project_health_page_helpers import (
+    collect_field_diagnostics,
+    collect_project_health,
+)
 from yolov8.gui.widgets.project_health_page_installers import install_depth_model
 from yolov8.utils.model_artifacts import archive_historical_training_models
 from yolov8.utils.yolo_ecosystem_capability_smoke import run_all_ecosystem_capability_smokes
@@ -20,6 +24,7 @@ logger = logging.getLogger(__name__)
 _install_depth_model = install_depth_model
 _archive_historical_training_models = archive_historical_training_models
 _collect_field_diagnostics = collect_field_diagnostics
+_collect_project_health = collect_project_health
 _run_all_ecosystem_capability_smokes = run_all_ecosystem_capability_smokes
 
 
@@ -32,6 +37,48 @@ def _project_health_facade():
 
 def _project_health_callable(name: str, fallback):
     return getattr(_project_health_facade(), name, fallback)
+
+
+class _ProjectHealthRefreshThread(QThread):
+    """Collect project health results without blocking the GUI event loop."""
+
+    check_done = Signal(object)
+    check_failed = Signal(str)
+
+    def __init__(self, project_root: Path | None, parent=None) -> None:
+        super().__init__(parent)
+        self._project_root = project_root
+
+    def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
+        try:
+            collector = _project_health_callable(
+                "collect_project_health", _collect_project_health
+            )
+            try:
+                supports_cancellation = (
+                    "stop_requested"
+                    in inspect.signature(collector).parameters
+                )
+            except (TypeError, ValueError):
+                supports_cancellation = False
+            if supports_cancellation:
+                results = collector(
+                    self._project_root,
+                    stop_requested=self.isInterruptionRequested,
+                )
+            else:
+                results = collector(self._project_root)
+        except Exception as exc:
+            if self.isInterruptionRequested():
+                return
+            logger.exception("项目健康检查线程异常")
+            self.check_failed.emit(str(exc))
+            return
+        if self.isInterruptionRequested():
+            return
+        self.check_done.emit(results)
 
 
 class _DepthModelInstallThread(QThread):

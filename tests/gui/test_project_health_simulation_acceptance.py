@@ -3,8 +3,12 @@ from pathlib import Path
 
 from yolov8.gui.widgets import project_health_page as health_page_module
 from yolov8.gui.widgets import project_health_page_helpers as health_helpers_module
-from yolov8.gui.widgets.project_health_page_simulation_worker import _SimulationAcceptanceThread
-from yolov8.gui.widgets import project_health_page_simulation_presenter as simulation_presenter
+from yolov8.gui.widgets.project_health_page_simulation_worker import (
+    _SimulationAcceptanceThread,
+)
+from yolov8.gui.widgets import (
+    project_health_page_simulation_presenter as simulation_presenter,
+)
 from yolov8.simulation.acceptance import (
     AcceptanceExecutionResult,
     AcceptanceExecutionSettings,
@@ -22,28 +26,43 @@ def _health_results():
 
 
 def _make_page(qtbot, monkeypatch):
-    monkeypatch.setattr(health_page_module, "collect_project_health", lambda project_root=None: _health_results())
-    monkeypatch.setattr(health_page_module, "find_missing_config_paths", lambda project_root=None: [])
-    monkeypatch.setattr(health_page_module, "list_field_acceptance_reports", lambda project_root=None: [])
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _health_results(),
+    )
+    monkeypatch.setattr(
+        health_page_module, "find_missing_config_paths", lambda project_root=None: []
+    )
+    monkeypatch.setattr(
+        health_page_module,
+        "list_field_acceptance_reports",
+        lambda project_root=None: [],
+    )
     page = health_page_module.ProjectHealthPage(project_root=PROJECT_ROOT)
     qtbot.addWidget(page)
     return page
 
 
-def test_simulation_acceptance_tab_renders_all_suites_and_retained_targets(qtbot, monkeypatch):
+def test_simulation_acceptance_tab_renders_all_suites_and_retained_targets(
+    qtbot, monkeypatch
+):
     page = _make_page(qtbot, monkeypatch)
 
     assert page._diagnostic_tabs.tabText(2) == "无硬件验收"
-    assert page._simulation_table.rowCount() == 12
-    assert page._simulation_gap_table.rowCount() == 3
-    assert page._simulation_suite_combo.count() == 12
+    assert page._simulation_table.rowCount() == 13
+    assert page._simulation_gap_table.rowCount() == 2
+    assert page._simulation_suite_combo.count() == 13
     assert page._simulation_table.item(0, 0).text() == "export_deploy"
-    assert page._simulation_table.item(0, 3).text() == "15"
+    assert page._simulation_table.item(0, 3).text() == "16"
+    assert page._simulation_suite_combo.findData("ppyoloe_end_to_end") >= 0
     assert page._simulation_run_all_btn.icon().isNull() is False
     assert page._simulation_cancel_btn.isEnabled() is False
 
 
-def test_installed_runtime_shows_source_workspace_boundary_as_warning(qtbot, monkeypatch, tmp_path):
+def test_installed_runtime_shows_source_workspace_boundary_as_warning(
+    qtbot, monkeypatch, tmp_path
+):
     missing_profile = tmp_path / "config" / "simulation_acceptance.yaml"
     monkeypatch.setattr(
         simulation_presenter,
@@ -54,9 +73,19 @@ def test_installed_runtime_shows_source_workspace_boundary_as_warning(qtbot, mon
             package_project_root=tmp_path / "site-packages",
         ),
     )
-    monkeypatch.setattr(health_page_module, "collect_project_health", lambda project_root=None: _health_results())
-    monkeypatch.setattr(health_page_module, "find_missing_config_paths", lambda project_root=None: [])
-    monkeypatch.setattr(health_page_module, "list_field_acceptance_reports", lambda project_root=None: [])
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _health_results(),
+    )
+    monkeypatch.setattr(
+        health_page_module, "find_missing_config_paths", lambda project_root=None: []
+    )
+    monkeypatch.setattr(
+        health_page_module,
+        "list_field_acceptance_reports",
+        lambda project_root=None: [],
+    )
 
     page = health_page_module.ProjectHealthPage()
     qtbot.addWidget(page)
@@ -72,13 +101,55 @@ def test_installed_runtime_shows_source_workspace_boundary_as_warning(qtbot, mon
     assert page._simulation_panel.maximumHeight() == 110
 
 
+def test_explicit_non_source_root_skips_missing_profile_loader(
+    qtbot,
+    monkeypatch,
+    tmp_path,
+    caplog,
+):
+    monkeypatch.setattr(
+        health_page_module,
+        "collect_project_health",
+        lambda project_root=None: _health_results(),
+    )
+    monkeypatch.setattr(
+        health_page_module,
+        "find_missing_config_paths",
+        lambda project_root=None: [],
+    )
+    monkeypatch.setattr(
+        health_page_module,
+        "list_field_acceptance_reports",
+        lambda project_root=None: [],
+    )
+    monkeypatch.setattr(
+        health_page_module,
+        "load_simulation_acceptance_profile",
+        lambda _path: (_ for _ in ()).throw(
+            AssertionError("missing non-source profile must not be loaded")
+        ),
+    )
+
+    page = health_page_module.ProjectHealthPage(project_root=tmp_path)
+    qtbot.addWidget(page)
+
+    assert page._simulation_profile is None
+    assert page._simulation_profile_source_required is True
+    assert page._simulation_summary_lbl.objectName() == "StatusWarningLabel"
+    assert not any(
+        "无硬件验收配置加载失败" in record.getMessage() for record in caplog.records
+    )
+
+
 def test_simulation_preflight_updates_each_suite_state(qtbot, monkeypatch):
     page = _make_page(qtbot, monkeypatch)
     results = tuple(
         SuitePreflight(
             suite_id=suite.suite_id,
             available=suite.suite_id != "plugin_tts",
-            issues=() if suite.suite_id != "plugin_tts" else ("missing module: pyttsx3",),
+            issues=()
+            if suite.suite_id != "plugin_tts"
+            else ("missing module: pyttsx3",),
         )
         for suite in page._simulation_profile.suites
     )
@@ -87,7 +158,7 @@ def test_simulation_preflight_updates_each_suite_state(qtbot, monkeypatch):
 
     assert page._simulation_suite_states["export_deploy"]["preflight"] == "就绪"
     assert page._simulation_suite_states["plugin_tts"]["preflight"] == "阻塞"
-    assert "11/12 套就绪" in page._simulation_summary_lbl.text()
+    assert "12/13 套就绪" in page._simulation_summary_lbl.text()
     assert "missing module: pyttsx3" in page._simulation_output_text.toPlainText()
 
 
@@ -144,10 +215,17 @@ def test_selected_suite_run_is_non_blocking_and_cancellable(qtbot, monkeypatch):
     page._on_simulation_thread_finished()
 
 
-def test_simulation_execution_result_updates_junit_summary_and_output(qtbot, monkeypatch, tmp_path):
+def test_simulation_execution_result_updates_junit_summary_and_output(
+    qtbot, monkeypatch, tmp_path
+):
     page = _make_page(qtbot, monkeypatch)
-    preflight = tuple(SuitePreflight(suite.suite_id, True, ()) for suite in page._simulation_profile.suites)
-    junit = JUnitSummary(tests=30, failures=0, errors=0, skipped=0, duration_seconds=12.5)
+    preflight = tuple(
+        SuitePreflight(suite.suite_id, True, ())
+        for suite in page._simulation_profile.suites
+    )
+    junit = JUnitSummary(
+        tests=30, failures=0, errors=0, skipped=0, duration_seconds=12.5
+    )
     report_path = tmp_path / "junit.xml"
     acceptance = AcceptanceRunResult(
         returncode=0,
@@ -157,7 +235,9 @@ def test_simulation_execution_result_updates_junit_summary_and_output(qtbot, mon
         preflight=preflight,
         successful=True,
     )
-    page._simulation_active_suite_ids = tuple(suite.suite_id for suite in page._simulation_profile.suites)
+    page._simulation_active_suite_ids = tuple(
+        suite.suite_id for suite in page._simulation_profile.suites
+    )
 
     page._on_simulation_execution_done(
         AcceptanceExecutionResult(
@@ -168,14 +248,18 @@ def test_simulation_execution_result_updates_junit_summary_and_output(qtbot, mon
         )
     )
 
-    assert all(state["run"] == "通过" for state in page._simulation_suite_states.values())
+    assert all(
+        state["run"] == "通过" for state in page._simulation_suite_states.values()
+    )
     assert "30 个用例" in page._simulation_summary_lbl.text()
     assert "耗时 12.5 秒" in page._simulation_summary_lbl.text()
     assert "30 passed" in page._simulation_output_text.toPlainText()
     assert str(report_path) in page._simulation_output_text.toPlainText()
 
 
-def test_simulation_report_directory_uses_selected_or_aggregate_junit(qtbot, monkeypatch, tmp_path):
+def test_simulation_report_directory_uses_selected_or_aggregate_junit(
+    qtbot, monkeypatch, tmp_path
+):
     page = _make_page(qtbot, monkeypatch)
     pytest_settings = replace(page._simulation_profile.pytest, junit_xml="junit.xml")
     page._simulation_profile = replace(
@@ -198,7 +282,9 @@ def test_simulation_report_directory_uses_selected_or_aggregate_junit(qtbot, mon
     assert "已打开验收报告目录" in page._simulation_summary_lbl.text()
 
 
-def test_project_health_shutdown_requests_simulation_process_cleanup(qtbot, monkeypatch):
+def test_project_health_shutdown_requests_simulation_process_cleanup(
+    qtbot, monkeypatch
+):
     page = _make_page(qtbot, monkeypatch)
 
     class Thread:

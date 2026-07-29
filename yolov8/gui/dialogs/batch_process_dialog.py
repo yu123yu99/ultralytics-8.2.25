@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -22,6 +23,11 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.gui.widgets.background_thread_lifecycle import (
+    delete_thread_later,
+    shutdown_thread,
+)
+from yolov8.gui.widgets.gui_defaults import get_gui_int_default
 from yolov8.utils.media_sources import IMAGE_EXTENSIONS, iter_image_files, result_image_path
 from yolov8.utils.yolo_family_adapter import load_yolo_family_model
 
@@ -32,6 +38,7 @@ class BatchProcessThread(QThread):
     failed_signal = Signal(str)
     file_finished = Signal(str, str)
     summary_ready = Signal(dict)
+    cancelled_signal = Signal(dict)
 
     def __init__(
         self,
@@ -39,8 +46,9 @@ class BatchProcessThread(QThread):
         files: list[str],
         output_dir: str,
         source_root: str | None = None,
+        parent=None,
     ) -> None:
-        super().__init__()
+        super().__init__(parent)
         self.model_path = model_path
         self.files = files
         self.output_dir = output_dir
@@ -48,6 +56,19 @@ class BatchProcessThread(QThread):
         self.outputs: list[str] = []
         self.failures: list[dict[str, str]] = []
         self._config = GUIConfigManager()
+
+    def request_stop(self) -> None:
+        self.requestInterruption()
+
+    def _summary(self, *, cancelled: bool) -> dict:
+        return {
+            "processed": len(self.outputs),
+            "failed": len(self.failures),
+            "outputs": list(self.outputs),
+            "failures": list(self.failures),
+            "output_dir": str(self.output_dir),
+            "cancelled": cancelled,
+        }
 
     def _predict_kwargs(self) -> dict:
         params = self._config.get_prediction_params()
@@ -85,6 +106,8 @@ class BatchProcessThread(QThread):
             predict_kwargs = self._predict_kwargs()
             total = max(len(self.files), 1)
             for index, file_path in enumerate(self.files, start=1):
+                if self.isInterruptionRequested():
+                    break
                 source = Path(file_path)
                 if not source.is_file() or source.suffix.lower() not in IMAGE_EXTENSIONS:
                     reason = "unsupported or missing image file"
@@ -103,19 +126,22 @@ class BatchProcessThread(QThread):
                     self.failures.append({"file": str(file_path), "error": str(exc)})
                     self.file_finished.emit(str(file_path), "")
                 self.progress_changed.emit(int(index / total * 100))
-            summary = {
-                "processed": len(self.outputs),
-                "failed": len(self.failures),
-                "outputs": list(self.outputs),
-                "failures": list(self.failures),
-                "output_dir": str(self.output_dir),
-            }
+            cancelled = self.isInterruptionRequested()
+            summary = self._summary(cancelled=cancelled)
             self.summary_ready.emit(summary)
+            if cancelled:
+                self.cancelled_signal.emit(summary)
+                return
             if self.failures and not self.outputs:
                 self.failed_signal.emit(self.failures[0]["error"])
             self.finished_signal.emit(len(self.outputs))
         except Exception as exc:
-            self.failed_signal.emit(str(exc))
+            if self.isInterruptionRequested():
+                summary = self._summary(cancelled=True)
+                self.summary_ready.emit(summary)
+                self.cancelled_signal.emit(summary)
+            else:
+                self.failed_signal.emit(str(exc))
 
 
 class BatchProcessDialog(QDialog):
@@ -161,13 +187,18 @@ class BatchProcessDialog(QDialog):
         add_button.clicked.connect(self._browse_files)
         button_row.addWidget(add_button)
 
-        start_button = QPushButton("开始处理", self)
-        start_button.clicked.connect(self.start_process)
-        button_row.addWidget(start_button)
+        self.start_button = QPushButton("开始处理", self)
+        self.start_button.clicked.connect(self.start_process)
+        button_row.addWidget(self.start_button)
 
-        close_button = QPushButton("关闭", self)
-        close_button.clicked.connect(self.close)
-        button_row.addWidget(close_button)
+        self.cancel_button = QPushButton("取消处理", self)
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_process)
+        button_row.addWidget(self.cancel_button)
+
+        self.close_button = QPushButton("关闭", self)
+        self.close_button.clicked.connect(self.close)
+        button_row.addWidget(self.close_button)
 
         layout.addLayout(button_row)
 
@@ -217,6 +248,8 @@ class BatchProcessDialog(QDialog):
         return [str(path) for path in iter_image_files(root, recursive=recursive)]
 
     def start_process(self) -> None:
+        if self.process_thread is not None and self.process_thread.isRunning():
+            return
         files = self._collect_files()
         if not self.model_path_edit.text().strip():
             QMessageBox.warning(self, "缺少模型", "请先选择模型文件。")
@@ -233,13 +266,26 @@ class BatchProcessDialog(QDialog):
             files=files,
             output_dir=self.output_dir_edit.text().strip(),
             source_root=self.source_dir_edit.text().strip(),
+            parent=self,
         )
+        self._set_running_state(True)
         self.process_thread.progress_changed.connect(self.progress_bar.setValue)
         self.process_thread.summary_ready.connect(self._on_process_summary)
         self.process_thread.finished_signal.connect(self._on_process_finished)
         self.process_thread.failed_signal.connect(self._on_process_failed)
+        self.process_thread.cancelled_signal.connect(self._on_process_cancelled)
+        self.process_thread.finished.connect(self._on_thread_finished)
+        self.process_thread.finished.connect(self.process_thread.deleteLater)
         if os.getenv("PYTEST_CURRENT_TEST") is None:
             self.process_thread.start()
+
+    def cancel_process(self) -> None:
+        thread = self.process_thread
+        if thread is None or not thread.isRunning():
+            return
+        thread.request_stop()
+        self.cancel_button.setEnabled(False)
+        self.progress_bar.setFormat("正在取消，等待当前图片处理完成...")
 
     def _on_process_summary(self, summary: dict) -> None:
         self._last_batch_summary = dict(summary or {})
@@ -255,6 +301,55 @@ class BatchProcessDialog(QDialog):
     def _on_process_failed(self, error_message: str) -> None:
         if os.getenv("PYTEST_CURRENT_TEST") is None:
             QMessageBox.warning(self, "处理失败", error_message or "批量处理未成功完成。")
+
+    def _on_process_cancelled(self, summary: dict) -> None:
+        self.progress_bar.setFormat(
+            "已取消：完成 %v%，保留已生成结果"
+        )
+        self.file_list.addItem(
+            "CANCELLED: "
+            f"已处理 {int(summary.get('processed', 0))}，"
+            f"失败 {int(summary.get('failed', 0))}"
+        )
+
+    def _on_thread_finished(self) -> None:
+        self.process_thread = None
+        self._set_running_state(False)
+
+    def _set_running_state(self, running: bool) -> None:
+        self.start_button.setEnabled(not running)
+        self.cancel_button.setEnabled(running)
+        self.close_button.setEnabled(True)
+        if running:
+            self.progress_bar.setFormat("%p%")
+
+    def shutdown_background_tasks(self, timeout_ms: int | None = None) -> bool:
+        thread = self.process_thread
+        if thread is None:
+            return True
+        if timeout_ms is None:
+            timeout_ms = get_gui_int_default(
+                "batch_process_dialog.background_thread_shutdown_timeout_ms"
+            )
+        if not shutdown_thread(thread, timeout_ms):
+            return False
+        if self.process_thread is thread:
+            self.process_thread = None
+        delete_thread_later(thread)
+        return True
+
+    def reject(self) -> None:
+        if not self.shutdown_background_tasks():
+            self.progress_bar.setFormat("任务仍在停止，请稍后再次关闭")
+            return
+        super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.shutdown_background_tasks():
+            self.progress_bar.setFormat("任务仍在停止，请稍后再次关闭")
+            event.ignore()
+            return
+        super().closeEvent(event)
 
 
 __all__ = ["BatchProcessDialog", "BatchProcessThread"]

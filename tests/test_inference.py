@@ -1,4 +1,7 @@
 """tests/test_inference.py — 由QA智能体维护"""
+import os
+from pathlib import Path
+from types import SimpleNamespace
 import pytest
 import numpy as np
 from unittest.mock import patch, MagicMock
@@ -19,6 +22,29 @@ def mock_cfg():
 
 
 class TestInferenceEngine:
+    def test_cpu_predict_restores_cuda_runtime_state(self, mock_cfg, monkeypatch):
+        import torch
+
+        from yolov8.core.inference.inference_engine import InferenceEngine
+
+        engine = InferenceEngine(mock_cfg)
+        mock_model = MagicMock()
+
+        def mutate_cuda_state(*_args, **_kwargs):
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+            torch.cuda._cached_device_count = 0
+            return []
+
+        mock_model.predict.side_effect = mutate_cuda_state
+        engine._model = mock_model
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+        monkeypatch.setattr(torch.cuda, "_cached_device_count", 1)
+
+        engine.predict(np.zeros((8, 8, 3), dtype=np.uint8))
+
+        assert os.environ["CUDA_VISIBLE_DEVICES"] == "0"
+        assert torch.cuda._cached_device_count == 1
+
     def test_predict_returns_list_of_dicts(self, mock_cfg):
         """predict() 的序列化返回值必须是被解耦的 List[Dict]，严禁漏出原始 torch.Tensor"""
         from yolov8.core.inference.inference_engine import InferenceEngine
@@ -66,20 +92,82 @@ class TestInferenceEngine:
             
         assert detections == [] or len(detections) == 0
 
-    def test_predict_auto_loads_model(self, mock_cfg):
-        """未显式地调用 engine.load_model() 时，predict() 若被调用通常要求提供防空指针兜底"""
+    def test_predict_normalizes_path_source_and_stream_generator(self, mock_cfg):
         from yolov8.core.inference.inference_engine import InferenceEngine
+
+        engine = InferenceEngine(mock_cfg)
+        model = MagicMock()
+        iteration_lock_states = []
+
+        def stream_results():
+            iteration_lock_states.append(engine._lock._is_owned())
+            yield SimpleNamespace(boxes=[], names={}, orig_shape=(480, 640))
+
+        model.predict.return_value = stream_results()
+        engine._model = model
+        source = Path("frame.jpg")
+
+        result = engine.predict(source, stream=True)
+
+        assert result.image_path == str(source)
+        assert (result.width, result.height) == (640, 480)
+        assert result.detections == []
+        assert iteration_lock_states == [True]
+
+    def test_predict_empty_stream_preserves_numpy_dimensions(self, mock_cfg):
+        from yolov8.core.inference.inference_engine import InferenceEngine
+
+        engine = InferenceEngine(mock_cfg)
+        model = MagicMock()
+        model.predict.return_value = iter(())
+        engine._model = model
+        source = np.zeros((12, 34, 3), dtype=np.uint8)
+
+        result = engine.predict(source, stream=True)
+
+        assert result.image_path == "numpy_array"
+        assert (result.width, result.height) == (34, 12)
+        assert result.detections == []
+
+    def test_auto_device_resolution_is_case_insensitive(self, mock_cfg, monkeypatch):
+        from yolov8.core.inference.inference_engine import InferenceEngine
+        from yolov8.utils import device_resolution
+
+        engine = InferenceEngine(mock_cfg)
+        monkeypatch.setattr(device_resolution, "torch_cuda_is_usable", lambda _torch: False)
+        assert engine._resolve_device(" AUTO ") == "cpu"
+
+        monkeypatch.setattr(device_resolution, "torch_cuda_is_usable", lambda _torch: True)
+        assert engine._resolve_device("Auto") == 0
+
+    def test_predict_auto_loads_model(self, mock_cfg):
+        """未显式加载模型时，predict() 必须先完成自动加载。"""
+        from yolov8.core.inference.inference_engine import InferenceEngine
+
         engine = InferenceEngine(mock_cfg)
         assert engine._model is None
-        
-        with patch.object(engine, 'load_model') as mock_load, \
-             patch.object(engine, '_model') as mock_model:
-            mock_empty_res = MagicMock()
-            mock_empty_res.boxes = []
-            mock_model.predict.return_value = [mock_empty_res]
-            # 虽然我们并不强制必定自动挂载，但如果由于没有初始化应该抛出自定义或阻断性异常 RuntimeError 而非空转
-            try:
-                engine.predict(np.zeros((640, 640, 3), dtype=np.uint8))
-            except RuntimeError:
-                pass
-            pass # 具体取决于系统架构，只要不产生段错误和幽灵进程就作算合格
+        model = MagicMock()
+        model.predict.return_value = [
+            SimpleNamespace(boxes=[], names={}, orig_shape=(8, 8))
+        ]
+
+        def load_model(_path=None):
+            engine._model = model
+
+        with patch.object(engine, "load_model", side_effect=load_model) as mocked_load:
+            result = engine.predict(np.zeros((8, 8, 3), dtype=np.uint8))
+
+        mocked_load.assert_called_once_with()
+        assert (result.width, result.height) == (8, 8)
+
+    def test_predict_propagates_auto_load_failure(self, mock_cfg):
+        from yolov8.core.inference.inference_engine import InferenceEngine
+
+        engine = InferenceEngine(mock_cfg)
+        with patch.object(
+            engine,
+            "load_model",
+            side_effect=RuntimeError("model unavailable"),
+        ):
+            with pytest.raises(RuntimeError, match="model unavailable"):
+                engine.predict(np.zeros((8, 8, 3), dtype=np.uint8))

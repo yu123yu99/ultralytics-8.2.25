@@ -78,7 +78,7 @@ def test_voice_assistant_defensive_pyside_imports():
         if original_module is not None:
             sys.modules[VOICE_MODULE] = original_module
         if original_attribute is not None:
-            setattr(plugins_package, "voice_assistant", original_attribute)
+            plugins_package.voice_assistant = original_attribute
         elif hasattr(plugins_package, "voice_assistant"):
             delattr(plugins_package, "voice_assistant")
 

@@ -7,17 +7,14 @@
 
 from collections import deque
 import cv2
-import os
 import time
 import logging
 import numpy as np
 from pathlib import Path
 from typing import Any, Optional
-from yolov8.utils.ai.vlm_reasoning import VLMReasoner
+from yolov8.utils.common.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
-
-from yolov8.utils.common.event_bus import event_bus
 
 
 class VisionBlackbox:
@@ -36,19 +33,28 @@ class VisionBlackbox:
     ):
         self.logger = logger_override or logger
         from yolov8.utils.common.env_config import get_config_manager
+
         self.cfg = cfg or get_config_manager()
 
         config_capacity = int(self._cfg_get("blackbox.capacity", 600))
-        config_output_dir = str(self._cfg_get("blackbox.output_dir", "blackbox_records"))
+        config_output_dir = str(
+            self._cfg_get("blackbox.output_dir", "blackbox_records")
+        )
         config_max_files = int(self._cfg_get("blackbox.max_files", 50))
         config_max_size_mb = float(self._cfg_get("blackbox.max_size_mb", 500.0))
 
         capacity_val = capacity if capacity is not None else config_capacity
-        self.buffer = deque(maxlen=capacity_val)  # 约 20-30 秒视频 (存储的是 JPEG 字节流)
-        self.output_dir = Path(output_dir if output_dir is not None else config_output_dir)
+        self.buffer = deque(
+            maxlen=capacity_val
+        )  # 约 20-30 秒视频 (存储的是 JPEG 字节流)
+        self.output_dir = Path(
+            output_dir if output_dir is not None else config_output_dir
+        )
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.max_files = max_files if max_files is not None else config_max_files
-        self.max_size_mb = max_size_mb if max_size_mb is not None else config_max_size_mb
+        self.max_size_mb = (
+            max_size_mb if max_size_mb is not None else config_max_size_mb
+        )
         # 懒加载 VLM 避免初始化负担
         self._vlm = None
         self.logger.info(
@@ -65,7 +71,8 @@ class VisionBlackbox:
         for candidate in (key, legacy_key):
             try:
                 value = self.cfg.get(candidate, self._MISSING)
-            except Exception:
+            except Exception as exc:
+                self.logger.debug("Vision blackbox config lookup failed for %s: %s", candidate, exc)
                 continue
             if value not in (self._MISSING, None, ""):
                 return value
@@ -90,10 +97,14 @@ class VisionBlackbox:
         try:
             jpeg_quality = int(self._cfg_get("blackbox.jpeg_quality", 80))
             # 压缩质量设定, 兼顾清晰度与体积
-            _, img_encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+            _, img_encoded = cv2.imencode(
+                ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality]
+            )
             self.buffer.append(img_encoded.tobytes())
         except Exception as e:
-            self.logger.debug("Vision blackbox frame encode failed: %s", e, exc_info=True)
+            self.logger.debug(
+                "Vision blackbox frame encode failed: %s", e, exc_info=True
+            )
 
     def record_encoded_frame(self, jpeg_bytes: bytes):
         """P8: SharedBuffer 优化 - 直接接收已压缩的字节流，消除二次压缩开销"""
@@ -109,7 +120,9 @@ class VisionBlackbox:
 
         import threading
 
-        t = threading.Thread(target=self._async_save_worker, args=(snapshot, reason), daemon=True)
+        t = threading.Thread(
+            target=self._async_save_worker, args=(snapshot, reason), daemon=True
+        )
         t.start()
         return "EXPORT_STARTED"
 
@@ -121,15 +134,20 @@ class VisionBlackbox:
             save_path = str(self.output_dir / filename)
 
             # 解码第一帧获取尺寸
-            first_frame = cv2.imdecode(np.frombuffer(snapshot[0], np.uint8), cv2.IMREAD_COLOR)
+            first_frame = cv2.imdecode(
+                np.frombuffer(snapshot[0], np.uint8), cv2.IMREAD_COLOR
+            )
             h, w = first_frame.shape[:2]
-            
+
             fps = float(self._cfg_get("blackbox.fps", 20.0))
 
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             out = cv2.VideoWriter(save_path, fourcc, fps, (w, h))
 
-            self.logger.info("[VisionBlackbox] Background exporting %s compressed frames", len(snapshot))
+            self.logger.info(
+                "[VisionBlackbox] Background exporting %s compressed frames",
+                len(snapshot),
+            )
             for frame_data in snapshot:
                 f = cv2.imdecode(np.frombuffer(frame_data, np.uint8), cv2.IMREAD_COLOR)
                 if f is not None:
@@ -147,9 +165,15 @@ class VisionBlackbox:
                     report = vlm.reason_scene(first_frame)
                     report_path = self.output_dir / f"{filename}.report.txt"
                     with open(report_path, "w", encoding="utf-8") as f:
-                        f.write(f"--- 异常回溯报告 ({timestamp}) ---\n触发原因: {reason}\n结论: {report}")
+                        f.write(
+                            f"--- 异常回溯报告 ({timestamp}) ---\n触发原因: {reason}\n结论: {report}"
+                        )
             except Exception as _e:
-                self.logger.debug("Vision blackbox VLM report generation failed: %s", _e, exc_info=True)
+                self.logger.debug(
+                    "Vision blackbox VLM report generation failed: %s",
+                    _e,
+                    exc_info=True,
+                )
             self.logger.info("[VisionBlackbox] Work completed: %s", save_path)
             self._clean_old_records()
         except Exception as e:
@@ -174,7 +198,7 @@ class VisionBlackbox:
                 total_size_mb = sum(f.stat().st_size for f in all_files) / (1024 * 1024)
                 if total_size_mb <= self.max_size_mb:
                     break
-                
+
                 # 如果超标了，再次获取最新的 mp4 列表并排序，删掉最旧的
                 mp4_files = list(self.output_dir.glob("blackbox_*.mp4"))
                 if not mp4_files:
@@ -192,44 +216,63 @@ class VisionBlackbox:
 
         except Exception as e:
             self.logger.debug("Vision blackbox cleanup failed: %s", e, exc_info=True)
-            event_bus.publish("FILE_OP", {
-                "action": "BLACKBOX_ERROR",
-                "status": "failed",
-                "message": f"Blackbox: Cleanup failed: {e}",
-                "params": {"error": str(e)}
-            }, sender="VisionBlackbox")
+            event_bus.publish(
+                "FILE_OP",
+                {
+                    "action": "BLACKBOX_ERROR",
+                    "status": "failed",
+                    "message": f"Blackbox: Cleanup failed: {e}",
+                    "params": {"error": str(e)},
+                },
+                sender="VisionBlackbox",
+            )
 
     def _delete_record_pair(self, mp4_path: Path):
         """安全地删除视频及其可能对应的报告文件"""
         try:
             if mp4_path.exists():
                 mp4_path.unlink()
-                self.logger.info("[VisionBlackbox] Deleted old video: %s", mp4_path.name)
-                event_bus.publish("FILE_OP", {
-                    "action": "BLACKBOX_CLEANUP",
-                    "status": "success",
-                    "message": f"Blackbox: Deleted old video {mp4_path.name} to free disk space.",
-                    "params": {"deleted_file": mp4_path.name, "type": "video"}
-                }, sender="VisionBlackbox")
-            
+                self.logger.info(
+                    "[VisionBlackbox] Deleted old video: %s", mp4_path.name
+                )
+                event_bus.publish(
+                    "FILE_OP",
+                    {
+                        "action": "BLACKBOX_CLEANUP",
+                        "status": "success",
+                        "message": f"Blackbox: Deleted old video {mp4_path.name} to free disk space.",
+                        "params": {"deleted_file": mp4_path.name, "type": "video"},
+                    },
+                    sender="VisionBlackbox",
+                )
+
             # 尝试删除对应的 report.txt
             report_path = mp4_path.with_name(f"{mp4_path.name}.report.txt")
             if report_path.exists():
                 report_path.unlink()
-                self.logger.info("[VisionBlackbox] Deleted old report: %s", report_path.name)
-                event_bus.publish("FILE_OP", {
-                    "action": "BLACKBOX_CLEANUP",
-                    "status": "success",
-                    "message": f"Blackbox: Deleted old report {report_path.name} to free disk space.",
-                    "params": {"deleted_file": report_path.name, "type": "report"}
-                }, sender="VisionBlackbox")
+                self.logger.info(
+                    "[VisionBlackbox] Deleted old report: %s", report_path.name
+                )
+                event_bus.publish(
+                    "FILE_OP",
+                    {
+                        "action": "BLACKBOX_CLEANUP",
+                        "status": "success",
+                        "message": f"Blackbox: Deleted old report {report_path.name} to free disk space.",
+                        "params": {"deleted_file": report_path.name, "type": "report"},
+                    },
+                    sender="VisionBlackbox",
+                )
         except Exception as e:
-            self.logger.debug("Vision blackbox record delete failed: %s", e, exc_info=True)
+            self.logger.debug(
+                "Vision blackbox record delete failed: %s", e, exc_info=True
+            )
 
 
-def example_usage():
+def example_usage() -> VisionBlackbox:
     blackbox = VisionBlackbox()
     # 在推理循环中
     # blackbox.record_frame(annotated_frame)
     # 在发生异常或点击按钮时
     # blackbox.trigger_save("detection_jump")
+    return blackbox

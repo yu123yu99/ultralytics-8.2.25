@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+import io
 import importlib
 from importlib import metadata
 from pathlib import Path
@@ -17,6 +19,7 @@ IMPORT_NAME_BY_DISTRIBUTION = {
     "opencv-python": "cv2",
     "opencv-python-headless": "cv2",
     "pillow": "PIL",
+    "pyjwt": "jwt",
     "pyqt6-fluent-widgets": "qfluentwidgets",
     "pyyaml": "yaml",
     "pyside6": "PySide6",
@@ -52,7 +55,12 @@ def load_requirements(requirements_file: str | Path) -> list[Requirement]:
     return list(requirements.values())
 
 
-def inspect_requirement(requirement: Requirement, *, import_name: str | None = None) -> DependencyStatus:
+def inspect_requirement(
+    requirement: Requirement,
+    *,
+    import_name: str | None = None,
+    suppress_import_output: bool = True,
+) -> DependencyStatus:
     """Check both distribution metadata and the package import contract."""
     resolved_import_name = import_name or default_import_name(requirement.name)
     installed_version: str | None = None
@@ -72,7 +80,11 @@ def inspect_requirement(requirement: Requirement, *, import_name: str | None = N
                 version_error = f"invalid installed version: {installed_version}"
 
     try:
-        importlib.import_module(resolved_import_name)
+        if suppress_import_output:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                importlib.import_module(resolved_import_name)
+        else:
+            importlib.import_module(resolved_import_name)
     except Exception as exc:
         import_error = f"cannot import {resolved_import_name}: {exc}"
 

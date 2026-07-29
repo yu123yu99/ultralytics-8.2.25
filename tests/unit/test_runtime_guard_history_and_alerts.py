@@ -2,7 +2,7 @@ import csv
 import threading
 import yaml
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 
 from yolov8.governance import ops_governance_runtime as runtime
@@ -430,6 +430,7 @@ def test_runtime_guard_alert_batch_filter_and_audit_export(tmp_path):
         rows = list(csv.reader(handle))
     assert len(rows) == 3
     assert "逐通道结果" in rows[0]
+    assert "本次投递通道" in rows[0]
     assert "死信周期" in rows[0]
     assert "升级负责人" in rows[0]
     assert any('"custom": true' in value for value in rows[1])
@@ -611,6 +612,150 @@ def test_runtime_guard_persists_channel_callback_and_retries_only_failure(tmp_pa
     }
     assert delivered.notification_delivered_at
     assert delivered.status == "处理中"
+
+
+def test_runtime_guard_recovers_stale_pending_and_ignores_late_attempt_callback(
+    tmp_path,
+):
+    class _NotificationHub:
+        def __init__(self):
+            self.callbacks = []
+
+        @staticmethod
+        def channel_readiness():
+            return {"wxwork": True, "dingtalk": None, "smtp": None}
+
+        def send(self, *, on_complete, **_kwargs):
+            self.callbacks.append(on_complete)
+            return True
+
+    config = _Config(
+        {
+            "runtime_guard.alert_sample_window": 3,
+            "runtime_guard.alert_memory_growth_mb": 1000.0,
+            "runtime_guard.alert_max_threads": 100,
+            "runtime_guard.alert_min_fps": 1.0,
+            "runtime_guard.alert_consecutive_samples": 3,
+            "runtime_guard.alert_gpu_memory_pct": 85.0,
+            "runtime_guard.alert_gpu_temperature_c": 100.0,
+            "runtime_guard.alert_pressure_samples": 3,
+            "runtime_guard.alert_cooldown_minutes": 30.0,
+            "runtime_guard.notification_retry_max_attempts": 3,
+            "runtime_guard.notification_retry_cooldown_sec": 0.0,
+            "runtime_guard.notification_pending_timeout_sec": 30.0,
+        }
+    )
+    hub = _NotificationHub()
+    link_runtime_guard_alerts(
+        project_root=tmp_path,
+        samples=[
+            _sample(f"2026-07-10 10:0{index}:00", gpu_memory_pct=90.0)
+            for index in range(3)
+        ],
+        config=config,
+        now=datetime(2026, 7, 10, 10, 3, 0),
+        notification_hub=hub,
+    )[0]
+    first_callback = hub.callbacks[0]
+
+    result = retry_pending_runtime_guard_notifications(
+        project_root=tmp_path,
+        config=config,
+        notification_hub=hub,
+        now=datetime(2026, 7, 10, 10, 4, 0),
+    )
+    second_callback = hub.callbacks[1]
+    pending = list_runtime_guard_alert_events(project_root=tmp_path)[0]
+
+    assert result["stale_pending_recovered_count"] == 1
+    assert result["attempted_count"] == 1
+    assert pending.notification_attempt_count == 2
+    assert pending.notification_pending is True
+
+    first_callback({"wxwork": True})
+    still_pending = list_runtime_guard_alert_events(project_root=tmp_path)[0]
+    assert still_pending.notification_attempt_count == 2
+    assert still_pending.notification_pending is True
+    assert still_pending.notification_sent is False
+
+    second_callback({"wxwork": True})
+    delivered = list_runtime_guard_alert_events(project_root=tmp_path)[0]
+    assert delivered.notification_pending is False
+    assert delivered.notification_sent is True
+    assert len(list_runtime_guard_notification_deliveries(project_root=tmp_path)) == 2
+
+
+def test_stale_retry_preserves_channels_delivered_by_earlier_attempt(tmp_path):
+    class _NotificationHub:
+        def __init__(self):
+            self.callbacks = []
+
+        @staticmethod
+        def channel_readiness():
+            return {"wxwork": True, "dingtalk": True, "smtp": None}
+
+        def send(self, *, on_complete, **_kwargs):
+            self.callbacks.append(on_complete)
+            return True
+
+    config = _Config(
+        {
+            "runtime_guard.alert_sample_window": 3,
+            "runtime_guard.alert_memory_growth_mb": 1000.0,
+            "runtime_guard.alert_max_threads": 100,
+            "runtime_guard.alert_min_fps": 1.0,
+            "runtime_guard.alert_consecutive_samples": 3,
+            "runtime_guard.alert_gpu_memory_pct": 85.0,
+            "runtime_guard.alert_gpu_temperature_c": 100.0,
+            "runtime_guard.alert_pressure_samples": 3,
+            "runtime_guard.alert_cooldown_minutes": 30.0,
+            "runtime_guard.notification_retry_max_attempts": 4,
+            "runtime_guard.notification_retry_cooldown_sec": 0.0,
+            "runtime_guard.notification_pending_timeout_sec": 30.0,
+        }
+    )
+    hub = _NotificationHub()
+    event = link_runtime_guard_alerts(
+        project_root=tmp_path,
+        samples=[
+            _sample(f"2026-07-10 10:0{index}:00", gpu_memory_pct=90.0)
+            for index in range(3)
+        ],
+        config=config,
+        now=datetime(2026, 7, 10, 10, 3, 0),
+        notification_hub=hub,
+    )[0]
+    hub.callbacks[0]({"wxwork": False, "dingtalk": True})
+    retry_runtime_guard_alert_notification(
+        event.event_id,
+        project_root=tmp_path,
+        config=config,
+        notification_hub=hub,
+        now=datetime(2026, 7, 10, 10, 3, 10),
+    )
+    second_callback = hub.callbacks[1]
+
+    result = retry_pending_runtime_guard_notifications(
+        project_root=tmp_path,
+        config=config,
+        notification_hub=hub,
+        now=datetime(2026, 7, 10, 10, 4, 0),
+    )
+    pending = list_runtime_guard_alert_events(project_root=tmp_path)[0]
+
+    assert result["stale_pending_recovered_count"] == 1
+    assert pending.notification_pending_channels == ["wxwork"]
+    assert pending.notification_channel_results["dingtalk"] is True
+    second_callback({"wxwork": True})
+    assert list_runtime_guard_alert_events(project_root=tmp_path)[0].notification_pending
+
+    hub.callbacks[2]({"wxwork": True})
+    delivered = list_runtime_guard_alert_events(project_root=tmp_path)[0]
+    assert delivered.notification_sent is True
+    assert delivered.notification_channel_results == {
+        "wxwork": True,
+        "dingtalk": True,
+    }
 
 
 def test_runtime_guard_legacy_event_migrates_attempt_count_on_retry(tmp_path):

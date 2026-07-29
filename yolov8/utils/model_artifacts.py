@@ -44,12 +44,11 @@ from yolov8.utils.model_artifacts_records import (
     model_task_type_to_label,
     normalize_model_tags,
     normalize_model_task_type,
-    validation_record_primary_metric_value,
+    validation_record_primary_metric_value as validation_record_primary_metric_value,
 )
 from yolov8.utils.yolo_family_adapter import (
     infer_model_family,
     infer_model_task_type,
-    infer_model_version,
 )
 
 
@@ -495,4 +494,5 @@ __all__ = [
     "to_unified_relative_path",
     "update_model_library_metadata",
     "validate_unified_model_path",
+    "validation_record_primary_metric_value",
 ]

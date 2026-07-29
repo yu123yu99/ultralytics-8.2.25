@@ -32,6 +32,8 @@ import torch
 import torch.nn as nn
 from PIL import Image
 
+_YOLOV5_IMPORT_ERROR: ImportError | None = None
+
 # YOLOv5特定导入 (仅在使用YOLOv5时需要)
 try:
     from yolocode.yolov5.utils.general import (
@@ -48,7 +50,8 @@ try:
     from models.experimental import attempt_download_YOLOV5, attempt_load_YOLOv5
 
     YOLOV5_AVAILABLE = True
-except ImportError:
+except ImportError as exc:
+    _YOLOV5_IMPORT_ERROR = exc
     # YOLOv5依赖不可用,类定义仍然可以导入但不能实例化
     YOLOV5_AVAILABLE = False
     # 提供占位符以避免NameError
@@ -65,13 +68,24 @@ except ImportError:
     attempt_load_YOLOv5 = None
 
 
+def _require_yolov5_runtime() -> None:
+    if YOLOV5_AVAILABLE:
+        return
+    detail = str(_YOLOV5_IMPORT_ERROR or "YOLOv5 helper modules were not found")
+    raise RuntimeError(
+        "Legacy YOLOv5 Python helpers are unavailable. Configure or install the "
+        "supported runtime through 'legacy_runtime.yolov5.root' and use the "
+        f"legacy runtime bridge. Original import error: {detail}"
+    ) from _YOLOV5_IMPORT_ERROR
+
+
 class DetectMultiBackend_YOLOv5(nn.Module):
     """YOLOv5 MultiBackend class for python inference on various backends"""
 
     def __init__(
         self,
         weights="yolov5s.pt",
-        device=torch.device("cpu"),
+        device=None,
         dnn=False,
         data=None,
         fp16=False,
@@ -103,6 +117,8 @@ class DetectMultiBackend_YOLOv5(nn.Module):
             parent_workpath: 父工作路径(保留参数)
         """
         super().__init__()
+        _require_yolov5_runtime()
+        device = torch.device("cpu") if device is None else device
         w = str(weights[0] if isinstance(weights, list) else weights)
         pt, jit, onnx, xml, engine, coreml, saved_model, pb, tflite, edgetpu, tfjs, paddle, triton = self._model_type(w)
         fp16 &= pt or jit or onnx or engine or triton  # FP16
@@ -328,7 +344,11 @@ class DetectMultiBackend_YOLOv5(nn.Module):
                     i = self.model.get_binding_index(name)
                     self.bindings[name].data.resize_(tuple(self.context.get_binding_shape(i)))
             s = self.bindings["images"].shape
-            assert im.shape == s, f"input size {im.shape} {'>' if self.dynamic else 'not equal to'} max model size {s}"
+            if im.shape != s:
+                relation = ">" if self.dynamic else "not equal to"
+                raise ValueError(
+                    f"input size {im.shape} {relation} max model size {s}"
+                )
             self.binding_addrs["images"] = int(im.data_ptr())
             self.context.execute_v2(list(self.binding_addrs.values()))
             y = [self.bindings[x].data for x in sorted(self.output_names)]
@@ -339,7 +359,7 @@ class DetectMultiBackend_YOLOv5(nn.Module):
             y = self.model.predict({"image": im})  # coordinates are xywh normalized
             if "confidence" in y:
                 box = xywh2xyxy(y["coordinates"] * [[w, h, w, h]])  # xyxy pixels
-                conf, cls = y["confidence"].max(1), y["confidence"].argmax(1).astype(np.float)
+                conf, cls = y["confidence"].max(1), y["confidence"].argmax(1).astype(float)
                 y = np.concatenate((box, conf.reshape(-1, 1), cls.reshape(-1, 1)), 1)
             else:
                 y = list(reversed(y.values()))  # reversed for segmentation models (pred, proto)

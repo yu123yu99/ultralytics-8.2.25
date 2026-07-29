@@ -4,7 +4,11 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+
+logger = logging.getLogger(__name__)
 
 
 def load_runtime_config(cfg: Any = None) -> Any:
@@ -36,8 +40,8 @@ def cfg_get(cfg: Any, key: str, default: Any = None) -> Any:
                 break
         if val is not None:
             return val
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Nested config lookup failed for %s: %s", key, exc)
 
     getter = getattr(cfg, "get", None)
     if not callable(getter):
@@ -98,14 +102,90 @@ def mqtt_defaults(cfg: Any = None) -> dict:
         "topic": str(cfg_get(cfg, "gui.protocol_hub.mqtt_publish_topic", "") or ""),
         "client_id": str(cfg_get(cfg, "gui.protocol_hub.mqtt_client_id", "") or ""),
         "qos": int_or_default(cfg_get(cfg, "gui.protocol_hub.mqtt_qos", 0), 0),
+        "username": str(cfg_get(cfg, "mqtt.username", "") or ""),
+        "password": str(cfg_get(cfg, "mqtt.password", "") or ""),
+        "use_tls": bool_or_default(cfg_get(cfg, "mqtt.use_tls", False), False),
+        "keepalive": int_or_default(cfg_get(cfg, "mqtt.keepalive", 60), 60),
+        "clean_session": bool_or_default(
+            cfg_get(cfg, "mqtt.clean_session", True),
+            True,
+        ),
+        "tls_ca_file": str(cfg_get(cfg, "mqtt.tls_ca_file", "") or ""),
+        "tls_cert_file": str(cfg_get(cfg, "mqtt.tls_cert_file", "") or ""),
+        "tls_key_file": str(cfg_get(cfg, "mqtt.tls_key_file", "") or ""),
+        "tls_insecure": bool_or_default(
+            cfg_get(cfg, "mqtt.tls_insecure", False),
+            False,
+        ),
+        "will_topic": str(cfg_get(cfg, "mqtt.will_topic", "") or ""),
+        "will_payload": cfg_get(cfg, "mqtt.will_payload", ""),
+        "will_qos": int_or_default(cfg_get(cfg, "mqtt.will_qos", 0), 0),
+        "will_retain": bool_or_default(
+            cfg_get(cfg, "mqtt.will_retain", False),
+            False,
+        ),
     }
 
 
 def web_mirror_defaults(cfg: Any = None) -> dict:
     cfg = load_runtime_config(cfg)
     return {
-        "host": str(cfg_get(cfg, "web_mirror.host", cfg_get(cfg, "api.host", "")) or ""),
-        "port": int_or_default(cfg_get(cfg, "web_mirror.port", 0), 0),
+        "host": str(
+            cfg_get(cfg, "web_mirror.host", cfg_get(cfg, "api.host", "127.0.0.1"))
+        ),
+        "port": int_or_default(cfg_get(cfg, "web_mirror.port", 5000), 5000),
+        "jpeg_quality": int_or_default(cfg_get(cfg, "web_mirror.jpeg_quality", 80), 80),
+        "max_fps": float_or_default(cfg_get(cfg, "web_mirror.max_fps", 15.0), 15.0),
+        "max_clients": int_or_default(cfg_get(cfg, "web_mirror.max_clients", 8), 8),
+        "max_frame_bytes": int_or_default(
+            cfg_get(cfg, "web_mirror.max_frame_bytes", 8388608),
+            8388608,
+        ),
+        "control_message_max_bytes": int_or_default(
+            cfg_get(cfg, "web_mirror.control_message_max_bytes", 4096),
+            4096,
+        ),
+        "startup_timeout_sec": float_or_default(
+            cfg_get(cfg, "web_mirror.startup_timeout_sec", 5.0),
+            5.0,
+        ),
+        "shutdown_timeout_sec": float_or_default(
+            cfg_get(cfg, "web_mirror.shutdown_timeout_sec", 3.0),
+            3.0,
+        ),
+        "broadcast_timeout_sec": float_or_default(
+            cfg_get(cfg, "web_mirror.broadcast_timeout_sec", 1.0),
+            1.0,
+        ),
+        "websocket_heartbeat_sec": float_or_default(
+            cfg_get(cfg, "web_mirror.websocket_heartbeat_sec", 20.0),
+            20.0,
+        ),
+        "reconnect_delay_ms": int_or_default(
+            cfg_get(cfg, "web_mirror.reconnect_delay_ms", 1500),
+            1500,
+        ),
+        "health_poll_interval_ms": int_or_default(
+            cfg_get(cfg, "web_mirror.health_poll_interval_ms", 5000),
+            5000,
+        ),
+        "allowed_control_actions": cfg_get(
+            cfg,
+            "web_mirror.allowed_control_actions",
+            ["pause", "resume", "snapshot"],
+        ),
+        "auth_token_env": str(
+            cfg_get(cfg, "web_mirror.auth_token_env", "YOLOV8_WEB_MIRROR_TOKEN")
+            or "YOLOV8_WEB_MIRROR_TOKEN"
+        ),
+        "require_token_for_remote": bool_or_default(
+            cfg_get(cfg, "web_mirror.require_token_for_remote", True),
+            True,
+        ),
+        "access_log": bool_or_default(
+            cfg_get(cfg, "web_mirror.access_log", False),
+            False,
+        ),
     }
 
 
@@ -117,6 +197,9 @@ def twin_streamer_defaults(cfg: Any = None) -> dict:
         "max_fps": float_or_default(cfg_get(cfg, "twin_streamer.max_fps", 0.0), 0.0),
         "max_clients": int_or_default(cfg_get(cfg, "twin_streamer.max_clients", 0), 0),
         "compress": bool_or_default(cfg_get(cfg, "twin_streamer.compress", False), False),
+        "shutdown_timeout_sec": float_or_default(
+            cfg_get(cfg, "twin_streamer.shutdown_timeout_sec", 0.0), 0.0
+        ),
     }
 
 

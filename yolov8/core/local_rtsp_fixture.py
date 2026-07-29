@@ -13,6 +13,7 @@ from pathlib import Path
 
 import cv2
 
+from yolov8.core.rtsp_probe import rtsp_describe_status
 from yolov8.core.stream_source_validator import StreamValidationResult, validate_stream_source
 
 
@@ -34,6 +35,9 @@ class LocalRTSPFixtureConfig:
     path_prefix: str = "codex_rtsp_self_test"
     server_ready_timeout_sec: float = 10.0
     publisher_ready_sec: float = 1.0
+    publisher_ready_timeout_sec: float = 10.0
+    publisher_probe_timeout_sec: float = 0.5
+    publisher_probe_interval_sec: float = 0.1
     process_stop_timeout_sec: float = 5.0
     fixture_frame_count: int = 120
     keyframe_interval: int = 8
@@ -151,7 +155,7 @@ class LocalRTSPFixture:
             self.work_dir,
             self.config,
         )
-        self._server = subprocess.Popen(
+        self._server = subprocess.Popen(  # noqa: S603 - validated MediaMTX binary
             [str(self._mediamtx), str(mediamtx_config.resolve())],
             cwd=str(self.work_dir.resolve().parent),
             stdout=subprocess.DEVNULL,
@@ -171,7 +175,7 @@ class LocalRTSPFixture:
         if current is not None and current.poll() is None:
             return current.pid
         keyframe_interval = str(int(self.config.keyframe_interval))
-        process = subprocess.Popen(
+        process = subprocess.Popen(  # noqa: S603 - validated FFmpeg binary
             [
                 str(self._ffmpeg),
                 "-hide_banner",
@@ -207,11 +211,29 @@ class LocalRTSPFixture:
         )
         self._publishers[index] = process
         time.sleep(max(float(self.config.publisher_ready_sec), 0.0))
-        if process.poll() is not None:
-            raise LocalRTSPFixtureError(
-                f"ffmpeg publisher {index} exited with code {process.returncode}"
-            )
+        self._wait_for_publisher(index, process)
         return process.pid
+
+    def _wait_for_publisher(self, index: int, process: subprocess.Popen) -> None:
+        deadline = time.monotonic() + float(
+            self.config.publisher_ready_timeout_sec
+        )
+        stream_url = self.stream_url(index)
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise LocalRTSPFixtureError(
+                    f"ffmpeg publisher {index} exited with code {process.returncode}"
+                )
+            if _rtsp_describe_ready(
+                stream_url,
+                timeout_sec=self.config.publisher_probe_timeout_sec,
+            ):
+                return
+            time.sleep(float(self.config.publisher_probe_interval_sec))
+        raise LocalRTSPFixtureError(
+            f"ffmpeg publisher {index} was not visible at {stream_url} within "
+            f"{self.config.publisher_ready_timeout_sec}s"
+        )
 
     def stop_publisher(self, index: int) -> None:
         self._validate_index(index)
@@ -257,6 +279,18 @@ class LocalRTSPFixture:
             raise LocalRTSPFixtureError("stream_count must be at least 1")
         if not 1 <= int(self.config.port) <= 65535:
             raise LocalRTSPFixtureError("port must be between 1 and 65535")
+        if float(self.config.server_ready_timeout_sec) <= 0:
+            raise LocalRTSPFixtureError("server_ready_timeout_sec must be positive")
+        if float(self.config.publisher_ready_sec) < 0:
+            raise LocalRTSPFixtureError("publisher_ready_sec must be non-negative")
+        if float(self.config.publisher_ready_timeout_sec) <= 0:
+            raise LocalRTSPFixtureError("publisher_ready_timeout_sec must be positive")
+        if float(self.config.publisher_probe_timeout_sec) <= 0:
+            raise LocalRTSPFixtureError("publisher_probe_timeout_sec must be positive")
+        if float(self.config.publisher_probe_interval_sec) < 0:
+            raise LocalRTSPFixtureError(
+                "publisher_probe_interval_sec must be non-negative"
+            )
 
     def _validate_index(self, index: int) -> None:
         if not 0 <= index < self.config.stream_count:
@@ -308,6 +342,10 @@ def run_local_rtsp_self_test(config: LocalRTSPFixtureConfig) -> StreamValidation
         )
     finally:
         fixture.stop()
+
+
+def _rtsp_describe_ready(url: str, *, timeout_sec: float) -> bool:
+    return rtsp_describe_status(url, timeout_sec=timeout_sec) == 200
 
 
 def _create_fixture_video(source_image: Path, work_dir: Path, config: LocalRTSPFixtureConfig) -> Path:

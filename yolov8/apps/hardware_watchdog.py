@@ -95,8 +95,8 @@ class WatchdogConfig:
             try:
                 from yolov8.utils.config import get_config
                 cfg = get_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to load hardware watchdog configuration: %s", exc)
 
         def g(key, default):
             if cfg is None:
@@ -275,8 +275,8 @@ class HardwareWatchdog:
             event_bus.subscribe("CONFIG_RELOADED", self._on_config_reloaded)
             event_bus.subscribe("PROTOCOL_BACKPRESSURE", self._on_backpressure)
             self._events_subscribed = True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to subscribe hardware watchdog events: %s", exc)
 
     def _unsubscribe_events(self) -> None:
         if not self._events_subscribed:
@@ -400,8 +400,8 @@ class HardwareWatchdog:
                     import pythoncom
                     pythoncom.CoUninitialize()
                     logger.info("[HardwareWatchdog] Windows 平台 COM 销毁成功")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Failed to uninitialize Windows COM: %s", exc)
         logger.info("[HardwareWatchdog] 监控循环已退出")
 
     def _evaluate(self, gpu_temp: Optional[float], cpu_temp: Optional[float]) -> None:
@@ -542,8 +542,8 @@ class HardwareWatchdog:
         try:
             from yolov8.utils.common.event_bus import event_bus
             event_bus.publish("THERMAL_STATE_CHANGE", snapshot.to_dict(), sender="HardwareWatchdog")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Failed to publish thermal state change: %s", exc)
         # 向注册的回调广播
         with self._listeners_lock:
             listeners_copy = list(self._listeners)
@@ -588,13 +588,14 @@ class HardwareWatchdog:
                 temps = psutil.sensors_temperatures()
                 if temps:
                     for name in ("cpu_thermal", "cpu-thermal", "coretemp", "cpu", "soc_thermal"):
-                        if name in temps and temps[name]:
-                            return float(temps[name][0].current)
-                    for key in temps:
-                        if temps[key]:
-                            return float(temps[key][0].current)
-        except Exception:
-            pass
+                        readings = temps.get(name)
+                        if readings:
+                            return float(readings[0].current)
+                    for readings in temps.values():
+                        if readings:
+                            return float(readings[0].current)
+        except Exception as exc:
+            logger.debug("psutil CPU temperature probe failed: %s", exc)
 
         # 2. Windows 平台回退 (WMI)
         if os.name == 'nt':
@@ -605,8 +606,8 @@ class HardwareWatchdog:
                 if temperature_info:
                     kelvin_10 = temperature_info[0].CurrentTemperature
                     return (kelvin_10 / 10.0) - 273.15
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("WMI CPU temperature probe failed: %s", exc)
 
         # 3. Linux 平台回退 (sysfs)
         else:
@@ -617,11 +618,15 @@ class HardwareWatchdog:
                     "/sys/devices/virtual/thermal/thermal_zone0/temp",
                 ):
                     p = Path(path_str)
-                    if p.exists():
+                    try:
                         val = p.read_text().strip()
                         return float(val) / 1000.0
-            except Exception:
-                pass
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        logger.debug("sysfs temperature path failed: %s", exc)
+            except Exception as exc:
+                logger.debug("sysfs CPU temperature probe failed: %s", exc)
 
         return None
 
@@ -659,8 +664,8 @@ class HardwareWatchdog:
             try:
                 import pynvml
                 pynvml.nvmlShutdown()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("NVML shutdown failed: %s", exc)
 
 
 __all__ = ["HardwareWatchdog", "WatchdogConfig", "WatchdogStatus", "ThermalState", "ModelSizeHint"]

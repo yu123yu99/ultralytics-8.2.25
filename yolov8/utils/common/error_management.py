@@ -5,17 +5,11 @@
 整合并提供了对核心推理、训练及 GUI 的统一错误处理、重试及诊断能力。
 """
 
-import os
 import sys
 import time
-import json
 import logging
-import threading
-import traceback
-from datetime import datetime
 from enum import Enum
-from pathlib import Path
-from typing import Optional, Dict, List, Any, Callable, Type, Tuple, Union
+from typing import ClassVar, Optional, Dict, List, Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +136,7 @@ class EnhancedErrorHandler:
 
 class UnifiedErrorHandler:
     """统一错误处理器核心 (具备事件分发能力)"""
-    _observers: List[Callable[[Dict[str, Any]], None]] = []
+    _observers: ClassVar[List[Callable[[Dict[str, Any]], None]]] = []
     
     @classmethod
     def add_observer(cls, observer: Callable[[Dict[str, Any]], None]):

@@ -36,15 +36,22 @@ class AugmentationStrategy(ABC):
 
 class FlipStrategy(AugmentationStrategy):
     def apply(self, image: np.ndarray) -> np.ndarray:
-        return cv2.flip(image, 1) if random.random() < 0.5 else image
+        return (
+            cv2.flip(image, 1)
+            if random.random() < 0.5  # noqa: S311 - image augmentation
+            else image
+        )
 
 
 class BrightnessStrategy(AugmentationStrategy):
     def apply(self, image: np.ndarray) -> np.ndarray:
-        if random.random() < 0.5:
+        if random.random() < 0.5:  # noqa: S311 - image augmentation
             hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
             h, s, v = cv2.split(hsv)
-            v = cv2.add(v, random.randint(-40, 40))  # 亮度增强范围
+            v = cv2.add(
+                v,
+                random.randint(-40, 40),  # noqa: S311 - brightness augmentation
+            )
             return cv2.cvtColor(cv2.merge((h, s, v)), cv2.COLOR_HSV2BGR)
         return image
 
@@ -57,7 +64,7 @@ class NoiseStrategy(AugmentationStrategy):
         self.prob = prob
 
     def apply(self, image: np.ndarray) -> np.ndarray:
-        if random.random() < self.prob:
+        if random.random() < self.prob:  # noqa: S311 - noise augmentation
             noise = np.random.normal(0, self.std_dev, image.shape).astype(np.float32)
             noisy = image.astype(np.float32) + noise
             return np.clip(noisy, 0, 255).astype(image.dtype)
@@ -68,8 +75,8 @@ class BlurStrategy(AugmentationStrategy):
     """轻量模糊策略。"""
 
     def apply(self, image: np.ndarray) -> np.ndarray:
-        if random.random() < 0.2:
-            ksize = random.choice([3, 5])
+        if random.random() < 0.2:  # noqa: S311 - blur augmentation
+            ksize = random.choice([3, 5])  # noqa: S311 - blur kernel sampling
             return cv2.GaussianBlur(image, (ksize, ksize), 0)
         return image
 
@@ -197,7 +204,7 @@ class AugmentationPipeline:
                 time.sleep(0.01)
                 continue
 
-            src = random.choice(images)
+            src = random.choice(images)  # noqa: S311 - prefetch augmentation
             if self._executor:
                 augmented = self.process(src)
                 if self._intensity_multiplier > 1.2:

@@ -83,7 +83,6 @@ class TestDeployer:
         try:
             from yolov8.deployment.deployer import UnifiedEdgeDeployer
             from yolov8.optimization.benchmark import BenchmarkReport, BackendResult
-            import os
             import json
             import yaml
             

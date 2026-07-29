@@ -3,6 +3,7 @@ from yolov8.gui.widgets import audit_log_page_sections as audit_sections_module
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
 from yolov8.apps.alert_rule_engine import AlertRuleEngine
 from yolov8.apps.nvr_clipper import NVRClipper
+from yolov8.apps.audit_logger import AuditLogger
 
 
 def test_audit_log_page_uses_extracted_helpers(qtbot, monkeypatch):
@@ -127,6 +128,16 @@ def test_audit_log_page_displays_camera_and_evidence_lifecycle(
                 "clip_status": "failed",
                 "clip_error": "disk full",
             },
+            {
+                "id": 3,
+                "triggered_at": 1_700_000_002,
+                "camera_id": 5,
+                "rule_name": "区域滞留",
+                "matched_count": 1,
+                "matched_classes": '["person"]',
+                "actions_executed": '["log"]',
+                "clip_status": "expired",
+            },
         ]
     )
 
@@ -137,6 +148,7 @@ def test_audit_log_page_displays_camera_and_evidence_lifecycle(
     assert page._tbl_alerts.item(1, 9).text() == "生成失败"
     assert page._tbl_alerts.item(1, 11).text() == "disk full"
     assert page._tbl_alerts.item(1, 11).toolTip() == "disk full"
+    assert page._tbl_alerts.item(2, 9).text() == "已过期"
 
 
 def test_audit_log_nvr_toggle_controls_clipper_and_rule_engine(qtbot, monkeypatch):
@@ -145,6 +157,8 @@ def test_audit_log_nvr_toggle_controls_clipper_and_rule_engine(qtbot, monkeypatc
 
     class FakeNVR:
         clips_dir = "clips"
+        buffer_size = 7
+        pending_task_count = 2
 
         def set_enabled(self, enabled):
             calls.append(("enabled", enabled))
@@ -182,6 +196,8 @@ def test_audit_log_nvr_toggle_controls_clipper_and_rule_engine(qtbot, monkeypatc
     page = audit_log_page_module.AuditLogPage()
     qtbot.addWidget(page)
     page._on_nvr_toggle(True)
+    page._refresh_nvr_stats()
+    assert page._nvr_buf_lbl.text() == "缓冲帧数: 7 | 待处理切片: 2"
     page._on_nvr_toggle(False)
 
     assert len(passed_configs) == 1
@@ -193,6 +209,36 @@ def test_audit_log_nvr_toggle_controls_clipper_and_rule_engine(qtbot, monkeypatc
         ("enabled", False),
         ("stop",),
     ]
+
+
+def test_audit_log_page_displays_delivery_failures(qtbot, monkeypatch):
+    monkeypatch.setattr(audit_log_page_module.QTimer, "singleShot", lambda *_args, **_kwargs: None)
+
+    class FakeAudit:
+        def get_delivery_stats(self):
+            return {
+                "running": True,
+                "queue_depth": 3,
+                "retry_attempts": 2,
+                "failed_records": 1,
+                "dropped_records": 4,
+                "writer_error": None,
+            }
+
+    monkeypatch.setattr(
+        AuditLogger,
+        "existing_instance",
+        classmethod(lambda _cls: FakeAudit()),
+    )
+    page = audit_log_page_module.AuditLogPage()
+    qtbot.addWidget(page)
+
+    page._refresh_nvr_stats()
+
+    assert page._audit_delivery_lbl.text() == (
+        "审计写入: 运行中 | 待处理: 3 | 重试: 2 | 失败: 1 | 丢弃: 4"
+    )
+    assert page._audit_delivery_lbl.objectName() == "StatusErrorLabel"
 
 
 def test_audit_log_page_exports_review_report(qtbot, monkeypatch):

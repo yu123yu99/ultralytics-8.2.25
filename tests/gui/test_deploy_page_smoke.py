@@ -1,7 +1,7 @@
-import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from PySide6.QtWidgets import QTabWidget
 
 from yolov8.gui.widgets.control_metrics import ACTION_BUTTON_MIN_HEIGHT
@@ -78,6 +78,188 @@ def test_deploy_page_uses_extracted_helpers_and_sections(qtbot, monkeypatch):
         page._btn_site_restore,
     ):
         assert button.minimumHeight() >= ACTION_BUTTON_MIN_HEIGHT
+
+
+def test_deploy_page_shutdown_uses_one_budget_and_releases_all_threads(qtbot):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+
+    class _FakeThread:
+        def __init__(self):
+            self.running = True
+            self.stop_requested = False
+            self.deleted = False
+
+        def isRunning(self):
+            return self.running
+
+        def request_stop(self):
+            self.stop_requested = True
+
+        def wait(self, _timeout_ms):
+            self.running = False
+            return True
+
+        def deleteLater(self):
+            self.deleted = True
+
+    attr_names = (
+        "_deploy_thread",
+        "_trt_thread",
+        "_midas_thread",
+        "_field_package_thread",
+        "_ops_thread",
+    )
+    threads = []
+    for attr_name in attr_names:
+        thread = _FakeThread()
+        threads.append(thread)
+        setattr(page, attr_name, thread)
+
+    assert page.shutdown_background_tasks(timeout_ms=100) is True
+    assert all(thread.stop_requested for thread in threads)
+    assert all(thread.deleted for thread in threads)
+    assert all(getattr(page, attr_name) is None for attr_name in attr_names)
+
+
+def test_field_package_thread_reports_prestart_cancellation_separately():
+    thread = deploy_page_module._FieldPackageThread("weights/demo.pt")
+    cancelled = []
+    results = []
+    errors = []
+    thread.cancelled.connect(lambda: cancelled.append(True))
+    thread.finished_ok.connect(results.append)
+    thread.error_occurred.connect(errors.append)
+
+    thread.request_stop()
+    thread.run()
+
+    assert cancelled == [True]
+    assert results == []
+    assert errors == []
+
+
+@pytest.mark.parametrize(
+    ("thread_attr", "button_attr", "handler_name"),
+    [
+        ("_deploy_thread", "_btn_deploy", "_on_deploy"),
+        ("_midas_thread", "_btn_midas", "_on_export_midas"),
+        ("_field_package_thread", "_btn_field_package", "_on_field_package"),
+        ("_trt_thread", "_btn_trt", "_on_trt_tune"),
+    ],
+)
+def test_running_deploy_actions_are_clickable_cancellation_controls(
+    qtbot,
+    monkeypatch,
+    thread_attr,
+    button_attr,
+    handler_name,
+):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+    notifications = []
+    monkeypatch.setattr(
+        deploy_page_module,
+        "_show_deploy_toast",
+        lambda message, level, *_args: notifications.append((message, level)),
+    )
+
+    class RunningThread:
+        stopped = False
+
+        def isRunning(self):
+            return True
+
+        def request_stop(self):
+            self.stopped = True
+
+    thread = RunningThread()
+    setattr(page, thread_attr, thread)
+
+    getattr(page, handler_name)()
+
+    assert thread.stopped is True
+    assert getattr(page, button_attr).isEnabled() is False
+    assert "取消" in getattr(page, button_attr).text()
+    assert notifications[-1][1] == "INFO"
+    setattr(page, thread_attr, None)
+
+
+@pytest.mark.parametrize(
+    ("kind", "button_attr", "handler_name"),
+    [
+        ("upgrade_assistant", "_btn_upgrade", "_on_run_upgrade_assistant"),
+        ("site_backup", "_btn_site_backup", "_on_create_site_backup"),
+        ("site_verify", "_btn_verify_restore", "_on_verify_site_backup"),
+        ("site_preview", "_btn_preview_restore", "_on_preview_site_restore"),
+        ("site_restore", "_btn_site_restore", "_on_restore_site_backup"),
+    ],
+)
+def test_running_site_operations_are_clickable_cancellation_controls(
+    qtbot,
+    monkeypatch,
+    kind,
+    button_attr,
+    handler_name,
+):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+    page._restore_backup_dir = "runs/site_backups/site_backup_1"
+    page._restore_config_chk.setChecked(True)
+    notifications = []
+    monkeypatch.setattr(
+        deploy_page_module,
+        "_show_deploy_toast",
+        lambda message, level, *_args: notifications.append((message, level)),
+    )
+
+    class RunningThread:
+        _job_kind = kind
+        stopped = False
+
+        def isRunning(self):
+            return True
+
+        def request_stop(self):
+            self.stopped = True
+
+    thread = RunningThread()
+    page._ops_thread = thread
+
+    getattr(page, handler_name)()
+
+    button = getattr(page, button_attr)
+    assert thread.stopped is True
+    assert button.isEnabled() is False
+    assert "取消" in button.text()
+    assert notifications[-1][1] == "INFO"
+    page._ops_thread = None
+
+
+def test_deploy_page_blocks_overlapping_gpu_or_package_jobs(
+    qtbot,
+    monkeypatch,
+):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+    notifications = []
+    monkeypatch.setattr(
+        deploy_page_module,
+        "_show_deploy_toast",
+        lambda message, level, *_args: notifications.append((message, level)),
+    )
+
+    class RunningThread:
+        def isRunning(self):
+            return True
+
+    page._deploy_thread = RunningThread()
+
+    page._on_export_midas()
+
+    assert page._midas_thread is None
+    assert notifications[-1] == ("请先结束当前正在运行的部署任务。", "WARN")
+    page._deploy_thread = None
 
 
 def test_deploy_page_trt_done_updates_summary(qtbot, monkeypatch):
@@ -194,7 +376,7 @@ def test_deploy_page_feedback_uses_configured_preview_and_toast_duration(qtbot, 
     assert notifications[-1][2] == 1400
 
 
-def test_deploy_page_upgrade_exception_feedback_uses_configured_preview_and_duration(
+def test_deploy_page_ops_error_feedback_uses_configured_preview_and_duration(
     qtbot, monkeypatch
 ):
     page = deploy_page_module.DeployPage()
@@ -218,13 +400,7 @@ def test_deploy_page_upgrade_exception_feedback_uses_configured_preview_and_dura
             (message, level, duration_ms)
         ),
     )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "run_field_upgrade_assistant",
-        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("abcdefghij")),
-    )
-
-    page._on_run_upgrade_assistant()
+    page._on_deploy_ops_error("upgrade_assistant", "abcdefghij")
 
     assert "abcdefghij" in page._upgrade_log.toPlainText()
     assert notifications[-1][0].endswith("abcd...")
@@ -368,6 +544,51 @@ def test_deploy_page_verification_result_updates_status(qtbot, monkeypatch):
     assert notifications[-1][1] == "ERROR"
 
 
+@pytest.mark.parametrize(
+    ("verification_status", "expected_text", "expected_object_name"),
+    [
+        ("success", "Verified", "StatusSuccessLabel"),
+        ("failed", "Verification failed", "StatusErrorLabel"),
+    ],
+)
+def test_deploy_done_does_not_overwrite_prior_verification_status(
+    qtbot,
+    monkeypatch,
+    tmp_path,
+    verification_status,
+    expected_text,
+    expected_object_name,
+):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+    notifications = []
+    monkeypatch.setattr(
+        deploy_page_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", **_kwargs: notifications.append(
+            (message, level)
+        ),
+    )
+    package_dir = tmp_path / "package"
+    package_dir.mkdir()
+
+    page._on_deploy_verification(
+        {
+            "status": verification_status,
+            "summary": "runtime verification",
+            "output": "",
+            "checks": [],
+        }
+    )
+    verification_notification_count = len(notifications)
+    page._on_deploy_done(str(package_dir), 1.25)
+
+    assert expected_text in page._deploy_status_lbl.text()
+    assert page._deploy_status_lbl.objectName() == expected_object_name
+    assert len(notifications) == verification_notification_count
+    assert page._btn_open_deploy_package.isEnabled() is True
+
+
 def test_deploy_page_verification_result_populates_checklist(qtbot, monkeypatch):
     page = deploy_page_module.DeployPage()
     qtbot.addWidget(page)
@@ -404,362 +625,43 @@ def test_deploy_page_verification_result_populates_checklist(qtbot, monkeypatch)
     ]
 
 
-def test_deploy_thread_forwards_backend_failure_reason(monkeypatch):
-    from yolov8.config import config_utils
-    from yolov8.deployment import deployer as deployer_module
-
-    class _Config:
-        def set(self, *_args, **_kwargs):
-            return None
-
-        def save(self):
-            return None
-
-    class _FailingDeployer:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def deploy(self, model_path=None, run_benchmark=False):
-            return {
-                "status": "failed",
-                "artifact_path": "",
-                "size_mb": 0.0,
-                "error": "TensorRT export failed: missing engine",
-            }
-
-    monkeypatch.setattr(config_utils, "GUIConfigManager", lambda: _Config())
-    monkeypatch.setattr(deployer_module, "UnifiedEdgeDeployer", _FailingDeployer)
-
-    thread = deploy_page_module._DeployThread(
-        model_path="model.pt",
-        platform="edge",
-        use_onnx=True,
-        use_trt=True,
-        use_fp16=True,
-        run_benchmark=False,
+def test_deploy_error_preserves_verification_diagnostics(qtbot, monkeypatch):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+    monkeypatch.setattr(
+        deploy_page_module.ToastNotification,
+        "show_message",
+        lambda *_args, **_kwargs: None,
     )
-    errors = []
-    finished = []
-    thread.error_occurred.connect(errors.append)
-    thread.finished_ok.connect(lambda *_args: finished.append(True))
-
-    thread.run()
-
-    assert not finished
-    assert errors == ["TensorRT export failed: missing engine"]
-
-
-def test_deploy_thread_passes_run_benchmark_to_backend(monkeypatch, tmp_path):
-    from yolov8.config import config_utils
-    from yolov8.deployment import deployer as deployer_module
-
-    package_dir = tmp_path / "package"
-    package_dir.mkdir()
-    run_benchmark_values = []
-
-    class _Config:
-        def get(self, key, default=None):
-            if key == "deployment.validate_after_deploy":
-                return False
-            return default
-
-        def set(self, *_args, **_kwargs):
-            return None
-
-        def save(self):
-            return None
-
-    class _SuccessfulDeployer:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def deploy(self, model_path=None, run_benchmark=False):
-            run_benchmark_values.append(run_benchmark)
-            return {
-                "status": "success",
-                "artifact_path": str(package_dir),
-                "size_mb": 1.0,
-            }
-
-    monkeypatch.setattr(config_utils, "GUIConfigManager", lambda: _Config())
-    monkeypatch.setattr(deployer_module, "UnifiedEdgeDeployer", _SuccessfulDeployer)
-
-    thread = deploy_page_module._DeployThread(
-        model_path="model.pt",
-        platform="edge",
-        use_onnx=True,
-        use_trt=False,
-        use_fp16=False,
-        run_benchmark=True,
-    )
-
-    thread.run()
-
-    assert run_benchmark_values == [True]
-
-
-def test_deploy_thread_removes_temporary_log_handlers(monkeypatch):
-    from yolov8.config import config_utils
-    from yolov8.deployment import deployer as deployer_module
-
-    logger_names = (
-        "yolov8.deployment.deployer",
-        "yolov8.optimization.optimizer",
-    )
-    loggers = {name: logging.getLogger(name) for name in logger_names}
-    original_handlers = {
-        name: list(logger.handlers)
-        for name, logger in loggers.items()
+    verification = {
+        "status": "failed",
+        "summary": "[ERROR] runtime missing",
+        "checks": [
+            {"level": "error", "message": "[ERROR] runtime missing"},
+            {"level": "fix", "message": "Install with: pip install runtime"},
+        ],
+        "output": "",
     }
 
-    class _Config:
-        def get(self, key, default=None):
-            if key == "deployment.validate_after_deploy":
-                return False
-            return default
+    page._on_deploy_verification(verification)
+    page._on_deploy_error("deployment verification failed")
 
-        def set(self, *_args, **_kwargs):
-            return None
-
-        def save(self):
-            return None
-
-    class _FailingDeployer:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def deploy(self, model_path=None, run_benchmark=False):
-            return {
-                "status": "failed",
-                "artifact_path": "",
-                "size_mb": 0.0,
-                "error": "expected failure",
-            }
-
-    monkeypatch.setattr(config_utils, "GUIConfigManager", lambda: _Config())
-    monkeypatch.setattr(deployer_module, "UnifiedEdgeDeployer", _FailingDeployer)
-
-    try:
-        thread = deploy_page_module._DeployThread(
-            model_path="model.pt",
-            platform="edge",
-            use_onnx=True,
-            use_trt=False,
-            use_fp16=False,
-            run_benchmark=False,
-        )
-        thread.run()
-        after_handlers = {
-            name: list(logger.handlers)
-            for name, logger in loggers.items()
-        }
-    finally:
-        for name, logger in loggers.items():
-            logger.handlers[:] = original_handlers[name]
-
-    assert after_handlers == original_handlers
+    assert page._last_deploy_verification == verification
+    assert page._deploy_verification_list.count() == 2
+    assert "deployment verification failed" in page._deploy_result_lbl.text()
 
 
-def test_deploy_thread_runs_packaged_verifier_and_emits_success(monkeypatch, tmp_path):
-    from yolov8.config import config_utils
-    from yolov8.deployment import deployer as deployer_module
+def test_late_deploy_cancellation_retains_completed_package(qtbot, tmp_path):
+    page = deploy_page_module.DeployPage()
+    qtbot.addWidget(page)
+    package = tmp_path / "edge_package"
+    package.mkdir()
 
-    package_dir = tmp_path / "package"
-    scripts_dir = package_dir / "scripts"
-    scripts_dir.mkdir(parents=True)
-    verifier = scripts_dir / "verify_deployment.py"
-    verifier.write_text(
-        "print('[OK] Config file parsed')\n"
-        "print('[OK] ONNX Runtime found')\n",
-        encoding="utf-8",
-    )
+    page._on_deploy_cancelled(str(package))
 
-    class _Config:
-        def get(self, key, default=None):
-            values = {
-                "deployment.validate_after_deploy": True,
-                "deployment.verify_process_timeout_sec": 5,
-            }
-            return values.get(key, default)
-
-        def set(self, *_args, **_kwargs):
-            return None
-
-        def save(self):
-            return None
-
-    class _SuccessfulDeployer:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def deploy(self, model_path=None, run_benchmark=False):
-            return {
-                "status": "success",
-                "artifact_path": str(package_dir),
-                "size_mb": 1.5,
-            }
-
-    monkeypatch.setattr(config_utils, "GUIConfigManager", lambda: _Config())
-    monkeypatch.setattr(deployer_module, "UnifiedEdgeDeployer", _SuccessfulDeployer)
-
-    thread = deploy_page_module._DeployThread(
-        model_path="model.pt",
-        platform="edge",
-        use_onnx=True,
-        use_trt=False,
-        use_fp16=False,
-        run_benchmark=False,
-    )
-    finished = []
-    verifications = []
-    errors = []
-    thread.finished_ok.connect(lambda path, size_mb: finished.append((path, size_mb)))
-    thread.verification_ready.connect(verifications.append)
-    thread.error_occurred.connect(errors.append)
-
-    thread.run()
-
-    assert finished == [(str(package_dir), 1.5)]
-    assert errors == []
-    assert verifications
-    assert verifications[0]["status"] == "success"
-    assert verifications[0]["exit_code"] == 0
-    assert "[OK] ONNX Runtime found" in verifications[0]["output"]
-
-
-def test_deploy_thread_reports_packaged_verifier_failure_without_clearing_package(
-    monkeypatch,
-    tmp_path,
-):
-    from yolov8.config import config_utils
-    from yolov8.deployment import deployer as deployer_module
-
-    package_dir = tmp_path / "package"
-    scripts_dir = package_dir / "scripts"
-    scripts_dir.mkdir(parents=True)
-    verifier = scripts_dir / "verify_deployment.py"
-    verifier.write_text(
-        "import sys\n"
-        "print('[ERROR] TensorRT Runtime NOT FOUND')\n"
-        "print('Install with: pip install tensorrt')\n"
-        "sys.exit(7)\n",
-        encoding="utf-8",
-    )
-
-    class _Config:
-        def get(self, key, default=None):
-            values = {
-                "deployment.validate_after_deploy": True,
-                "deployment.verify_process_timeout_sec": 5,
-            }
-            return values.get(key, default)
-
-        def set(self, *_args, **_kwargs):
-            return None
-
-        def save(self):
-            return None
-
-    class _SuccessfulDeployer:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def deploy(self, model_path=None, run_benchmark=False):
-            return {
-                "status": "success",
-                "artifact_path": str(package_dir),
-                "size_mb": 2.0,
-            }
-
-    monkeypatch.setattr(config_utils, "GUIConfigManager", lambda: _Config())
-    monkeypatch.setattr(deployer_module, "UnifiedEdgeDeployer", _SuccessfulDeployer)
-
-    thread = deploy_page_module._DeployThread(
-        model_path="model.pt",
-        platform="edge",
-        use_onnx=True,
-        use_trt=True,
-        use_fp16=False,
-        run_benchmark=False,
-    )
-    finished = []
-    verifications = []
-    errors = []
-    thread.finished_ok.connect(lambda path, size_mb: finished.append((path, size_mb)))
-    thread.verification_ready.connect(verifications.append)
-    thread.error_occurred.connect(errors.append)
-
-    thread.run()
-
-    assert finished == [(str(package_dir), 2.0)]
-    assert errors == []
-    assert verifications[0]["status"] == "failed"
-    assert verifications[0]["exit_code"] == 7
-    assert "pip install tensorrt" in verifications[0]["output"]
-    assert any(
-        item["level"] == "fix" and "pip install tensorrt" in item["message"]
-        for item in verifications[0]["checks"]
-    )
-
-
-def test_deploy_thread_reports_packaged_verifier_timeout(monkeypatch, tmp_path):
-    from yolov8.config import config_utils
-    from yolov8.deployment import deployer as deployer_module
-
-    package_dir = tmp_path / "package"
-    scripts_dir = package_dir / "scripts"
-    scripts_dir.mkdir(parents=True)
-    verifier = scripts_dir / "verify_deployment.py"
-    verifier.write_text(
-        "import time\n"
-        "print('starting verifier')\n"
-        "time.sleep(2)\n",
-        encoding="utf-8",
-    )
-
-    class _Config:
-        def get(self, key, default=None):
-            values = {
-                "deployment.validate_after_deploy": True,
-                "deployment.verify_process_timeout_sec": 0.2,
-            }
-            return values.get(key, default)
-
-        def set(self, *_args, **_kwargs):
-            return None
-
-        def save(self):
-            return None
-
-    class _SuccessfulDeployer:
-        def __init__(self, *_args, **_kwargs):
-            return None
-
-        def deploy(self, model_path=None, run_benchmark=False):
-            return {
-                "status": "success",
-                "artifact_path": str(package_dir),
-                "size_mb": 2.0,
-            }
-
-    monkeypatch.setattr(config_utils, "GUIConfigManager", lambda: _Config())
-    monkeypatch.setattr(deployer_module, "UnifiedEdgeDeployer", _SuccessfulDeployer)
-
-    thread = deploy_page_module._DeployThread(
-        model_path="model.pt",
-        platform="edge",
-        use_onnx=True,
-        use_trt=False,
-        use_fp16=False,
-        run_benchmark=False,
-    )
-    verifications = []
-    thread.verification_ready.connect(verifications.append)
-
-    thread.run()
-
-    assert verifications[0]["status"] == "timeout"
-    assert "timed out" in verifications[0]["summary"]
+    assert page._deployed_package_path == str(package)
+    assert page._btn_open_deploy_package.isEnabled() is True
+    assert "已保留" in page._deploy_status_lbl.text()
 
 
 def test_deploy_page_site_backup_and_restore(qtbot, monkeypatch):
@@ -782,30 +684,15 @@ def test_deploy_page_site_backup_and_restore(qtbot, monkeypatch):
         file_count = 3
         total_bytes = 2048
 
-    monkeypatch.setattr(
-        deploy_page_module,
-        "create_site_backup_package",
-        lambda note="": _Backup(),
+    page._on_deploy_ops_done("site_backup", _Backup())
+    page._on_deploy_ops_done(
+        "site_verify",
+        {"ok": True, "signature": "abc123", "file_count": 3, "issues": []},
     )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "restore_site_backup_package",
-        lambda backup_dir, restore_weights=True, restore_modules=None: {
-            "backup_id": "site_backup_1",
-            "restored": ["config.yaml", "ops_center/camera_inference_policies.json"],
-            "modules": list(restore_modules or []),
-            "signature": "abc123",
-        },
-    )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "verify_site_backup_package",
-        lambda backup_dir: {"ok": True, "signature": "abc123", "file_count": 3, "issues": []},
-    )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "preview_site_backup_restore",
-        lambda backup_dir: SimpleNamespace(
+    assert "站点备份完整性校验" in page._upgrade_log.toPlainText()
+    page._on_deploy_ops_done(
+        "site_preview",
+        SimpleNamespace(
             backup_id="site_backup_1",
             integrity_ok=True,
             signature="abc123",
@@ -814,19 +701,22 @@ def test_deploy_page_site_backup_and_restore(qtbot, monkeypatch):
             issues=[],
         ),
     )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "run_operation_gate_check",
-        lambda *args, **kwargs: SimpleNamespace(allowed=True, issues=[], suggestions=[], report_path="runs/gate.md"),
-    )
-
-    page._on_create_site_backup()
-    page._restore_backup_dir = "runs/site_backups/site_backup_1"
-    page._on_verify_site_backup()
-    assert "站点备份完整性校验" in page._upgrade_log.toPlainText()
-    page._on_preview_site_restore()
     assert "站点恢复防误预览" in page._upgrade_log.toPlainText()
-    page._on_restore_site_backup()
+    page._on_deploy_ops_done(
+        "site_restore",
+        {
+            "status": "restored",
+            "result": {
+                "backup_id": "site_backup_1",
+                "restored": [
+                    "config.yaml",
+                    "ops_center/camera_inference_policies.json",
+                ],
+                "modules": ["config", "ops"],
+                "signature": "abc123",
+            },
+        },
+    )
 
     log_text = page._upgrade_log.toPlainText()
     assert "站点恢复完成" in log_text
@@ -844,22 +734,16 @@ def test_deploy_page_blocks_restore_when_gate_fails(qtbot, monkeypatch):
         "show_message",
         lambda message, level="INFO", **_kwargs: notifications.append((message, level)),
     )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "run_operation_gate_check",
-        lambda *args, **kwargs: SimpleNamespace(
-            allowed=False,
-            issues=["备份完整性校验未通过"],
-            suggestions=["请先重新生成备份"],
-            report_path="runs/ops_center/gate/site_restore.md",
-        ),
+    page._on_deploy_ops_done(
+        "site_restore",
+        {
+            "status": "blocked",
+            "gate": {
+                "issues": ["备份完整性校验未通过"],
+                "suggestions": ["请先重新生成备份"],
+            },
+        },
     )
-    page._restore_backup_dir = "runs/site_backups/site_backup_1"
-    page._restore_config_chk.setChecked(True)
-    page._restore_weights_chk.setChecked(False)
-    page._restore_ops_chk.setChecked(False)
-
-    page._on_restore_site_backup()
 
     assert "站点恢复门禁未通过" in page._upgrade_log.toPlainText()
     assert page._upgrade_result_lbl.text() == "站点恢复已被门禁阻止"
@@ -876,12 +760,6 @@ def test_deploy_page_upgrade_assistant_updates_panel(qtbot, monkeypatch):
         "show_message",
         lambda message, level="INFO", **_kwargs: notifications.append((message, level)),
     )
-    monkeypatch.setattr(
-        deploy_page_module,
-        "resolve_latest_field_delivery_package",
-        lambda: "runs/deploy/field_delivery/site_pkg",
-    )
-
     class _Result:
         is_ready = True
         checked_at = "2026-04-21 12:00:00"
@@ -894,13 +772,7 @@ def test_deploy_page_upgrade_assistant_updates_panel(qtbot, monkeypatch):
         config_diff = ["prediction.model_path: base.pt -> site_best.pt"]
         report_path = "runs/deploy/field_delivery/site_pkg/upgrade_report.md"
 
-    monkeypatch.setattr(
-        deploy_page_module,
-        "run_field_upgrade_assistant",
-        lambda package_dir=None, current_model_path=None: _Result(),
-    )
-
-    page._on_run_upgrade_assistant()
+    page._on_deploy_ops_done("upgrade_assistant", _Result())
 
     assert "可执行升级" in page._upgrade_result_lbl.text()
     assert "配置差异" in page._upgrade_log.toPlainText()

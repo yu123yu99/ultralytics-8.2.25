@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Helper classes extracted from HardExampleReviewPage."""
+
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import ClassVar, Optional
 
-from PySide6.QtCore import Qt, Signal, QThread, QObject, QSize
+from PySide6.QtCore import Qt, Signal, QObject, QSize
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QFont, QPixmap
 from PySide6.QtWidgets import QLabel, QSizePolicy
 
 logger = logging.getLogger(__name__)
 
-_BG_PRIMARY   = "#0A0E1A"
-_TEXT_DIM     = "#374151"
-_SUCCESS      = "#10B981"
-_WARN         = "#F59E0B"
-_ERROR        = "#EF4444"
-_INDIGO       = "#6366F1"
+_CANVAS_BACKGROUND = "#0A0E1A"
+
 
 class _ScanWorker(QObject):
-    finished   = Signal(list)     # List[HardSample]
-    error      = Signal(str)
+    finished = Signal(list)  # List[HardSample]
+    error = Signal(str)
 
     def __init__(self, scan_dir: str) -> None:
         super().__init__()
@@ -31,6 +28,7 @@ class _ScanWorker(QObject):
     def run(self) -> None:
         try:
             from yolov8.core.hard_example_reviewer import HardExampleReviewer
+
             reviewer = HardExampleReviewer(self._dir)
             self.finished.emit(reviewer.get_samples())
         except Exception as exc:
@@ -38,8 +36,8 @@ class _ScanWorker(QObject):
 
 
 class _CommitWorker(QObject):
-    finished = Signal(int, bool)   # (count, trained_ok)
-    error    = Signal(str)
+    finished = Signal(int, bool)  # (count, trained_ok)
+    error = Signal(str)
 
     def __init__(
         self,
@@ -50,8 +48,8 @@ class _CommitWorker(QObject):
         allowed_filenames: set[str] | None = None,
     ) -> None:
         super().__init__()
-        self._reviewer     = reviewer
-        self._target_dir   = target_dir
+        self._reviewer = reviewer
+        self._target_dir = target_dir
         self._trigger_train = trigger_train
         self._allowed_filenames = allowed_filenames
 
@@ -71,41 +69,50 @@ class _CommitWorker(QObject):
 
 # ── 标注框叠加渲染控件 ────────────────────────────────────────────────────────
 
+
 class _AnnotatedImageView(QLabel):
     """在 QLabel 基础上叠加绘制 YOLO 标注框，支持鼠标拖拽与缩放细粒度操作。"""
 
     # 类别颜色池
-    _COLORS = [
-        "#EF4444", "#10B981", "#F59E0B", "#6366F1",
-        "#EC4899", "#14B8A6", "#F97316", "#8B5CF6",
+    _COLORS: ClassVar[list[str]] = [
+        "#EF4444",
+        "#10B981",
+        "#F59E0B",
+        "#6366F1",
+        "#EC4899",
+        "#14B8A6",
+        "#F97316",
+        "#8B5CF6",
     ]
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("AICanvas")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setStyleSheet(f"background: {_BG_PRIMARY}; border-radius: 6px;")
         self.setMouseTracking(True)
-        self._boxes  = []
+        self._boxes = []
         self._class_names: dict = {}
         self._raw_px: Optional[QPixmap] = None
-        
+
         # 拖拽相关状态
         self._dragging_box_idx = -1
         self._drag_mode = ""  # "center", "tl", "tr", "bl", "br"
         self._last_mouse_pos: Optional[tuple[float, float]] = None
 
-    def set_sample(self, pixmap: Optional[QPixmap], boxes: list,
-                   class_names: dict = None) -> None:
+    def set_sample(
+        self, pixmap: Optional[QPixmap], boxes: list, class_names: dict = None
+    ) -> None:
         if pixmap is None or pixmap.isNull():
             self.clear()
-            self.setText(f"<span style='color:{_TEXT_DIM}'>无图像</span>")
+            self.setText("无图像")
             self._raw_px = None
             return
         self._raw_px = pixmap
         # 深拷贝以允许本地修改
         import copy
-        self._boxes  = copy.deepcopy(boxes)
+
+        self._boxes = copy.deepcopy(boxes)
         self._class_names = class_names or {}
         self._refresh()
 
@@ -122,7 +129,7 @@ class _AnnotatedImageView(QLabel):
             Qt.TransformationMode.SmoothTransformation,
         )
         canvas = QPixmap(scaled.size())
-        canvas.fill(QColor(_BG_PRIMARY))
+        canvas.fill(QColor(_CANVAS_BACKGROUND))
         painter = QPainter(canvas)
         painter.drawPixmap(0, 0, scaled)
 
@@ -144,17 +151,24 @@ class _AnnotatedImageView(QLabel):
             handle_r = 4
             painter.setBrush(QBrush(color))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRect(x1 - handle_r, y1 - handle_r, handle_r*2, handle_r*2)
-            painter.drawRect(x1 + bw - handle_r, y1 - handle_r, handle_r*2, handle_r*2)
-            painter.drawRect(x1 - handle_r, y1 + bh - handle_r, handle_r*2, handle_r*2)
-            painter.drawRect(x1 + bw - handle_r, y1 + bh - handle_r, handle_r*2, handle_r*2)
+            painter.drawRect(x1 - handle_r, y1 - handle_r, handle_r * 2, handle_r * 2)
+            painter.drawRect(
+                x1 + bw - handle_r, y1 - handle_r, handle_r * 2, handle_r * 2
+            )
+            painter.drawRect(
+                x1 - handle_r, y1 + bh - handle_r, handle_r * 2, handle_r * 2
+            )
+            painter.drawRect(
+                x1 + bw - handle_r, y1 + bh - handle_r, handle_r * 2, handle_r * 2
+            )
 
             # 标签背景
             label = self._class_names.get(box.class_id, f"cls{box.class_id}")
-            font  = QFont("Arial", 9, QFont.Weight.Bold)
+            font = QFont("Arial", 9, QFont.Weight.Bold)
             painter.setFont(font)
-            fm_h  = 14
-            bg    = QColor(color); bg.setAlpha(180)
+            fm_h = 14
+            bg = QColor(color)
+            bg.setAlpha(180)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.fillRect(x1, y1 - fm_h, len(label) * 7 + 6, fm_h + 2, bg)
             painter.setPen(QColor(255, 255, 255))
@@ -201,14 +215,29 @@ class _AnnotatedImageView(QLabel):
             x1, y1 = box.cx - box.w / 2, box.cy - box.h / 2
             x2, y2 = box.cx + box.w / 2, box.cy + box.h / 2
 
-            def dist(ax, ay): return ((nx - ax)**2 + (ny - ay)**2)**0.5
+            def dist(ax, ay):
+                return ((nx - ax) ** 2 + (ny - ay) ** 2) ** 0.5
 
-            if dist(nx, ny, x1, y1) < hit_r: self._dragging_box_idx = i; self._drag_mode = "tl"; break
-            if dist(nx, ny, x2, y1) < hit_r: self._dragging_box_idx = i; self._drag_mode = "tr"; break
-            if dist(nx, ny, x1, y2) < hit_r: self._dragging_box_idx = i; self._drag_mode = "bl"; break
-            if dist(nx, ny, x2, y2) < hit_r: self._dragging_box_idx = i; self._drag_mode = "br"; break
+            if dist(nx, ny, x1, y1) < hit_r:
+                self._dragging_box_idx = i
+                self._drag_mode = "tl"
+                break
+            if dist(nx, ny, x2, y1) < hit_r:
+                self._dragging_box_idx = i
+                self._drag_mode = "tr"
+                break
+            if dist(nx, ny, x1, y2) < hit_r:
+                self._dragging_box_idx = i
+                self._drag_mode = "bl"
+                break
+            if dist(nx, ny, x2, y2) < hit_r:
+                self._dragging_box_idx = i
+                self._drag_mode = "br"
+                break
             if x1 < nx < x2 and y1 < ny < y2:
-                self._dragging_box_idx = i; self._drag_mode = "center"; break
+                self._dragging_box_idx = i
+                self._drag_mode = "center"
+                break
 
         if self._dragging_box_idx != -1:
             self._last_mouse_pos = (nx, ny)
@@ -229,20 +258,28 @@ class _AnnotatedImageView(QLabel):
         x2, y2 = box.cx + box.w / 2, box.cy + box.h / 2
 
         if self._drag_mode == "center":
-            x1 += dx; x2 += dx
-            y1 += dy; y2 += dy
+            x1 += dx
+            x2 += dx
+            y1 += dy
+            y2 += dy
         elif self._drag_mode == "tl":
-            x1 = min(x2 - 0.01, x1 + dx); y1 = min(y2 - 0.01, y1 + dy)
+            x1 = min(x2 - 0.01, x1 + dx)
+            y1 = min(y2 - 0.01, y1 + dy)
         elif self._drag_mode == "tr":
-            x2 = max(x1 + 0.01, x2 + dx); y1 = min(y2 - 0.01, y1 + dy)
+            x2 = max(x1 + 0.01, x2 + dx)
+            y1 = min(y2 - 0.01, y1 + dy)
         elif self._drag_mode == "bl":
-            x1 = min(x2 - 0.01, x1 + dx); y2 = max(y1 + 0.01, y2 + dy)
+            x1 = min(x2 - 0.01, x1 + dx)
+            y2 = max(y1 + 0.01, y2 + dy)
         elif self._drag_mode == "br":
-            x2 = max(x1 + 0.01, x2 + dx); y2 = max(y1 + 0.01, y2 + dy)
+            x2 = max(x1 + 0.01, x2 + dx)
+            y2 = max(y1 + 0.01, y2 + dy)
 
         # 钳制边界
-        x1 = max(0.0, min(1.0, x1)); x2 = max(0.0, min(1.0, x2))
-        y1 = max(0.0, min(1.0, y1)); y2 = max(0.0, min(1.0, y2))
+        x1 = max(0.0, min(1.0, x1))
+        x2 = max(0.0, min(1.0, x2))
+        y1 = max(0.0, min(1.0, y1))
+        y2 = max(0.0, min(1.0, y2))
 
         box.cx = (x1 + x2) / 2
         box.cy = (y1 + y2) / 2
@@ -259,20 +296,21 @@ class _AnnotatedImageView(QLabel):
         self._refresh()
 
 
-
 # ══════════════════════════════════════════════════════════════════════════════
 # 气象滤镜后台 Worker
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 class _WeatherAugWorker(QObject):
     """
     气象滤镜增强后台 Worker。
     调用 SyntheticAugmentor 对选中目录的图像施加极端气象效果。
     """
-    progress  = Signal(int, int)     # (current, total)
-    log_line  = Signal(str)
-    finished  = Signal(str, int)     # (output_dir, generated_count)
-    error     = Signal(str)
+
+    progress = Signal(int, int)  # (current, total)
+    log_line = Signal(str)
+    finished = Signal(str, int)  # (output_dir, generated_count)
+    error = Signal(str)
 
     def __init__(
         self,
@@ -283,14 +321,15 @@ class _WeatherAugWorker(QObject):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self._src      = source_dir
-        self._dst      = output_dir
+        self._src = source_dir
+        self._dst = output_dir
         self._strategy = strategy
-        self._copies   = copies
+        self._copies = copies
 
     def run(self) -> None:
         try:
             from yolov8.core.synthetic_augmentor import SyntheticAugmentor
+
             aug = SyntheticAugmentor()
 
             def _cb(cur, total):

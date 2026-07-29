@@ -9,8 +9,6 @@ import sys
 
 from yolov8.utils.yolo_legacy_runtime_common import _infer_legacy_task_type, _normalize_legacy_task
 from yolov8.utils.yolo_legacy_runtime_constants import (
-    _LEGACY_TASK_LABELS,
-    _SCRIPT_CANDIDATES,
     _TASK_SCRIPT_OVERRIDES,
     _YOLOV6_CLASSIFY_MARKERS,
     _YOLOV6_SEGMENT_MARKERS,
@@ -82,10 +80,7 @@ def _resolve_legacy_task_scripts(
 
 
 def _legacy_runtime_has_any_marker(runtime: LegacyRuntimeInfo, markers: tuple[str, ...]) -> bool:
-    for relative in markers:
-        if _resolve_relative_path(runtime, relative):
-            return True
-    return False
+    return any(_resolve_relative_path(runtime, relative) for relative in markers)
 
 
 def _legacy_runtime_has_yolov6_segment_support(runtime: LegacyRuntimeInfo) -> bool:

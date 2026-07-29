@@ -42,6 +42,7 @@ class RuntimeGuardAlertEvent:
     notification_pending: bool = False
     notification_channel_results: dict[str, bool | None] = field(default_factory=dict)
     notification_channel_attempts: dict[str, int] = field(default_factory=dict)
+    notification_pending_channels: list[str] = field(default_factory=list)
     notification_failed_channels: list[str] = field(default_factory=list)
     notification_delivered_at: str = ""
     notification_dead_letter: bool = False
@@ -104,7 +105,14 @@ class MultiSiteHealthPredictionFollowupRecord:
     predicted_risk_score: float = 0.0
     warnings: list[str] = field(default_factory=list)
     suggestions: list[str] = field(default_factory=list)
+    notification_dispatch_accepted: bool = False
+    notification_pending: bool = False
     notification_sent: bool = False
+    notification_channel_results: dict[str, bool | None] = field(default_factory=dict)
+    notification_error: str = ""
+    notification_completed_at: str = ""
+    notification_attempt_id: str = ""
+    notification_attempt_started_at: str = ""
     inspection_task_id: str = ""
     inspection_report_path: str = ""
     prediction_report_path: str = ""
@@ -241,7 +249,14 @@ class ModelReleaseObservationRecord:
     before_alerts: int = 0
     after_alerts: int = 0
     ticket_id: str = ""
+    notification_dispatch_accepted: bool = False
+    notification_pending: bool = False
     notification_sent: bool = False
+    notification_channel_results: dict[str, bool | None] = field(default_factory=dict)
+    notification_error: str = ""
+    notification_completed_at: str = ""
+    notification_attempt_id: str = ""
+    notification_attempt_started_at: str = ""
     rollback_approval_id: str = ""
     rollback_status: str = ""
     rollback_target_model: str = ""
@@ -326,7 +341,14 @@ class RemoteAdviceSLAEventRecord:
     summary: str = ""
     report_path: str = ""
     escalation_ticket_id: str = ""
+    notification_dispatch_accepted: bool = False
+    notification_pending: bool = False
     notification_sent: bool = False
+    notification_channel_results: dict[str, bool | None] = field(default_factory=dict)
+    notification_error: str = ""
+    notification_completed_at: str = ""
+    notification_attempt_id: str = ""
+    notification_attempt_started_at: str = ""
     duty_report_path: str = ""
 
 @dataclass(slots=True)

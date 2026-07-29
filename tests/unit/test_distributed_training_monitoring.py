@@ -9,6 +9,7 @@ import pytest
 from yolov8.utils.distributed_training_monitoring import (
     DistributedTrainingMonitoringMixin,
 )
+from yolov8.utils.distributed_training_core import DistributedTrainingCoreMixin
 
 
 class MonitoringHarness(DistributedTrainingMonitoringMixin):
@@ -26,6 +27,19 @@ class MonitoringHarness(DistributedTrainingMonitoringMixin):
     def get_gpu_utilization(self, gpu_id: int) -> float:
         assert gpu_id == self.local_rank
         return 0.75
+
+
+class CoreHarness(DistributedTrainingCoreMixin):
+    def __init__(self) -> None:
+        self.logger = Mock()
+
+
+def test_distributed_setup_rejects_malformed_environment(monkeypatch) -> None:
+    monkeypatch.setenv("RANK", "not-an-integer")
+    core = CoreHarness()
+
+    assert core.setup_distributed() is False
+    core.logger.error.assert_called_once()
 
 
 @pytest.mark.parametrize("interval", [True, "1"])

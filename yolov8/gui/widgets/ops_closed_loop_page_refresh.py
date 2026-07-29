@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QTableWidgetItem
 
+from yolov8.apps.notification_delivery import notification_delivery_status
 from yolov8.gui.widgets.ops_closed_loop_page_common import page_attr as _page_attr
 
 
@@ -230,7 +231,7 @@ def _refresh_records(self) -> None:
                 f"- 截止时间：{latest_sla.due_at or '-'}",
                 f"- 摘要：{latest_sla.summary or '-'}",
                 f"- 升级工单：{getattr(latest_sla, 'escalation_ticket_id', '') or '-'}",
-                f"- 消息推送：{'已推送' if bool(getattr(latest_sla, 'notification_sent', False)) else '未推送'}",
+                f"- 消息推送：{notification_delivery_status(latest_sla)}",
                 f"- 值班日报：{getattr(latest_sla, 'duty_report_path', '') or '-'}",
             ]
         )

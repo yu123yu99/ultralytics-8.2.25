@@ -99,7 +99,11 @@ def test_pyproject_limits_setuptools_package_discovery():
         pyproject = tomllib.load(handle)
 
     assert pyproject["build-system"]["build-backend"] == "setuptools.build_meta"
-    assert pyproject["project"]["dynamic"] == ["version", "dependencies"]
+    assert pyproject["project"]["dynamic"] == [
+        "version",
+        "dependencies",
+        "optional-dependencies",
+    ]
     assert pyproject["project"]["gui-scripts"] == {
         "yolov8-industrial": "yolov8.gui.main:main"
     }
@@ -113,9 +117,14 @@ def test_pyproject_limits_setuptools_package_discovery():
         "yolov8.test_assets*",
         "yolov8.test_data*",
         "yolov8.weights.hub*",
+        "yolov8.__pycache__*",
+        "yolov8*.__pycache__*",
     ]
     assert setuptools["dynamic"]["version"] == {"attr": "yolov8.version.__version__"}
     assert setuptools["dynamic"]["dependencies"] == {"file": ["requirements.txt"]}
+    assert setuptools["dynamic"]["optional-dependencies"] == {
+        "gui": {"file": ["requirements-gui.txt"]}
+    }
 
     package_data = set(setuptools["package-data"]["yolov8"])
     assert {

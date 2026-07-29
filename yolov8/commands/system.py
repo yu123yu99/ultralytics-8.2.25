@@ -4,6 +4,7 @@
 from __future__ import annotations
 import argparse
 from yolov8.commands.base import BaseCommand
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
 from yolov8.utils.config import get_config
 from yolov8.utils.system.runtime_defaults import (
     resolve_camera_reset_defaults,
@@ -54,7 +55,7 @@ class SystemCommand(BaseCommand):
             ]
             print(f"⚡ 正在拉起独立看门狗守护进程: {' '.join(cmd)}")
             try:
-                subprocess.run(cmd, check=True)
+                subprocess.run(cmd, check=True)  # noqa: S603 - sys.executable, fixed script
                 return 0
             except KeyboardInterrupt:
                 print("\n⏹ 用户手动中断看门狗守护")
@@ -71,9 +72,9 @@ class SystemCommand(BaseCommand):
             
             print(f"⚡ 正在测试 API 接口健康状况: URL={url} | 超时={timeout}秒")
             try:
-                req = urllib.request.Request(url, method="GET")
+                req = build_http_request(url, method="GET")
                 req.add_header("User-Agent", "YOLOv8-CLI-Diag/1.0")
-                with urllib.request.urlopen(req, timeout=timeout) as response:
+                with open_http_url(req, timeout=timeout) as response:
                     print(f"✓ 接口响应正常。HTTP Code: {response.status}")
                     return 0
             except urllib.error.HTTPError as he:

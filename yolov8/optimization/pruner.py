@@ -29,6 +29,7 @@ from yolov8.optimization.structural_pruning import (
     prune_structural_channels,
 )
 from yolov8.utils.common.env_config import get_config_manager
+from yolov8.utils.common.filesystem_retry import load_filesystem_retry_settings
 
 
 class ModelPruner(BaseOptimizer):
@@ -54,6 +55,7 @@ class ModelPruner(BaseOptimizer):
             else get_config_manager()
         )
         super().__init__(str(source.resolve()), logger, config)
+        self._filesystem_retry_settings = load_filesystem_retry_settings(config)
         self.runtime_config = load_structural_pruning_config(config)
         self._yolo_class = yolo_class
         self.model = (
@@ -69,6 +71,13 @@ class ModelPruner(BaseOptimizer):
         self._last_metrics: StructuralPruningMetrics | None = None
         self._last_artifact: PrunedCheckpointArtifact | None = None
         self._last_quality: PruningQualityMetrics | None = None
+
+    def _persistence_retry_settings(self):
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings(getattr(self, "config", None))
+            self._filesystem_retry_settings = settings
+        return settings
 
     @property
     def last_metrics(self) -> StructuralPruningMetrics | None:
@@ -206,6 +215,7 @@ class ModelPruner(BaseOptimizer):
             ),
             loader_factory=self._loader_factory(),
             additional_validator=validate_quality,
+            filesystem_retry_settings=self._persistence_retry_settings(),
         )
 
         elapsed = time.monotonic() - started_at

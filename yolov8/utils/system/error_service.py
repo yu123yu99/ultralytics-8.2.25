@@ -22,9 +22,12 @@ from dataclasses import dataclass, field
 from typing import Callable, Any, Optional
 
 try:
-    from yolov8.utils.crash_recovery import CrashRecoveryManager as _BaseCrashRecoveryManager
+    from yolov8.utils.crash_recovery import (
+        CrashRecoveryManager as _BaseCrashRecoveryManager,
+    )
 except Exception:  # pragma: no cover
     _BaseCrashRecoveryManager = None
+
 
 @dataclass
 class RecoveryResult:
@@ -110,6 +113,7 @@ class DiagnosticTool:
             },
         }
 
+
 class EnhancedAutoRecovery:
     def __init__(
         self,
@@ -121,8 +125,10 @@ class EnhancedAutoRecovery:
         self.logger = logger
         self.max_retries = max(0, int(max_retries))
         self.recovery_actions = list(recovery_actions or [])
-        
-    def handle_with_auto_recovery(self, func: Callable, *args: Any, **kwargs: Any) -> RecoveryResult:
+
+    def handle_with_auto_recovery(
+        self, func: Callable, *args: Any, **kwargs: Any
+    ) -> RecoveryResult:
         final_error: Optional[Exception] = None
         operation = getattr(func, "__name__", "")
         for attempt in range(self.max_retries + 1):
@@ -132,7 +138,9 @@ class EnhancedAutoRecovery:
             except Exception as exc:
                 final_error = exc
                 if self.logger:
-                    self.logger.warning("auto recovery attempt %s failed: %s", attempt + 1, exc)
+                    self.logger.warning(
+                        "auto recovery attempt %s failed: %s", attempt + 1, exc
+                    )
                 if attempt >= self.max_retries:
                     break
                 context = ErrorContext(
@@ -156,11 +164,17 @@ class EnhancedAutoRecovery:
             final_error=final_error,
         )
 
-class ModelNotFoundError(Exception): pass
-class APIKeyMissingError(Exception): pass
+
+class ModelNotFoundError(Exception):
+    pass
+
+
+class APIKeyMissingError(Exception):
+    pass
 
 
 if _BaseCrashRecoveryManager is not None:
+
     class CrashRecoveryManager(_BaseCrashRecoveryManager):
         def __init__(
             self,
@@ -174,10 +188,13 @@ if _BaseCrashRecoveryManager is not None:
                 logger_obj=logger_obj,
             )
 else:  # pragma: no cover
+
     class CrashRecoveryManager:
         def __init__(self, *args: Any, **kwargs: Any):
             self.args = args
             self.kwargs = kwargs
+
+
 default_auto_recovery = EnhancedAutoRecovery()
 
 # 定义单例别名
@@ -185,9 +202,24 @@ error_svc = UnifiedErrorHandler()
 diag_tool = DiagnosticTool()
 
 __all__ = [
-    "ErrorCategory", "ErrorContext", "ErrorStrategy", "RecoveryAction", "RecoveryResult",
-    "FriendlyError", "ModelNotFoundError", "APIKeyMissingError", "UnifiedErrorHandler",
-    "EnhancedErrorHandler", "DiagnosticTool", "DiagnosticIssue", "CrashRecoveryManager",
-    "EnhancedAutoRecovery", "safe_import", "safe_call", "error_handler", "default_auto_recovery",
-    "error_svc", "diag_tool"
+    "ErrorCategory",
+    "ErrorContext",
+    "ErrorStrategy",
+    "RecoveryAction",
+    "RecoveryResult",
+    "FriendlyError",
+    "ModelNotFoundError",
+    "APIKeyMissingError",
+    "UnifiedErrorHandler",
+    "EnhancedErrorHandler",
+    "DiagnosticTool",
+    "DiagnosticIssue",
+    "CrashRecoveryManager",
+    "EnhancedAutoRecovery",
+    "safe_import",
+    "safe_call",
+    "error_handler",
+    "default_auto_recovery",
+    "error_svc",
+    "diag_tool",
 ]

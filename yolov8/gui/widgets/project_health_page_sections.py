@@ -119,7 +119,9 @@ def _build_header(self) -> QHBoxLayout:
 
     self._refresh_btn = QPushButton("重新检测")
     self._refresh_btn.setObjectName("BtnPrimary")
-    self._refresh_btn.clicked.connect(lambda: self._refresh_health(show_toast=True))
+    self._refresh_btn.clicked.connect(
+        lambda: self._start_health_refresh(show_toast=True)
+    )
     row.addWidget(self._refresh_btn)
 
     self._more_actions_btn = QPushButton("更多操作")
@@ -261,7 +263,7 @@ def _build_repair_panel(self) -> QFrame:
     self._repair_open_dir_btn.clicked.connect(self._on_open_config_path_dir)
     action_row.addWidget(self._repair_open_dir_btn)
 
-    self._repair_install_depth_btn = QPushButton("下载/安装深度模型")
+    self._repair_install_depth_btn = QPushButton("安装 MiDaS（可选）")
     self._repair_install_depth_btn.setObjectName("BtnPrimary")
     self._repair_install_depth_btn.clicked.connect(self._on_install_depth_model)
     action_row.addWidget(self._repair_install_depth_btn)

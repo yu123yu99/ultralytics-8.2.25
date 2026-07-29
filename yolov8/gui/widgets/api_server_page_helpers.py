@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """ApiServerPage 的后台服务线程。"""
+
 from __future__ import annotations
 
 import logging
@@ -16,6 +17,7 @@ class _UvicornThread(QThread):
 
     log_line = Signal(str)
     started_ok = Signal(int)
+    bootstrap_key_ready = Signal(str)
     error_occurred = Signal(str)
     stopped = Signal()
 
@@ -52,6 +54,16 @@ class _UvicornThread(QThread):
             server_app = api_server_module.app or api_server_module.create_app()
             if server_app is None:
                 raise RuntimeError("API application is not available")
+            runtime = getattr(getattr(server_app, "state", None), "runtime", None)
+            consume_bootstrap_key = getattr(
+                runtime,
+                "consume_bootstrap_api_key",
+                None,
+            )
+            if callable(consume_bootstrap_key):
+                bootstrap_key = consume_bootstrap_key()
+                if bootstrap_key:
+                    self.bootstrap_key_ready.emit(bootstrap_key)
 
             config = uvicorn.Config(
                 app=server_app,

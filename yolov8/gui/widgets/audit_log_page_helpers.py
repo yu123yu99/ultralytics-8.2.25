@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
 )
 
@@ -26,7 +25,7 @@ class _QueryThread(QThread):
         try:
             result = self._fn()
             self.finished.emit(result)
-        except Exception as exc:
+        except Exception:
             self.finished.emit([])
 
 

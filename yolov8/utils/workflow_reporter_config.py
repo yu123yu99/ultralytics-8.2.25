@@ -38,6 +38,13 @@ def _boolean(value: Any, key: str) -> bool:
     return value
 
 
+def _file_suffix(value: Any, key: str) -> str:
+    suffix = _non_empty_string(value, key)
+    if "/" in suffix or "\\" in suffix:
+        raise ValueError(f"{key} must be a filename suffix, not a path")
+    return suffix
+
+
 def _channels(value: Any) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         raise ValueError("notification_channels must be a list")
@@ -60,6 +67,7 @@ class WorkflowReporterSettings:
     notification_channels: tuple[str, ...]
     notification_force: bool
     notification_rule_id: str
+    delivery_state_suffix: str
 
     @classmethod
     def from_config(cls, config: Any) -> "WorkflowReporterSettings":
@@ -95,6 +103,10 @@ class WorkflowReporterSettings:
             notification_rule_id=_non_empty_string(
                 _required(config, f"{prefix}.notification_rule_id"),
                 "notification_rule_id",
+            ),
+            delivery_state_suffix=_file_suffix(
+                _required(config, f"{prefix}.delivery_state_suffix"),
+                "delivery_state_suffix",
             ),
         )
 

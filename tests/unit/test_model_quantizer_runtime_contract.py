@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import builtins
 import logging
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import yolov8.optimization.quantizer as quantizer_module
 from yolov8.optimization.quantizer import ModelQuantizer
+from yolov8.utils.common.filesystem_retry import FilesystemRetrySettings
 
 
 def _bare_quantizer(tmp_path: Path) -> ModelQuantizer:
@@ -198,3 +201,63 @@ def test_quantizer_rejects_unquantized_output_without_replacing_final(
 
     assert not (tmp_path / "model_int8.onnx").exists()
     assert list(tmp_path.glob(".model_int8_*.onnx")) == []
+
+
+def test_quantizer_commit_retries_transient_sharing_conflict(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    quantizer = _bare_quantizer(tmp_path)
+    quantizer._filesystem_retry_settings = FilesystemRetrySettings(2, 0)
+    onnx_path = tmp_path / "model.onnx"
+    onnx_path.write_bytes(b"onnx")
+
+    class Exporter:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def export_onnx(self, **_kwargs):
+            return str(onnx_path)
+
+    monkeypatch.setattr(
+        "yolov8.optimization.exporter.ModelExporter",
+        Exporter,
+    )
+    monkeypatch.setattr(
+        "onnxruntime.quantization.quantize_dynamic",
+        lambda _source, destination, **_kwargs: Path(destination).write_bytes(
+            b"quantized"
+        ),
+    )
+    monkeypatch.setattr(
+        quantizer_module,
+        "validate_quantized_onnx_artifact",
+        lambda *_args, **_kwargs: SimpleNamespace(quantized_node_count=1),
+    )
+    real_replace = os.replace
+    replace_attempts = 0
+    real_unlink = Path.unlink
+    unlink_attempts = 0
+
+    def transient_replace(source, destination):
+        nonlocal replace_attempts
+        replace_attempts += 1
+        if replace_attempts == 1:
+            raise PermissionError("simulated sharing conflict")
+        return real_replace(source, destination)
+
+    def transient_unlink(path, *args, **kwargs):
+        nonlocal unlink_attempts
+        unlink_attempts += 1
+        if unlink_attempts == 1:
+            raise PermissionError("simulated temporary cleanup conflict")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(quantizer_module.os, "replace", transient_replace)
+    monkeypatch.setattr(Path, "unlink", transient_unlink)
+
+    result = Path(quantizer.quantize_int8(imgsz=320))
+
+    assert replace_attempts == 2
+    assert unlink_attempts == 2
+    assert result.read_bytes() == b"quantized"

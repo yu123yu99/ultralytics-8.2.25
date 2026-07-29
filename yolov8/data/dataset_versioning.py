@@ -1,577 +1,623 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-数据集版本管理模块
-提供数据集快照、版本记录、变更追踪和回滚功能
-"""
+"""Semantic image/label dataset versions with recoverable snapshots."""
 
-import os
-import shutil
+from __future__ import annotations
+
 import json
-import hashlib
 import logging
-from typing import Dict, List, Optional, Any, Tuple
-from pathlib import Path
+from collections.abc import Callable
+from dataclasses import asdict
 from datetime import datetime
-from dataclasses import dataclass, asdict, field
+from pathlib import Path
+from typing import Any
 
-from yolov8.utils.data.image_extensions import iter_image_files
-
-
-@dataclass
-class DatasetVersion:
-    """数据集版本信息"""
-    version_id: str
-    name: str
-    description: str
-    created_at: str
-    images_count: int
-    labels_count: int
-    classes: List[str]
-    train_count: int
-    val_count: int
-    test_count: int
-    dataset_hash: str
-    snapshot_path: str
-    metadata: Dict[str, Any] = field(default_factory=dict)
+from yolov8.data.dataset_archive_config import DatasetArchiveSettings
+from yolov8.data.dataset_version_contracts import (
+    DatasetVersion,
+    DatasetVersionCancelled,
+)
+from yolov8.data.dataset_version_source import (
+    calculate_dataset_hash,
+    check_cancel,
+    count_image_files,
+    count_label_files,
+    iter_label_files,
+    load_classes,
+)
+from yolov8.data.dataset_version_store import DatasetVersionStore
+from yolov8.utils.common.file import atomic_write
+from yolov8.utils.common.interprocess_file_lock import interprocess_file_lock
 
 
 class DatasetVersionManager:
-    """
-    数据集版本管理器
-    管理数据集版本、快照和回滚
-    """
-    
+    """Manage content-deduplicated semantic dataset versions."""
+
     def __init__(
         self,
-        datasets_dir: Optional[str] = None,
-        versions_dir: Optional[str] = None,
-        logger: Optional[logging.Logger] = None
-    ):
-        """
-        初始化版本管理器
-        
-        Args:
-            datasets_dir: 数据集根目录（None则使用默认路径）
-            versions_dir: 版本存储目录（None则使用默认路径）
-            logger: 日志记录器
-        """
-        self.logger = logger or logging.getLogger(__name__)
-        
-        # 确定目录
+        datasets_dir: str | None = None,
+        versions_dir: str | None = None,
+        logger: logging.Logger | None = None,
+        *,
+        cfg: Any = None,
+    ) -> None:
         from yolov8.utils.common.env_config import get_config_manager
-        cfg = get_config_manager()
+
+        config = get_config_manager()
+        self.logger = logger or logging.getLogger(__name__)
+        self.settings = DatasetArchiveSettings.from_config(cfg)
         if datasets_dir is None:
-            datasets_dir = cfg.get("paths.data", "data")
+            datasets_dir = config.get("paths.data", "data")
         if versions_dir is None:
-            versions_dir = cfg.get("paths.dataset_versions", "data/versions")
-        
-        self.datasets_dir = Path(datasets_dir)
-        self.versions_dir = Path(versions_dir)
+            versions_dir = config.get("paths.dataset_versions", "data/versions")
+        self.datasets_dir = Path(datasets_dir).expanduser().resolve()
+        self.versions_dir = Path(versions_dir).expanduser().resolve()
         self.versions_dir.mkdir(parents=True, exist_ok=True)
-        
-        self.metadata_file = self.versions_dir / 'versions_metadata.json'
-        self.versions: Dict[str, DatasetVersion] = {}
-        
-        # 统计信息
+        self.metadata_file = (
+            self.versions_dir / self.settings.semantic_metadata_filename
+        )
+        self._lock_file = self.metadata_file.with_name(
+            f".{self.metadata_file.name}.lock"
+        )
+        self.store = DatasetVersionStore(
+            self.versions_dir,
+            self.settings,
+            self.logger,
+        )
+        self._filesystem_retry_settings = self.settings.filesystem_retry_policy
+        self.versions: dict[str, DatasetVersion] = {}
+        self.last_rollback_result: dict[str, Any] = {}
         self._total_versions_created = 0
         self._total_rollbacks = 0
         self._total_snapshots = 0
-        
         self._load_metadata()
-    
-    def _load_metadata(self):
-        """加载版本元数据"""
-        if self.metadata_file.exists():
-            try:
-                with open(self.metadata_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    for version_data in data.get('versions', []):
-                        version = DatasetVersion(**version_data)
-                        self.versions[version.version_id] = version
-                self.logger.info(f"已加载 {len(self.versions)} 个数据集版本")
-            except Exception as e:
-                self.logger.warning(f"加载版本元数据失败: {e}")
-    
-    def _save_metadata(self):
-        """保存版本元数据"""
+
+    @staticmethod
+    def _check_cancel(should_cancel: Callable[[], bool] | None) -> None:
+        check_cancel(should_cancel)
+
+    def _repository_lock(
+        self,
+        should_cancel: Callable[[], bool] | None = None,
+    ):
+        return interprocess_file_lock(
+            self._lock_file,
+            timeout_ms=self.settings.repository_lock_timeout_ms,
+            poll_ms=self.settings.repository_lock_poll_ms,
+            should_cancel=should_cancel,
+        )
+
+    def _load_metadata(self, *, strict: bool = False) -> None:
+        if not self.metadata_file.is_file():
+            self.versions = {}
+            return
         try:
-            data = {
-                'versions': [asdict(v) for v in self.versions.values()],
-                'total_versions': len(self.versions),
-                'last_updated': datetime.now().isoformat()
-            }
-            with open(self.metadata_file, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            self.logger.error(f"保存版本元数据失败: {e}")
-    
+            payload = json.loads(self.metadata_file.read_text(encoding="utf-8-sig"))
+            records = payload.get("versions", []) if isinstance(payload, dict) else []
+            if not isinstance(records, list):
+                raise ValueError("Version metadata records must be a list")
+            loaded: dict[str, DatasetVersion] = {}
+            for raw_record in records:
+                try:
+                    if not isinstance(raw_record, dict):
+                        raise ValueError("Version metadata record must be an object")
+                    version = DatasetVersion(**raw_record)
+                    if not version.version_id or version.version_id in loaded:
+                        raise ValueError("Version ID is empty or duplicated")
+                    loaded[version.version_id] = version
+                except (TypeError, ValueError) as exc:
+                    if strict:
+                        raise ValueError("Invalid dataset version metadata record") from exc
+                    self.logger.warning("Ignoring invalid dataset version record: %s", exc)
+            self.versions = loaded
+            self.logger.info("Loaded %d dataset versions", len(self.versions))
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            if strict:
+                raise ValueError(
+                    f"Unable to load dataset version metadata: {self.metadata_file}"
+                ) from exc
+            self.logger.warning("Failed to load dataset version metadata: %s", exc)
+
+    def _save_metadata(self) -> None:
+        payload = {
+            "schema_version": 2,
+            "versions": [asdict(version) for version in self.versions.values()],
+            "total_versions": len(self.versions),
+            "last_updated": datetime.now().isoformat(),
+        }
+        if not atomic_write(
+            self.metadata_file,
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            filesystem_retry_settings=self._filesystem_retry_settings,
+        ):
+            raise OSError(f"Unable to save dataset version metadata: {self.metadata_file}")
+
+    def _hash_chunk_bytes(self) -> int:
+        settings = getattr(self, "settings", None)
+        return int(getattr(settings, "io_chunk_bytes", 1_048_576))
+
     def _calculate_dataset_hash(
         self,
         images_dir: str,
         labels_dir: str,
-        classes_file: Optional[str] = None,
+        classes_file: str | None = None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> str:
-        """
-        计算数据集哈希值
-        
-        Args:
-            images_dir: 图像目录
-            labels_dir: 标签目录
-            classes_file: 类别文件
-            
-        Returns:
-            数据集哈希值
-        """
-        hasher = hashlib.md5()
-        
-        images_root = Path(images_dir)
-        if images_root.exists():
-            for file_path in iter_image_files(images_root, recursive=True):
-                hasher.update(file_path.relative_to(images_root).as_posix().encode("utf-8", errors="ignore"))
-                with open(file_path, "rb") as f:
-                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                        hasher.update(chunk)
-
-        labels_root = Path(labels_dir)
-        if labels_root.exists():
-            for file_path in self._iter_label_files(str(labels_root)):
-                hasher.update(file_path.relative_to(labels_root).as_posix().encode("utf-8", errors="ignore"))
-                with open(file_path, "rb") as f:
-                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                        hasher.update(chunk)
-
-        classes_path = Path(classes_file) if classes_file else None
-        if classes_path and classes_path.is_file():
-            hasher.update(b"classes_file")
-            with open(classes_path, "rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    hasher.update(chunk)
-
-        return hasher.hexdigest()
-    
-    def _count_files(self, directory: str, extension: str = '*') -> int:
-        """统计文件数量"""
-        dir_path = Path(directory)
-        if not dir_path.exists():
-            return 0
-        
-        if extension == '*':
-            return len(list(dir_path.glob('*')))
-        else:
-            return len(list(dir_path.glob(f'*.{extension}')))
-
-    def _count_image_files(self, directory: str, recursive: bool = False) -> int:
-        """Count files recognized by the shared image-extension configuration."""
-        return len(iter_image_files(directory, recursive=recursive))
-
-    def _count_label_files(self, directory: str, recursive: bool = False) -> int:
-        """Count YOLO label files without counting directories."""
-        if recursive:
-            return len(self._iter_label_files(directory))
-
-        dir_path = Path(directory)
-        if not dir_path.exists():
-            return 0
-
-        paths = dir_path.glob("*.txt")
-        return sum(1 for path in paths if path.is_file())
-
-    def _iter_label_files(self, directory: str) -> List[Path]:
-        """Return YOLO label files in deterministic relative-path order."""
-        labels_root = Path(directory)
-        if not labels_root.exists():
-            return []
-
-        return sorted(
-            (path for path in labels_root.rglob("*.txt") if path.is_file()),
-            key=lambda path: path.relative_to(labels_root).as_posix(),
+        """Calculate the compatibility dataset hash over paths and contents."""
+        return calculate_dataset_hash(
+            images_dir,
+            labels_dir,
+            classes_file,
+            chunk_bytes=self._hash_chunk_bytes(),
+            should_cancel=should_cancel,
         )
 
-    def _copy_snapshot_files(self, source_root: Path, target_root: Path, files: List[Path]) -> None:
-        """Copy selected snapshot files while preserving relative paths."""
-        target_root.mkdir(parents=True, exist_ok=True)
-        for file_path in files:
-            target_path = target_root / file_path.relative_to(source_root)
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(file_path, target_path)
-    
-    def _load_classes(self, classes_file: Optional[str] = None) -> List[str]:
-        """加载类别列表"""
-        if classes_file and Path(classes_file).exists():
-            try:
-                with open(classes_file, 'r', encoding='utf-8') as f:
-                    classes = [line.strip() for line in f if line.strip()]
-                return classes
-            except Exception as e:
-                self.logger.warning(f"加载类别文件失败: {e}")
-        
-        return []
+    def _count_image_files(
+        self,
+        directory: str,
+        recursive: bool = False,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> int:
+        return count_image_files(
+            directory,
+            recursive=recursive,
+            should_cancel=should_cancel,
+        )
+
+    def _count_label_files(
+        self,
+        directory: str,
+        recursive: bool = False,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> int:
+        return count_label_files(
+            directory,
+            recursive=recursive,
+            should_cancel=should_cancel,
+        )
+
+    def _iter_label_files(
+        self,
+        directory: str,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> list[Path]:
+        return iter_label_files(directory, should_cancel)
+
+    @staticmethod
+    def _load_classes(
+        classes_file: str | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> list[str]:
+        return load_classes(classes_file, should_cancel)
 
     def _new_version_id(self) -> str:
-        base_id = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        base_id = f"v{datetime.now().strftime(self.settings.timestamp_format)}"
         if base_id not in self.versions:
             return base_id
-
         suffix = 1
         while f"{base_id}_{suffix}" in self.versions:
             suffix += 1
         return f"{base_id}_{suffix}"
-    
-    def create_version(
+
+    @staticmethod
+    def _paths_overlap(left: Path, right: Path) -> bool:
+        return left == right or left in right.parents or right in left.parents
+
+    def _validated_sources(
         self,
-        name: str,
-        description: str = "",
-        images_dir: Optional[str] = None,
-        labels_dir: Optional[str] = None,
-        classes_file: Optional[str] = None,
-        create_snapshot: bool = True
-    ) -> DatasetVersion:
-        """
-        创建数据集版本
-        
-        Args:
-            name: 版本名称
-            description: 版本描述
-            images_dir: 图像目录（None则使用默认路径）
-            labels_dir: 标签目录（None则使用默认路径）
-            classes_file: 类别文件（可选）
-            create_snapshot: 是否创建快照
-            
-        Returns:
-            创建的版本对象
-        """
-        if images_dir is None:
-            images_dir = str(self.datasets_dir / 'images')
-        if labels_dir is None:
-            labels_dir = str(self.datasets_dir / 'labels')
-        
-        # 计算数据集哈希
-        dataset_hash = self._calculate_dataset_hash(images_dir, labels_dir, classes_file)
-        
-        # 检查是否已存在相同版本
-        for version in self.versions.values():
-            if version.dataset_hash == dataset_hash:
-                self.logger.info(f"数据集未变化，返回现有版本: {version.version_id}")
-                return version
-        
-        # 创建版本ID
-        version_id = self._new_version_id()
-        
-        # 统计信息
-        images_count = self._count_image_files(images_dir, recursive=True)
-        labels_count = self._count_label_files(labels_dir, recursive=True)
-        classes = self._load_classes(classes_file)
-        
-        # 统计训练/验证/测试集
-        train_count = self._count_image_files(str(Path(images_dir) / 'train'))
-        val_count = self._count_image_files(str(Path(images_dir) / 'val'))
-        test_count = self._count_image_files(str(Path(images_dir) / 'test'))
-        
-        # 创建快照
-        snapshot_path = ""
-        if create_snapshot:
-            snapshot_path = self._create_snapshot(version_id, images_dir, labels_dir, classes_file)
-        
-        # 创建版本对象
-        version = DatasetVersion(
-            version_id=version_id,
-            name=name,
-            description=description,
-            created_at=datetime.now().isoformat(),
-            images_count=images_count,
-            labels_count=labels_count,
-            classes=classes,
-            train_count=train_count,
-            val_count=val_count,
-            test_count=test_count,
-            dataset_hash=dataset_hash,
-            snapshot_path=snapshot_path,
-            metadata={
-                'images_dir': images_dir,
-                'labels_dir': labels_dir,
-                'classes_file': classes_file
-            }
-        )
-        
-        # 保存版本
-        self.versions[version_id] = version
-        self._save_metadata()
-        
-        self._total_versions_created += 1
-        self.logger.info(f"数据集版本已创建: {version_id} - {name}")
-        
-        return version
-    
+        images_dir: str,
+        labels_dir: str,
+        classes_file: str | None,
+        *,
+        create_snapshot: bool,
+    ) -> tuple[Path, Path, Path | None]:
+        images = Path(images_dir).expanduser().resolve()
+        labels = Path(labels_dir).expanduser().resolve()
+        classes = Path(classes_file).expanduser().resolve() if classes_file else None
+        if not images.is_dir():
+            raise FileNotFoundError(f"Image directory does not exist: {images}")
+        if not labels.is_dir():
+            raise FileNotFoundError(f"Label directory does not exist: {labels}")
+        if self._paths_overlap(images, labels):
+            raise ValueError("Image and label directories cannot overlap")
+        if classes is not None and not classes.is_file():
+            raise FileNotFoundError(f"Classes file does not exist: {classes}")
+        repository_root = self.versions_dir.resolve()
+        for source in (images, labels):
+            if self._paths_overlap(source, repository_root):
+                raise ValueError("Version repository cannot overlap a source directory")
+        if classes is not None:
+            if images in classes.parents or labels in classes.parents:
+                raise ValueError("Classes file cannot be inside an image or label directory")
+            if self._paths_overlap(classes, repository_root):
+                raise ValueError("Version repository cannot overlap the classes file")
+        return images, labels, classes
+
     def _create_snapshot(
         self,
         version_id: str,
         images_dir: str,
         labels_dir: str,
-        classes_file: Optional[str] = None
+        classes_file: str | None = None,
+        *,
+        dataset_hash: str = "",
+        should_cancel: Callable[[], bool] | None = None,
     ) -> str:
-        """
-        创建数据集快照
-        
-        Args:
-            version_id: 版本ID
-            images_dir: 图像目录
-            labels_dir: 标签目录
-            classes_file: 类别文件
-            
-        Returns:
-            快照路径
-        """
-        snapshot_dir = self.versions_dir / 'snapshots' / version_id
-        snapshot_dir.mkdir(parents=True, exist_ok=True)
-        
         try:
-            # 复制图像目录
-            images_snapshot = snapshot_dir / 'images'
-            images_root = Path(images_dir)
-            if images_root.exists():
-                self._copy_snapshot_files(
-                    images_root,
-                    images_snapshot,
-                    iter_image_files(images_root, recursive=True),
+            snapshot, _manifest = self.store.create_snapshot(
+                version_id,
+                Path(images_dir),
+                Path(labels_dir),
+                Path(classes_file) if classes_file else None,
+                {
+                    "version_id": version_id,
+                    "created_at": datetime.now().isoformat(),
+                    "images_dir": str(images_dir),
+                    "labels_dir": str(labels_dir),
+                    "classes_file": classes_file,
+                    "dataset_hash": dataset_hash,
+                },
+                should_cancel,
+            )
+        except DatasetVersionCancelled:
+            raise
+        self._total_snapshots += 1
+        self.logger.info("Dataset snapshot created: %s", snapshot)
+        return str(snapshot)
+
+    def _ensure_duplicate_snapshot(
+        self,
+        version: DatasetVersion,
+        images: Path,
+        labels: Path,
+        classes: Path | None,
+        create_snapshot: bool,
+        should_cancel: Callable[[], bool] | None,
+    ) -> None:
+        if not create_snapshot or (
+            version.snapshot_path and Path(version.snapshot_path).is_dir()
+        ):
+            return
+        snapshot_path = self._create_snapshot(
+            version.version_id,
+            str(images),
+            str(labels),
+            str(classes) if classes else None,
+            dataset_hash=version.dataset_hash,
+            should_cancel=should_cancel,
+        )
+        old_path = version.snapshot_path
+        version.snapshot_path = snapshot_path
+        try:
+            self._check_cancel(should_cancel)
+            self._save_metadata()
+        except Exception:
+            version.snapshot_path = old_path
+            self.store.delete_snapshot(Path(snapshot_path))
+            raise
+
+    def create_version(
+        self,
+        name: str,
+        description: str = "",
+        images_dir: str | None = None,
+        labels_dir: str | None = None,
+        classes_file: str | None = None,
+        create_snapshot: bool = True,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> DatasetVersion:
+        try:
+            with self._repository_lock(should_cancel):
+                self._load_metadata(strict=True)
+                return self._create_version_locked(
+                    name,
+                    description,
+                    images_dir,
+                    labels_dir,
+                    classes_file,
+                    create_snapshot,
+                    should_cancel,
                 )
-            
-            # 复制标签目录
-            labels_snapshot = snapshot_dir / 'labels'
-            labels_root = Path(labels_dir)
-            if labels_root.exists():
-                self._copy_snapshot_files(
-                    labels_root,
-                    labels_snapshot,
-                    self._iter_label_files(str(labels_root)),
+        except InterruptedError as exc:
+            raise DatasetVersionCancelled(str(exc)) from exc
+
+    def _create_version_locked(
+        self,
+        name: str,
+        description: str,
+        images_dir: str | None,
+        labels_dir: str | None,
+        classes_file: str | None,
+        create_snapshot: bool,
+        should_cancel: Callable[[], bool] | None,
+    ) -> DatasetVersion:
+        self._check_cancel(should_cancel)
+        normalized_name = str(name or "").strip()
+        if not normalized_name:
+            raise ValueError("Version name cannot be empty")
+        images_dir = images_dir or str(self.datasets_dir / "images")
+        labels_dir = labels_dir or str(self.datasets_dir / "labels")
+        images, labels, classes_path = self._validated_sources(
+            images_dir,
+            labels_dir,
+            classes_file,
+            create_snapshot=create_snapshot,
+        )
+        dataset_hash = self._calculate_dataset_hash(
+            str(images),
+            str(labels),
+            str(classes_path) if classes_path else None,
+            should_cancel,
+        )
+        for version in self.versions.values():
+            if version.dataset_hash == dataset_hash:
+                self._ensure_duplicate_snapshot(
+                    version,
+                    images,
+                    labels,
+                    classes_path,
+                    create_snapshot,
+                    should_cancel,
                 )
-            
-            # 复制类别文件
-            if classes_file and Path(classes_file).exists():
-                shutil.copy2(classes_file, snapshot_dir / 'classes.txt')
-            
-            # 保存元数据
-            metadata = {
-                'version_id': version_id,
-                'created_at': datetime.now().isoformat(),
-                'images_dir': str(images_dir),
-                'labels_dir': str(labels_dir),
-                'classes_file': classes_file
-            }
-            with open(snapshot_dir / 'metadata.json', 'w', encoding='utf-8') as f:
-                json.dump(metadata, f, indent=2, ensure_ascii=False)
-            
-            self._total_snapshots += 1
-            self.logger.info(f"数据集快照已创建: {snapshot_dir}")
-            
-            return str(snapshot_dir)
-            
-        except Exception as e:
-            self.logger.error(f"创建快照失败: {e}", exc_info=True)
-            return ""
-    
+                self.logger.info("Dataset unchanged; returning %s", version.version_id)
+                return version
+
+        version_id = self._new_version_id()
+        classes = self._load_classes(
+            str(classes_path) if classes_path else None,
+            should_cancel,
+        )
+        snapshot_path = ""
+        version: DatasetVersion | None = None
+        try:
+            if create_snapshot:
+                snapshot_path = self._create_snapshot(
+                    version_id,
+                    str(images),
+                    str(labels),
+                    str(classes_path) if classes_path else None,
+                    dataset_hash=dataset_hash,
+                    should_cancel=should_cancel,
+                )
+                observed_hash = self._calculate_dataset_hash(
+                    str(images),
+                    str(labels),
+                    str(classes_path) if classes_path else None,
+                    should_cancel,
+                )
+                if observed_hash != dataset_hash:
+                    raise RuntimeError(
+                        "Dataset changed while the snapshot was being created"
+                    )
+
+            version = DatasetVersion(
+                version_id=version_id,
+                name=normalized_name,
+                description=str(description or ""),
+                created_at=datetime.now().isoformat(),
+                images_count=self._count_image_files(
+                    str(images), recursive=True, should_cancel=should_cancel
+                ),
+                labels_count=self._count_label_files(
+                    str(labels), recursive=True, should_cancel=should_cancel
+                ),
+                classes=classes,
+                train_count=self._count_image_files(
+                    str(images / "train"), should_cancel=should_cancel
+                ),
+                val_count=self._count_image_files(
+                    str(images / "val"), should_cancel=should_cancel
+                ),
+                test_count=self._count_image_files(
+                    str(images / "test"), should_cancel=should_cancel
+                ),
+                dataset_hash=dataset_hash,
+                snapshot_path=snapshot_path,
+                metadata={
+                    "images_dir": str(images),
+                    "labels_dir": str(labels),
+                    "classes_file": str(classes_path) if classes_path else None,
+                },
+            )
+            self._check_cancel(should_cancel)
+            self.versions[version_id] = version
+            self._save_metadata()
+        except Exception:
+            self.versions.pop(version_id, None)
+            if snapshot_path and Path(snapshot_path).is_dir():
+                self.store.delete_snapshot(Path(snapshot_path))
+            raise
+        self._total_versions_created += 1
+        self.logger.info("Dataset version created: %s - %s", version_id, normalized_name)
+        return version
+
     def rollback_to_version(
         self,
         version_id: str,
-        target_images_dir: Optional[str] = None,
-        target_labels_dir: Optional[str] = None,
-        backup_current: bool = True
+        target_images_dir: str | None = None,
+        target_labels_dir: str | None = None,
+        backup_current: bool = True,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> bool:
-        """
-        回滚到指定版本
-        
-        Args:
-            version_id: 版本ID
-            target_images_dir: 目标图像目录（None则使用版本元数据中的路径）
-            target_labels_dir: 目标标签目录（None则使用版本元数据中的路径）
-            backup_current: 是否备份当前数据集
-            
-        Returns:
-            是否成功
-        """
-        if version_id not in self.versions:
-            self.logger.error(f"版本不存在: {version_id}")
-            return False
-        
-        version = self.versions[version_id]
-        
-        if not version.snapshot_path or not Path(version.snapshot_path).exists():
-            self.logger.error(f"版本快照不存在: {version_id}")
-            return False
-        
         try:
-            # 确定目标目录
-            if target_images_dir is None:
-                target_images_dir = version.metadata.get('images_dir', str(self.datasets_dir / 'images'))
-            if target_labels_dir is None:
-                target_labels_dir = version.metadata.get('labels_dir', str(self.datasets_dir / 'labels'))
-            
-            # 备份当前数据集
-            if backup_current:
-                backup_name = f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-                backup_images = Path(target_images_dir).parent / backup_name / 'images'
-                backup_labels = Path(target_labels_dir).parent / backup_name / 'labels'
-                
-                if Path(target_images_dir).exists():
-                    backup_images.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(target_images_dir, backup_images, dirs_exist_ok=True)
-                if Path(target_labels_dir).exists():
-                    backup_labels.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(target_labels_dir, backup_labels, dirs_exist_ok=True)
-                
-                self.logger.info(f"当前数据集已备份到: {backup_images.parent}")
-            
-            # 恢复快照
-            snapshot_path = Path(version.snapshot_path)
-            snapshot_images = snapshot_path / 'images'
-            snapshot_labels = snapshot_path / 'labels'
-            
-            if snapshot_images.exists():
-                if Path(target_images_dir).exists():
-                    shutil.rmtree(target_images_dir)
-                shutil.copytree(snapshot_images, target_images_dir)
-            
-            if snapshot_labels.exists():
-                if Path(target_labels_dir).exists():
-                    shutil.rmtree(target_labels_dir)
-                shutil.copytree(snapshot_labels, target_labels_dir)
-            
-            # 恢复类别文件
-            snapshot_classes = snapshot_path / 'classes.txt'
-            classes_target = Path(target_labels_dir).parent / 'classes.txt'
-            if snapshot_classes.exists():
-                shutil.copy2(snapshot_classes, classes_target)
-            elif classes_target.exists():
-                classes_target.unlink()
-            
+            with self._repository_lock(should_cancel):
+                self._load_metadata(strict=True)
+                return self._rollback_to_version_locked(
+                    version_id,
+                    target_images_dir,
+                    target_labels_dir,
+                    backup_current,
+                    should_cancel,
+                )
+        except DatasetVersionCancelled:
+            raise
+        except InterruptedError as exc:
+            raise DatasetVersionCancelled(str(exc)) from exc
+        except Exception as exc:
+            self.last_rollback_result = {"success": False, "error": str(exc)}
+            self.logger.error("Dataset rollback failed: %s", exc, exc_info=True)
+            return False
+
+    def _rollback_to_version_locked(
+        self,
+        version_id: str,
+        target_images_dir: str | None,
+        target_labels_dir: str | None,
+        backup_current: bool,
+        should_cancel: Callable[[], bool] | None,
+    ) -> bool:
+        self._check_cancel(should_cancel)
+        version = self.versions.get(version_id)
+        if version is None:
+            message = f"Dataset version does not exist: {version_id}"
+            self.last_rollback_result = {"success": False, "error": message}
+            self.logger.error(message)
+            return False
+        if not version.snapshot_path:
+            message = f"Dataset version has no snapshot: {version_id}"
+            self.last_rollback_result = {"success": False, "error": message}
+            self.logger.error(message)
+            return False
+        images_target = target_images_dir or version.metadata.get("images_dir")
+        labels_target = target_labels_dir or version.metadata.get("labels_dir")
+        if not images_target:
+            images_target = str(self.datasets_dir / "images")
+        if not labels_target:
+            labels_target = str(self.datasets_dir / "labels")
+        try:
+            result = self.store.restore_snapshot(
+                Path(version.snapshot_path),
+                Path(images_target),
+                Path(labels_target),
+                target_classes_file=(
+                    Path(version.metadata["classes_file"])
+                    if version.metadata.get("classes_file")
+                    else None
+                ),
+                backup_current=backup_current,
+                version_id=version_id,
+                should_cancel=should_cancel,
+            )
+            self.last_rollback_result = result
             self._total_rollbacks += 1
-            self.logger.info(f"已回滚到版本: {version_id} - {version.name}")
-            
+            self.logger.info("Rolled back to dataset version: %s", version_id)
             return True
-            
-        except Exception as e:
-            self.logger.error(f"回滚失败: {e}", exc_info=True)
+        except DatasetVersionCancelled:
+            raise
+        except Exception as exc:
+            self.last_rollback_result = {"success": False, "error": str(exc)}
+            self.logger.error("Dataset rollback failed: %s", exc, exc_info=True)
             return False
-    
-    def compare_versions(self, version_id1: str, version_id2: str) -> Dict[str, Any]:
-        """
-        对比两个版本
-        
-        Args:
-            version_id1: 版本1 ID
-            version_id2: 版本2 ID
-            
-        Returns:
-            对比结果字典
-        """
-        if version_id1 not in self.versions or version_id2 not in self.versions:
-            return {'error': '版本不存在'}
-        
-        v1 = self.versions[version_id1]
-        v2 = self.versions[version_id2]
-        
-        comparison = {
-            'version1': {
-                'id': v1.version_id,
-                'name': v1.name,
-                'created_at': v1.created_at,
-                'images_count': v1.images_count,
-                'labels_count': v1.labels_count,
-                'classes': v1.classes
-            },
-            'version2': {
-                'id': v2.version_id,
-                'name': v2.name,
-                'created_at': v2.created_at,
-                'images_count': v2.images_count,
-                'labels_count': v2.labels_count,
-                'classes': v2.classes
-            },
-            'differences': {
-                'images_diff': v2.images_count - v1.images_count,
-                'labels_diff': v2.labels_count - v1.labels_count,
-                'classes_added': list(set(v2.classes) - set(v1.classes)),
-                'classes_removed': list(set(v1.classes) - set(v2.classes)),
-                'train_diff': v2.train_count - v1.train_count,
-                'val_diff': v2.val_count - v1.val_count,
-                'test_diff': v2.test_count - v1.test_count
+
+    def compare_versions(self, version_id1: str, version_id2: str) -> dict[str, Any]:
+        with self._repository_lock():
+            self._load_metadata(strict=True)
+            if version_id1 not in self.versions or version_id2 not in self.versions:
+                return {"error": "Dataset version does not exist"}
+            version1 = self.versions[version_id1]
+            version2 = self.versions[version_id2]
+            return {
+                "version1": {
+                    "id": version1.version_id,
+                    "name": version1.name,
+                    "created_at": version1.created_at,
+                    "images_count": version1.images_count,
+                    "labels_count": version1.labels_count,
+                    "classes": version1.classes,
+                },
+                "version2": {
+                    "id": version2.version_id,
+                    "name": version2.name,
+                    "created_at": version2.created_at,
+                    "images_count": version2.images_count,
+                    "labels_count": version2.labels_count,
+                    "classes": version2.classes,
+                },
+                "differences": {
+                    "images_diff": version2.images_count - version1.images_count,
+                    "labels_diff": version2.labels_count - version1.labels_count,
+                    "classes_added": sorted(
+                        set(version2.classes) - set(version1.classes)
+                    ),
+                    "classes_removed": sorted(
+                        set(version1.classes) - set(version2.classes)
+                    ),
+                    "train_diff": version2.train_count - version1.train_count,
+                    "val_diff": version2.val_count - version1.val_count,
+                    "test_diff": version2.test_count - version1.test_count,
+                },
             }
-        }
-        
-        return comparison
-    
-    def list_versions(self) -> List[DatasetVersion]:
-        """
-        列出所有版本
-        
-        Returns:
-            版本列表
-        """
-        return sorted(self.versions.values(), key=lambda v: v.created_at, reverse=True)
-    
+
+    def list_versions(self) -> list[DatasetVersion]:
+        with self._repository_lock():
+            self._load_metadata(strict=True)
+            return sorted(
+                self.versions.values(),
+                key=lambda version: version.created_at,
+                reverse=True,
+            )
+
     def delete_version(self, version_id: str, delete_snapshot: bool = False) -> bool:
-        """
-        删除版本
-        
-        Args:
-            version_id: 版本ID
-            delete_snapshot: 是否删除快照
-            
-        Returns:
-            是否成功
-        """
-        if version_id not in self.versions:
-            self.logger.error(f"版本不存在: {version_id}")
-            return False
-        
         try:
-            # 删除快照
-            if delete_snapshot:
-                version = self.versions[version_id]
-                if version.snapshot_path and Path(version.snapshot_path).exists():
-                    shutil.rmtree(version.snapshot_path)
-                    self.logger.info(f"快照已删除: {version.snapshot_path}")
-            
-            # 删除版本记录
-            del self.versions[version_id]
-            self._save_metadata()
-            
-            self.logger.info(f"版本已删除: {version_id}")
-            return True
-            
-        except Exception as e:
-            self.logger.error(f"删除版本失败: {e}", exc_info=True)
+            with self._repository_lock():
+                self._load_metadata(strict=True)
+                return self._delete_version_locked(version_id, delete_snapshot)
+        except Exception as exc:
+            self.logger.error("Failed to delete dataset version: %s", exc, exc_info=True)
             return False
-    
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取统计信息
-        
-        Returns:
-            统计字典
-        """
+
+    def _delete_version_locked(self, version_id: str, delete_snapshot: bool) -> bool:
+        version = self.versions.get(version_id)
+        if version is None:
+            self.logger.error("Dataset version does not exist: %s", version_id)
+            return False
+        deletion: tuple[Path, Path] | None = None
+        try:
+            if delete_snapshot and version.snapshot_path:
+                deletion = self.store.stage_snapshot_deletion(
+                    Path(version.snapshot_path)
+                )
+            del self.versions[version_id]
+            try:
+                self._save_metadata()
+            except Exception:
+                self.versions[version_id] = version
+                if deletion is not None:
+                    self.store.restore_staged_deletion(*deletion)
+                raise
+            if deletion is not None:
+                try:
+                    self.store.finalize_staged_deletion(deletion[1])
+                except OSError as exc:
+                    self.logger.warning(
+                        "Version metadata was deleted but snapshot cleanup failed: %s",
+                        exc,
+                    )
+            self.logger.info("Dataset version deleted: %s", version_id)
+            return True
+        except Exception as exc:
+            self.logger.error("Failed to delete dataset version: %s", exc, exc_info=True)
+            return False
+
+    def get_statistics(self) -> dict[str, Any]:
         return {
-            'total_versions': len(self.versions),
-            'total_versions_created': self._total_versions_created,
-            'total_rollbacks': self._total_rollbacks,
-            'total_snapshots': self._total_snapshots
+            "total_versions": len(self.versions),
+            "total_versions_created": self._total_versions_created,
+            "total_rollbacks": self._total_rollbacks,
+            "total_snapshots": self._total_snapshots,
         }
 
 
 def create_dataset_version_manager(
-    datasets_dir: Optional[str] = None,
-    versions_dir: Optional[str] = None,
-    logger: Optional[logging.Logger] = None
+    datasets_dir: str | None = None,
+    versions_dir: str | None = None,
+    logger: logging.Logger | None = None,
 ) -> DatasetVersionManager:
-    """
-    创建数据集版本管理器实例
-    
-    Args:
-        datasets_dir: 数据集根目录
-        versions_dir: 版本存储目录
-        logger: 日志记录器
-        
-    Returns:
-        DatasetVersionManager实例
-    """
     return DatasetVersionManager(datasets_dir, versions_dir, logger)
+
+
+__all__ = [
+    "DatasetVersion",
+    "DatasetVersionCancelled",
+    "DatasetVersionManager",
+    "create_dataset_version_manager",
+]

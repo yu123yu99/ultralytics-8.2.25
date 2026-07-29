@@ -2,7 +2,34 @@
 
 from __future__ import annotations
 
-from yolov8.utils.ops_acceptance_gate_common import *  # noqa: F403
+import logging
+
+from yolov8.utils.ops_acceptance_gate_common import (
+    ActiveLearningSample,
+    AlertReplaySimulationReport,
+    AlertTicketRecord,
+    Any,
+    Path,
+    _alert_simulation_report_index_path,
+    _get_project_root,
+    _now_text,
+    _ops_center_dir,
+    _parse_jsonish,
+    _parse_time,
+    _read_json,
+    _read_list_payload,
+    _to_float,
+    _write_json,
+    _write_list_payload,
+    asdict,
+    create_alert_ticket,
+    datetime,
+    json,
+    list_alert_tickets,
+    record_active_learning_sample,
+    time,
+    update_alert_ticket,
+)
 
 __all__ = [
     '_load_alert_rules_for_simulation',
@@ -16,6 +43,8 @@ __all__ = [
     'save_alert_replay_report_ticket',
     'push_alert_replay_false_positive_samples',
 ]
+
+logger = logging.getLogger(__name__)
 
 def _load_alert_rules_for_simulation(root: Path) -> list[dict[str, Any]]:
     path = root / "yolov8" / "config" / "alert_rules.json"
@@ -80,8 +109,8 @@ def _load_alert_simulation_frames(
             )
         if loaded:
             return loaded
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to load alert replay frames; falling back to ticket history: %s", exc)
     ticket_frames = []
     for ticket in list_alert_tickets(project_root=root)[:100]:
         ticket_frames.append(
@@ -392,6 +421,7 @@ def push_alert_replay_false_positive_samples(
                     project_root=project_root,
                 )
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to register alert replay sample %s: %s", image_path, exc)
             continue
     return created

@@ -268,7 +268,13 @@ def weighted_box_fusion(
             )
         effective = normalize_model_weights(
             [prediction.model_id for prediction in validated],
-            dict(zip((prediction.model_id for prediction in validated), effective_weights)),
+            dict(
+                zip(
+                    (prediction.model_id for prediction in validated),
+                    effective_weights,
+                    strict=True,
+                )
+            ),
         )
         boxes, scores, labels = weighted_boxes_fusion(
             boxes_list,
@@ -367,7 +373,9 @@ def consensus_filter(
         image_shape=validated[0].image_shape,
     )
     keep: list[int] = []
-    for index, (fused_box, class_id) in enumerate(zip(boxes, classes)):
+    for index, (fused_box, class_id) in enumerate(
+        zip(boxes, classes, strict=True)
+    ):
         votes = 0
         for prediction in validated:
             candidates = (

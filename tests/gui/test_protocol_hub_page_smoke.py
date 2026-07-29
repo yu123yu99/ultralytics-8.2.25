@@ -1,7 +1,7 @@
 from threading import Thread
 
 from PySide6.QtCore import qInstallMessageHandler
-from PySide6.QtWidgets import QTabWidget
+from PySide6.QtWidgets import QLabel, QTabWidget, QWidget
 
 from yolov8.gui.widgets import protocol_hub_page as protocol_hub_page_module
 from yolov8.gui.widgets import (
@@ -190,6 +190,81 @@ def test_protocol_hub_page_mqtt_connect_uses_configured_default_client_id(
     assert captured["client_id"] == "configured-client"
 
 
+def test_protocol_hub_mqtt_reconnect_closes_previous_and_passes_tls(
+    qtbot,
+    monkeypatch,
+):
+    from yolov8.core.protocols import mqtt_client as mqtt_client_module
+
+    captured = {}
+
+    class OldClient:
+        def __init__(self):
+            self.disconnected = False
+
+        def disconnect(self):
+            self.disconnected = True
+
+    class FakeSignal:
+        def connect(self, callback):
+            self.callback = callback
+
+    class FakeMQTTConfig:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    class FakeMQTTClient:
+        def __init__(self, config):
+            self.config = config
+
+    class FakeMQTTConnectThread:
+        def __init__(self, client, parent=None):
+            self.connected_ok = FakeSignal()
+            self.log_line = FakeSignal()
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(mqtt_client_module, "MQTTConfig", FakeMQTTConfig)
+    monkeypatch.setattr(mqtt_client_module, "MQTTClient", FakeMQTTClient)
+    monkeypatch.setattr(
+        protocol_hub_page_module,
+        "_MQTTConnectThread",
+        FakeMQTTConnectThread,
+    )
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+    previous = OldClient()
+    page._mqtt = previous
+    page._mq_tls.setChecked(True)
+
+    page._on_mqtt_connect()
+
+    assert previous.disconnected is True
+    assert captured["use_tls"] is True
+
+
+def test_protocol_hub_mqtt_connection_fields_wrap_as_label_input_units(
+    qtbot,
+):
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+    page.resize(900, 700)
+    page.show()
+    qtbot.wait(20)
+
+    fields = page.findChildren(
+        QWidget,
+        "MQTTConnectionField",
+    )
+
+    assert len(fields) == 5
+    for field in fields:
+        labels = field.findChildren(QLabel)
+        assert len(labels) == 1
+        assert field.layout().count() == 2
+
+
 def test_protocol_hub_page_mqtt_publish_reports_publish_exception(qtbot):
     class FailingMQTTClient:
         def publish(self, topic, payload, qos=0):
@@ -204,6 +279,48 @@ def test_protocol_hub_page_mqtt_publish_reports_publish_exception(qtbot):
     page._on_mqtt_publish()
 
     assert "publish offline" in page._mq_pub_log.toPlainText()
+
+
+def test_protocol_hub_mqtt_subscription_updates_ui_only_after_success(qtbot):
+    class FakeMQTTClient:
+        def __init__(self):
+            self.subscribe_ok = False
+            self.unsubscribe_ok = False
+            self.calls = []
+
+        def subscribe(self, topic):
+            self.calls.append(("subscribe", topic))
+            return self.subscribe_ok
+
+        def unsubscribe(self, topic):
+            self.calls.append(("unsubscribe", topic))
+            return self.unsubscribe_ok
+
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+    client = FakeMQTTClient()
+    page._mqtt = client
+    page._mq_sub_topic.setText("factory/#")
+
+    page._on_mqtt_subscribe()
+    assert page._mq_sub_table.rowCount() == 0
+    assert "订阅失败" in page._mq_pub_log.toPlainText()
+
+    client.subscribe_ok = True
+    page._on_mqtt_subscribe()
+    page._on_mqtt_subscribe()
+    assert page._mq_sub_table.rowCount() == 1
+    assert "已更新订阅" in page._mq_pub_log.toPlainText()
+
+    page._mq_sub_table.selectRow(0)
+    page._on_mqtt_unsubscribe()
+    assert page._mq_sub_table.rowCount() == 1
+    assert "取消订阅失败" in page._mq_pub_log.toPlainText()
+
+    client.unsubscribe_ok = True
+    page._on_mqtt_unsubscribe()
+    assert page._mq_sub_table.rowCount() == 0
+    assert client.calls[-1] == ("unsubscribe", "factory/#")
 
 
 def test_protocol_hub_mqtt_message_preserves_text_and_inherits_theme(
@@ -230,6 +347,21 @@ def test_protocol_hub_mqtt_message_preserves_text_and_inherits_theme(
         protocol_hub_helpers_module._TEXT_PRIMARY,
     ):
         assert color.lower() not in rich_text
+
+
+def test_protocol_hub_mqtt_error_is_queued_to_log(qtbot, qapp):
+    page = protocol_hub_page_module.ProtocolHubPage()
+    qtbot.addWidget(page)
+
+    worker = Thread(
+        target=page._on_mqtt_error,
+        args=("TLS certificate rejected",),
+    )
+    worker.start()
+    worker.join()
+    qapp.processEvents()
+
+    assert "TLS certificate rejected" in page._mq_pub_log.toPlainText()
 
 
 def test_protocol_hub_mqtt_connect_thread_reports_connect_exception(qtbot):

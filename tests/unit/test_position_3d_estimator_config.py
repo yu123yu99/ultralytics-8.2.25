@@ -1,6 +1,6 @@
 import numpy as np
 from unittest.mock import MagicMock, patch
-from yolov8.utils.position_3d_estimator import Position3DEstimator, CameraIntrinsics
+from yolov8.utils.position_3d_estimator import Position3DEstimator
 
 def test_position_3d_estimator_known_heights_default():
     # 测试没有全局配置时的默认值

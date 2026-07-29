@@ -14,6 +14,7 @@ from yolov8.core.trainer_utils import (
     record_training_start,
     record_training_success,
     setup_distributed,
+    setup_performance_predictor,
     setup_training_monitor,
     update_training_stats,
 )
@@ -33,6 +34,7 @@ class YOLOTrainer(AbstractTrainer):
         self.model = None
         self.model_path = ""
         self.train_params: dict[str, Any] = {}
+        self.performance_predictor = None
         self._is_stopped = False
 
     def _resolve_model_path(self, cfg: Any) -> str:
@@ -145,6 +147,13 @@ class YOLOTrainer(AbstractTrainer):
                 "on_train_epoch_end",
                 callback.on_train_epoch_end,
             )
+        self.performance_predictor = setup_performance_predictor(
+            cfg,
+            self.logger,
+            self.train_params["data"],
+            self.model_path,
+            self.train_params,
+        )
 
     def run(self) -> Any:
         return self.train()
@@ -155,6 +164,19 @@ class YOLOTrainer(AbstractTrainer):
         params = self.train_params.copy()
         params.update(kwargs)
 
+        if self.performance_predictor is not None:
+            try:
+                self.performance_predictor.restart_training_run(
+                    epochs=params.get("epochs"),
+                    batch_size=params.get("batch"),
+                    input_size=params.get("imgsz"),
+                    device=params.get("device"),
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "Failed to refresh performance prediction context: %s",
+                    exc,
+                )
         self.logger.info("Starting training with params: %s", params)
         record_training_start()
         training_start = time.time()
@@ -171,7 +193,22 @@ class YOLOTrainer(AbstractTrainer):
             raise
 
         record_training_success()
-        update_training_stats(time.time() - training_start, params, results)
+        training_time = time.time() - training_start
+        update_training_stats(training_time, params, results)
+        if self.performance_predictor is not None:
+            try:
+                self.performance_predictor.complete_training_run(
+                    training_time,
+                    batch_size=params.get("batch"),
+                    epochs=params.get("epochs"),
+                    input_size=params.get("imgsz"),
+                    device=params.get("device"),
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "Failed to persist performance prediction history: %s",
+                    exc,
+                )
         self.logger.info("Training completed successfully.")
         return results
 

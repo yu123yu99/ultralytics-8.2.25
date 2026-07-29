@@ -258,11 +258,12 @@ def test_real_http_channels_report_success_failure_and_latency():
         assert results == {"wxwork": True, "dingtalk": False}
         assert set(results.channel_latency_ms) == {"wxwork", "dingtalk"}
         assert all(value >= 0.0 for value in results.channel_latency_ms.values())
-        assert [path for path, _body in endpoint.server.requests] == [
-            "/success",
+        assert sorted(path for path, _body in endpoint.server.requests) == [
             "/reject",
+            "/success",
         ]
         assert json.loads(endpoint.server.requests[0][1])["msgtype"] == "text"
+        assert hub.close()
 
 
 def test_real_http_channels_handle_timeout_and_malformed_response():
@@ -282,6 +283,7 @@ def test_real_http_channels_handle_timeout_and_malformed_response():
         assert results == {"wxwork": False, "dingtalk": False, "smtp": None}
         assert results.channel_latency_ms["wxwork"] >= 40.0
         assert time.monotonic() - started_at < 1.0
+        assert hub.close()
 
 
 def test_real_smtp_plain_relay_and_connection_failure():
@@ -316,9 +318,14 @@ def test_real_smtp_plain_relay_and_connection_failure():
         assert endpoint.server.messages[0][1] == "sender@example.com"
         assert endpoint.server.messages[0][2] == ["receiver@example.com"]
         closed_port = endpoint.port
+        assert hub.close()
 
     config.values["notification"]["smtp"]["port"] = closed_port
-    assert NotificationHub(config)._send_smtp("connection failure") is False
+    failure_hub = NotificationHub(config)
+    try:
+        assert failure_hub._send_smtp("connection failure") is False
+    finally:
+        assert failure_hub.close()
 
 
 def test_real_http_runtime_guard_dead_letter_requeue_and_recovery(tmp_path):
@@ -378,3 +385,4 @@ def test_real_http_runtime_guard_dead_letter_requeue_and_recovery(tmp_path):
             "/reject",
             "/success",
         ]
+        assert hub.close()

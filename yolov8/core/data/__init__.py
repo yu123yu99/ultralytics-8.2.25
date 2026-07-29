@@ -9,6 +9,7 @@ from yolov8.core.data.image_data_loader import ImageDataLoader
 from yolov8.core.data.video_data_loader import VideoFileDataLoader
 from yolov8.core.data.camera_data_loader import CameraDataLoader
 from yolov8.core.interfaces import AbstractDataLoader
+from yolov8.data.validators.dataset_validator import DatasetValidator
 from typing import Union
 import os
 
@@ -57,5 +58,6 @@ __all__ = [
     "ImageDataLoader",
     "VideoFileDataLoader",
     "CameraDataLoader",
+    "DatasetValidator",
     "create_data_loader",
 ]

@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from yolov8.apps.notification_delivery import (
+    NotificationDeliveryPolicy,
+    apply_notification_delivery_state,
+    dispatch_notification,
+    notification_delivery_status,
+    recover_stale_notification_delivery,
+)
 from yolov8.utils.ops_feature_hub_compat import (
     AlertTicketRecord,
     Any,
@@ -24,7 +31,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     _to_float,
     _upsert_model_rollback_approval,
     _write_json,
-    _write_list_payload,
+    _write_list_payload as _write_list_payload,
     asdict,
     create_alert_ticket,
     datetime,
@@ -33,6 +40,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     list_stability_samples,
     timedelta,
 )
+from yolov8.utils.ops_notification_store import JsonListRecordStore
 
 __all__ = [
     "list_model_release_observations",
@@ -124,6 +132,10 @@ def _should_link_release_observation(record: ModelReleaseObservationRecord) -> b
 def _send_release_observation_notification(
     record: ModelReleaseObservationRecord,
     sender=None,
+    *,
+    notification_hub=None,
+    on_state_change=None,
+    force: bool = False,
 ) -> bool:
     message = (
         f"上线观察高风险提醒：{record.window_label}\n"
@@ -131,22 +143,69 @@ def _send_release_observation_notification(
         f"结论：{record.verdict}\n"
         f"建议：{'；'.join(record.suggestions) or '请进入运维闭环中心查看详情。'}"
     )
-    try:
-        if callable(sender):
-            sender(message)
-        else:
-            from yolov8.core.notification_hub import NotificationHub
+    notification_hub_factory = None
+    if notification_hub is None and not callable(sender):
+        from yolov8.core.notification_hub import NotificationHub
 
-            NotificationHub.instance().send(
-                rule_id=record.observation_id,
-                rule_name=f"上线观察高风险-{record.window_label}",
-                triggered_at=record.generated_at,
-                matched_classes=record.model_path or record.release_id,
-                clip_path=record.report_path or record.verdict,
-            )
-        return True
-    except Exception:
-        return False
+        notification_hub_factory = NotificationHub.instance
+
+    def _state_changed(state):
+        applied = apply_notification_delivery_state(record, state)
+        if applied and callable(on_state_change):
+            on_state_change(record, state)
+
+    state = dispatch_notification(
+        message=message,
+        sender=sender,
+        notification_hub=notification_hub,
+        notification_hub_factory=notification_hub_factory,
+        send_kwargs={
+            "rule_id": record.observation_id,
+            "force": force,
+            "rule_name": f"上线观察高风险-{record.window_label}",
+            "triggered_at": record.generated_at,
+            "matched_classes": record.model_path or record.release_id,
+            "clip_path": record.report_path or record.verdict,
+        },
+        on_state_change=_state_changed,
+    )
+    return state.dispatch_accepted
+
+
+def _write_release_observation_report(record: ModelReleaseObservationRecord) -> None:
+    lines = [
+        f"# 模型发布观察窗口报告（{record.window_label}）",
+        "",
+        f"- 生成时间：{record.generated_at}",
+        f"- 发布记录：{record.release_id}",
+        f"- 模型：{record.model_path}",
+        f"- 发布时间：{record.release_at}",
+        f"- 窗口状态：{record.status}",
+        f"- 观察结论：{record.verdict}",
+        f"- 通知状态：{notification_delivery_status(record)}",
+        f"- 工单编号：{record.ticket_id or '未生成'}",
+        f"- 回滚审批：{record.rollback_status or '未创建'}",
+        f"- 回滚目标：{record.rollback_target_model or '无'}",
+    ]
+    if record.notification_error:
+        lines.append(f"- 通知错误：{record.notification_error}")
+    lines.extend(
+        [
+            "",
+            "## 指标对比",
+            f"- 发布前平均 FPS：{record.before_fps:.2f}",
+            f"- 发布后平均 FPS：{record.after_fps:.2f}",
+            f"- 发布前告警/工单：{record.before_alerts}",
+            f"- 发布后告警/工单：{record.after_alerts}",
+            "",
+            "## 中文建议",
+            *[f"- {item}" for item in record.suggestions],
+        ]
+    )
+    Path(record.report_path).write_text(
+        "\n".join(lines).rstrip() + "\n",
+        encoding="utf-8",
+    )
 
 def _create_release_observation_ticket(
     record: ModelReleaseObservationRecord,
@@ -201,11 +260,14 @@ def evaluate_model_release_observation_windows(
     release_id: str | None = None,
     now: datetime | None = None,
     notification_sender=None,
+    notification_hub=None,
+    config=None,
 ) -> list[ModelReleaseObservationRecord]:
     """评估模型发布后的 30 分钟、2 小时、24 小时观察窗口，自动给出回滚建议。"""
 
     root = _get_project_root(project_root)
     now_dt = now or datetime.now()
+    policy = NotificationDeliveryPolicy.from_config(config)
     releases = list_model_release_records(project_root=root)
     if release_id:
         releases = [item for item in releases if item.release_id == release_id]
@@ -220,7 +282,15 @@ def evaluate_model_release_observation_windows(
         for row in existing_rows
         if isinstance(row, dict)
     }
+    observation_store = JsonListRecordStore(
+        path=_model_release_observation_path(root),
+        collection="observations",
+        id_field="observation_id",
+        limit=500,
+        sort_field="generated_at",
+    )
     produced: list[ModelReleaseObservationRecord] = []
+    notification_candidates: list[tuple[ModelReleaseObservationRecord, bool]] = []
     for release in releases[:20]:
         release_time = _parse_time(release.released_at)
         if release_time is None:
@@ -272,52 +342,67 @@ def evaluate_model_release_observation_windows(
                 before_alerts=before_alerts,
                 after_alerts=after_alerts,
                 ticket_id=str(existing_row.get("ticket_id", "") or ""),
+                notification_dispatch_accepted=bool(
+                    existing_row.get("notification_dispatch_accepted", False)
+                ),
+                notification_pending=bool(
+                    existing_row.get("notification_pending", False)
+                ),
                 notification_sent=bool(existing_row.get("notification_sent", False)),
+                notification_channel_results=dict(
+                    existing_row.get("notification_channel_results", {})
+                )
+                if isinstance(existing_row.get("notification_channel_results"), dict)
+                else {},
+                notification_error=str(
+                    existing_row.get("notification_error", "") or ""
+                ),
+                notification_completed_at=str(
+                    existing_row.get("notification_completed_at", "") or ""
+                ),
+                notification_attempt_id=str(
+                    existing_row.get("notification_attempt_id", "") or ""
+                ),
+                notification_attempt_started_at=str(
+                    existing_row.get("notification_attempt_started_at", "") or ""
+                ),
                 rollback_approval_id=str(existing_row.get("rollback_approval_id", "") or ""),
                 rollback_status=str(existing_row.get("rollback_status", "") or ""),
                 rollback_target_model=str(existing_row.get("rollback_target_model", "") or ""),
                 suggestions=suggestions,
                 report_path=str(report_path),
             )
+            stale_pending_recovered = recover_stale_notification_delivery(
+                record,
+                policy=policy,
+                now=now_dt,
+            )
             if _should_link_release_observation(record):
                 if not record.ticket_id:
                     ticket = _create_release_observation_ticket(record, project_root=root)
                     record.ticket_id = ticket.ticket_id
-                if not record.notification_sent:
-                    record.notification_sent = _send_release_observation_notification(
-                        record,
-                        sender=notification_sender,
+                if not record.notification_sent and not record.notification_pending:
+                    notification_candidates.append(
+                        (record, stale_pending_recovered)
                     )
                 _link_release_rollback_approval(root=root, release=release, record=record)
-            lines = [
-                f"# 模型发布观察窗口报告（{window_label}）",
-                "",
-                f"- 生成时间：{_now_text(now_dt)}",
-                f"- 发布记录：{release.release_id}",
-                f"- 模型：{release.model_path}",
-                f"- 发布时间：{release.released_at}",
-                f"- 窗口状态：{status}",
-                f"- 观察结论：{verdict}",
-                f"- 是否自动通知：{'是' if record.notification_sent else '否'}",
-                f"- 工单编号：{record.ticket_id or '未生成'}",
-                f"- 回滚审批：{record.rollback_status or '未创建'}",
-                f"- 回滚目标：{record.rollback_target_model or '无'}",
-                "",
-                "## 指标对比",
-                f"- 发布前平均 FPS：{before_fps:.2f}",
-                f"- 发布后平均 FPS：{after_fps:.2f}",
-                f"- 发布前告警/工单：{before_alerts}",
-                f"- 发布后告警/工单：{after_alerts}",
-                "",
-                "## 中文建议",
-                *[f"- {item}" for item in suggestions],
-            ]
-            report_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+            _write_release_observation_report(record)
             row_map[observation_id] = asdict(record)
             produced.append(record)
 
-    rows = sorted(row_map.values(), key=lambda item: str(item.get("generated_at", "")), reverse=True)
-    _write_list_payload(_model_release_observation_path(root), "observations", rows[:500])
+    observation_store.upsert_many(produced)
+    for record, force in notification_candidates:
+        def _persist_notification(updated, _state) -> None:
+            observation_store.upsert(updated)
+            _write_release_observation_report(updated)
+
+        _send_release_observation_notification(
+            record,
+            sender=notification_sender,
+            notification_hub=notification_hub,
+            force=force,
+            on_state_change=_persist_notification,
+        )
     return produced
 
 def get_model_release_observation_schedule_state(

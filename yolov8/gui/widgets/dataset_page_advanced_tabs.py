@@ -68,7 +68,10 @@ def _build_advanced_analytics_tab(self) -> QWidget:
     layout.addWidget(title)
 
     desc_lines = [
-        ("🌐 语义嵌入可视化", "提取图像特征，用 UMAP/t-SNE 展示样本分布，帮助发现离群样本。"),
+        (
+            "🌐 语义嵌入可视化",
+            "提取图像特征，用 UMAP/t-SNE 展示样本分布，帮助发现离群样本。",
+        ),
         ("🧹 语义去重", "结合 pHash 与相似度分析，识别并清理重复或冗余图像。"),
         ("🛰 主动学习采样", "从未标注样本中挑出最有代表性或最有信息量的图片。"),
         ("🗺️ 标注热力图", "分析标注框空间分布，识别中心偏置、尺度偏置等问题。"),
@@ -123,8 +126,7 @@ def _build_pseudo_label_tab(self) -> QWidget:
     layout.addWidget(title)
 
     desc = QLabel(
-        "利用教师模型为未标注图像自动生成高质量伪标签，"
-        "并可直接输出标准 YOLO 训练文本。"
+        "利用教师模型为未标注图像自动生成高质量伪标签，并可直接输出标准 YOLO 训练文本。"
     )
     desc.setObjectName("MutedText")
     desc.setWordWrap(True)
@@ -201,10 +203,9 @@ def _build_simple_tab(
 def _build_drift_tracker_tab(self) -> QWidget:
     return _build_simple_tab(
         self,
-        "📉 数据集分布一致性与漂移感知引擎",
-        "利用 KL 散度测量生产集与训练集的色彩、亮度、宽高比等分布差异，"
-        "提前预警模型退化与数据漂移。",
-        "⚖️ 打开数据分布漂移追踪器",
+        "数据集分布一致性与漂移感知",
+        "比较训练集与生产回流集的色彩、亮度和宽高比分布，查看证据覆盖率与校准阈值。",
+        "打开数据分布漂移监测",
         "yolov8.gui.dialogs.drift_tracker_dialog",
         "DriftTrackerDialog",
     )

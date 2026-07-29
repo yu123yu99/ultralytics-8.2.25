@@ -7,7 +7,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -40,12 +39,14 @@ def _build_modules_panel(self) -> QFrame:
     title.setObjectName("SectionTitle")
     layout.addWidget(title)
 
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setStyleSheet("QScrollArea{background:transparent; border:none;}")
+    self._modules_scroll = QScrollArea()
+    self._modules_scroll.setObjectName("AttentionModulesScroll")
+    self._modules_scroll.setWidgetResizable(True)
+    self._modules_scroll.setFrameShape(QFrame.Shape.NoFrame)
 
-    inner = QWidget()
-    inner_layout = QVBoxLayout(inner)
+    self._modules_surface = QWidget()
+    self._modules_surface.setObjectName("AttentionModulesSurface")
+    inner_layout = QVBoxLayout(self._modules_surface)
     inner_layout.setSpacing(4)
 
     self._checkboxes = {}
@@ -56,8 +57,8 @@ def _build_modules_panel(self) -> QFrame:
         self._checkboxes[key] = checkbox
 
     inner_layout.addStretch()
-    scroll.setWidget(inner)
-    layout.addWidget(scroll, 1)
+    self._modules_scroll.setWidget(self._modules_surface)
+    layout.addWidget(self._modules_scroll, 1)
 
     return left_card
 

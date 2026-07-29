@@ -90,8 +90,8 @@ def _on_alert_event(self, event) -> None:
                 "matched_classes": event.matched_classes,
             }
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to forward alert event to popup bridge: %s", exc)
 
 
 def _format_event(self, event) -> str:
@@ -229,8 +229,8 @@ def _on_replay_simulation(self) -> None:
             if ToastNotification is None:
                 from yolov8.gui.widgets.toast_notification import ToastNotification
             ToastNotification.show_message(f"告警策略仿真回放失败: {exc}", level="ERROR")
-        except Exception:
-            pass
+        except Exception as toast_exc:
+            logger.warning("Failed to show replay failure notification: %s", toast_exc)
         return
     lines = [
         f"<strong>[仿真回放] 已完成：{report.frame_count} 帧，"
@@ -248,8 +248,8 @@ def _on_replay_simulation(self) -> None:
     )
     try:
         ToastNotification.show_message("告警策略仿真回放已完成", level="OK")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to show replay completion notification: %s", exc)
 
 
 def _on_save_replay_ticket(self) -> None:

@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from yolov8.utils.common.process_utils import resolve_executable
+
 
 CONFIG_ENV = "YOLOV8_REPO_HYGIENE_CONFIG"
 
@@ -145,8 +147,9 @@ def _run_git(
     input_bytes: bytes | None = None,
     allowed_return_codes: set[int] | None = None,
 ) -> bytes:
-    completed = subprocess.run(
-        ["git", *args],
+    git = resolve_executable("git")
+    completed = subprocess.run(  # noqa: S603 - resolved executable, structured args
+        [git, *args],
         cwd=repo_root,
         input=input_bytes,
         stdout=subprocess.PIPE,

@@ -7,6 +7,7 @@ import numpy as np
 from yolov8.gui.widgets import multi_cam_page as multi_cam_page_module
 from PySide6.QtGui import QImage, QPixmap
 from yolov8.gui.core.multi_camera_runtime import ProcessedCameraFrame
+from yolov8.gui.widgets.multi_cam_page_helpers import _resolve_startup_timeout
 
 
 @pytest.fixture
@@ -28,6 +29,100 @@ def test_multi_cam_page_initialization(multi_cam_page):
     assert multi_cam_page._btn_run.text() == "开始"
     assert multi_cam_page._thread is None
     assert multi_cam_page._source_edit.text() == "0; 1"
+
+
+def test_multi_cam_page_receives_alert_bridge_signal(qtbot, monkeypatch):
+    received = []
+    monkeypatch.setattr(
+        multi_cam_page_module.MultiCamPage,
+        "_on_alert_popup",
+        lambda _self, payload: received.append(payload),
+    )
+    page = multi_cam_page_module.MultiCamPage()
+    qtbot.addWidget(page)
+
+    page._alert_bridge.trigger(
+        {
+            "rule_id": "rule-1",
+            "rule_name": "restricted-area",
+            "cam_id": 0,
+        }
+    )
+
+    qtbot.waitUntil(lambda: len(received) == 1)
+    assert received[0]["rule_id"] == "rule-1"
+
+
+def test_multi_cam_page_disconnects_on_close_and_reconnects_on_show(
+    qtbot,
+    monkeypatch,
+):
+    received = []
+    monkeypatch.setattr(
+        multi_cam_page_module.MultiCamPage,
+        "_on_alert_popup",
+        lambda _self, payload: received.append(payload),
+    )
+    page = multi_cam_page_module.MultiCamPage()
+    qtbot.addWidget(page)
+    assert page._alert_bridge_connected is True
+
+    page.close()
+    assert page._alert_bridge_connected is False
+    page._alert_bridge.trigger({"rule_id": "closed"})
+    qtbot.wait(10)
+    assert received == []
+
+    page.show()
+    qtbot.waitUntil(lambda: page._alert_bridge_connected)
+    page._alert_bridge.trigger({"rule_id": "visible"})
+    qtbot.waitUntil(lambda: len(received) == 1)
+    assert received[0]["rule_id"] == "visible"
+
+
+def test_multi_cam_alert_bridge_opens_popup_and_honors_mute(
+    multi_cam_page,
+    qtbot,
+    monkeypatch,
+):
+    from yolov8.gui.widgets import alert_popup_window
+
+    popups = []
+
+    class FakePopup:
+        def __init__(self, payload, parent=None):
+            self.payload = payload
+            self.parent = parent
+            self.executed = False
+            popups.append(self)
+
+        def exec(self):
+            self.executed = True
+
+        def is_muted(self):
+            return True
+
+    monkeypatch.setattr(alert_popup_window, "AlertPopupWindow", FakePopup)
+    frame = QPixmap(8, 8)
+    frame.fill()
+    multi_cam_page._latest_frames[0] = frame
+    payload = {
+        "rule_id": "rule-muted",
+        "rule_name": "restricted-area",
+        "cam_id": 0,
+    }
+
+    multi_cam_page._alert_bridge.trigger(payload)
+    qtbot.waitUntil(lambda: len(popups) == 1)
+
+    assert popups[0].executed is True
+    assert popups[0].parent is multi_cam_page
+    assert popups[0].payload["frame"] is frame
+    assert multi_cam_page._muted_rules["rule-muted"] > 0
+
+    multi_cam_page._alert_bridge.trigger(payload)
+    qtbot.wait(20)
+    assert len(popups) == 1
 
 
 def test_multi_cam_page_spinbox_changes_grid(multi_cam_page, qtbot):
@@ -262,6 +357,20 @@ def test_multicam_thread_closes_unified_runtime_after_stop():
     assert runtime.started
     assert runtime.closed
     assert ready_states[0]["ready_camera_ids"] == [0]
+
+
+def test_multicam_startup_timeout_keeps_margin_over_stream_manager():
+    config = SimpleNamespace(
+        get=lambda key, default=None: {
+            "multi_camera.startup_timeout_sec": 30.0,
+            "multi_camera.startup_manager_grace_sec": 10.0,
+        }.get(key, default)
+    )
+    runtime = SimpleNamespace(
+        manager=SimpleNamespace(rtsp_startup_timeout_sec=25.0)
+    )
+
+    assert _resolve_startup_timeout(config, runtime) == 35.0
 
 
 def test_multicam_thread_stopped_before_run_does_not_create_runtime():

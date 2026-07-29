@@ -65,6 +65,8 @@ def test_ops_inbox_sync_update_and_convert_ticket(tmp_path, monkeypatch):
                 warnings=["可能掉线"],
                 suggestions=["建议提前巡检。"],
                 report_path=str(tmp_path / "health.md"),
+                notification_dispatch_accepted=True,
+                notification_pending=True,
             )
         ],
     )
@@ -98,6 +100,9 @@ def test_ops_inbox_sync_update_and_convert_ticket(tmp_path, monkeypatch):
                 verdict="告警上升，建议回滚",
                 ticket_id="ticket_obs",
                 report_path=str(tmp_path / "obs.md"),
+                notification_dispatch_accepted=True,
+                notification_error="smtp 发送失败",
+                notification_completed_at="2026-04-22 10:11:00",
             )
         ],
     )
@@ -115,6 +120,8 @@ def test_ops_inbox_sync_update_and_convert_ticket(tmp_path, monkeypatch):
                 assignee="值班工程师",
                 summary="已超过 SLA 时限",
                 report_path=str(tmp_path / "sla.md"),
+                notification_dispatch_accepted=True,
+                notification_sent=True,
             )
         ],
     )
@@ -145,7 +152,20 @@ def test_ops_inbox_sync_update_and_convert_ticket(tmp_path, monkeypatch):
     assert len(messages) == 5
     assert messages[0].status == "待办"
     assert messages[0].priority_label in {"紧急", "高", "普通", "低"}
-    assert messages[0].push_status in {"已推送", "待推送"}
+    assert messages[0].push_status in {
+        "已送达",
+        "发送中",
+        "发送失败",
+        "待发送",
+        "待推送",
+    }
+    push_statuses = {
+        item.source_type: item.push_status
+        for item in messages
+    }
+    assert push_statuses["健康预测"] == "发送中"
+    assert push_statuses["上线观察"] == "发送失败"
+    assert push_statuses["远程建议"] == "已送达"
 
     updated = hub.update_ops_inbox_message(messages[0].message_id, project_root=tmp_path, status="已读")
     assert updated.status == "已读"

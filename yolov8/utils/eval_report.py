@@ -7,9 +7,8 @@
 
 import json
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Dict, Any, Optional
 from datetime import datetime
-import glob
 
 # ✅ 统一日志和错误处理导入
 try:
@@ -151,7 +150,7 @@ class EvalReportGenerator:
             "评估结果汇总报告",
             "=" * 60,
             f"总评估次数: {report['total_count']}",
-            f"\n统计信息:",
+            "\n统计信息:",
         ]
         summary = report["summary"]
         report_lines.extend(

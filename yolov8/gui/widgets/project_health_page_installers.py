@@ -3,10 +3,12 @@
 """项目健康中心的一键安装辅助。"""
 from __future__ import annotations
 
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from yolov8.gui.widgets.project_health_page_checks import (
     get_project_root,
@@ -54,7 +56,7 @@ def install_depth_model(
     root = (project_root or get_project_root()).resolve()
     requested_target = _resolve_requested_target(root, target_path)
 
-    if requested_target.exists():
+    if _is_valid_checkpoint(requested_target):
         stored_path = repair_config_path(DEPTH_MODEL_CONFIG_KEY, requested_target, root)
         return DepthModelInstallResult(
             success=True,
@@ -87,7 +89,9 @@ def install_depth_model(
     try:
         install_target.parent.mkdir(parents=True, exist_ok=True)
         if source_path.resolve() != install_target.resolve():
-            shutil.copy2(source_path, install_target)
+            _copy_checkpoint_atomically(source_path, install_target)
+        if not _is_valid_checkpoint(install_target):
+            raise OSError(f"安装后的模型文件无效: {install_target}")
         stored_path = repair_config_path(DEPTH_MODEL_CONFIG_KEY, install_target, root)
     except Exception as exc:
         return DepthModelInstallResult(
@@ -145,7 +149,7 @@ def _find_cached_midas_checkpoint(root: Path) -> Path | None:
     candidates: list[Path] = []
     for pattern in ("midas*.pt", "dpt*.pt"):
         candidates.extend(checkpoint_dir.glob(pattern))
-    candidates = [path for path in candidates if path.is_file()]
+    candidates = [path for path in candidates if _is_valid_checkpoint(path)]
     if not candidates:
         return None
 
@@ -155,6 +159,26 @@ def _find_cached_midas_checkpoint(root: Path) -> Path | None:
         return preferred, -path.stat().st_size, name
 
     return sorted(candidates, key=sort_key)[0].resolve()
+
+
+def _is_valid_checkpoint(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _copy_checkpoint_atomically(source_path: Path, target_path: Path) -> None:
+    staged_path = target_path.with_name(
+        f".{target_path.name}.staging-{uuid4().hex}"
+    )
+    try:
+        shutil.copy2(source_path, staged_path)
+        if not _is_valid_checkpoint(staged_path):
+            raise OSError(f"复制得到的模型文件无效: {staged_path}")
+        os.replace(staged_path, target_path)
+    finally:
+        staged_path.unlink(missing_ok=True)
 
 
 def _download_midas_checkpoint(target_path: Path, loader_cls: type | None = None) -> None:

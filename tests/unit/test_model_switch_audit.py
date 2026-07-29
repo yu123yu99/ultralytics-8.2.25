@@ -74,6 +74,19 @@ def test_record_model_switch_audit_failure_does_not_escape(monkeypatch):
     ) is False
 
 
+def test_record_model_switch_audit_reports_queue_rejection():
+    class _RejectingAuditLogger:
+        def log_ops_event(self, event_type, payload):
+            return False
+
+    assert model_switch_audit.record_model_switch_audit(
+        operation_id="switch-rejected",
+        status=model_switch_audit.MODEL_SWITCH_STATUS_REQUESTED,
+        requested_model="weights/new.pt",
+        audit_logger=_RejectingAuditLogger(),
+    ) is False
+
+
 def test_record_model_switch_audit_operator_resolution_failure_does_not_escape(monkeypatch):
     monkeypatch.setattr(
         model_switch_audit,

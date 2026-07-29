@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from PySide6.QtWidgets import QPushButton, QStyle, QStyleOptionButton
+
 from yolov8.gui.widgets import control_bar as control_bar_module
 from yolov8.gui.widgets.control_bar import ControlBar
 from yolov8.gui.widgets import status_bar as status_bar_module
@@ -8,6 +10,20 @@ from yolov8.utils.common import path as path_module
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 StatusBarWidget = status_bar_module.StatusBarWidget
+
+
+def _button_content_fits(button: QPushButton) -> bool:
+    option = QStyleOptionButton()
+    option.initFrom(button)
+    content_rect = button.style().subElementRect(
+        QStyle.SubElement.SE_PushButtonContents,
+        option,
+        button,
+    )
+    required_width = button.fontMetrics().horizontalAdvance(button.text())
+    if not button.icon().isNull():
+        required_width += button.iconSize().width() + 4
+    return required_width <= content_rect.width()
 
 
 def test_control_bar_recovers_from_missing_config_default(qtbot, monkeypatch, tmp_path):
@@ -72,10 +88,17 @@ def test_control_bar_reflows_without_overflow(qtbot):
     qtbot.addWidget(bar)
     bar.show()
 
-    for width, expected_mode in ((1366, "wide"), (1093, "compact"), (911, "narrow")):
+    for width, expected_mode in ((1440, "wide"), (1280, "compact"), (911, "narrow")):
         bar.resize(width, 44)
         qtbot.waitUntil(lambda mode=expected_mode: bar.layout_mode == mode)
         qtbot.wait(20)
+        confidence = bar._conf_slider.value()
+        expected_confidence_text = {
+            "wide": f"置信度: {confidence}%",
+            "compact": f"阈值 {confidence}%",
+            "narrow": f"{confidence}%",
+        }[expected_mode]
+        assert bar._conf_label.text() == expected_confidence_text
         visible_children = [
             child
             for child in (
@@ -97,6 +120,18 @@ def test_control_bar_reflows_without_overflow(qtbot):
         ]
         assert bar.minimumSizeHint().width() <= width
         assert all(bar.rect().contains(child.geometry()) for child in visible_children)
+        ordered_children = sorted(
+            visible_children, key=lambda child: child.geometry().left()
+        )
+        assert all(
+            left.geometry().right() < right.geometry().left()
+            for left, right in zip(ordered_children, ordered_children[1:])
+        )
+        assert all(
+            _button_content_fits(button)
+            for button in visible_children
+            if isinstance(button, QPushButton) and button.text()
+        )
 
     assert not bar._title_label.isVisible()
     assert not bar._subtitle_label.isVisible()
@@ -127,7 +162,9 @@ def test_control_bar_public_start_stop_commands_are_idempotent(qtbot):
     assert stopped == [True]
 
 
-def test_control_bar_replaces_visible_file_source_and_starts_latest_file(qtbot, monkeypatch):
+def test_control_bar_replaces_visible_file_source_and_starts_latest_file(
+    qtbot, monkeypatch
+):
     bar = ControlBar()
     qtbot.addWidget(bar)
     selections = iter(("D:/samples/bus.jpg", "D:/samples/bus.mp4"))
@@ -145,7 +182,9 @@ def test_control_bar_replaces_visible_file_source_and_starts_latest_file(qtbot, 
     assert bar._source == "D:/samples/bus.mp4"
     assert bar._cam_combo.currentData() == "D:/samples/bus.mp4"
     assert bar._cam_combo.currentText() == "文件 · bus.mp4"
-    assert "bus.jpg" not in [bar._cam_combo.itemText(i) for i in range(bar._cam_combo.count())]
+    assert "bus.jpg" not in [
+        bar._cam_combo.itemText(i) for i in range(bar._cam_combo.count())
+    ]
 
     started = []
     bar.start_requested.connect(started.append)
@@ -182,7 +221,9 @@ def test_control_bar_model_switching_locks_model_combo(qtbot):
     bar = ControlBar()
     qtbot.addWidget(bar)
 
-    selected_path = str(bar._model_combo.currentData() or "yolov8/weights/runtime_best.pt")
+    selected_path = str(
+        bar._model_combo.currentData() or "yolov8/weights/runtime_best.pt"
+    )
 
     assert bar.model_switching is False
     assert bar._model_combo.isEnabled() is True
@@ -212,6 +253,9 @@ def test_status_bar_metric_pills_update_values(qtbot):
     assert bar._fps_label.objectName() == "StatusPill"
     assert bar._count_label.objectName() == "StatusPill"
     assert bar._vram_label.objectName() == "StatusPill"
+    assert (
+        bar._version_label.text() == f"YOLO 视觉中枢  v{status_bar_module.__version__}"
+    )
 
     bar.update_stats({"fps": 23.4, "count": 7, "vram_pct": 72})
 
@@ -238,7 +282,9 @@ def test_status_bar_uses_configured_thresholds_and_stops_timers(qtbot, monkeypat
         "status_bar.vram_danger_pct": 85,
         "status_bar.pulse_duration_ms": 700,
     }
-    monkeypatch.setattr(status_bar_module, "get_gui_int_default", lambda key: values[key], raising=False)
+    monkeypatch.setattr(
+        status_bar_module, "get_gui_int_default", lambda key: values[key], raising=False
+    )
 
     bar = StatusBarWidget()
     qtbot.addWidget(bar)
@@ -263,16 +309,16 @@ def test_status_bar_uses_configured_thresholds_and_stops_timers(qtbot, monkeypat
 
 
 def test_status_bar_styles_are_theme_owned():
-    source = (
-        PROJECT_ROOT / "yolov8" / "gui" / "widgets" / "status_bar.py"
-    ).read_text(encoding="utf-8")
+    source = (PROJECT_ROOT / "yolov8" / "gui" / "widgets" / "status_bar.py").read_text(
+        encoding="utf-8"
+    )
     assert "#00E5FF" not in source
     assert "gui.chart.bg_color" not in source
 
     for theme_name in ("command_center.qss", "command_center_light.qss"):
-        qss = (
-            PROJECT_ROOT / "yolov8" / "gui" / "styles" / theme_name
-        ).read_text(encoding="utf-8")
+        qss = (PROJECT_ROOT / "yolov8" / "gui" / "styles" / theme_name).read_text(
+            encoding="utf-8"
+        )
         block = qss[qss.index("QWidget#StatusFpsTrend") :]
         assert "qproperty-trendBackground" in block
         assert "qproperty-trendLine" in block
@@ -281,6 +327,8 @@ def test_status_bar_styles_are_theme_owned():
         PROJECT_ROOT / "yolov8" / "gui" / "styles" / "command_center_light.qss"
     ).read_text(encoding="utf-8")
     first_pill_block = light_qss[
-        light_qss.index("QLabel#StatusPill {") : light_qss.index("/* VideoCard", light_qss.index("QLabel#StatusPill {"))
+        light_qss.index("QLabel#StatusPill {") : light_qss.index(
+            "/* VideoCard", light_qss.index("QLabel#StatusPill {")
+        )
     ]
     assert "rgba(15, 23, 42" not in first_pill_block

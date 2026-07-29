@@ -10,6 +10,8 @@ from yolov8.core.local_rtsp_fixture import (
     resolve_mediamtx_binary,
     run_local_rtsp_self_test,
 )
+from yolov8.core import local_rtsp_fixture as fixture_module
+from yolov8.core import rtsp_probe as rtsp_probe_module
 from yolov8.core.stream_source_validator import validate_stream_source
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +41,73 @@ def test_resolve_mediamtx_binary_uses_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("MEDIAMTX_BIN", str(mediamtx))
 
     assert resolve_mediamtx_binary() == str(mediamtx)
+
+
+class _FakeRTSPSocket:
+    def __init__(self, response: bytes):
+        self.response = response
+        self.request = b""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def settimeout(self, _timeout):
+        return None
+
+    def sendall(self, request: bytes):
+        self.request = request
+
+    def recv(self, _size: int) -> bytes:
+        return self.response
+
+
+def test_rtsp_publisher_probe_requires_successful_describe(monkeypatch):
+    responses = [
+        b"RTSP/1.0 404 Not Found\r\nCSeq: 1\r\n\r\n",
+        b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n",
+    ]
+    sockets = []
+
+    def connect(*_args, **_kwargs):
+        sock = _FakeRTSPSocket(responses[len(sockets)])
+        sockets.append(sock)
+        return sock
+
+    monkeypatch.setattr(rtsp_probe_module.socket, "create_connection", connect)
+    url = "rtsp://127.0.0.1:18554/fixture"
+
+    assert fixture_module._rtsp_describe_ready(url, timeout_sec=0.1) is False
+    assert fixture_module._rtsp_describe_ready(url, timeout_sec=0.1) is True
+    assert sockets[0].request.startswith(b"DESCRIBE rtsp://127.0.0.1:18554/fixture")
+
+
+def test_wait_for_publisher_retries_until_stream_is_visible(monkeypatch, tmp_path):
+    fixture = LocalRTSPFixture(
+        LocalRTSPFixtureConfig(
+            mediamtx_bin=str(tmp_path / "mediamtx.exe"),
+            publisher_ready_sec=0.0,
+            publisher_ready_timeout_sec=1.0,
+            publisher_probe_interval_sec=0.0,
+        )
+    )
+    ready = iter((False, False, True))
+    monkeypatch.setattr(
+        fixture_module,
+        "_rtsp_describe_ready",
+        lambda *_args, **_kwargs: next(ready),
+    )
+
+    class Process:
+        returncode = None
+
+        @staticmethod
+        def poll():
+            return None
+
+    fixture._wait_for_publisher(0, Process())
 
 
 def test_local_rtsp_self_test_reads_real_rtsp_when_mediamtx_available(tmp_path):

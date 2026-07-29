@@ -123,7 +123,7 @@ def _refresh_yolo_support_panel(self) -> None:
         for col, value in enumerate(values):
             item = QTableWidgetItem(str(value))
             if 2 <= col <= 10:
-                enabled = values[col] == "支持"
+                enabled = value == "支持"
                 item.setForeground(QColor("#10B981" if enabled else "#F59E0B"))
             table.setItem(row, col, item)
 

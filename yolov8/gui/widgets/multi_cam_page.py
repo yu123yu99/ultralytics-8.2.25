@@ -14,6 +14,7 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy, QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.core.alert_popup_bridge import AlertPopupBridge
 from yolov8.gui.utils.open_path import open_path
 from yolov8.gui.utils.text_edit import append_plain_text
 from yolov8.gui.widgets.gui_defaults import get_gui_int_default
@@ -68,12 +69,34 @@ class MultiCamPage(QWidget):
         self._muted_rules: dict[str, float] = {}
         self._last_run_failed = False
         self._build_ui()
+        self._alert_bridge = AlertPopupBridge.instance()
+        self._alert_bridge_connected = False
+        self._connect_alert_bridge()
 
         app = QApplication.instance()
         if app:
             app.aboutToQuit.connect(self._cleanup_threads_on_exit)
 
+    def _connect_alert_bridge(self) -> None:
+        if self._alert_bridge_connected:
+            return
+        self._alert_bridge.alert_triggered.connect(
+            self._on_alert_popup,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._alert_bridge_connected = True
+
+    def _disconnect_alert_bridge(self) -> None:
+        if not self._alert_bridge_connected:
+            return
+        try:
+            self._alert_bridge.alert_triggered.disconnect(self._on_alert_popup)
+        except RuntimeError:
+            logger.debug("MultiCamPage: alert bridge was already disconnected")
+        self._alert_bridge_connected = False
+
     def _cleanup_threads_on_exit(self) -> None:
+        self._disconnect_alert_bridge()
         if self._thread and self._thread.isRunning():
             logger.info("MultiCamPage: waiting for inference thread to exit safely...")
             self._thread.stop()
@@ -83,6 +106,14 @@ class MultiCamPage(QWidget):
                     "MultiCamPage: inference thread did not exit within %d ms",
                     timeout_ms,
                 )
+
+    def showEvent(self, event) -> None:
+        self._connect_alert_bridge()
+        super().showEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_threads_on_exit()
+        super().closeEvent(event)
 
     def _configured_sources(self) -> list[str]:
         max_sources = int(self._config.get("multi_camera.max_sources"))

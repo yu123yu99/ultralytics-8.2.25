@@ -13,12 +13,15 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 
 from yolov8.gui.widgets.open_vocab_page_helpers import (
     _DetectWorker,
-    _ERROR,
-    _SUCCESS,
-    _TEXT_DIM,
     describe_mode,
     draw_detection_overlay,
     format_detection_lines,
+)
+from yolov8.gui.widgets.operation_status import (
+    STATUS_ERROR,
+    STATUS_SUCCESS,
+    STATUS_WARNING,
+    set_status_label,
 )
 from yolov8.gui.widgets.open_vocab_page_sections import (
     install_open_vocab_page_sections,
@@ -46,23 +49,27 @@ class OpenVocabPage(QWidget):
 
             self._detector = OpenVocabDetector()
             mode = self._detector.get_mode()
-            mode_text, mode_color = describe_mode(mode)
-            self._mode_badge.setText(f"模式: {mode_text}")
-            self._mode_badge.setStyleSheet(
-                f"color: {mode_color}; font-size: 11px; font-weight: 600;"
+            mode_text, mode_style = describe_mode(mode)
+            set_status_label(
+                self._mode_badge,
+                f"模式: {mode_text}",
+                mode_style,
             )
-            self._status.setText(f"检测器就绪 | 运行模式: {mode}")
-            self._status.setStyleSheet(
-                f"color: {_SUCCESS}; font-size: 10px; padding: 4px 8px;"
+            set_status_label(
+                self._status,
+                f"检测器就绪 | 运行模式: {mode}",
+                STATUS_SUCCESS,
             )
         except Exception as exc:
-            self._mode_badge.setText("模式: 不可用")
-            self._mode_badge.setStyleSheet(
-                f"color: {_ERROR}; font-size: 11px; font-weight: 600;"
+            set_status_label(
+                self._mode_badge,
+                "模式: 不可用",
+                STATUS_ERROR,
             )
-            self._status.setText(f"检测器初始化失败: {exc}")
-            self._status.setStyleSheet(
-                f"color: {_ERROR}; font-size: 10px; padding: 4px 8px;"
+            set_status_label(
+                self._status,
+                f"检测器初始化失败: {exc}",
+                STATUS_ERROR,
             )
             logger.error("[OpenVocabPage] Failed to initialize detector: %s", exc)
 
@@ -91,9 +98,10 @@ class OpenVocabPage(QWidget):
         if not self._current_image_path:
             return
         if self._detector is None:
-            self._status.setText("检测器尚不可用。")
-            self._status.setStyleSheet(
-                f"color: {_ERROR}; font-size: 10px; padding: 4px 8px;"
+            set_status_label(
+                self._status,
+                "检测器尚不可用。",
+                STATUS_ERROR,
             )
             return
         if self._detect_thread and self._detect_thread.isRunning():
@@ -106,9 +114,10 @@ class OpenVocabPage(QWidget):
         )
         texts = [text.strip() for text in raw_text.split(",") if text.strip()]
         if not texts:
-            self._status.setText("请先输入一个或多个目标提示词。")
-            self._status.setStyleSheet(
-                f"color: {_TEXT_DIM}; font-size: 10px; padding: 4px 8px;"
+            set_status_label(
+                self._status,
+                "请先输入一个或多个目标提示词。",
+                STATUS_WARNING,
             )
             return
 
@@ -157,17 +166,17 @@ class OpenVocabPage(QWidget):
                 self._display_pixmap = self._current_pixmap
                 self._show_pixmap(self._current_pixmap)
 
-        self._status.setText(
-            f"检测完成 | 匹配 {len(detections)} 个目标 | 模式: {mode}"
-        )
-        self._status.setStyleSheet(
-            f"color: {_SUCCESS}; font-size: 10px; padding: 4px 8px;"
+        set_status_label(
+            self._status,
+            f"检测完成 | 匹配 {len(detections)} 个目标 | 模式: {mode}",
+            STATUS_SUCCESS,
         )
 
     def _on_detect_error(self, msg: str) -> None:
-        self._status.setText(f"检测失败: {msg}")
-        self._status.setStyleSheet(
-            f"color: {_ERROR}; font-size: 10px; padding: 4px 8px;"
+        set_status_label(
+            self._status,
+            f"检测失败: {msg}",
+            STATUS_ERROR,
         )
 
     def _show_pixmap(self, pixmap: QPixmap) -> None:

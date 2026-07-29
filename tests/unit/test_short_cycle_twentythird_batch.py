@@ -5,6 +5,8 @@ import asyncio
 import sys
 from types import ModuleType, SimpleNamespace
 
+from yolov8.version import __version__ as APPLICATION_VERSION
+
 
 class TestLogger:
     def __init__(self) -> None:
@@ -53,20 +55,16 @@ def test_api_health_route_degrades_runtime_and_middleware_failures(
     register_health_routes(app, deps)
 
     response = asyncio.run(app.routes["/health"]())
+    root_response = asyncio.run(app.routes["/"]())
 
     assert response["status"] == "healthy"
+    assert root_response["version"] == APPLICATION_VERSION
     assert response["cached_models"] == []
     assert response["auth_enabled"] is False
     assert response["rate_limit_enabled"] is False
     assert response["gpu_available"] is False
-    assert any(
-        "cache unavailable" in item
-        for item in deps.logger.debug_messages
-    )
-    assert any(
-        "middleware unavailable" in item
-        for item in deps.logger.debug_messages
-    )
+    assert any("cache unavailable" in item for item in deps.logger.debug_messages)
+    assert any("middleware unavailable" in item for item in deps.logger.debug_messages)
     assert asyncio.run(app.routes["/healthz"]())["cached_models"] == []
 
 
@@ -97,9 +95,7 @@ def test_health_inspector_handles_bad_memory_and_model_service(
     from yolov8.deployment.healthcheck import HealthInspector
 
     fake_psutil = SimpleNamespace(
-        virtual_memory=lambda: (_ for _ in ()).throw(
-            RuntimeError("psutil bad")
-        )
+        virtual_memory=lambda: (_ for _ in ()).throw(RuntimeError("psutil bad"))
     )
     model_service_module = ModuleType("yolov8.utils.model.model_service")
 
@@ -123,7 +119,7 @@ def test_health_inspector_handles_bad_memory_and_model_service(
     model = inspector._check_model_service()
     metrics = inspector.metrics()
 
-    assert memory["ok"] is True
+    assert memory["ok"] is False
     assert "psutil bad" in memory["note"]
     assert model == {"total_slots": 0, "ready_slots": 0}
     assert "yolov8_model_slots_ready 0" in metrics

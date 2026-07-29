@@ -7,13 +7,13 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Dict
+from typing import ClassVar, Dict
 
 
 class ShortcutCustomizer:
     """Stores shortcut mappings grouped by category."""
 
-    DEFAULT_SHORTCUTS: Dict[str, Dict[str, str]] = {
+    DEFAULT_SHORTCUTS: ClassVar[Dict[str, Dict[str, str]]] = {
         "file": {"open_project": "Ctrl+O", "save_project": "Ctrl+S"},
         "detection": {"run_detection": "Ctrl+R", "stop_detection": "Ctrl+Shift+R"},
         "view": {"zoom_in": "Ctrl++", "zoom_out": "Ctrl+-"},
@@ -22,7 +22,7 @@ class ShortcutCustomizer:
         "system": {"open_settings": "Ctrl+,", "quit_app": "Ctrl+Q"},
     }
 
-    ACTION_NAMES: Dict[str, str] = {
+    ACTION_NAMES: ClassVar[Dict[str, str]] = {
         "open_project": "Open Project",
         "save_project": "Save Project",
         "run_detection": "Run Detection",

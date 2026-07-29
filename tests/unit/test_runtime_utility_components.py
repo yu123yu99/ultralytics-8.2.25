@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import csv
+import importlib
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +26,18 @@ class DemoPlugin(Plugin):
 
     def ping(self, value: str) -> str:
         return f"pong:{value}"
+
+
+def test_utility_imports_keep_one_canonical_config_and_path_module() -> None:
+    utils_package = importlib.import_module("yolov8.utils")
+    config_module = importlib.import_module("yolov8.utils.config")
+    path_module = importlib.import_module("yolov8.utils.path")
+
+    assert utils_package.config is config_module
+    assert utils_package.path is path_module
+    assert "utils.common_init" not in sys.modules
+    assert "utils.config" not in sys.modules
+    assert "utils.path" not in sys.modules
 
 
 def test_plugin_manager_enable_disable_statistics_are_idempotent() -> None:
@@ -182,6 +196,24 @@ def test_simple_tracker_reuses_track_for_same_class() -> None:
     )
 
     assert first[0]["track_id"] == second[0]["track_id"]
+
+
+def test_simple_tracker_preserves_input_order_for_mixed_matched_and_new_detections() -> None:
+    tracker = SimpleTracker(iou_threshold=0.1, max_age=2)
+    first = tracker.update(
+        [{"bbox": (0, 0, 10, 10), "class_id": 0, "label": "existing"}]
+    )
+
+    second = tracker.update(
+        [
+            {"bbox": (30, 30, 40, 40), "class_id": 0, "label": "new"},
+            {"bbox": (1, 1, 11, 11), "class_id": 0, "label": "existing"},
+        ]
+    )
+
+    assert [item["label"] for item in second] == ["new", "existing"]
+    assert second[0]["track_id"] != first[0]["track_id"]
+    assert second[1]["track_id"] == first[0]["track_id"]
 
 
 def test_simple_tracker_rejects_invalid_frame_rate() -> None:

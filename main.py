@@ -6,18 +6,15 @@
   1. CLI 参数（--gui / --train / --val / --infer / --api）
   2. config.yaml 中的 app.mode 字段（可选，未设置时默认 gui）
 """
+
 import logging
 import sys
-from pathlib import Path
-
-# 将项目根目录加入 sys.path，确保 yolov8 包可被正确导入
-# 这是唯一允许的 sys.path 修改点，由架构师控制
-current_dir = Path(__file__).resolve().parent
-if str(current_dir) not in sys.path:
-    sys.path.insert(0, str(current_dir))
 
 from yolov8.utils.config_manager import ConfigManager
-from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.utils.inference_config import (
+    build_inference_params,
+    get_inference_model_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +54,9 @@ def _should_dispatch_to_cli(args):
     first = args[0].lower()
     if first in _CLI_FLAGS:
         return True
-    if first in _get_cli_commands() and (len(args) > 1 or first not in _LEGACY_MODE_ALIASES):
+    if first in _get_cli_commands() and (
+        len(args) > 1 or first not in _LEGACY_MODE_ALIASES
+    ):
         return True
     return first.startswith("-") and first not in _LEGACY_MODE_ALIASES
 
@@ -69,7 +68,9 @@ def _legacy_mode_from_args(args):
 
 
 def _should_show_legacy_mode_help(args):
-    return _legacy_mode_from_args(args) is not None and any(arg in _HELP_FLAGS for arg in args[1:])
+    return _legacy_mode_from_args(args) is not None and any(
+        arg in _HELP_FLAGS for arg in args[1:]
+    )
 
 
 def _print_legacy_mode_help(args):
@@ -95,6 +96,7 @@ def main():
     cli_args = sys.argv[1:]
     if _should_dispatch_to_cli(cli_args):
         from yolov8.cli import main as cli_main
+
         sys.exit(cli_main(cli_args))
     if _should_show_legacy_mode_help(cli_args):
         _print_legacy_mode_help(cli_args)
@@ -109,9 +111,11 @@ def main():
 
     if mode == "train":
         from yolov8.core.trainer import YOLOTrainer
+
         YOLOTrainer(cfg).run()
     elif mode == "val":
         from yolov8.core.validator import YOLOValidator
+
         YOLOValidator(cfg).run()
     elif mode == "infer":
         from yolov8.core.predict import main as predict_main
@@ -133,20 +137,24 @@ def main():
         predict_main(**predict_kwargs)
     elif mode == "api":
         from yolov8.api.server import start_server
+
         start_server(cfg)
     elif mode == "gui":
         try:
             from yolov8.gui.main import main as gui_main
+
             sys.exit(gui_main())
         except ImportError as e:
             logger.error("无法导入 yolov8.gui: %s", e)
             sys.exit(1)
     else:
         from yolov8.cli import main as cli_main
+
         sys.exit(cli_main(sys.argv[1:]))
 
 
 if __name__ == "__main__":
     import multiprocessing
+
     multiprocessing.freeze_support()
     main()

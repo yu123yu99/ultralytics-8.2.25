@@ -73,9 +73,9 @@ def _refresh_list(self) -> None:
     from yolov8.core.hard_example_reviewer import ReviewStatus
 
     status_icon = {
-        ReviewStatus.PENDING:  "⬜",
-        ReviewStatus.APPROVED: "✅",
-        ReviewStatus.REJECTED: "❌",
+        ReviewStatus.PENDING:  "[待]",
+        ReviewStatus.APPROVED: "[通]",
+        ReviewStatus.REJECTED: "[拒]",
     }
     status_color = {
         ReviewStatus.PENDING:  _TEXT_MUTED,

@@ -106,6 +106,7 @@ def test_multi_site_health_trend_page_refreshes_report_and_runs_followups(qtbot,
     assert page._trend_table.rowCount() == 2
     assert page._prediction_table.rowCount() == 1
     assert "一号站点" in page._detail_text.toPlainText()
+    assert "通知已送达" in page._detail_text.toPlainText()
     assert followup_calls
 
     page._run_prediction_followups()

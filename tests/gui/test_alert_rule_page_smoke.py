@@ -10,18 +10,32 @@ from yolov8.gui.widgets.gui_defaults import (
 
 
 def test_alert_rule_page_uses_extracted_dialog(qtbot, monkeypatch):
-    assert alert_rule_page_module.AlertRulePage._init_engine.__module__.endswith("alert_rule_runtime")
-    assert alert_rule_page_module.AlertRulePage._on_alert_event.__module__.endswith("alert_rule_runtime")
-    assert alert_rule_page_module.AlertRulePage._on_test_rule.__module__.endswith("alert_rule_runtime")
-    assert alert_rule_page_module.AlertRulePage._on_replay_simulation.__module__.endswith("alert_rule_runtime")
+    assert alert_rule_page_module.AlertRulePage._init_engine.__module__.endswith(
+        "alert_rule_runtime"
+    )
+    assert alert_rule_page_module.AlertRulePage._on_alert_event.__module__.endswith(
+        "alert_rule_runtime"
+    )
+    assert alert_rule_page_module.AlertRulePage._on_test_rule.__module__.endswith(
+        "alert_rule_runtime"
+    )
+    assert (
+        alert_rule_page_module.AlertRulePage._on_replay_simulation.__module__.endswith(
+            "alert_rule_runtime"
+        )
+    )
 
-    monkeypatch.setattr(alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None)
+    monkeypatch.setattr(
+        alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None
+    )
 
     page = alert_rule_page_module.AlertRulePage()
     qtbot.addWidget(page)
 
     assert page._rule_table.columnCount() == 5
-    assert alert_rule_page_module._RuleEditDialog.__module__.endswith("alert_rule_dialog")
+    assert alert_rule_page_module._RuleEditDialog.__module__.endswith(
+        "alert_rule_dialog"
+    )
     assert page._make_rule_panel.__func__.__module__.endswith("alert_rule_panels")
     assert page._make_event_panel.__func__.__module__.endswith("alert_rule_panels")
     assert page._btn.__func__.__module__.endswith("alert_rule_panels")
@@ -29,8 +43,12 @@ def test_alert_rule_page_uses_extracted_dialog(qtbot, monkeypatch):
     dialog = alert_rule_page_module._RuleEditDialog(parent=page)
     qtbot.addWidget(dialog)
     assert dialog.windowTitle()
-    assert dialog._min_count.value() == get_gui_int_default("alert_rules.condition_min_count")
-    assert dialog._min_conf.value() == get_gui_float_default("alert_rules.condition_min_conf")
+    assert dialog._min_count.value() == get_gui_int_default(
+        "alert_rules.condition_min_count"
+    )
+    assert dialog._min_conf.value() == get_gui_float_default(
+        "alert_rules.condition_min_conf"
+    )
     assert dialog._cooldown.value() == get_gui_float_default("alert_rules.cooldown_sec")
     assert page._test_conf.value() == get_gui_float_default("alert_rules.test_conf")
     assert dialog._webhook_url.placeholderText() == str(
@@ -38,8 +56,12 @@ def test_alert_rule_page_uses_extracted_dialog(qtbot, monkeypatch):
     )
 
 
-def test_alert_rule_page_add_rule_accepts_dialog_without_qdialog_global(qtbot, monkeypatch):
-    monkeypatch.setattr(alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None)
+def test_alert_rule_page_add_rule_accepts_dialog_without_qdialog_global(
+    qtbot, monkeypatch
+):
+    monkeypatch.setattr(
+        alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None
+    )
     page = alert_rule_page_module.AlertRulePage()
     qtbot.addWidget(page)
 
@@ -78,28 +100,27 @@ def test_alert_rule_page_add_rule_accepts_dialog_without_qdialog_global(qtbot, m
 
 
 def test_alert_rule_page_engine_init_delay_uses_config_default(qtbot, monkeypatch):
-    delays = []
     monkeypatch.setattr(
-        alert_rule_page_module.QTimer,
-        "singleShot",
-        lambda delay, callback: delays.append(delay),
+        alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None
     )
 
     page = alert_rule_page_module.AlertRulePage()
     qtbot.addWidget(page)
 
-    assert delays == [get_gui_int_default("alert_rules.engine_init_delay_ms")]
+    assert page._engine_init_timer.isSingleShot() is True
+    assert page._engine_init_timer.isActive() is True
+    assert page._engine_init_timer.interval() == get_gui_int_default(
+        "alert_rules.engine_init_delay_ms"
+    )
+
+    page.close()
+    assert page._engine_init_timer.isActive() is False
 
 
 def test_alert_rule_page_uses_shared_runtime_engine_and_unregisters_listener(
     qtbot,
     monkeypatch,
 ):
-    monkeypatch.setattr(
-        alert_rule_page_module.QTimer,
-        "singleShot",
-        lambda *_args, **_kwargs: None,
-    )
     listeners = []
 
     class FakeEngine:
@@ -123,6 +144,7 @@ def test_alert_rule_page_uses_shared_runtime_engine_and_unregisters_listener(
     )
     page = alert_rule_page_module.AlertRulePage()
     qtbot.addWidget(page)
+    page._engine_init_timer.stop()
 
     page._init_engine()
     assert page._engine is engine
@@ -133,7 +155,9 @@ def test_alert_rule_page_uses_shared_runtime_engine_and_unregisters_listener(
 
 
 def test_alert_rule_page_runtime_test_rule_updates_event_log(qtbot, monkeypatch):
-    monkeypatch.setattr(alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None)
+    monkeypatch.setattr(
+        alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None
+    )
     page = alert_rule_page_module.AlertRulePage()
     qtbot.addWidget(page)
 
@@ -149,7 +173,9 @@ def test_alert_rule_page_runtime_test_rule_updates_event_log(qtbot, monkeypatch)
 
 
 def test_alert_rule_page_can_run_replay_simulation(qtbot, monkeypatch):
-    monkeypatch.setattr(alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None)
+    monkeypatch.setattr(
+        alert_rule_page_module.AlertRulePage, "_init_engine", lambda self: None
+    )
     page = alert_rule_page_module.AlertRulePage()
     qtbot.addWidget(page)
 
@@ -164,17 +190,19 @@ def test_alert_rule_page_can_run_replay_simulation(qtbot, monkeypatch):
     calls = []
     monkeypatch.setattr(
         "yolov8.utils.ops_feature_hub.run_alert_rule_replay_simulation",
-        lambda **kwargs: calls.append(kwargs)
-        or types.SimpleNamespace(
-            report_id="replay_1",
-            frame_count=3,
-            hit_count=2,
-            possible_false_positive_count=1,
-            missed_count=0,
-            conflict_count=1,
-            markdown_path="runs/ops_center/alert_replay/report.md",
-            filter_summary="时间 2026-04-21 00:00:00 ~ 2026-04-21 23:59:59 | 摄像头 cam_a | 规则 rule_1 | 工单 ticket_1",
-            findings=["第 2 帧存在误报风险"],
+        lambda **kwargs: (
+            calls.append(kwargs)
+            or types.SimpleNamespace(
+                report_id="replay_1",
+                frame_count=3,
+                hit_count=2,
+                possible_false_positive_count=1,
+                missed_count=0,
+                conflict_count=1,
+                markdown_path="runs/ops_center/alert_replay/report.md",
+                filter_summary="时间 2026-04-21 00:00:00 ~ 2026-04-21 23:59:59 | 摄像头 cam_a | 规则 rule_1 | 工单 ticket_1",
+                findings=["第 2 帧存在误报风险"],
+            )
         ),
     )
     page._replay_camera_combo.setEditText("cam_a")

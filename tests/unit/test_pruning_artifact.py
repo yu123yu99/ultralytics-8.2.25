@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,10 +8,12 @@ import pytest
 import torch
 from torch import nn
 
+from yolov8.optimization import pruning_artifact as module
 from yolov8.optimization.pruning_artifact import (
     save_pruned_checkpoint_atomically,
     validate_pruned_checkpoint,
 )
+from yolov8.utils.common.filesystem_retry import FilesystemRetrySettings
 
 
 class CheckpointWrapper:
@@ -96,6 +99,81 @@ def test_atomic_failure_preserves_existing_destination_and_cleans_temp(
     assert list(tmp_path.glob(".*.tmp.pt")) == []
 
 
+def test_pruned_checkpoint_commit_retries_transient_sharing_conflict(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source.pt"
+    original_parameters = make_source(source)
+    model = nn.Sequential(nn.Conv2d(3, 4, 1))
+    expected_parameters = sum(parameter.numel() for parameter in model.parameters())
+    target = tmp_path / "pruned.pt"
+    real_replace = os.replace
+    attempts = 0
+
+    def transient_replace(source_path, destination_path):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("simulated sharing conflict")
+        return real_replace(source_path, destination_path)
+
+    monkeypatch.setattr(module.os, "replace", transient_replace)
+
+    metadata = save_pruned_checkpoint_atomically(
+        CheckpointWrapper(model),
+        target,
+        source,
+        original_parameters=original_parameters,
+        expected_pruned_parameters=expected_parameters,
+        image_size=32,
+        minimum_file_reduction=0.01,
+        loader_factory=load_wrapper,
+        filesystem_retry_settings=FilesystemRetrySettings(2, 0),
+    )
+
+    assert attempts == 2
+    assert metadata.path == target.resolve()
+    assert target.is_file()
+
+
+def test_pruned_checkpoint_persistent_conflict_preserves_existing_target(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source.pt"
+    original_parameters = make_source(source)
+    model = nn.Sequential(nn.Conv2d(3, 4, 1))
+    expected_parameters = sum(parameter.numel() for parameter in model.parameters())
+    target = tmp_path / "pruned.pt"
+    target.write_bytes(b"previous-pruned-model")
+    attempts = 0
+
+    def persistent_conflict(_source, _destination):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError("simulated persistent sharing conflict")
+
+    monkeypatch.setattr(module.os, "replace", persistent_conflict)
+
+    with pytest.raises(PermissionError):
+        save_pruned_checkpoint_atomically(
+            CheckpointWrapper(model),
+            target,
+            source,
+            original_parameters=original_parameters,
+            expected_pruned_parameters=expected_parameters,
+            image_size=32,
+            minimum_file_reduction=0.01,
+            loader_factory=load_wrapper,
+            filesystem_retry_settings=FilesystemRetrySettings(2, 0),
+        )
+
+    assert attempts == 2
+    assert target.read_bytes() == b"previous-pruned-model"
+    assert not list(tmp_path.glob(".*.tmp.pt"))
+
+
 def test_pruned_checkpoint_validator_rejects_invalid_contracts(
     tmp_path: Path,
 ) -> None:
@@ -126,7 +204,7 @@ def test_pruned_checkpoint_validator_rejects_invalid_contracts(
             minimum_file_reduction=0.0,
             loader_factory=load_wrapper,
         )
-    with pytest.raises(ValueError, match=".pt"):
+    with pytest.raises(ValueError, match=r"\.pt"):
         save_pruned_checkpoint_atomically(
             CheckpointWrapper(model),
             tmp_path / "artifact.bin",

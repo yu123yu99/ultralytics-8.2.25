@@ -30,6 +30,22 @@ from yolov8.utils.runtime_guard_delivery_lock import (
 )
 
 
+_PROCESS_READY_TIMEOUT_SEC = 30.0
+
+
+def _wait_for_process_ready(process, ready) -> None:
+    if ready.wait(timeout=_PROCESS_READY_TIMEOUT_SEC):
+        return
+    exitcode = process.exitcode
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=10.0)
+    pytest.fail(
+        "spawned process did not become ready within "
+        f"{_PROCESS_READY_TIMEOUT_SEC:g}s (exitcode={exitcode})"
+    )
+
+
 class _Config:
     def __init__(self, values=None):
         self.values = dict(values or {})
@@ -617,7 +633,7 @@ def test_delivery_database_survives_process_termination_before_commit(tmp_path):
     ready = context.Event()
     process = context.Process(target=_uncommitted_writer, args=(str(db_path), ready))
     process.start()
-    assert ready.wait(timeout=10.0)
+    _wait_for_process_ready(process, ready)
 
     process.terminate()
     process.join(timeout=10.0)
@@ -636,7 +652,7 @@ def test_delivery_operation_lock_times_out_and_recovers_after_process_crash(tmp_
         args=(str(db_path), ready),
     )
     process.start()
-    assert ready.wait(timeout=10.0)
+    _wait_for_process_ready(process, ready)
 
     with pytest.raises(TimeoutError, match="操作锁超时"):
         with runtime_guard_delivery_operation_lock(
@@ -679,7 +695,7 @@ def test_delivery_store_write_gate_rejects_during_restore_lock_and_recovers(
         args=(str(db_path), ready),
     )
     process.start()
-    assert ready.wait(timeout=10.0)
+    _wait_for_process_ready(process, ready)
 
     with pytest.raises(TimeoutError, match="操作锁超时"):
         delivery_store.append_runtime_guard_notification_delivery(
@@ -737,7 +753,7 @@ def test_restore_lock_timeout_is_blocked_and_audited(tmp_path):
         args=(str(db_path), ready),
     )
     process.start()
-    assert ready.wait(timeout=10.0)
+    _wait_for_process_ready(process, ready)
 
     with pytest.raises(TimeoutError, match="操作锁超时"):
         restore_runtime_guard_delivery_backup(

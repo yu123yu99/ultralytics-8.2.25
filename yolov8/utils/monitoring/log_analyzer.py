@@ -8,11 +8,9 @@
 
 import logging
 import re
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 from pathlib import Path
 from collections import defaultdict, Counter
-from datetime import datetime
-import json
 
 
 class LogAnalyzer:

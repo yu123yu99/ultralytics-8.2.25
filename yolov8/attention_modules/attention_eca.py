@@ -28,9 +28,11 @@ class ECABlock(nn.Module):
         if k_size is None:
             k_size = int(abs((math.log(channels, 2) + 1) / 2))
             k_size = k_size if k_size % 2 else k_size + 1
-        
+
         self.avg_pool = nn.AdaptiveAvgPool2d(1)
-        self.conv = nn.Conv1d(1, 1, kernel_size=k_size, padding=(k_size - 1) // 2, bias=False)
+        self.conv = nn.Conv1d(
+            1, 1, kernel_size=k_size, padding=(k_size - 1) // 2, bias=False
+        )
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -48,7 +50,7 @@ class ECABlock(nn.Module):
 def register_attention(
     model: Any,
     layer_indices: Optional[List[int]] = None,
-    logger: Optional[logging.Logger] = None
+    logger: Optional[logging.Logger] = None,
 ) -> None:
     """
     为 YOLO 模型注册 ECA 注意力模块。
@@ -57,21 +59,21 @@ def register_attention(
     - 选取若干中间层（默认：索引 3, 5, 7，如存在）；
     - 为这些层创建 ECABlock 子模块，并注册 forward hook；
     - 前向时将输出通过 ECABlock 重新加权。
-    
+
     Args:
         model: YOLO 模型实例
         layer_indices: 自定义层索引列表，如 [3, 5, 7]。如果为None，使用默认值 [3, 5, 7]
         logger: 日志记录器
     """
     from yolov8.attention_modules.attention_utils import register_attention_to_layers
-    
+
     register_attention_to_layers(
         model=model,
         attention_block_class=ECABlock,
         attention_name="ECA",
         default_indices=[3, 5, 7],
         layer_indices=layer_indices,
-        logger=logger
+        logger=logger,
     )
 
 

@@ -152,6 +152,7 @@ class ModelABTesting:
             self.tester.shutdown()
             raise RuntimeError("启动 A/B 测试失败")
 
+        prediction_failures: list[str] = []
         try:
             for image_index, image_path in enumerate(images):
                 model_order = ["model_a", "model_b"]
@@ -166,8 +167,15 @@ class ModelABTesting:
                             conf=resolved_conf,
                             iou=resolved_iou,
                         )
-                    except Exception:
-                        continue
+                    except Exception as exc:
+                        failure = f"{model_id}@{image_path}: {exc}"
+                        prediction_failures.append(failure)
+                        self.logger.warning("A/B paired prediction failed: %s", failure)
+            if prediction_failures:
+                raise RuntimeError(
+                    f"A/B paired comparison aborted after {len(prediction_failures)} prediction failure(s): "
+                    f"{prediction_failures[0]}"
+                )
             if not self.tester.complete_test(test_id):
                 raise RuntimeError("A/B 测试收尾失败")
             metrics = self.tester.get_test_metrics(test_id)

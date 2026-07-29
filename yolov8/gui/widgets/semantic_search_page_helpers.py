@@ -10,16 +10,6 @@ from PySide6.QtCore import QEasingCurve, QObject, QPropertyAnimation, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
 
-_BG_PRIMARY   = "#0A0E1A"
-_BG_CARD      = "#0F1629"
-_BG_SURFACE   = "#131B2E"
-_BORDER       = "#1A2035"
-_CYAN         = "#00E5FF"
-_TEXT_MUTED   = "#6B7280"
-_TEXT_DIM     = "#374151"
-_SUCCESS      = "#10B981"
-_WARN         = "#F59E0B"
-
 class _SearchWorker(QObject):
     """后台执行语义检索，防止 UI 阻塞。"""
     results_ready = Signal(list)   # List[Dict]
@@ -71,20 +61,9 @@ class _ResultCard(QFrame):
 
     def __init__(self, result: Dict[str, Any], parent=None) -> None:
         super().__init__(parent)
-        self.setObjectName("SearchResultCard")
+        self.setObjectName("AIResultCard")
         self.setFixedSize(self._CARD_W, self._CARD_H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet(f"""
-            QFrame#SearchResultCard {{
-                background: {_BG_SURFACE};
-                border: 1px solid {_BORDER};
-                border-radius: 10px;
-            }}
-            QFrame#SearchResultCard:hover {{
-                border: 1px solid {_CYAN};
-                background: {_BG_CARD};
-            }}
-        """)
         self._build(result)
         self._apply_entry_anim()
 
@@ -95,16 +74,9 @@ class _ResultCard(QFrame):
 
         # 缩略图区域
         thumb = QLabel()
+        thumb.setObjectName("AICanvas")
         thumb.setFixedSize(self._CARD_W - 16, 110)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        thumb.setStyleSheet(f"""
-            QLabel {{
-                background: {_BG_PRIMARY};
-                border-radius: 6px;
-                color: {_TEXT_DIM};
-                font-size: 11px;
-            }}
-        """)
         source = r.get("source_path", "")
         if source and Path(source).exists():
             pix = QPixmap(source)
@@ -121,10 +93,11 @@ class _ResultCard(QFrame):
 
         # 相似度标签
         score = r.get("score", 0.0)
-        score_color = _SUCCESS if score > 0.7 else (_WARN if score > 0.4 else _TEXT_MUTED)
         score_lbl = QLabel(f"相似度  {score:.2%}")
-        score_lbl.setStyleSheet(
-            f"color: {score_color}; font-size: 11px; font-weight: 600;"
+        score_lbl.setObjectName(
+            "StatusSuccessLabel"
+            if score > 0.7
+            else "StatusWarningLabel" if score > 0.4 else "SecondaryText"
         )
         layout.addWidget(score_lbl)
 
@@ -133,7 +106,7 @@ class _ResultCard(QFrame):
         if len(desc) > 40:
             desc = desc[:37] + "…"
         desc_lbl = QLabel(desc or r.get("image_id", "未知帧"))
-        desc_lbl.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 10px;")
+        desc_lbl.setObjectName("AISecondaryText")
         desc_lbl.setWordWrap(True)
         layout.addWidget(desc_lbl)
 

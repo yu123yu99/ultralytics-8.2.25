@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -28,7 +28,7 @@ class ShortcutSettingsDialogEnhanced(QDialog):
 
     shortcuts_changed = Signal()
 
-    CATEGORY_NAMES = {
+    CATEGORY_NAMES: ClassVar[dict[str, str]] = {
         "file": "文件操作",
         "detection": "检测控制",
         "view": "视图控制",

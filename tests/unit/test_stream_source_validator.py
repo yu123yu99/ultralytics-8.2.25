@@ -12,6 +12,7 @@ from yolov8.core.stream_source_validator import (
     classify_stream_source,
     collect_configured_stream_targets,
     validate_stream_source,
+    validate_stream_parameters,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -50,6 +51,11 @@ def test_stream_source_classifier_and_config_target_collection():
     assert classify_stream_source("0") == "camera"
     assert classify_stream_source("rtsp://127.0.0.1/live") == "rtsp"
     assert classify_stream_source("http://127.0.0.1/live") == "network"
+    assert classify_stream_source("rtmp://127.0.0.1/live") == "network"
+    assert classify_stream_source("rtmps://127.0.0.1/live") == "network"
+    assert classify_stream_source("srt://127.0.0.1:9000") == "network"
+    assert classify_stream_source("udp://127.0.0.1:9000") == "network"
+    assert classify_stream_source("tcp://127.0.0.1:9000") == "network"
     assert classify_stream_source("sample.mp4") == "file"
 
     targets = collect_configured_stream_targets(
@@ -114,6 +120,73 @@ def test_validate_stream_source_observes_configured_soak_duration(monkeypatch):
     assert result.frames_seen == 5
     assert result.duration_sec >= 0.2
     assert manager.stopped is True
+
+
+def test_validate_stream_source_honors_explicit_maximum_timeout(monkeypatch):
+    now = {"value": 0.0}
+
+    class FakeManager:
+        rtsp_startup_timeout_sec = 0.3
+
+        def add_stream(self, *_args, **_kwargs):
+            return None
+
+        def start_stream(self, _channel_id):
+            return True
+
+        def get_status(self):
+            return [{"frame_count": 0, "reconnect_count": 0, "error_msg": ""}]
+
+        def stop_stream(self, _channel_id):
+            return None
+
+    monkeypatch.setattr(validator_module.time, "monotonic", lambda: now["value"])
+    monkeypatch.setattr(
+        validator_module.time,
+        "sleep",
+        lambda seconds: now.__setitem__("value", now["value"] + seconds),
+    )
+
+    result = validate_stream_source(
+        "rtsp://127.0.0.1/live",
+        timeout_sec=0.1,
+        min_frames=1,
+        fps_target=15.0,
+        manager_factory=FakeManager,
+    )
+
+    assert result.ok is False
+    assert 0.1 <= result.duration_sec < 0.3
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        (
+            {"timeout_sec": 0, "min_frames": 1, "fps_target": 15, "soak_sec": 0},
+            "timeout_sec",
+        ),
+        (
+            {"timeout_sec": 1, "min_frames": 0, "fps_target": 15, "soak_sec": 0},
+            "min_frames",
+        ),
+        (
+            {"timeout_sec": 1, "min_frames": 1, "fps_target": 0, "soak_sec": 0},
+            "fps_target",
+        ),
+        (
+            {"timeout_sec": 1, "min_frames": 1, "fps_target": 15, "soak_sec": -1},
+            "soak_sec",
+        ),
+        (
+            {"timeout_sec": 1, "min_frames": 1, "fps_target": 15, "soak_sec": 2},
+            "soak_sec",
+        ),
+    ],
+)
+def test_validate_stream_parameters_rejects_invalid_values(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        validate_stream_parameters(**kwargs)
 
 
 def test_validate_stream_source_reports_broken_source(monkeypatch, tmp_path):
@@ -205,6 +278,7 @@ def test_rtsp_manager_retains_implicitly_loaded_unified_config(monkeypatch):
         {
             "inference.rtsp_buffer_size": 9,
             "inference.rtsp_open_timeout_ms": 4321,
+            "inference.startup_timeout_sec": 27.5,
         }
     )
     monkeypatch.setattr(manager_module, "_load_unified_config", lambda: config)
@@ -214,6 +288,7 @@ def test_rtsp_manager_retains_implicitly_loaded_unified_config(monkeypatch):
     assert manager._cfg is config
     assert manager._capture_buffer_size() == 9
     assert manager._get_config_value("inference.rtsp_open_timeout_ms", 0) == 4321
+    assert manager.rtsp_startup_timeout_sec == 27.5
 
 
 def test_rtsp_manager_rejects_duplicate_channel_without_replacing_original():

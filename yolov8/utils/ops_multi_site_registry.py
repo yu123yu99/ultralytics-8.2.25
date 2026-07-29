@@ -1,4 +1,6 @@
 """Compatibility facade for multi-site registry, sync, and overview helpers."""
+# Lazy ops delegates resolve private compatibility helpers from this facade.
+# ruff: noqa: F401
 from __future__ import annotations
 
 from yolov8.utils.ops_multi_site_registry_common import (
@@ -25,7 +27,10 @@ from yolov8.utils.ops_multi_site_registry_core import (
     register_multi_site_project,
     save_multi_site_registry_sites,
 )
-from yolov8.utils.ops_multi_site_registry_overview import build_multi_site_ops_overview
+from yolov8.utils.ops_multi_site_registry_overview import (
+    _normalize_site_overview_inputs,
+    build_multi_site_ops_overview,
+)
 from yolov8.utils.ops_multi_site_registry_sync import (
     _match_multi_site_sync_health_filter,
     build_multi_site_sync_previews,

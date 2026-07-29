@@ -179,7 +179,7 @@ class DependencyDoctor:
         total = len(cmds)
         for cmd in cmds:
             try:
-                subprocess.check_call(
+                subprocess.check_call(  # noqa: S603 - active Python and allowlisted module
                     self._build_python_module_command(cmd),
                     stdout=subprocess.DEVNULL if silent else None,
                 )

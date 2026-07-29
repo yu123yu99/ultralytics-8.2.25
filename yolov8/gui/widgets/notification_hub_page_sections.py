@@ -49,6 +49,10 @@ def _build_ui(self) -> None:
     subtitle.setObjectName("MutedText")
     root.addWidget(subtitle)
 
+    self._runtime_status_lbl = QLabel("")
+    self._runtime_status_lbl.setObjectName("MutedText")
+    root.addWidget(self._runtime_status_lbl)
+
     scroll = QScrollArea()
     scroll.setObjectName("NotificationScrollArea")
     scroll.setWidgetResizable(True)

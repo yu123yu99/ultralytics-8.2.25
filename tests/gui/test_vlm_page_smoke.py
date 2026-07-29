@@ -1,8 +1,10 @@
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPalette, QPixmap
+from PySide6.QtWidgets import QWidget
 
+from yolov8.gui.utils.qss_loader import load_stylesheet
 from yolov8.gui.widgets import vlm_page as vlm_page_module
 from yolov8.gui.widgets import vlm_page_helpers as vlm_helpers_module
 
@@ -67,6 +69,38 @@ def test_vlm_page_uses_extracted_helpers_and_sections(qtbot):
     assert vlm_page_module._VLMThread.__module__.endswith("vlm_page_helpers")
     assert page._build_ui.__module__.endswith("vlm_page_sections")
     assert page._backend_combo.count() == len(vlm_helpers_module._BACKENDS)
+
+
+def test_vlm_page_surfaces_follow_application_theme(qtbot, qapp):
+    previous_stylesheet = qapp.styleSheet()
+    page = None
+    try:
+        for theme_name, expected_text, expected_base in (
+            ("command_center", "#d1d5db", "#0a0e1a"),
+            ("command_center_light", "#1f2937", "#f8fafc"),
+        ):
+            qapp.setStyleSheet(load_stylesheet(theme_name))
+            page = vlm_page_module.VLMPage()
+            qtbot.addWidget(page)
+            page.resize(1024, 720)
+            page.show()
+            qtbot.wait(50)
+            qapp.processEvents()
+
+            for text_edit in (page._prompt_edit, page._result_edit):
+                palette = text_edit.palette()
+                assert palette.color(QPalette.ColorRole.Text).name() == expected_text
+                assert palette.color(QPalette.ColorRole.Base).name() == expected_base
+            assert page.styleSheet() == ""
+            assert all(widget.styleSheet() == "" for widget in page.findChildren(QWidget))
+
+            page.close()
+            page = None
+            qapp.processEvents()
+    finally:
+        if page is not None:
+            page.close()
+        qapp.setStyleSheet(previous_stylesheet)
 
 
 def test_vlm_page_choose_image_uses_configured_dialog_defaults(qtbot, monkeypatch, tmp_path):

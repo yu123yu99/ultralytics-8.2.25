@@ -93,7 +93,7 @@ class SimpleTracker:
         matched_pairs, unmatched_detections, unmatched_tracks = self._match_detections_to_tracks(detections)
         
         # 更新匹配的轨迹
-        updated_detections = []
+        updated_detections: Dict[int, Dict] = {}
         for det_idx, track_id in matched_pairs:
             detection = detections[det_idx]
             detection['track_id'] = track_id
@@ -116,7 +116,7 @@ class SimpleTracker:
             if current_position is not None:
                 self.tracks[track_id]['position_3d'] = current_position
                 
-            updated_detections.append(detection)
+            updated_detections[det_idx] = detection
             
         # 为未匹配的检测创建新轨迹
         for det_idx in unmatched_detections:
@@ -138,12 +138,12 @@ class SimpleTracker:
             }
             
             detection['velocity'] = np.zeros(3)
-            updated_detections.append(detection)
+            updated_detections[det_idx] = detection
             
         # 删除过期的轨迹
         self._remove_old_tracks(unmatched_tracks)
         
-        return updated_detections
+        return [updated_detections[index] for index in range(len(detections))]
         
     def _initialize_tracks(self, detections: List[Dict]) -> List[Dict]:
         """初始化轨迹"""

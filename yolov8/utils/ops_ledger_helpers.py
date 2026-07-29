@@ -184,8 +184,8 @@ def _iter_ops_center_json_records(root: Path) -> tuple[list[dict[str, Any]], int
             for index, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines()):
                 try:
                     payload = json.loads(line)
-                except Exception:
-                    continue
+                except json.JSONDecodeError:
+                    continue  # noqa: S112 - damaged JSONL rows are excluded from the reconstructed ledger
                 if isinstance(payload, dict):
                     rows.append({"source_file": path, "key": "jsonl", "index": index, "payload": payload})
             continue
@@ -374,5 +374,4 @@ def _record_ops_ledger_sync_metric(
     rows.insert(0, asdict(record))
     _write_list_payload(_ops_governance_path(root), "ledger_sync_metrics", rows[:300])
     return record
-
 

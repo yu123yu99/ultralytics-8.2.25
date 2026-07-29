@@ -112,6 +112,14 @@ def test_recovery_dialog_lists_previews_confirms_and_restores(
     restored = []
     dialog.restore_completed.connect(restored.append)
     monkeypatch.setattr(dialog, "_confirm_restore", lambda _preview: True)
+    post_restore_refresh_statuses = []
+    original_refresh = dialog._refresh_backups
+
+    def _record_post_restore_refresh():
+        original_refresh()
+        post_restore_refresh_statuses.append(dialog._status_label.text())
+
+    monkeypatch.setattr(dialog, "_refresh_backups", _record_post_restore_refresh)
     dialog.resize(720, 560)
     dialog.show()
     qapp.processEvents()
@@ -146,6 +154,8 @@ def test_recovery_dialog_lists_previews_confirms_and_restores(
 
     assert restored[0]["integrity"] == "ok"
     assert restore_calls[0]["preview_token"] == "preview-token-001"
+    qtbot.waitUntil(lambda: len(post_restore_refresh_statuses) == 1, timeout=5000)
+    assert "恢复完成" in post_restore_refresh_statuses[0]
     assert "恢复完成" in dialog._status_label.text()
     dialog.wait_for_workers()
 

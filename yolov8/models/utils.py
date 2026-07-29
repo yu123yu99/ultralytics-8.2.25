@@ -1,7 +1,6 @@
 """Model helper utilities for yolov8 models."""
 from typing import Callable
 import torch
-import math
 
 
 def compute_strides(ch: int, forward_fn: Callable, s: int = 256) -> torch.Tensor:
@@ -19,7 +18,7 @@ def compute_strides(ch: int, forward_fn: Callable, s: int = 256) -> torch.Tensor
     with torch.no_grad():
         out = forward_fn(torch.zeros(1, ch, s, s))
         # out may be a single tensor or tuple/list of tensors; use shapes
-        if isinstance(out, tuple) or isinstance(out, list):
+        if isinstance(out, (tuple, list)):
             tensors = out
         else:
             tensors = [out]
@@ -125,4 +124,3 @@ def clip_augmented_predictions(y: list[torch.Tensor], num_layers: int) -> list[t
     i = (y[-1].shape[1] // g) * sum(4 ** (num_layers - 1 - x) for x in range(e))  # indices
     y[-1] = y[-1][:, i:]  # small
     return y
-

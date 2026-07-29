@@ -6,6 +6,7 @@
 使用 pyqtgraph 绘制训练过程中的 Loss / Accuracy 双曲线，支持实时追加数据点。
 若 pyqtgraph 未安装，则显示降级占位提示。
 """
+
 from __future__ import annotations
 
 import logging
@@ -19,13 +20,13 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QVBoxLayout,
 )
+from yolov8.config.config_utils import GUIConfigManager
 
 logger = logging.getLogger(__name__)
 
-from yolov8.config.config_utils import GUIConfigManager
-
 try:
     import pyqtgraph as pg
+
     _PG_AVAILABLE = True
 except ImportError:
     _PG_AVAILABLE = False
@@ -50,7 +51,7 @@ class ChartCard(QFrame):
         self.setObjectName("Card")
         self.setMinimumHeight(200)
         self._train_data: list[float] = []
-        self._val_data:   list[float] = []
+        self._val_data: list[float] = []
         self._config = config or GUIConfigManager()
         self._chart_palette = self._load_chart_palette()
         self._build_ui(title)
@@ -107,7 +108,7 @@ class ChartCard(QFrame):
         root.addLayout(title_row)
 
         if _PG_AVAILABLE:
-            pg.setConfigOption("antialias",  True)
+            pg.setConfigOption("antialias", True)
 
             self._plot_widget = pg.PlotWidget()
             self._plot_widget.setBackground(bg_color)

@@ -1,142 +1,195 @@
-"""
-COCO格式转换为YOLO格式
-将COCO格式的JSON标注文件转换为YOLO格式（TXT）
-"""
-import json
-import math
-from pathlib import Path
-from typing import List, Dict, Tuple, Any, Optional
+"""Compatibility COCO-to-YOLO converter with transactional batch output."""
+
+from __future__ import annotations
+
 import argparse
-import shutil
+import json
+import logging
+import math
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional, Sequence
 
-# ✅ 统一初始化通用模块
-from yolov8.utils.common_init import init_common_modules
-from yolov8.utils.common.error_management import error_handler, ErrorHandler
+import yaml
 
-# ✅ 统一初始化（避免重复初始化）
-config, logger, path_helper = init_common_modules()
+from yolov8.data.conversion_artifact_store import (
+    ConversionArtifactStore,
+    atomic_write_text,
+)
+from yolov8.data.legacy_conversion_config import LegacyConversionSettings
+
+
+logger = logging.getLogger(__name__)
 
 
 class COCOToYOLOConverter:
-    """COCO到YOLO格式转换器"""
+    """Convert COCO bounding-box annotations to YOLO text labels."""
 
-    def __init__(self, coco_json_path: str):
-        """
-        初始化转换器
-
-        Args:
-            coco_json_path: COCO格式JSON文件路径
-        """
-        self.coco_path = coco_json_path
+    def __init__(
+        self,
+        coco_json_path: str,
+        *,
+        cfg: Any = None,
+        overwrite: bool | None = None,
+        create_empty_labels: bool | None = None,
+        store: ConversionArtifactStore | None = None,
+    ) -> None:
+        self.coco_path = str(coco_json_path)
         self.logger = logger
-        
-        # ✅ 新增：转换统计
+        self.settings = LegacyConversionSettings.from_config(cfg)
+        self.overwrite = (
+            self.settings.overwrite if overwrite is None else bool(overwrite)
+        )
+        self.create_empty_labels = (
+            self.settings.create_empty_labels
+            if create_empty_labels is None
+            else bool(create_empty_labels)
+        )
+        self.store = store or ConversionArtifactStore(
+            self.settings.filesystem_retry_policy
+        )
         self._total_conversions = 0
         self._total_conversion_time = 0.0
         self._successful_conversions = 0
         self._failed_conversions = 0
         self._total_images_converted = 0
-        
+        self._load_failures: list[dict[str, str]] = []
         self._load_coco_data()
 
-    def _load_coco_data(self):
-        """加载COCO数据"""
-        with open(self.coco_path, 'r', encoding='utf-8') as f:
-            self.coco_data = json.load(f)
+    def _record_failure(self, source: Any, stage: str, reason: Any) -> None:
+        settings = getattr(self, "settings", None)
+        limit = (
+            settings.max_error_records
+            if settings is not None
+            else LegacyConversionSettings.from_config().max_error_records
+        )
+        if len(self._load_failures) < limit:
+            self._load_failures.append(
+                {"source": str(source), "stage": stage, "reason": str(reason)}
+            )
 
+    def _filesystem_retry_policy(self):
+        settings = getattr(self, "settings", None)
+        if settings is None:
+            settings = LegacyConversionSettings.from_config()
+        return settings.filesystem_retry_policy
+
+    def _load_coco_data(self) -> None:
+        source = Path(self.coco_path).expanduser()
+        if not source.is_file():
+            raise FileNotFoundError(f"COCO JSON file does not exist: {source}")
+        if source.stat().st_size > self.settings.max_json_bytes:
+            raise ValueError("COCO JSON file exceeds the configured size limit")
+        try:
+            self.coco_data = json.loads(source.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Unable to parse COCO JSON: {exc}") from exc
         if not isinstance(self.coco_data, dict):
             raise ValueError("COCO JSON root must be an object")
 
-        # 构建类别映射，坏记录跳过，避免整批转换失败。
-        self.categories = []
-        seen_cat_ids = set()
-        for cat in self._coerce_list(self.coco_data.get('categories', [])):
-            if not isinstance(cat, dict):
-                self.logger.warning("跳过无效 COCO category: not an object")
+        self.categories: list[dict[str, Any]] = []
+        self.cat_id_to_name: dict[int, str] = {}
+        self.cat_id_to_idx: dict[int, int] = {}
+        seen_category_ids: set[int] = set()
+        name_to_index: dict[str, int] = {}
+        for index, category in enumerate(
+            self._coerce_list(self.coco_data.get("categories"))
+        ):
+            if not isinstance(category, dict):
+                self._record_failure(index, "category", "record is not an object")
                 continue
             try:
-                cat_id = self._coerce_coco_id(cat.get('id'), "category id")
-                name = str(cat.get('name', '')).strip()
+                category_id = self._coerce_coco_id(category.get("id"), "category id")
+                name = str(category.get("name", "")).strip()
                 if not name:
                     raise ValueError("category name is empty")
+                if category_id in seen_category_ids:
+                    raise ValueError(f"duplicate category id: {category_id}")
             except ValueError as exc:
-                self.logger.warning(f"跳过无效 COCO category: {exc}")
+                self._record_failure(index, "category", exc)
+                self.logger.warning("Skipping invalid COCO category: %s", exc)
                 continue
-            if cat_id in seen_cat_ids:
-                self.logger.warning(f"跳过重复 COCO category id: {cat_id}")
-                continue
-            seen_cat_ids.add(cat_id)
-            self.categories.append({'id': cat_id, 'name': name})
+            class_id = name_to_index.setdefault(name, len(name_to_index))
+            seen_category_ids.add(category_id)
+            normalized = {"id": category_id, "name": name}
+            self.categories.append(normalized)
+            self.cat_id_to_name[category_id] = name
+            self.cat_id_to_idx[category_id] = class_id
 
-        self.cat_id_to_name = {cat['id']: cat['name'] for cat in self.categories}
-        self.cat_id_to_idx = {cat['id']: idx for idx, cat in enumerate(self.categories)}
-
-        # 构建图像ID到文件名的映射，过滤缺字段、坏尺寸、危险路径。
-        self.images = {}
-        for img in self._coerce_list(self.coco_data.get('images', [])):
-            if not isinstance(img, dict):
-                self.logger.warning("跳过无效 COCO image: not an object")
+        self.images: dict[int, dict[str, Any]] = {}
+        used_paths: set[str] = set()
+        for index, image in enumerate(self._coerce_list(self.coco_data.get("images"))):
+            if not isinstance(image, dict):
+                self._record_failure(index, "image", "record is not an object")
                 continue
             try:
-                img_id = self._coerce_coco_id(img.get('id'), "image id")
-                rel_path = self._safe_coco_relative_path(img.get('file_name'))
-                if rel_path is None:
+                image_id = self._coerce_coco_id(image.get("id"), "image id")
+                relative = self._safe_coco_relative_path(image.get("file_name"))
+                if relative is None:
                     raise ValueError("image file_name is empty")
-                width = self._coerce_positive_dimension(img.get('width'), "image width")
-                height = self._coerce_positive_dimension(img.get('height'), "image height")
+                width = self._coerce_positive_dimension(
+                    image.get("width"), "image width"
+                )
+                height = self._coerce_positive_dimension(
+                    image.get("height"), "image height"
+                )
+                path_key = relative.as_posix().casefold()
+                if image_id in self.images:
+                    raise ValueError(f"duplicate image id: {image_id}")
+                if path_key in used_paths:
+                    raise ValueError(f"colliding image path: {relative}")
             except ValueError as exc:
-                self.logger.warning(f"跳过无效 COCO image: {exc}")
+                self._record_failure(index, "image", exc)
+                self.logger.warning("Skipping invalid COCO image: %s", exc)
                 continue
-            if img_id in self.images:
-                self.logger.warning(f"跳过重复 COCO image id: {img_id}")
-                continue
-            image_info = dict(img)
-            image_info.update(
+            normalized_image = dict(image)
+            normalized_image.update(
                 {
-                    'id': img_id,
-                    'file_name': str(rel_path),
-                    'width': width,
-                    'height': height,
+                    "id": image_id,
+                    "file_name": str(relative),
+                    "width": width,
+                    "height": height,
                 }
             )
-            self.images[img_id] = image_info
+            self.images[image_id] = normalized_image
+            used_paths.add(path_key)
 
-        # 构建图像ID到标注的映射，跳过坏 annotation 结构。
-        self.annotations = {}
-        for ann in self._coerce_list(self.coco_data.get('annotations', [])):
-            if not isinstance(ann, dict):
-                self.logger.warning("跳过无效 COCO annotation: not an object")
+        self.annotations: dict[int, list[dict[str, Any]]] = {}
+        for index, annotation in enumerate(
+            self._coerce_list(self.coco_data.get("annotations"))
+        ):
+            if not isinstance(annotation, dict):
+                self._record_failure(index, "annotation", "record is not an object")
                 continue
             try:
-                img_id = self._coerce_coco_id(ann.get('image_id'), "annotation image_id")
-            except ValueError as exc:
-                self.logger.warning(f"跳过无效 COCO annotation: {exc}")
-                continue
-            if img_id not in self.images:
-                self.logger.warning(
-                    f"Skip invalid COCO annotation: unknown image_id={img_id}"
+                image_id = self._coerce_coco_id(
+                    annotation.get("image_id"), "annotation image_id"
                 )
+                if image_id not in self.images:
+                    raise ValueError(f"unknown image_id: {image_id}")
+            except ValueError as exc:
+                self._record_failure(index, "annotation", exc)
+                self.logger.warning("Skipping invalid COCO annotation: %s", exc)
                 continue
-            ann = dict(ann)
-            ann['image_id'] = img_id
-            if 'category_id' in ann:
-                try:
-                    ann['category_id'] = self._coerce_coco_id(
-                        ann.get('category_id'),
-                        "annotation category_id",
-                    )
-                except ValueError:
-                    pass
-            if img_id not in self.annotations:
-                self.annotations[img_id] = []
-            self.annotations[img_id].append(ann)
+            normalized_annotation = dict(annotation)
+            normalized_annotation["image_id"] = image_id
+            try:
+                normalized_annotation["category_id"] = self._coerce_coco_id(
+                    annotation.get("category_id"), "annotation category_id"
+                )
+            except ValueError:
+                pass
+            self.annotations.setdefault(image_id, []).append(normalized_annotation)
 
     @staticmethod
-    def _coerce_list(value: Any) -> List[Any]:
+    def _coerce_list(value: Any) -> list[Any]:
         return value if isinstance(value, list) else []
 
     @staticmethod
     def _coerce_coco_id(value: Any, field_name: str) -> int:
+        if isinstance(value, bool):
+            raise ValueError(f"{field_name} must be an integer")
         try:
             return int(value)
         except (TypeError, ValueError) as exc:
@@ -148,357 +201,570 @@ class COCOToYOLOConverter:
             number = float(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{field_name} must be numeric") from exc
-        if not math.isfinite(number) or number <= 0:
+        parsed = int(number) if math.isfinite(number) else 0
+        if parsed <= 0:
             raise ValueError(f"{field_name} must be positive")
-        return int(number)
+        return parsed
 
     @staticmethod
     def _safe_coco_relative_path(file_name: Any) -> Optional[Path]:
         try:
-            raw = str(file_name).strip()
+            raw = str(file_name).strip().replace("\\", "/")
         except Exception:
             return None
         if not raw:
             return None
         candidate = Path(raw)
-        if candidate.is_absolute() or any(part == ".." for part in candidate.parts):
+        if candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts):
             return Path(candidate.name) if candidate.name else None
         return candidate
 
-    def get_classes(self) -> List[str]:
-        """获取类别列表"""
-        return [self.cat_id_to_name[cat_id] for cat_id in sorted(self.cat_id_to_name.keys())]
+    def _coordinate_precision(self) -> int:
+        settings = getattr(self, "settings", None)
+        if settings is not None:
+            return settings.coordinate_precision
+        return LegacyConversionSettings.from_config().coordinate_precision
 
-    def convert_bbox(self, bbox: List[float], img_width: int, img_height: int) -> Tuple[float, float, float, float]:
-        """
-        转换边界框从COCO格式到YOLO格式
+    def _include_crowd(self) -> bool:
+        settings = getattr(self, "settings", None)
+        if settings is not None:
+            return bool(settings.include_crowd)
+        return LegacyConversionSettings.from_config().include_crowd
 
-        COCO格式: [x_min, y_min, width, height] (绝对坐标)
-        YOLO格式: [x_center, y_center, width, height] (归一化坐标)
+    def _write_empty_labels(self) -> bool:
+        if hasattr(self, "create_empty_labels"):
+            return bool(self.create_empty_labels)
+        return LegacyConversionSettings.from_config().create_empty_labels
 
-        Args:
-            bbox: COCO格式边界框
-            img_width: 图像宽度
-            img_height: 图像高度
+    def get_classes(self) -> list[str]:
+        """Return class names in the same order as generated YOLO IDs."""
 
-        Returns:
-            YOLO格式边界框 (归一化)
-        """
+        by_index: dict[int, str] = {}
+        for category_id, class_id in self.cat_id_to_idx.items():
+            by_index.setdefault(class_id, self.cat_id_to_name[category_id])
+        return [by_index[index] for index in sorted(by_index)]
+
+    def convert_bbox(
+        self,
+        bbox: list[float],
+        img_width: int,
+        img_height: int,
+    ) -> tuple[float, float, float, float]:
+        """Clip a COCO box in source coordinates and normalize it for YOLO."""
+
         try:
-            bbox_values = list(bbox)
+            values = list(bbox)
         except TypeError as exc:
             raise ValueError("COCO bbox must be an iterable of four values") from exc
-
-        if len(bbox_values) != 4:
+        if len(values) != 4:
             raise ValueError("COCO bbox must contain exactly four values")
-
         try:
-            x_min, y_min, width, height = [float(value) for value in bbox_values]
-            img_width = float(img_width)
-            img_height = float(img_height)
+            x_min, y_min, width, height = (float(value) for value in values)
+            image_width = float(img_width)
+            image_height = float(img_height)
         except (TypeError, ValueError) as exc:
             raise ValueError("COCO bbox and image dimensions must be numeric") from exc
-
-        values = [x_min, y_min, width, height, img_width, img_height]
-        if not all(math.isfinite(value) for value in values):
+        numbers = (x_min, y_min, width, height, image_width, image_height)
+        if not all(math.isfinite(value) for value in numbers):
             raise ValueError("COCO bbox and image dimensions must be finite")
-        if img_width <= 0 or img_height <= 0:
+        if image_width <= 0 or image_height <= 0:
             raise ValueError("image dimensions must be positive")
         if width <= 0 or height <= 0:
             raise ValueError("COCO bbox width and height must be positive")
 
-        # 计算中心点
-        x_center = (x_min + width / 2.0) / img_width
-        y_center = (y_min + height / 2.0) / img_height
+        x_max = x_min + width
+        y_max = y_min + height
+        if x_min >= image_width or y_min >= image_height or x_max <= 0 or y_max <= 0:
+            raise ValueError("COCO bbox does not intersect the image")
+        clipped_x_min = max(0.0, min(image_width, x_min))
+        clipped_y_min = max(0.0, min(image_height, y_min))
+        clipped_x_max = max(0.0, min(image_width, x_max))
+        clipped_y_max = max(0.0, min(image_height, y_max))
+        if clipped_x_max <= clipped_x_min or clipped_y_max <= clipped_y_min:
+            raise ValueError("COCO bbox becomes empty after clipping")
+        return (
+            (clipped_x_min + clipped_x_max) / 2.0 / image_width,
+            (clipped_y_min + clipped_y_max) / 2.0 / image_height,
+            (clipped_x_max - clipped_x_min) / image_width,
+            (clipped_y_max - clipped_y_min) / image_height,
+        )
 
-        # 归一化宽高
-        width = width / img_width
-        height = height / img_height
-
-        # 限制在[0, 1]范围内
-        x_center = max(0, min(1, x_center))
-        y_center = max(0, min(1, y_center))
-        width = max(0, min(1, width))
-        height = max(0, min(1, height))
-
-        return x_center, y_center, width, height
-
-    def convert_image(self, img_id: int, output_txt_path: str) -> bool:
-        """
-        转换单张图像的标注
-
-        Args:
-            img_id: 图像ID
-            output_txt_path: 输出TXT文件路径
-        """
+    def _label_content(
+        self, img_id: int
+    ) -> tuple[str | None, int, int, list[str]]:
         if img_id not in self.images:
-            self.logger.warning(f"未找到图像ID {img_id}")
-            return False
-
-        if img_id not in self.annotations:
-            self.logger.warning(f"图像ID {img_id} 没有标注")
-            return False
+            self.logger.warning("Image ID %s was not found", img_id)
+            return None, 0, 0, []
+        has_annotation_record = img_id in self.annotations
+        if not has_annotation_record and not self._write_empty_labels():
+            self.logger.warning("Image ID %s has no annotations", img_id)
+            return None, 0, 0, []
 
         image_info = self.images[img_id]
         try:
-            img_width = self._coerce_positive_dimension(image_info.get('width'), "image width")
-            img_height = self._coerce_positive_dimension(image_info.get('height'), "image height")
+            image_width = self._coerce_positive_dimension(
+                image_info.get("width"), "image width"
+            )
+            image_height = self._coerce_positive_dimension(
+                image_info.get("height"), "image height"
+            )
         except ValueError as exc:
-            self.logger.warning(f"跳过无效 COCO image: image_id={img_id}, error={exc}")
-            return False
-        annotations = self.annotations[img_id]
+            self.logger.warning("Skipping invalid COCO image %s: %s", img_id, exc)
+            return None, 0, 1, [str(exc)]
 
-        # 转换每个标注
-        yolo_annotations = []
-        for ann in annotations:
-            if not isinstance(ann, dict):
-                self.logger.warning(f"跳过无效 COCO annotation: image_id={img_id}")
+        lines: list[str] = []
+        skipped = 0
+        issues: list[str] = []
+        precision = self._coordinate_precision()
+        for annotation in self.annotations.get(img_id, []):
+            if not isinstance(annotation, dict):
+                skipped += 1
+                issues.append("annotation record is not an object")
                 continue
-
-            # 跳过无效标注
-            if ann.get('iscrowd', 0) == 1:
+            if annotation.get("iscrowd") and not self._include_crowd():
+                skipped += 1
                 continue
-
-            # 跳过非矩形标注
-            if 'segmentation' in ann and ann['segmentation']:
-                # 如果有分割，仍然可以处理边界框
-                pass
-
-            if 'bbox' not in ann:
+            if "bbox" not in annotation:
+                skipped += 1
+                issues.append("annotation bbox is missing")
                 continue
-
             try:
-                cat_id = self._coerce_coco_id(ann.get('category_id'), "annotation category_id")
+                category_id = self._coerce_coco_id(
+                    annotation.get("category_id"), "annotation category_id"
+                )
             except ValueError:
-                cat_id = ann.get('category_id')
-            if cat_id not in self.cat_id_to_idx:
-                self.logger.warning(f"未知的类别ID {cat_id}")
+                category_id = annotation.get("category_id")
+            class_id = self.cat_id_to_idx.get(category_id)
+            if class_id is None:
+                self.logger.warning("Unknown COCO category ID %s", category_id)
+                skipped += 1
+                issues.append(f"unknown category ID: {category_id}")
                 continue
-
-            class_id = self.cat_id_to_idx[cat_id]
-            bbox = ann['bbox']
-
-            # 转换边界框
             try:
-                x_center, y_center, width, height = self.convert_bbox(bbox, img_width, img_height)
+                center_x, center_y, width, height = self.convert_bbox(
+                    annotation["bbox"], image_width, image_height
+                )
             except ValueError as exc:
-                self.logger.warning(f"跳过无效 COCO bbox: image_id={img_id}, error={exc}")
+                self.logger.warning("Skipping invalid COCO bbox for %s: %s", img_id, exc)
+                skipped += 1
+                issues.append(str(exc))
                 continue
+            lines.append(
+                f"{class_id} {center_x:.{precision}f} {center_y:.{precision}f} "
+                f"{width:.{precision}f} {height:.{precision}f}"
+            )
+        return "\n".join(lines), len(lines), skipped, issues
 
-            yolo_annotations.append(f"{class_id} {x_center:.6f} {y_center:.6f} {width:.6f} {height:.6f}")
+    def convert_image(self, img_id: int, output_txt_path: str) -> bool:
+        """Convert one image annotation and atomically write its label."""
 
-        # 写入文件
-        with open(output_txt_path, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(yolo_annotations))
+        content, _, _, _ = self._label_content(img_id)
+        if content is None:
+            return False
+        atomic_write_text(
+            Path(output_txt_path),
+            content,
+            filesystem_retry_settings=self._filesystem_retry_policy(),
+        )
         return True
 
-    @error_handler(context="COCO格式转换", exit_on_error=False)
-    def convert_all(self, output_dir: str, image_dir: str = None):
-        """
-        转换所有图像的标注
+    @staticmethod
+    def _safe_source_image(image_root: Path, relative: Path) -> Path:
+        root = image_root.expanduser().resolve(strict=True)
+        source = (root / relative).resolve(strict=True)
+        try:
+            source.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Image path escapes source directory: {relative}") from exc
+        if not source.is_file():
+            raise FileNotFoundError(f"Image source is not a file: {source}")
+        return source
 
-        Args:
-            output_dir: 输出目录
-            image_dir: 图像目录（如果提供，则复制图像）
-        """
-        import time
-        conversion_start = time.time()
+    def _classes_content(self) -> str:
+        return "".join(f"{name}\n" for name in self.get_classes())
+
+    def _finish_statistics(self, started_at: float, result: dict[str, Any]) -> None:
+        elapsed = time.monotonic() - started_at
+        self._total_conversion_time += elapsed
+        converted = int(result.get("converted_files", 0) or 0)
+        self._total_images_converted += converted
+        if result.get("status") == "ok":
+            self._successful_conversions += 1
+        else:
+            self._failed_conversions += 1
+
+    def convert_all(
+        self,
+        output_dir: str,
+        image_dir: str | None = None,
+        *,
+        overwrite: bool | None = None,
+    ) -> dict[str, Any]:
+        """Convert all records and atomically commit labels, images, and evidence."""
+
+        started_at = time.monotonic()
         self._total_conversions += 1
-        
-        output_path = Path(output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
+        output_root = Path(output_dir).expanduser().resolve()
+        failures = list(self._load_failures)
+        if not self.images:
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": "COCO input contains no valid image records",
+                "converted_files": 0,
+                "failed_count": len(failures),
+                "failures": failures,
+                "output_dir": str(output_root),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+        if not self.get_classes():
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": "COCO input contains no valid categories",
+                "converted_files": 0,
+                "failed_count": len(failures),
+                "failures": failures,
+                "output_dir": str(output_root),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+        if len(self.images) > self.settings.max_source_files:
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": "COCO image count exceeds the configured limit",
+                "converted_files": 0,
+                "failed_count": len(failures),
+                "failures": failures,
+                "output_dir": str(output_root),
+            }
+            self._finish_statistics(started_at, result)
+            return result
 
-        # 创建图像和标注目录
-        labels_dir = output_path / 'labels'
-        images_dir = output_path / 'images'
+        image_root: Path | None = None
+        if image_dir:
+            try:
+                image_root = Path(image_dir).expanduser().resolve(strict=True)
+                if not image_root.is_dir():
+                    raise NotADirectoryError(f"Image source is not a directory: {image_root}")
+            except (OSError, ValueError) as exc:
+                result = {
+                    "success": False,
+                    "status": "failed",
+                    "error": str(exc),
+                    "converted_files": 0,
+                    "failed_count": len(failures) + 1,
+                    "failures": [*failures, {"source": str(image_dir), "stage": "images", "reason": str(exc)}],
+                    "output_dir": str(output_root),
+                }
+                self._finish_statistics(started_at, result)
+                return result
 
-        labels_dir.mkdir(exist_ok=True)
-        images_dir.mkdir(exist_ok=True)
-
-        self.logger.info(f"开始转换 {len(self.images)} 张图像的标注...")
-
-        converted_count = 0
-        for img_id, image_info in self.images.items():
-            # 生成输出文件名
-            rel_file = self._safe_coco_relative_path(image_info.get('file_name'))
-            if rel_file is None or not rel_file.stem:
-                self.logger.warning(f"跳过无效 COCO image file_name: image_id={img_id}")
+        text_artifacts: dict[Path, str] = {}
+        copied_artifacts: dict[Path, Path] = {}
+        annotations_written = 0
+        annotations_skipped = 0
+        empty_labels = 0
+        for image_id, image_info in self.images.items():
+            relative = self._safe_coco_relative_path(image_info.get("file_name"))
+            if relative is None:
+                failures.append(
+                    {"source": str(image_id), "stage": "image", "reason": "empty file_name"}
+                )
                 continue
-            # 转换标注
-            txt_path = labels_dir / rel_file.with_suffix(".txt")
-            txt_path.parent.mkdir(parents=True, exist_ok=True)
-            converted = self.convert_image(img_id, str(txt_path))
-            if converted:
-                converted_count += 1
+            content, written, skipped, issues = self._label_content(image_id)
+            annotations_written += written
+            annotations_skipped += skipped
+            for issue in issues:
+                if len(failures) >= self.settings.max_error_records:
+                    break
+                failures.append(
+                    {
+                        "source": str(image_id),
+                        "stage": "annotation",
+                        "reason": issue,
+                    }
+                )
+            if content is None:
+                continue
+            label_relative = Path("labels") / relative.with_suffix(".txt")
+            text_artifacts[label_relative] = content
+            if not content:
+                empty_labels += 1
+            if image_root is not None:
+                try:
+                    source_image = self._safe_source_image(image_root, relative)
+                    copied_artifacts[Path("images") / relative] = source_image
+                except (OSError, ValueError) as exc:
+                    if len(failures) < self.settings.max_error_records:
+                        failures.append(
+                            {
+                                "source": str(relative),
+                                "stage": "image_copy",
+                                "reason": str(exc),
+                            }
+                        )
 
-            # 复制图像（如果提供了图像目录）
-            if image_dir:
-                src_image_path = Path(image_dir) / rel_file
-                if src_image_path.exists():
-                    dst_image_path = images_dir / rel_file
-                    dst_image_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_image_path, dst_image_path)
+        converted_files = sum(
+            1 for path in text_artifacts if path.parts and path.parts[0] == "labels"
+        )
+        if converted_files == 0:
+            result = {
+                "success": False,
+                "status": "failed",
+                "error": "COCO conversion produced no label files",
+                "converted_files": 0,
+                "failed_count": len(failures),
+                "failures": failures,
+                "output_dir": str(output_root),
+            }
+            self._finish_statistics(started_at, result)
+            return result
 
-        # ✅ 新增：更新统计
-        conversion_time = time.time() - conversion_start
-        self._total_conversion_time += conversion_time
-        self._total_images_converted += converted_count
-        self._successful_conversions += 1
-        
-        self.logger.info(f"转换完成！共转换 {converted_count} 个标注文件")
-        self.logger.info(f"输出目录: {output_dir}")
-
-    def create_data_yaml(self, output_path: str, data_root: str):
-        """
-        创建YOLO数据配置文件
-
-        Args:
-            output_path: 输出YAML文件路径
-            data_root: 数据根目录
-        """
-        yaml_content = f"""# YOLO数据配置文件
-# 自动从COCO格式转换
-
-path: {data_root}
-train: images/train
-val: images/val
-test: images/test
-
-names:
-"""
-
-        for cat_id in sorted(self.cat_id_to_name.keys()):
-            idx = self.cat_id_to_idx[cat_id]
-            name = self.cat_id_to_name[cat_id]
-            yaml_content += f"  {idx}: {name}\n"
-
-        with open(output_path, 'w', encoding='utf-8') as f:
-            f.write(yaml_content)
-
-        self.logger.info(f"数据配置文件已创建: {output_path}")
-    
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取COCO转换统计信息（增强版：新增功能）
-        
-        Returns:
-            统计字典
-        """
-        stats = {
-            'total_conversions': self._total_conversions,
-            'successful_conversions': self._successful_conversions,
-            'failed_conversions': self._failed_conversions,
-            'success_rate': self._successful_conversions / self._total_conversions if self._total_conversions > 0 else 0.0,
-            'total_images_converted': self._total_images_converted,
-            'average_images_per_conversion': self._total_images_converted / self._total_conversions if self._total_conversions > 0 else 0.0,
-            'total_conversion_time': self._total_conversion_time,
-            'average_conversion_time': self._total_conversion_time / self._total_conversions if self._total_conversions > 0 else 0.0
+        status = "partial" if failures else "ok"
+        report = {
+            "schema_version": 1,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "format": "coco",
+            "status": status,
+            "source": str(Path(self.coco_path).expanduser().resolve()),
+            "output_dir": str(output_root),
+            "total_sources": len(self.images),
+            "converted_files": converted_files,
+            "copied_images": len(copied_artifacts),
+            "empty_labels": empty_labels,
+            "annotations_written": annotations_written,
+            "annotations_skipped": annotations_skipped,
+            "failed_count": len(failures),
+            "failures": failures,
+            "classes": self.get_classes(),
         }
-        return stats
-    
-    def __enter__(self):
-        """上下文管理器入口（增强版：新增功能）"""
+        text_artifacts[Path(self.settings.classes_filename)] = self._classes_content()
+        text_artifacts[Path(self.settings.report_filename)] = (
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+        )
+        try:
+            self.store.commit(
+                output_root,
+                text_artifacts,
+                copied_artifacts,
+                overwrite=self.overwrite if overwrite is None else bool(overwrite),
+            )
+        except (OSError, ValueError) as exc:
+            result = {
+                **report,
+                "success": False,
+                "status": "failed",
+                "error": str(exc),
+            }
+            self._finish_statistics(started_at, result)
+            return result
+        result = {**report, "success": True}
+        self._finish_statistics(started_at, result)
+        self.logger.info("COCO conversion completed: %s", output_root)
+        return result
+
+    @staticmethod
+    def _existing_split(root: Path, value: str, field_name: str) -> str:
+        normalized = str(value or "").strip()
+        if not normalized:
+            raise ValueError(f"Dataset YAML {field_name} path is empty")
+        configured = Path(normalized).expanduser()
+        resolved = configured.resolve() if configured.is_absolute() else (root / configured).resolve()
+        if not resolved.exists():
+            raise ValueError(
+                f"Dataset YAML {field_name} path does not exist: {resolved}"
+            )
+        return normalized
+
+    @staticmethod
+    def _infer_dataset_splits(root: Path) -> tuple[str, str, str]:
+        layouts = (
+            ("images/train", "images/val", "images/test"),
+            ("train/images", "val/images", "test/images"),
+        )
+        for train, val, test in layouts:
+            if (root / train).exists() and (root / val).exists():
+                return train, val, test if (root / test).exists() else ""
+        raise ValueError(
+            "Unable to infer dataset splits; existing train and val paths are required"
+        )
+
+    def create_data_yaml(
+        self,
+        output_path: str,
+        data_root: str,
+        *,
+        train: str | None = None,
+        val: str | None = None,
+        test: str | None = None,
+    ) -> str:
+        """Create a dataset YAML only when its configured split paths exist."""
+
+        root = Path(data_root).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError(f"Dataset root is not a directory: {root}")
+        if not self.get_classes():
+            raise ValueError("Dataset YAML requires at least one valid class")
+        if train is None and val is None:
+            train, val, inferred_test = self._infer_dataset_splits(root)
+            test = inferred_test if test is None else test
+        elif train is None or val is None:
+            raise ValueError("Both train and val must be provided together")
+
+        train_value = self._existing_split(root, train, "train")
+        val_value = self._existing_split(root, val, "val")
+        payload: dict[str, Any] = {
+            "path": str(root),
+            "train": train_value,
+            "val": val_value,
+            "names": {index: name for index, name in enumerate(self.get_classes())},
+        }
+        if test:
+            payload["test"] = self._existing_split(root, test, "test")
+        destination = atomic_write_text(
+            Path(output_path),
+            yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+            filesystem_retry_settings=self._filesystem_retry_policy(),
+        )
+        self.logger.info("Dataset YAML created: %s", destination)
+        return str(destination)
+
+    def get_statistics(self) -> dict[str, Any]:
+        total = self._total_conversions
+        return {
+            "total_conversions": total,
+            "successful_conversions": self._successful_conversions,
+            "failed_conversions": self._failed_conversions,
+            "success_rate": self._successful_conversions / total if total else 0.0,
+            "total_images_converted": self._total_images_converted,
+            "average_images_per_conversion": self._total_images_converted / total if total else 0.0,
+            "total_conversion_time": self._total_conversion_time,
+            "average_conversion_time": self._total_conversion_time / total if total else 0.0,
+        }
+
+    def __enter__(self) -> "COCOToYOLOConverter":
         return self
-    
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口（增强版：新增功能）"""
-        if self.logger:
-            self.logger.info("COCO转换器退出。")
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        self.logger.info("COCO converter closed")
         return False
-    
-    def reset_statistics(self):
-        """重置统计信息（增强版：新增功能）"""
+
+    def reset_statistics(self) -> None:
         self._total_conversions = 0
         self._successful_conversions = 0
         self._failed_conversions = 0
         self._total_images_converted = 0
         self._total_conversion_time = 0.0
-        self.logger.info("COCO转换器统计信息已重置。")
 
 
-def main():
-    """主函数"""
-    parser = argparse.ArgumentParser(
-        description='COCO格式转YOLO格式',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-示例用法:
-  # 使用命令行参数
-  python coco_to_yolo_converter.py --input coco.json --output yolo_output/
+def _runtime_config() -> Any:
+    from yolov8.utils.common.env_config import get_config_manager
 
-  # 使用配置文件（只需修改config.yaml）
-  python coco_to_yolo_converter.py --config
+    return get_config_manager()
 
-注意：--config 参数从 config.yaml 的 data_convert.coco 部分读取配置
-        """
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Convert COCO annotations to YOLO")
+    parser.add_argument("--input", help="COCO JSON input file")
+    parser.add_argument("--output", help="Conversion output directory")
+    parser.add_argument("--images", help="Source image directory")
+    parser.add_argument("--config", action="store_true", help="Use data_convert.coco configuration")
+    parser.add_argument(
+        "--copy-images",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Copy source images into the conversion output",
     )
-    parser.add_argument('--input', type=str, help='输入COCO格式JSON文件')
-    parser.add_argument('--output', type=str, help='输出目录')
-    parser.add_argument('--images', type=str, help='图像目录（可选，会复制图像）')
-    parser.add_argument('--config', action='store_true', help='从config.yaml读取配置')
+    parser.add_argument(
+        "--overwrite",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow replacing existing conversion artifacts",
+    )
+    parser.add_argument(
+        "--create-data-yaml",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Create a validated YOLO dataset YAML",
+    )
+    parser.add_argument("--data-root", help="Dataset root used by data.yaml")
+    parser.add_argument("--train", help="Train path relative to the dataset root")
+    parser.add_argument("--val", help="Validation path relative to the dataset root")
+    parser.add_argument("--test", help="Optional test path relative to the dataset root")
+    return parser
 
-    args = parser.parse_args()
 
-    # 如果指定了--config，从配置文件读取
-    if args.config:
-        # ✅ 统一使用common_init获取配置
-        from yolov8.utils.common_init import init_common_modules
-        config, _, _ = init_common_modules()
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        runtime_config = _runtime_config()
+        settings = LegacyConversionSettings.from_config(runtime_config)
+        input_json = settings.coco_input_json if args.config else str(args.input or "").strip()
+        output_dir = settings.coco_output_dir if args.config else str(args.output or "").strip()
+        if not input_json or not output_dir:
+            parser.print_usage()
+            logger.error("Both COCO input and output paths are required")
+            return 2
 
-        input_json = config.get('data_convert.coco.input_json', default='coco.json')
-        output_dir = config.get('data_convert.coco.output_dir', default='yolo_output')
-        copy_images = config.get('data_convert.coco.copy_images', default=True)
-
-        logger.info("=" * 60)
-        logger.info("COCO转YOLO格式（配置驱动）")
-        logger.info("=" * 60)
-        logger.info(f"输入JSON文件: {input_json}")
-        logger.info(f"输出目录: {output_dir}")
-        logger.info(f"复制图像: {copy_images}")
-        logger.info("=" * 60)
-
-        # 创建转换器
-        converter = COCOToYOLOConverter(input_json)
-
-        # 显示类别信息
-        classes = converter.get_classes()
-        logger.info(f"\n类别数量: {len(classes)}")
-        logger.info(f"类别: {classes}")
-
-        # 转换所有标注
-        if copy_images:
-            images_dir = config.get('paths.images', default='data/images')
-            converter.convert_all(output_dir, images_dir)
+        if args.copy_images is None:
+            copy_images = settings.coco_copy_images if args.config else bool(args.images)
         else:
-            converter.convert_all(output_dir, None)
+            copy_images = args.copy_images
+        image_dir = settings.coco_images_dir if args.config else str(args.images or "").strip()
+        if copy_images and not image_dir:
+            logger.error("Image copying is enabled but no image directory is configured")
+            return 2
 
-        # 创建数据配置文件
-        data_yaml_path = Path(output_dir).parent / 'data.yaml'
-        converter.create_data_yaml(str(data_yaml_path), output_dir)
+        converter = COCOToYOLOConverter(
+            input_json,
+            cfg=runtime_config,
+            overwrite=args.overwrite,
+        )
+        result = converter.convert_all(
+            output_dir,
+            image_dir if copy_images else None,
+            overwrite=args.overwrite,
+        )
+        if not result.get("success"):
+            logger.error("COCO conversion failed: %s", result.get("error", result))
+            return 1
 
-        logger.info("\n格式转换完成!")
-        return
+        create_yaml = (
+            settings.coco_create_data_yaml
+            if args.create_data_yaml is None
+            else args.create_data_yaml
+        )
+        if create_yaml:
+            data_root = str(
+                args.data_root
+                or settings.coco_data_root
+                or output_dir
+            ).strip()
+            train = args.train if args.train is not None else settings.coco_train
+            val = args.val if args.val is not None else settings.coco_val
+            test = args.test if args.test is not None else settings.coco_test
+            converter.create_data_yaml(
+                str(Path(output_dir).expanduser().resolve().parent / settings.data_yaml_filename),
+                data_root,
+                train=train or None,
+                val=val or None,
+                test=test or None,
+            )
+        if result.get("status") == "partial" and settings.fail_on_partial:
+            logger.error("COCO conversion completed partially; see the conversion report")
+            return 1
+        return 0
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        logger.error("COCO conversion failed: %s", exc)
+        return 1
 
-    # 否则使用命令行参数
-    if not args.input or not args.output:
-        parser.print_help()
-        return
 
-    # 创建转换器
-    converter = COCOToYOLOConverter(args.input)
-
-    # 显示类别信息
-    classes = converter.get_classes()
-    logger.info(f"类别数量: {len(classes)}")
-    logger.info(f"类别: {classes}")
-
-    # 转换所有标注
-    converter.convert_all(args.output, args.images)
-
-    # 创建数据配置文件
-    data_yaml_path = Path(args.output).parent / 'data.yaml'
-    converter.create_data_yaml(str(data_yaml_path), args.output)
+if __name__ == "__main__":
+    raise SystemExit(main())
 
 
-if __name__ == '__main__':
-    main()
+__all__ = ["COCOToYOLOConverter", "main"]

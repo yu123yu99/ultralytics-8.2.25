@@ -28,11 +28,14 @@ class _FakeSignal:
 
 class _FakeDatasetWorker:
     def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
         self.log_msg = _FakeSignal()
         self.progress = _FakeSignal()
         self.status_msg = _FakeSignal()
         self.result_ready = _FakeSignal()
         self.finished_ok = _FakeSignal()
+        self.cancelled = _FakeSignal()
         self.error_occurred = _FakeSignal()
         self.finished = _FakeSignal()
 
@@ -41,6 +44,17 @@ class _FakeDatasetWorker:
 
     def start(self):
         return None
+
+
+class _RunningDatasetWorker:
+    def __init__(self):
+        self.interrupted = False
+
+    def isRunning(self):
+        return True
+
+    def requestInterruption(self):
+        self.interrupted = True
 
 
 def test_dataset_page_uses_extracted_worker_threads(qtbot):
@@ -59,6 +73,8 @@ def test_dataset_page_uses_extracted_worker_threads(qtbot):
     assert dataset_page_module._ClusterThread.__module__.endswith("dataset_page_workers")
     assert dataset_page_module._SplitMergeThread.__module__.endswith("dataset_page_workers")
     assert dataset_page_module._DeduplicationThread.__module__.endswith("dataset_page_workers")
+    assert dataset_page_module._DedupRemovalThread.__module__.endswith("dataset_page_workers")
+    assert dataset_page_module._DedupRestoreThread.__module__.endswith("dataset_page_workers")
     assert page._build_ui.__module__.endswith("dataset_page_sections")
     assert page._build_quality_tab.__module__.endswith("dataset_page_sections")
     assert page._build_quality_rank_tab.__module__.endswith("dataset_page_sections")
@@ -281,6 +297,109 @@ def test_dataset_page_browse_dedup_feedback_uses_configured_preview_and_duration
     assert notifications[-1][2] == 1300
 
 
+def test_dataset_page_dedup_moves_checked_items_to_quarantine(
+    qtbot, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        browse_tabs_module,
+        "_DedupRemovalThread",
+        _FakeDatasetWorker,
+    )
+    notifications = []
+    monkeypatch.setattr(
+        browse_tabs_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", **_kwargs: notifications.append((message, level)),
+    )
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    keep = tmp_path / "keep.jpg"
+    duplicate = tmp_path / "duplicate.jpg"
+    page._dd_dir = str(tmp_path)
+    page._on_dd_done([[keep, duplicate]])
+
+    page._on_dd_delete()
+
+    assert page._thread.args[:2] == (str(tmp_path), [str(duplicate)])
+    assert page._dd_btn_scan.isEnabled() is False
+    assert page._dd_btn_del.text() == "隔离中…"
+    quarantine = tmp_path / ".images_dedup_quarantine" / "transaction"
+    page._thread.finished_ok.emit(
+        {
+            "quarantined_images": 1,
+            "quarantined_labels": 1,
+            "quarantine_dir": str(quarantine),
+        }
+    )
+    page._thread.finished.emit()
+    assert "1 张图片和 1 个标注" in page._dd_result.item(0).text()
+    assert page._dd_btn_del.text() == "移至隔离区"
+    assert page._dd_btn_del.isEnabled() is False
+    assert notifications[-1][1] == "OK"
+
+
+def test_dataset_page_prevents_overlapping_tasks_and_requests_cancellation(
+    qtbot, monkeypatch, tmp_path
+):
+    notifications = []
+    monkeypatch.setattr(
+        browse_tabs_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", **_kwargs: notifications.append((message, level)),
+    )
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    running = _RunningDatasetWorker()
+    page._thread = running
+    page._dd_dir = str(tmp_path)
+
+    page._on_dd_scan()
+    assert page._thread is running
+    assert notifications[-1] == ("已有数据集任务正在运行", "WARN")
+
+    page._dd_btn_cancel.setEnabled(True)
+    page._on_dataset_operation_cancel()
+    assert running.interrupted is True
+    assert page._dd_btn_cancel.isEnabled() is False
+    assert notifications[-1] == ("正在取消数据集任务…", "INFO")
+
+
+def test_dataset_page_starts_and_reports_quarantine_restore(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        browse_tabs_module,
+        "_DedupRestoreThread",
+        _FakeDatasetWorker,
+    )
+    transaction = tmp_path / ".images_dedup_quarantine" / "transaction"
+    transaction.mkdir(parents=True)
+    monkeypatch.setattr(
+        browse_tabs_module.QFileDialog,
+        "getExistingDirectory",
+        lambda *_args, **_kwargs: str(transaction),
+    )
+    notifications = []
+    monkeypatch.setattr(
+        browse_tabs_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", **_kwargs: notifications.append((message, level)),
+    )
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._dd_dir = str(tmp_path / "images")
+
+    page._on_dd_restore()
+
+    assert page._thread.args[:2] == (str(tmp_path / "images"), str(transaction))
+    assert page._dd_btn_restore.text() == "恢复中…"
+    page._thread.finished_ok.emit(
+        {"restored_images": 2, "restored_labels": 1}
+    )
+    page._thread.finished.emit()
+    assert "2 张图片和 1 个标注" in page._dd_result.item(0).text()
+    assert page._dd_btn_restore.text() == "恢复隔离"
+    assert notifications[-1] == ("已恢复 2 张图片", "OK")
+
+
 def test_dataset_page_browse_error_preview_has_no_inline_slice():
     source = Path(browse_tabs_module.__file__).read_text(encoding="utf-8")
     assert "message[:60]" not in source
@@ -356,6 +475,33 @@ def test_dataset_page_curation_feedback_uses_configured_preview_and_duration(
     page._thread.finished_ok.emit({"summary": "ok", "charts": []})
     assert notifications[-1][1] == "OK"
     assert notifications[-1][2] == 1200
+
+
+def test_dataset_page_auto_label_prevents_overlap_and_supports_cancel(
+    qtbot, monkeypatch, tmp_path
+):
+    notifications = []
+    monkeypatch.setattr(
+        curation_tabs_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", **_kwargs: notifications.append((message, level)),
+    )
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    running = _RunningDatasetWorker()
+    page._thread = running
+    page._al_img_dir = str(tmp_path)
+    page._al_model_path = str(tmp_path / "model.pt")
+
+    page._on_al_start()
+    assert page._thread is running
+    assert notifications[-1] == ("已有数据集任务正在运行", "WARN")
+
+    page._al_cancel_btn.setEnabled(True)
+    page._on_al_cancel()
+    assert running.interrupted is True
+    assert page._al_cancel_btn.isEnabled() is False
+    assert notifications[-1] == ("正在取消自动标注…", "INFO")
 
 
 def test_dataset_page_data_ops_feedback_uses_configured_preview_and_duration(
@@ -481,6 +627,16 @@ def test_dataset_page_core_feedback_uses_configured_preview_and_duration(
     page._thread.finished_ok.emit(None)
     assert notifications[-1][1] == "OK"
     assert notifications[-1][2] == 1200
+    page._thread.cancelled.emit("格式转换已取消")
+    assert notifications[-1] == ("格式转换已取消", "WARN", 1300)
+    assert page._c_cancel_btn.isEnabled() is True
+
+    running = _RunningDatasetWorker()
+    page._thread = running
+    page._on_convert_cancel()
+    assert running.interrupted is True
+    assert page._c_cancel_btn.isEnabled() is False
+    assert notifications[-1][1:] == ("INFO", 1100)
 
 
 def test_dataset_page_advanced_feedback_uses_configured_preview_and_duration(

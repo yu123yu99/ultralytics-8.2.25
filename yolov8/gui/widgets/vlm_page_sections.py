@@ -22,23 +22,15 @@ from PySide6.QtWidgets import (
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.vlm_page_helpers import _BACKENDS, _PROMPT_PRESETS
 
-_BG_PRIMARY = "#0A0E1A"
-_BG_CARD = "#111827"
-_BORDER = "#1A2035"
-_TEXT_PRIMARY = "#E5E7EB"
-_TEXT_MUTED = "#9CA3AF"
-
 
 def _build_ui(self) -> None:
+    self.setObjectName("VLMPage")
     root = QVBoxLayout(self)
     root.setContentsMargins(14, 14, 14, 14)
     root.setSpacing(10)
 
     title = QLabel("VLM 多模态分析")
     title.setObjectName("PageTitle")
-    title.setStyleSheet(
-        f"color:{_TEXT_PRIMARY}; font-size:16px; font-weight:700;"
-    )
     root.addWidget(title)
 
     splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -49,16 +41,17 @@ def _build_ui(self) -> None:
     root.addWidget(splitter, 1)
 
     self._status_lbl = QLabel("就绪")
-    self._status_lbl.setStyleSheet(f"color:{_TEXT_MUTED}; font-size:11px;")
+    self._status_lbl.setObjectName("SecondaryText")
     root.addWidget(self._status_lbl)
 
 
 def _build_left_panel(self) -> QFrame:
     frame = QFrame()
     frame.setObjectName("Card")
-    frame.setFixedWidth(320)
-    frame.setStyleSheet(
-        f"QFrame#Card {{ background:{_BG_CARD}; border:1px solid {_BORDER}; border-radius:10px; }}"
+    frame.setMinimumWidth(260)
+    frame.setMaximumWidth(340)
+    frame.setSizePolicy(
+        QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
     )
 
     layout = QVBoxLayout(frame)
@@ -79,7 +72,7 @@ def _build_left_panel(self) -> QFrame:
     layout.addWidget(_mklbl("分析图片"))
     row_img = QHBoxLayout()
     self._img_lbl = QLabel("未选择图片")
-    self._img_lbl.setStyleSheet(f"color:{_TEXT_MUTED}; font-size:11px;")
+    self._img_lbl.setObjectName("SecondaryText")
     self._img_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
     )
@@ -97,9 +90,7 @@ def _build_left_panel(self) -> QFrame:
         "描述场景、总结目标，或提出安全复核问题。"
     )
     self._prompt_edit.setMaximumHeight(120)
-    self._prompt_edit.setStyleSheet(
-        f"background:{_BG_PRIMARY}; color:{_TEXT_PRIMARY}; font-size:11px; border:none;"
-    )
+    self._prompt_edit.setObjectName("VLMTextEdit")
     layout.addWidget(self._prompt_edit)
 
     prompts_row = QHBoxLayout()
@@ -112,11 +103,7 @@ def _build_left_panel(self) -> QFrame:
     layout.addLayout(prompts_row)
 
     temporal_box = QGroupBox("时序上下文")
-    temporal_box.setStyleSheet(
-        f"QGroupBox {{ color:{_TEXT_MUTED}; border:1px solid {_BORDER}; border-radius:6px; "
-        "margin-top:8px; padding:8px; font-size:10px; } "
-        "QGroupBox::title { subcontrol-position: top left; padding:0 4px; }"
-    )
+    temporal_box.setObjectName("VLMTemporalGroup")
     temporal_layout = QVBoxLayout(temporal_box)
     temporal_layout.setSpacing(6)
 
@@ -126,15 +113,12 @@ def _build_left_panel(self) -> QFrame:
     self._window_spin.setRange(5, 60)
     self._window_spin.setValue(15)
     self._window_spin.setFixedWidth(60)
-    self._window_spin.setStyleSheet(
-        f"background:{_BG_PRIMARY}; border:1px solid {_BORDER}; color:{_TEXT_PRIMARY}; border-radius:4px;"
-    )
     window_row.addWidget(self._window_spin)
     temporal_layout.addLayout(window_row)
 
     frame_status_row = QHBoxLayout()
     self._frame_count_lbl = QLabel("已缓存: 0 帧")
-    self._frame_count_lbl.setStyleSheet(f"color:{_TEXT_MUTED}; font-size:10px;")
+    self._frame_count_lbl.setObjectName("SecondaryText")
     frame_status_row.addWidget(self._frame_count_lbl)
     frame_status_row.addStretch()
     btn_clear_ctx = QPushButton("清空")
@@ -145,11 +129,8 @@ def _build_left_panel(self) -> QFrame:
     temporal_layout.addLayout(frame_status_row)
 
     self._btn_temporal = QPushButton("分析时序上下文")
+    self._btn_temporal.setObjectName("BtnSecondary")
     apply_action_button_metrics(self._btn_temporal)
-    self._btn_temporal.setStyleSheet(
-        "background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7C3AED, stop:1 #2563EB);"
-        "color:#FFF; border-radius:6px; padding:6px 10px; font-weight:bold; font-size:11px;"
-    )
     self._btn_temporal.clicked.connect(self._on_temporal_analyze)
     temporal_layout.addWidget(self._btn_temporal)
 
@@ -161,11 +142,13 @@ def _build_left_panel(self) -> QFrame:
     self._btn_analyze_frame.setEnabled(False)
     self._btn_analyze_frame.setToolTip("使用最新实时推理帧作为 VLM 输入")
     self._btn_analyze_frame.clicked.connect(self._on_analyze_frame_clicked)
+    apply_action_button_metrics(self._btn_analyze_frame)
     btn_row.addWidget(self._btn_analyze_frame)
 
     self._btn_send = QPushButton("发送")
     self._btn_send.setObjectName("BtnPrimary")
     self._btn_send.clicked.connect(self._on_send)
+    apply_action_button_metrics(self._btn_send)
     btn_row.addWidget(self._btn_send)
     layout.addLayout(btn_row)
 
@@ -176,27 +159,22 @@ def _build_left_panel(self) -> QFrame:
 def _build_right_panel(self) -> QFrame:
     frame = QFrame()
     frame.setObjectName("Card")
-    frame.setStyleSheet(
-        f"QFrame#Card {{ background:{_BG_CARD}; border:1px solid {_BORDER}; border-radius:10px; }}"
-    )
 
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(12, 12, 12, 12)
 
     lbl = QLabel("分析结果")
-    lbl.setStyleSheet(f"color:{_TEXT_PRIMARY}; font-size:13px; font-weight:600;")
+    lbl.setObjectName("CardTitle")
     layout.addWidget(lbl)
 
     self._result_edit = QTextEdit()
     self._result_edit.setReadOnly(True)
-    self._result_edit.setStyleSheet(
-        f"background:{_BG_PRIMARY}; color:{_TEXT_PRIMARY}; font-size:12px; border:none;"
-    )
+    self._result_edit.setObjectName("VLMResultEdit")
     layout.addWidget(self._result_edit, 1)
 
     btn_clear = QPushButton("清空")
     btn_clear.setObjectName("BtnSecondary")
-    btn_clear.setFixedWidth(60)
+    apply_action_button_metrics(btn_clear, fixed_width=60)
     btn_clear.clicked.connect(self._result_edit.clear)
     layout.addWidget(btn_clear, alignment=Qt.AlignmentFlag.AlignRight)
 
@@ -205,7 +183,7 @@ def _build_right_panel(self) -> QFrame:
 
 def _mklbl(text: str) -> QLabel:
     label = QLabel(text)
-    label.setStyleSheet(f"color:{_TEXT_MUTED}; font-size:11px;")
+    label.setObjectName("SecondaryText")
     return label
 
 

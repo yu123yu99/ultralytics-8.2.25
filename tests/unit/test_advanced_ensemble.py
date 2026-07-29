@@ -188,7 +188,9 @@ def _prediction(
 
 def _ensemble(tmp_path, models, **config_overrides):
     paths = _model_files(tmp_path, len(models))
-    by_path = {str(path.resolve()): model for path, model in zip(paths, models)}
+    by_path = {
+        str(path.resolve()): model for path, model in zip(paths, models, strict=True)
+    }
     ensemble = AdvancedEnsemble(
         [str(path) for path in paths],
         config_manager=_config(**config_overrides),
@@ -1167,7 +1169,9 @@ def test_shutdown_times_out_without_closing_active_models_then_recovers(tmp_path
 def test_context_manager_factory_and_statistics_are_defensive(tmp_path):
     paths = _model_files(tmp_path)
     models = [_FakeModel(), _FakeModel()]
-    by_path = {str(path.resolve()): model for path, model in zip(paths, models)}
+    by_path = {
+        str(path.resolve()): model for path, model in zip(paths, models, strict=True)
+    }
     with create_advanced_ensemble(
         [str(path) for path in paths],
         fusion_method="blending",

@@ -18,6 +18,8 @@ EXPECTED_DASHBOARD_CONFIG = {
     "compact_breakpoint_px": 720,
     "quick_actions_three_column_breakpoint_px": 1120,
     "quick_actions_two_column_breakpoint_px": 680,
+    "video_card_min_width_px": 420,
+    "video_card_min_height_px": 360,
     "grid_height_wide_px": 600,
     "grid_height_compact_px": 1120,
     "grid_height_single_px": 1900,

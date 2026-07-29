@@ -1,8 +1,12 @@
 """Runtime guard, field-inspection, and log-anomaly helpers."""
 
+# Names listed in _COMPAT_NAMES remain patchable on this split implementation.
+# ruff: noqa: F401
+
 from __future__ import annotations
 
 import csv
+import logging
 import threading
 
 from yolov8.utils.ops_feature_hub_compat import (
@@ -75,6 +79,8 @@ from yolov8.utils.runtime_guard_delivery_maintenance import (
     preview_runtime_guard_delivery_backup,
     restore_runtime_guard_delivery_backup,
 )
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "list_runtime_guard_alert_events",
@@ -241,12 +247,15 @@ def record_runtime_guard_notification_delivery_result(
     completed_at: datetime | None = None,
     dispatch_accepted: bool = True,
     error: str = "",
+    attempt_number: int | None = None,
     config: Any = None,
 ) -> RuntimeGuardAlertEvent:
     """Merge delivery results, append history, and escalate new dead letters."""
     policy = RuntimeGuardNotificationRetryPolicy.from_config(config)
     completed_dt = completed_at or datetime.now()
     completed_text = _now_text(completed_dt)
+    result_error = str(getattr(channel_results, "error", "") or "").strip()
+    error = str(error or result_error).strip()
     channel_latency_ms = {}
     for name, value in dict(getattr(channel_results, "channel_latency_ms", {}) or {}).items():
         try:
@@ -268,6 +277,17 @@ def record_runtime_guard_notification_delivery_result(
             if not isinstance(row, dict) or str(row.get("event_id", "")) != str(event_id):
                 continue
             event = RuntimeGuardAlertEvent(**row)
+            if (
+                attempt_number is not None
+                and int(attempt_number) != event.notification_attempt_count
+            ):
+                logger.warning(
+                    "Ignoring stale notification callback: event=%s callback_attempt=%s current_attempt=%s",
+                    event_id,
+                    attempt_number,
+                    event.notification_attempt_count,
+                )
+                return event
             merged_results = dict(event.notification_channel_results or {})
             merged_results.update(normalized_results)
             delivery_values = [value for value in merged_results.values() if value is not None]
@@ -276,6 +296,7 @@ def record_runtime_guard_notification_delivery_result(
             event.notification_failed_channels = failed_channels
             event.notification_dispatch_accepted = bool(event.notification_dispatch_accepted or dispatch_accepted)
             event.notification_pending = False
+            event.notification_pending_channels = []
             event.notification_sent = bool(delivery_values) and not failed_channels
             if event.notification_sent:
                 event.notification_delivered_at = completed_text
@@ -514,6 +535,7 @@ def _prepare_runtime_guard_notification_attempt(
             event.notification_attempt_count += 1
             event.last_notification_attempt_at = _now_text(attempt_at)
             event.notification_pending = True
+            event.notification_pending_channels = list(channels)
             rows[index] = asdict(event)
             _write_list_payload(path, "events", rows)
             return event
@@ -596,6 +618,7 @@ def requeue_runtime_guard_notification_dead_letter(
             event.notification_dead_letter = False
             event.notification_dead_letter_at = ""
             event.notification_pending = False
+            event.notification_pending_channels = []
             event.last_notification_attempt_at = ""
             event.notification_requeue_count += 1
             event.notification_last_requeued_at = requeued_at
@@ -929,6 +952,7 @@ def link_runtime_guard_alerts(
         )
         event.ticket_id = ticket.ticket_id
         event.notification_pending = bool(initial_channels)
+        event.notification_pending_channels = list(initial_channels)
         event.notification_attempt_count = 1 if initial_channels else 0
         event.last_notification_attempt_at = now_text if initial_channels else ""
         event.notification_channel_attempts = {channel: 1 for channel in initial_channels}
@@ -957,6 +981,7 @@ def link_runtime_guard_alerts(
         def _complete(
             results,
             event_id=event.event_id,
+            attempt_number=event.notification_attempt_count,
             project_root=root,
             notification_config=config,
         ):
@@ -964,6 +989,7 @@ def link_runtime_guard_alerts(
                 event_id,
                 results,
                 project_root=project_root,
+                attempt_number=attempt_number,
                 config=notification_config,
             )
 
@@ -987,6 +1013,7 @@ def link_runtime_guard_alerts(
                 project_root=root,
                 dispatch_accepted=False,
                 error=error,
+                attempt_number=event.notification_attempt_count,
                 config=config,
             )
         delivered.append(_get_runtime_guard_alert_event(event.event_id, project_root=root))
@@ -1159,11 +1186,14 @@ def retry_runtime_guard_alert_notification(
         attempted_at=now_dt,
     )
 
+    attempt_number = event.notification_attempt_count
+
     def _complete(results):
         record_runtime_guard_notification_delivery_result(
             event_id,
             results,
             project_root=project_root,
+            attempt_number=attempt_number,
             config=config,
         )
 
@@ -1188,6 +1218,7 @@ def retry_runtime_guard_alert_notification(
             project_root=project_root,
             dispatch_accepted=False,
             error=error,
+            attempt_number=attempt_number,
             config=config,
         )
     return _get_runtime_guard_alert_event(event_id, project_root=project_root)
@@ -1217,6 +1248,63 @@ def summarize_runtime_guard_alerts(
     return summary
 
 
+def _recover_stale_runtime_guard_notification_attempts(
+    *,
+    project_root: str | Path | None,
+    config: Any,
+    policy: RuntimeGuardNotificationRetryPolicy,
+    now: datetime | None,
+) -> int:
+    """Finalize dispatches whose completion callback was lost after a crash."""
+    now_dt = now or datetime.now()
+    recovered_count = 0
+    events = list_runtime_guard_alert_events(project_root=project_root)
+    for event in events:
+        if not event.notification_pending:
+            continue
+        attempted_at = (
+            _parse_time(event.last_notification_attempt_at)
+            or _parse_time(event.created_at)
+        )
+        if attempted_at is None:
+            continue
+        elapsed_sec = (now_dt - attempted_at).total_seconds()
+        if elapsed_sec < policy.pending_timeout_sec:
+            continue
+        channels = tuple(
+            str(name or "").strip().lower()
+            for name in event.notification_pending_channels
+            if str(name or "").strip()
+        )
+        if not channels:
+            channels = tuple(
+                str(name or "").strip().lower()
+                for name in event.notification_failed_channels
+                if str(name or "").strip()
+            )
+        if not channels:
+            channels = tuple(
+                str(name or "").strip().lower()
+                for name in dict(event.notification_channel_attempts or {})
+                if str(name or "").strip()
+            ) or ("custom",)
+        record_runtime_guard_notification_delivery_result(
+            event.event_id,
+            {channel: False for channel in channels},
+            project_root=project_root,
+            completed_at=now_dt,
+            dispatch_accepted=event.notification_dispatch_accepted,
+            error=(
+                f"通知投递超过 {policy.pending_timeout_sec:g} 秒未返回，"
+                "已回收并进入重试流程"
+            ),
+            attempt_number=event.notification_attempt_count,
+            config=config,
+        )
+        recovered_count += 1
+    return recovered_count
+
+
 def retry_pending_runtime_guard_notifications(
     *,
     project_root: str | Path | None = None,
@@ -1237,7 +1325,16 @@ def retry_pending_runtime_guard_notifications(
         "skipped_not_ready_count": 0,
         "failures": [],
         "blocked_reason": "",
+        "stale_pending_recovered_count": 0,
     }
+    base_result["stale_pending_recovered_count"] = (
+        _recover_stale_runtime_guard_notification_attempts(
+            project_root=project_root,
+            config=config,
+            policy=policy,
+            now=now,
+        )
+    )
     if not policy.auto_retry_enabled:
         base_result["blocked_reason"] = "自动重试已禁用"
         return base_result
@@ -1378,6 +1475,7 @@ def export_runtime_guard_alert_audit(
                 "最后通知时间",
                 "逐通道结果",
                 "逐通道次数",
+                "本次投递通道",
                 "失败通道",
                 "送达时间",
                 "通知错误",
@@ -1427,6 +1525,7 @@ def export_runtime_guard_alert_audit(
                     event.last_notification_attempt_at,
                     json.dumps(event.notification_channel_results, ensure_ascii=False),
                     json.dumps(event.notification_channel_attempts, ensure_ascii=False),
+                    ",".join(event.notification_pending_channels),
                     ",".join(event.notification_failed_channels),
                     event.notification_delivered_at,
                     event.notification_error,
@@ -1540,11 +1639,15 @@ def classify_log_anomalies(
         path = raw_path if raw_path.is_absolute() else root / raw_path
         if not path.is_file():
             continue
-        source_count += 1
         try:
             lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        except Exception:
+        except OSError as exc:
+            bucket = categories["其他异常"]
+            bucket["count"] += 1
+            if len(bucket["examples"]) < 5:
+                bucket["examples"].append(f"{path.name}: log read failed: {exc}")
             continue
+        source_count += 1
         for line in lines[-max_lines:]:
             total_lines += 1
             lowered = line.lower()

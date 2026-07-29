@@ -1,152 +1,180 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-速率限制器模块
-提供请求速率限制功能
-"""
+"""Thread-safe per-client sliding-window rate limiting."""
 
-import time
+from __future__ import annotations
+
 import logging
-from typing import Dict, Optional, Any
-from collections import deque
+import math
+import time
+from collections import OrderedDict, deque
 from threading import Lock
+from typing import Any, Callable, Dict, Optional
 
 
 class RateLimiter:
-    """
-    速率限制器
-    限制请求速率
-    """
+    """Limit each client independently within a sliding time window."""
 
-    def __init__(self, max_requests: int = 100, time_window: float = 60.0, logger: Optional[logging.Logger] = None):
-        """
-        初始化速率限制器
+    _GLOBAL_IDENTIFIER = "__global__"
 
-        Args:
-            max_requests: 时间窗口内最大请求数
-            time_window: 时间窗口（秒）
-            logger: 日志记录器
-        """
+    def __init__(
+        self,
+        max_requests: int = 100,
+        time_window: float = 60.0,
+        logger: Optional[logging.Logger] = None,
+        *,
+        max_identifiers: int = 10000,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if (
+            isinstance(max_requests, bool)
+            or not isinstance(max_requests, int)
+            or max_requests <= 0
+        ):
+            raise ValueError("max_requests must be a positive integer")
+        if isinstance(time_window, bool):
+            raise ValueError("time_window must be a positive number")
+        try:
+            normalized_window = float(time_window)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("time_window must be a positive number") from exc
+        if not math.isfinite(normalized_window) or normalized_window <= 0:
+            raise ValueError("time_window must be a positive number")
+        if (
+            isinstance(max_identifiers, bool)
+            or not isinstance(max_identifiers, int)
+            or max_identifiers <= 0
+        ):
+            raise ValueError("max_identifiers must be a positive integer")
+        if not callable(clock):
+            raise TypeError("clock must be callable")
+
         self.logger = logger or logging.getLogger(__name__)
         self.max_requests = max_requests
-        self.time_window = time_window
-
-        # 请求时间戳队列
-        self._request_times: deque = deque()
+        self.time_window = normalized_window
+        self.max_identifiers = max_identifiers
+        self._clock = clock
+        self._request_times: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = Lock()
-
-        # ✅ 新增：限制统计
         self._total_requests = 0
         self._allowed_requests = 0
         self._blocked_requests = 0
 
     def is_allowed(self, identifier: Optional[str] = None) -> bool:
-        """
-        检查是否允许请求
-
-        Args:
-            identifier: 请求标识符（用于多用户场景）
-
-        Returns:
-            是否允许
-        """
-        self._total_requests += 1
-
+        key = self._identifier_key(identifier)
         with self._lock:
-            now = time.time()
+            now = self._clock()
+            self._total_requests += 1
+            request_times = self._request_times.get(key)
+            if request_times is None:
+                self._prune_inactive(now)
+                if len(self._request_times) >= self.max_identifiers:
+                    self._blocked_requests += 1
+                    return False
+                request_times = deque()
+                self._request_times[key] = request_times
+            else:
+                self._request_times.move_to_end(key)
 
-            # 清理过期的时间戳
-            while self._request_times and self._request_times[0] < now - self.time_window:
-                self._request_times.popleft()
-
-            # 检查是否超过限制
-            if len(self._request_times) >= self.max_requests:
+            self._prune_queue(request_times, now)
+            if len(request_times) >= self.max_requests:
                 self._blocked_requests += 1
                 return False
 
-            # 记录请求时间
-            self._request_times.append(now)
+            request_times.append(now)
             self._allowed_requests += 1
             return True
 
     def wait_if_needed(self, identifier: Optional[str] = None) -> float:
-        """
-        如果需要，等待直到允许请求
-
-        Args:
-            identifier: 请求标识符
-
-        Returns:
-            等待的时间（秒）
-        """
         wait_time = 0.0
-
+        key = self._identifier_key(identifier)
         while not self.is_allowed(identifier):
             with self._lock:
-                if self._request_times:
-                    oldest_time = self._request_times[0]
-                    wait_time = self.time_window - (time.time() - oldest_time) + 0.1
-                    if wait_time > 0:
-                        time.sleep(wait_time)
-
+                request_times = self._request_times.get(key)
+                if request_times:
+                    wait_time = max(
+                        0.0,
+                        self.time_window - (self._clock() - request_times[0]),
+                    )
+            if wait_time > 0:
+                time.sleep(wait_time)
         return wait_time
 
-    def reset(self):
-        """重置限制器"""
+    def reset(self) -> None:
         with self._lock:
             self._request_times.clear()
-        self.logger.info("速率限制器已重置")
+        self.logger.info("Rate limiter reset")
 
     def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取限制统计信息
-
-        Returns:
-            统计字典
-        """
         with self._lock:
-            current_requests = len(self._request_times)
+            now = self._clock()
+            self._prune_inactive(now)
+            current_requests = sum(
+                len(request_times) for request_times in self._request_times.values()
+            )
+            active_identifiers = len(self._request_times)
+            total_requests = self._total_requests
+            allowed_requests = self._allowed_requests
+            blocked_requests = self._blocked_requests
 
         return {
-            "total_requests": self._total_requests,
-            "allowed_requests": self._allowed_requests,
-            "blocked_requests": self._blocked_requests,
+            "total_requests": total_requests,
+            "allowed_requests": allowed_requests,
+            "blocked_requests": blocked_requests,
             "current_requests_in_window": current_requests,
+            "active_identifiers": active_identifiers,
+            "max_identifiers": self.max_identifiers,
             "max_requests": self.max_requests,
             "time_window": self.time_window,
-            "block_rate": self._blocked_requests / self._total_requests if self._total_requests > 0 else 0.0,
+            "block_rate": (
+                blocked_requests / total_requests if total_requests > 0 else 0.0
+            ),
         }
 
-    def reset_statistics(self):
-        """重置统计信息"""
-        self._total_requests = 0
-        self._allowed_requests = 0
-        self._blocked_requests = 0
-        self.logger.info("速率限制器统计信息已重置。")
+    def reset_statistics(self) -> None:
+        with self._lock:
+            self._total_requests = 0
+            self._allowed_requests = 0
+            self._blocked_requests = 0
+        self.logger.info("Rate limiter statistics reset")
 
-    def __enter__(self):
-        """上下文管理器入口"""
+    @classmethod
+    def _identifier_key(cls, identifier: Optional[str]) -> str:
+        if identifier is None:
+            return cls._GLOBAL_IDENTIFIER
+        return str(identifier)
+
+    def _prune_inactive(self, now: float) -> None:
+        expired_keys = []
+        for key, request_times in self._request_times.items():
+            self._prune_queue(request_times, now)
+            if not request_times:
+                expired_keys.append(key)
+        for key in expired_keys:
+            self._request_times.pop(key, None)
+
+    def _prune_queue(self, request_times: deque[float], now: float) -> None:
+        threshold = now - self.time_window
+        while request_times and request_times[0] <= threshold:
+            request_times.popleft()
+
+    def __enter__(self) -> "RateLimiter":
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口"""
-        if self.logger:
-            self.logger.info("速率限制器退出。")
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
         return False
 
 
 def create_rate_limiter(
-    max_requests: int = 100, time_window: float = 60.0, logger: Optional[logging.Logger] = None
+    max_requests: int = 100,
+    time_window: float = 60.0,
+    logger: Optional[logging.Logger] = None,
+    *,
+    max_identifiers: int = 10000,
 ) -> RateLimiter:
-    """
-    创建速率限制器实例
-
-    Args:
-        max_requests: 时间窗口内最大请求数
-        time_window: 时间窗口（秒）
-        logger: 日志记录器
-
-    Returns:
-        RateLimiter实例
-    """
-    return RateLimiter(max_requests, time_window, logger)
+    return RateLimiter(
+        max_requests,
+        time_window,
+        logger,
+        max_identifiers=max_identifiers,
+    )

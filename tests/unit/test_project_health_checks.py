@@ -14,6 +14,7 @@ from yolov8.gui.widgets.project_health_page_checks import (
     ignore_config_path_issue,
     repair_config_path,
 )
+from yolov8.utils.health_check import runtime_checks as runtime_checks_module
 
 
 def test_project_health_report_is_chinese_markdown(tmp_path):
@@ -89,6 +90,51 @@ data:
     assert by_name["配置一致性"].status == STATUS_WARN
     assert "en_US" in by_name["配置一致性"].detail
     assert "prediction.conf=1.5" in by_name["配置一致性"].detail
+
+
+def test_collect_project_health_stops_between_checks(tmp_path, monkeypatch):
+    stop_state = {"requested": False}
+    later_calls = []
+
+    def first_check(_root):
+        stop_state["requested"] = True
+        return HealthCheckResult("项目目录", STATUS_OK, "已检查")
+
+    monkeypatch.setattr(
+        health_checks_module,
+        "_check_project_root",
+        first_check,
+    )
+    monkeypatch.setattr(
+        health_checks_module,
+        "_check_python_environment",
+        lambda: later_calls.append(True),
+    )
+
+    results = collect_project_health(
+        tmp_path,
+        stop_requested=lambda: stop_state["requested"],
+    )
+
+    assert [result.name for result in results] == ["项目目录"]
+    assert later_calls == []
+
+
+def test_text_integrity_check_reports_cooperative_cancellation(tmp_path):
+    source_dir = tmp_path / "yolov8"
+    source_dir.mkdir()
+    (source_dir / "first.py").write_text("value = 1\n", encoding="utf-8")
+    (source_dir / "second.py").write_text("value = 2\n", encoding="utf-8")
+    interruption_checks = iter((False, True))
+
+    result = runtime_checks_module._check_text_integrity(
+        tmp_path,
+        stop_requested=lambda: next(interruption_checks),
+    )
+
+    assert result.status == STATUS_WARN
+    assert "检查已取消" in result.detail
+    assert "已扫描 1 个文本文件" in result.detail
 
 
 def test_collect_field_diagnostics_reports_core_device_checks(tmp_path, monkeypatch):
@@ -228,3 +274,45 @@ vision:
     assert ignored == ["vision.depth.model_path"]
     assert find_missing_config_paths(tmp_path) == []
     assert find_missing_config_paths(tmp_path, include_ignored=True)[0].dotted_key == "vision.depth.model_path"
+
+
+def test_optional_depth_model_does_not_warn_when_core_paths_are_valid(tmp_path):
+    model_path = tmp_path / "yolov8" / "weights" / "yolov8m.pt"
+    model_path.parent.mkdir(parents=True)
+    model_path.write_bytes(b"model")
+    (tmp_path / "config.yaml").write_text(
+        """
+prediction:
+  model_path: yolov8/weights/yolov8m.pt
+vision:
+  depth:
+    model_path: yolov8/weights/missing_midas.pt
+""".strip(),
+        encoding="utf-8",
+    )
+
+    result = health_checks_module._check_config_paths(tmp_path)
+
+    assert result.status == STATUS_OK
+    assert "可选能力未启用：深度模型" in result.detail
+    assert "不影响目标检测、训练与评估" in result.detail
+
+
+def test_optional_depth_model_alone_does_not_satisfy_core_path_health(tmp_path):
+    depth_path = tmp_path / "yolov8" / "weights" / "midas.pt"
+    depth_path.parent.mkdir(parents=True)
+    depth_path.write_bytes(b"depth-model")
+    (tmp_path / "config.yaml").write_text(
+        """
+vision:
+  depth:
+    model_path: yolov8/weights/midas.pt
+""".strip(),
+        encoding="utf-8",
+    )
+
+    result = health_checks_module._check_config_paths(tmp_path)
+
+    assert result.status == STATUS_WARN
+    assert "未发现可验证的配置路径" in result.detail
+    assert "已启用可选能力：深度模型" in result.detail

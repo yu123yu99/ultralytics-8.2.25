@@ -8,8 +8,7 @@
 import logging
 import json
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple
-import numpy as np
+from typing import List, Dict, Any, Optional
 
 from yolov8.utils.data.image_extensions import iter_image_files
 
@@ -47,7 +46,7 @@ class AutoAnnotation:
     def _load_model(self):
         """加载模型"""
         try:
-            from utils.unified_error_handler import safe_import
+            from yolov8.utils.unified_error_handler import safe_import
 
             yolo_module = safe_import("ultralytics", "ultralytics")
             if yolo_module:
@@ -164,7 +163,7 @@ class AutoAnnotation:
     def _convert_to_voc(self, image_path: str, annotations: List[Dict], save_path: Optional[str]) -> Dict[str, Any]:
         """转换为VOC格式"""
         from xml.etree.ElementTree import Element, SubElement, tostring
-        from xml.dom import minidom
+        from defusedxml import minidom
 
         root = Element("annotation")
         SubElement(root, "filename").text = Path(image_path).name

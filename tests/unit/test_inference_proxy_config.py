@@ -65,15 +65,26 @@ def test_forward_request_uses_configured_timeout(monkeypatch):
     calls = {}
 
     fake_cv2 = types.SimpleNamespace(
-        imencode=lambda ext, frame: (True, np.array([1, 2, 3], dtype=np.uint8))
+        IMWRITE_JPEG_QUALITY=1,
+        imencode=lambda *args: (True, np.array([1, 2, 3], dtype=np.uint8)),
     )
     monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
 
-    def fake_post(url, *, data, files, timeout):
+    def fake_post(
+        url,
+        *,
+        data,
+        files,
+        timeout,
+        allow_redirects,
+        stream,
+    ):
         calls["url"] = url
         calls["data"] = data
         calls["files"] = files
         calls["timeout"] = timeout
+        calls["allow_redirects"] = allow_redirects
+        calls["stream"] = stream
         return _FakeResponse()
 
     monkeypatch.setattr("yolov8.deployment.inference_proxy.requests.post", fake_post)
@@ -86,13 +97,21 @@ def test_forward_request_uses_configured_timeout(monkeypatch):
     )
     proxy = InferenceProxy(config_manager=cfg)
 
-    result = proxy.forward_request(np.zeros((1, 1, 3), dtype=np.uint8), {"source": "unit"})
+    result = proxy.forward_request(
+        np.zeros((1, 1, 3), dtype=np.uint8), {"source": "unit"}
+    )
 
     assert result == {"ok": True}
     assert calls["url"] == "http://remote.example/infer"
     assert calls["timeout"] == 4.0
-    assert calls["data"]["metadata"] == {"source": "unit"}
-    assert calls["files"]["image"] == b"\x01\x02\x03"
+    assert calls["allow_redirects"] is False
+    assert calls["stream"] is True
+    assert calls["data"]["metadata"] == '{"source":"unit"}'
+    assert calls["files"]["image"] == (
+        "frame.jpg",
+        b"\x01\x02\x03",
+        "image/jpeg",
+    )
 
 
 def test_inference_proxy_requires_complete_config():

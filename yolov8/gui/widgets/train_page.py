@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """训练管理页运行逻辑。"""
+# Helper types remain visible here for split-page compatibility checks.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import json

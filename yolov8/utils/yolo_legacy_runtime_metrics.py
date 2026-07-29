@@ -97,16 +97,16 @@ def parse_legacy_validation_metrics(output_text: str, task_type: str = "detect")
         if not match:
             continue
         metric_kind = match.group(1).lower()
-        iou_token = match.group(3)
+        iou_range = match.group(3)
         max_dets = match.group(4)
         value = max(float(match.group(5)), 0.0)
-        if metric_kind == "precision" and iou_token == "0.50:0.95" and max_dets == "100":
+        if metric_kind == "precision" and iou_range == "0.50:0.95" and max_dets == "100":
             metrics["mAP50-95"] = round(value, 4)
-        elif metric_kind == "precision" and iou_token == "0.50" and max_dets == "100":
+        elif metric_kind == "precision" and iou_range == "0.50" and max_dets == "100":
             metrics["mAP50"] = round(value, 4)
             if metrics["Precision"] == 0.0:
                 metrics["Precision"] = round(value, 4)
-        elif metric_kind == "recall" and iou_token == "0.50:0.95" and max_dets == "100":
+        elif metric_kind == "recall" and iou_range == "0.50:0.95" and max_dets == "100":
             metrics["Recall"] = round(value, 4)
 
     for key, pattern in _NAMED_METRIC_RE.items():

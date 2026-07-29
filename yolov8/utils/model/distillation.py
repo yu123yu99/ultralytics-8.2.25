@@ -44,15 +44,21 @@ def get_distillation_loss(student_outputs, teacher_outputs, temperature=3.0, wei
     if isinstance(student_outputs, (list, tuple)) and isinstance(teacher_outputs, (list, tuple)):
         total_loss = 0
         # 仅对匹配的尺度进行蒸馏
-        for s, t in zip(student_outputs, teacher_outputs):
-            if isinstance(s, torch.Tensor) and isinstance(t, torch.Tensor):
+        for student_feature, teacher_feature in zip(student_outputs, teacher_outputs, strict=False):
+            if isinstance(student_feature, torch.Tensor) and isinstance(teacher_feature, torch.Tensor):
                 # 检查形状是否一致，不一致则进行插值调整
-                if s.shape != t.shape:
-                    t = F.interpolate(t, size=s.shape[2:], mode='bilinear', align_corners=False)
+                aligned_teacher = teacher_feature
+                if student_feature.shape != teacher_feature.shape:
+                    aligned_teacher = F.interpolate(
+                        teacher_feature,
+                        size=student_feature.shape[2:],
+                        mode='bilinear',
+                        align_corners=False,
+                    )
                 
                 # 展平进行全局 Logits 蒸馏
-                s_flat = s.view(s.size(0), -1)
-                t_flat = t.view(t.size(0), -1)
+                s_flat = student_feature.view(student_feature.size(0), -1)
+                t_flat = aligned_teacher.view(aligned_teacher.size(0), -1)
                 
                 # 确保最后一维大小一致
                 if s_flat.size(-1) == t_flat.size(-1):

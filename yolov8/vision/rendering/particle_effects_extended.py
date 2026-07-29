@@ -75,7 +75,6 @@ class _TempMixin:
             num_particles: 粒子数量
         """
         direction = end - start
-        length = np.linalg.norm(direction)
         
         for i in range(num_particles):
             # 沿着路径分布

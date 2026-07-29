@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from yolov8.utils.media_sources import iter_image_files, result_image_path
 

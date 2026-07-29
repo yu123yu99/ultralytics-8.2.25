@@ -145,7 +145,7 @@ def test_optimized_vlm_cache_key_and_batch_contract(monkeypatch) -> None:
         def analyze_batch(self, images, prompts):
             return [
                 f"{image}:{prompt}"
-                for image, prompt in zip(images, prompts)
+                for image, prompt in zip(images, prompts, strict=True)
             ]
 
     cache = MemoryCache()

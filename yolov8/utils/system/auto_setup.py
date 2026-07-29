@@ -253,7 +253,9 @@ class AutoSetup:
         timeout_sec = max(1.0, float(self._config_get("auto_setup.install_timeout_sec", 1800.0)))
         command = [sys.executable, "-m", "pip", "install", *requirements]
         try:
-            subprocess.run(command, check=True, timeout=timeout_sec)
+            subprocess.run(  # noqa: S603 - active Python and parsed requirements
+                command, check=True, timeout=timeout_sec
+            )
             return True
         except (OSError, subprocess.SubprocessError) as exc:
             self.logger.error(f"依赖安装失败: {exc}")

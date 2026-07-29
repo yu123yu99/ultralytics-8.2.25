@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtWidgets import QFrame, QLabel
+from PySide6.QtWidgets import QFrame, QLabel, QStyle, QStyleOptionButton
 
 from yolov8.gui.widgets import automl_page as automl_page_module
 from yolov8.gui.widgets import automl_page_helpers as automl_helpers_module
@@ -36,6 +36,38 @@ def test_automl_page_strategy_hint_updates(qtbot):
     page._on_strategy_changed("tinynas")
 
     assert "硬件约束" in page._strategy_hint.text()
+
+
+def test_automl_page_browse_buttons_use_fitted_qt_icons(qtbot):
+    page = automl_page_module.AutoMLPage()
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.wait(20)
+
+    for button, accessible_name in (
+        (page._btn_model_browse, "选择模型权重文件"),
+        (page._btn_data_browse, "选择数据集配置文件"),
+    ):
+        option = QStyleOptionButton()
+        option.initFrom(button)
+        option.icon = button.icon()
+        option.iconSize = button.iconSize()
+        content_rect = button.style().subElementRect(
+            QStyle.SubElement.SE_PushButtonContents,
+            option,
+            button,
+        )
+        icon_size = button.icon().actualSize(button.iconSize())
+
+        assert button.text() == ""
+        assert button.toolTip() == accessible_name
+        assert button.accessibleName() == accessible_name
+        assert not button.icon().isNull()
+        assert button.width() == get_gui_int_default(
+            "automl_page.browse_button_width_px"
+        )
+        assert content_rect.width() >= icon_size.width()
+        assert content_rect.height() >= icon_size.height()
 
 
 def test_automl_page_log_callbacks_escape_content_and_inherit_theme(

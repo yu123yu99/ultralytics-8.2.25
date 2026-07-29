@@ -3,9 +3,8 @@
 测试完整的训练和预测流程
 """
 import pytest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import Mock, patch
 from pathlib import Path
-import sys
 
 
 class TestTrainPredictIntegration:

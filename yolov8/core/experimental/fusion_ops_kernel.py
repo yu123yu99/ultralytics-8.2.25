@@ -5,8 +5,7 @@
 实现指令级算子合并（如 Conv+BN+ReLU）与自适应 INT8/FP8 混合精度量化。
 """
 
-import time
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any
 from yolov8.utils.common.event_bus import event_bus
 
 class FusionOpsKernel:

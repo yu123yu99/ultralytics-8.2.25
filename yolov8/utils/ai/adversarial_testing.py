@@ -1,25 +1,40 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-对抗样本测试模块
-生成对抗样本测试模型鲁棒性，评估模型安全性
-"""
+"""Evidence-backed adversarial robustness testing for YOLO-compatible models."""
 
-import os
+from __future__ import annotations
+
+import hashlib
+import json
 import logging
+import random
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import cv2
 import numpy as np
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from typing import List, Dict, Optional, Any, Tuple
-from pathlib import Path
-from dataclasses import dataclass, field
-import cv2
+
+from yolov8.utils.ai.adversarial_attacks import (
+    GradientAttackEngine,
+    resolve_torch_device,
+)
+from yolov8.utils.ai.adversarial_config import AdversarialSettings
+from yolov8.utils.common.env_config import get_config_manager
+from yolov8.utils.common.file import atomic_write
+
+
+@dataclass(frozen=True)
+class PredictionEvidence:
+    """Comparable prediction evidence from an in-memory image."""
+
+    confidence: float
+    class_ids: tuple[int, ...]
+    detection_count: int
 
 
 @dataclass
 class AdversarialResult:
-    """对抗样本测试结果"""
+    """One clean/adversarial comparison with perturbation evidence."""
 
     original_image_path: str
     adversarial_image_path: str
@@ -28,446 +43,604 @@ class AdversarialResult:
     adversarial_confidence: float
     perturbation_norm: float
     attack_type: str
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class RobustnessReport:
-    """鲁棒性报告"""
+    """Aggregate robustness evidence for one attack configuration."""
 
     total_samples: int
     successful_attacks: int
     attack_success_rate: float
     average_perturbation_norm: float
     robustness_score: float
-    attack_results: List[AdversarialResult]
-    recommendations: List[str]
+    attack_results: list[AdversarialResult]
+    recommendations: list[str]
+    attempted_samples: int = 0
+    failed_samples: int = 0
+    coverage_rate: float = 0.0
+    errors: list[dict[str, str]] = field(default_factory=list)
 
 
 class AdversarialTester:
-    """
-    对抗样本测试器
-    生成对抗样本并评估模型鲁棒性
-    """
+    """Generate real gradient attacks and evaluate model behavior consistently."""
 
-    def __init__(self, model_path: str, logger: Optional[logging.Logger] = None, device: str = "cpu"):
-        """
-        初始化对抗样本测试器
-
-        Args:
-            model_path: 模型路径
-            logger: 日志记录器
-            device: 设备
-        """
+    def __init__(
+        self,
+        model_path: str,
+        logger: Optional[logging.Logger] = None,
+        device: str | None = None,
+        *,
+        config: Any = None,
+        model_loader: Callable[[str], Any] | None = None,
+        attack_engine_factory: Callable[
+            [torch.nn.Module, AdversarialSettings, torch.device],
+            GradientAttackEngine,
+        ]
+        | None = None,
+    ) -> None:
+        if not isinstance(model_path, str) or not model_path.strip():
+            raise ValueError("model_path 必须是非空字符串")
         self.logger = logger or logging.getLogger(__name__)
-        self.model_path = model_path
-        self.device = device
-        self.model = None
-
-        # 统计信息
+        self.model_path = model_path.strip()
+        self._config = config if config is not None else get_config_manager()
+        self.settings = AdversarialSettings.from_config(self._config)
+        self.device = self.settings.device if device is None else str(device)
+        self.torch_device = resolve_torch_device(self.device)
+        self._model_loader = (
+            model_loader
+            if model_loader is not None
+            else self._default_model_loader
+        )
+        self._attack_engine_factory = (
+            attack_engine_factory
+            if attack_engine_factory is not None
+            else GradientAttackEngine
+        )
+        self.model: Any = None
+        self._attack_engine: GradientAttackEngine | None = None
         self._total_tests = 0
         self._successful_attacks = 0
+        self._failed_tests = 0
 
-    def _load_model(self):
-        """加载模型"""
-        if self.model is None:
-            try:
-                from ultralytics import YOLO
+    @staticmethod
+    def _default_model_loader(model_path: str) -> Any:
+        from ultralytics import YOLO
 
-                self.model = YOLO(self.model_path)
-                self.logger.info(f"模型已加载: {self.model_path}")
-            except Exception as e:
-                self.logger.error(f"加载模型失败: {e}")
-                raise
+        return YOLO(model_path)
+
+    def _load_model(self) -> None:
+        if self.model is not None:
+            return
+        try:
+            model = self._model_loader(self.model_path)
+            raw_model = getattr(model, "model", model)
+            if not isinstance(raw_model, torch.nn.Module):
+                raise TypeError(
+                    "加载结果没有可微的 torch.nn.Module 模型"
+                )
+            self.model = model
+            self._attack_engine = self._attack_engine_factory(
+                raw_model,
+                self.settings,
+                self.torch_device,
+            )
+            self.logger.info("模型已加载: %s", self.model_path)
+        except Exception:
+            self.logger.exception("加载对抗测试模型失败: %s", self.model_path)
+            raise
+
+    def _discover_images(self, images_path: Path) -> list[Path]:
+        if not images_path.exists():
+            raise FileNotFoundError(f"对抗测试图像目录不存在: {images_path}")
+        if not images_path.is_dir():
+            raise NotADirectoryError(f"对抗测试路径不是目录: {images_path}")
+        iterator = (
+            images_path.rglob("*")
+            if self.settings.recursive_images
+            else images_path.glob("*")
+        )
+        extensions = set(self.settings.image_extensions)
+        return sorted(
+            (
+                path
+                for path in iterator
+                if path.is_file() and path.suffix.lower() in extensions
+            ),
+            key=lambda path: str(path).lower(),
+        )
 
     def test_robustness(
         self,
         images_dir: str,
-        attack_type: str = "fgsm",
-        epsilon: float = 0.03,
+        attack_type: str | None = None,
+        epsilon: float | None = None,
         num_samples: Optional[int] = None,
         output_dir: Optional[str] = None,
     ) -> RobustnessReport:
-        """
-        测试模型鲁棒性
+        """Run one configured attack over a deterministic image sample."""
 
-        Args:
-            images_dir: 图像目录
-            attack_type: 攻击类型 ('fgsm', 'pgd', 'cw')
-            epsilon: 扰动强度
-            num_samples: 测试样本数（None则测试全部）
-            output_dir: 输出目录（保存对抗样本）
+        attack = self.settings.resolve_attack(attack_type)
+        resolved_epsilon = self.settings.resolve_epsilon(epsilon)
+        sample_limit = self.settings.resolve_num_samples(num_samples)
+        resolved_output = self.settings.resolve_output_directory(output_dir)
+        images_path = Path(images_dir).expanduser().resolve()
+        image_files = self._discover_images(images_path)
+        if sample_limit is not None and len(image_files) > sample_limit:
+            rng = random.Random(self.settings.random_seed)
+            image_files = sorted(
+                rng.sample(image_files, sample_limit),
+                key=lambda path: str(path).lower(),
+            )
 
-        Returns:
-            鲁棒性报告
-        """
-        self._load_model()
+        self.logger.info(
+            "开始对抗样本测试: attack=%s epsilon=%.6f samples=%d",
+            attack,
+            resolved_epsilon,
+            len(image_files),
+        )
+        if image_files:
+            self._load_model()
 
-        self.logger.info(f"开始对抗样本测试: 攻击类型={attack_type}, epsilon={epsilon}")
-
-        images_path = Path(images_dir)
-        image_files = list(images_path.glob("*.jpg")) + list(images_path.glob("*.png"))
-
-        if num_samples and len(image_files) > num_samples:
-            import random
-
-            image_files = random.sample(image_files, num_samples)
-
-        attack_results = []
-
-        for img_file in image_files:
+        attack_results: list[AdversarialResult] = []
+        errors: list[dict[str, str]] = []
+        for image_file in image_files:
+            self._total_tests += 1
             try:
-                result = self._generate_adversarial_sample(str(img_file), attack_type, epsilon, output_dir)
-                if result:
-                    attack_results.append(result)
-                    if result.attack_success:
-                        self._successful_attacks += 1
-                    self._total_tests += 1
-            except Exception as e:
-                self.logger.warning(f"生成对抗样本失败 {img_file}: {e}")
+                result = self._generate_adversarial_sample(
+                    image_file,
+                    attack,
+                    resolved_epsilon,
+                    resolved_output,
+                )
+                attack_results.append(result)
+                if result.attack_success:
+                    self._successful_attacks += 1
+            except Exception as exc:
+                self._failed_tests += 1
+                error = {
+                    "image_path": str(image_file),
+                    "error_type": type(exc).__name__,
+                    "message": str(exc),
+                }
+                errors.append(error)
+                self.logger.warning(
+                    "生成对抗样本失败 %s: %s",
+                    image_file,
+                    exc,
+                )
 
-        # 生成报告
-        report = self._generate_report(attack_results, attack_type, epsilon)
-
-        self.logger.info(f"对抗样本测试完成: 成功率={report.attack_success_rate:.2%}")
-
+        report = self._generate_report(
+            attack_results,
+            attempted_samples=len(image_files),
+            errors=errors,
+        )
+        self.logger.info(
+            "对抗样本测试完成: coverage=%.2f%% success=%.2f%%",
+            report.coverage_rate * 100.0,
+            report.attack_success_rate * 100.0,
+        )
         return report
 
-    def _generate_adversarial_sample(
-        self, image_path: str, attack_type: str, epsilon: float, output_dir: Optional[str]
-    ) -> Optional[AdversarialResult]:
-        """
-        生成对抗样本
+    def _preprocess_image(self, image_rgb: np.ndarray) -> torch.Tensor:
+        if not isinstance(image_rgb, np.ndarray):
+            raise TypeError("图像必须是 numpy.ndarray")
+        if image_rgb.ndim != 3 or image_rgb.shape[2] != 3:
+            raise ValueError("图像必须是 HWC 三通道数据")
+        resized = cv2.resize(
+            image_rgb,
+            (self.settings.image_size, self.settings.image_size),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        normalized = resized.astype(np.float32) / 255.0
+        return torch.from_numpy(normalized).permute(2, 0, 1).unsqueeze(0)
 
-        Args:
-            image_path: 图像路径
-            attack_type: 攻击类型
-            epsilon: 扰动强度
-            output_dir: 输出目录
+    @staticmethod
+    def _postprocess_image(image_tensor: torch.Tensor) -> np.ndarray:
+        if image_tensor.ndim != 4 or image_tensor.shape[0] != 1:
+            raise ValueError("后处理输入必须是单样本 BCHW 张量")
+        image = (
+            image_tensor.detach()
+            .clamp(0.0, 1.0)
+            .squeeze(0)
+            .permute(1, 2, 0)
+            .cpu()
+            .numpy()
+        )
+        return np.rint(image * 255.0).astype(np.uint8)
 
-        Returns:
-            对抗样本结果
-        """
-        try:
-            # 读取图像
-            img = cv2.imread(image_path)
-            if img is None:
-                return None
-
-            img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            img_tensor = self._preprocess_image(img_rgb)
-
-            # 原始预测
-            original_results = self.model.predict(image_path, verbose=False)
-            original_confidence = self._extract_confidence(original_results)
-
-            # 生成对抗样本
-            if attack_type == "fgsm":
-                adv_img_tensor = self._fgsm_attack(img_tensor, epsilon)
-            elif attack_type == "pgd":
-                adv_img_tensor = self._pgd_attack(img_tensor, epsilon)
-            elif attack_type == "cw":
-                adv_img_tensor = self._cw_attack(img_tensor, epsilon)
-            else:
-                self.logger.warning(f"未知攻击类型: {attack_type}，使用FGSM")
-                adv_img_tensor = self._fgsm_attack(img_tensor, epsilon)
-
-            # 后处理
-            adv_img = self._postprocess_image(adv_img_tensor)
-
-            # 保存对抗样本
-            adv_image_path = None
-            if output_dir:
-                output_path = Path(output_dir)
-                output_path.mkdir(parents=True, exist_ok=True)
-                adv_image_path = str(output_path / f"adv_{Path(image_path).name}")
-                cv2.imwrite(adv_image_path, cv2.cvtColor(adv_img, cv2.COLOR_RGB2BGR))
-
-            # 对抗样本预测
-            if adv_image_path:
-                adv_results = self.model.predict(adv_image_path, verbose=False)
-            else:
-                # 临时保存
-                temp_path = str(Path(image_path).parent / f"temp_adv_{Path(image_path).name}")
-                cv2.imwrite(temp_path, cv2.cvtColor(adv_img, cv2.COLOR_RGB2BGR))
-                adv_results = self.model.predict(temp_path, verbose=False)
-                os.remove(temp_path)
-
-            adversarial_confidence = self._extract_confidence(adv_results)
-
-            # 计算扰动
-            perturbation = adv_img_tensor - img_tensor
-            perturbation_norm = float(torch.norm(perturbation).item())
-
-            # 判断攻击是否成功（置信度下降或检测失败）
-            attack_success = adversarial_confidence < original_confidence * 0.5 or (
-                original_confidence > 0.5 and adversarial_confidence < 0.3
+    def _quantize_bounded_adversarial(
+        self,
+        clean_rgb: np.ndarray,
+        adversarial_tensor: torch.Tensor,
+        epsilon: float,
+    ) -> tuple[np.ndarray, dict[str, float]]:
+        adversarial_rgb = self._postprocess_image(adversarial_tensor)
+        pixel_budget = int(np.floor(epsilon * 255.0))
+        clean_int = clean_rgb.astype(np.int16)
+        adversarial_int = adversarial_rgb.astype(np.int16)
+        adversarial_int = np.clip(
+            adversarial_int,
+            clean_int - pixel_budget,
+            clean_int + pixel_budget,
+        )
+        adversarial_rgb = np.clip(
+            adversarial_int,
+            0,
+            255,
+        ).astype(np.uint8)
+        perturbation = (
+            adversarial_rgb.astype(np.float32)
+            - clean_rgb.astype(np.float32)
+        ) / 255.0
+        metrics = {
+            "perturbation_linf": float(np.max(np.abs(perturbation))),
+            "perturbation_l2": float(np.linalg.norm(perturbation)),
+            "perturbation_rms": float(
+                np.sqrt(np.mean(np.square(perturbation), dtype=np.float64))
+            ),
+        }
+        if metrics["perturbation_linf"] == 0.0:
+            raise ValueError(
+                "epsilon 在8位图像量化后未产生可测扰动"
             )
+        return adversarial_rgb, metrics
 
-            return AdversarialResult(
-                original_image_path=image_path,
-                adversarial_image_path=adv_image_path or image_path,
-                attack_success=attack_success,
-                original_confidence=original_confidence,
-                adversarial_confidence=adversarial_confidence,
-                perturbation_norm=perturbation_norm,
-                attack_type=attack_type,
-                metadata={"epsilon": epsilon, "confidence_drop": original_confidence - adversarial_confidence},
-            )
+    def _predict(self, image_rgb: np.ndarray) -> PredictionEvidence:
+        if self.model is None or not callable(getattr(self.model, "predict", None)):
+            raise TypeError("对抗测试模型没有 predict 接口")
+        image_bgr = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2BGR)
+        results = self.model.predict(
+            source=image_bgr,
+            imgsz=self.settings.image_size,
+            conf=self.settings.prediction_confidence,
+            device=str(self.torch_device),
+            verbose=False,
+        )
+        return self._extract_prediction_evidence(results)
 
-        except Exception as e:
-            self.logger.warning(f"生成对抗样本失败 {image_path}: {e}")
-            return None
-
-    def _preprocess_image(self, img: np.ndarray) -> torch.Tensor:
-        """预处理图像为张量"""
-        # 调整大小到640x640
-        img_resized = cv2.resize(img, (640, 640))
-        # 归一化到[0, 1]
-        img_normalized = img_resized.astype(np.float32) / 255.0
-        # 转换为CHW格式
-        img_tensor = torch.from_numpy(img_normalized).permute(2, 0, 1)
-        # 添加batch维度
-        img_tensor = img_tensor.unsqueeze(0)
-        return img_tensor
-
-    def _postprocess_image(self, img_tensor: torch.Tensor) -> np.ndarray:
-        """后处理张量为图像"""
-        # 移除batch维度
-        img_tensor = img_tensor.squeeze(0)
-        # 转换为HWC格式
-        img_tensor = img_tensor.permute(1, 2, 0)
-        # 裁剪到[0, 1]
-        img_tensor = torch.clamp(img_tensor, 0, 1)
-        # 转换为numpy
-        img_np = img_tensor.detach().cpu().numpy()
-        # 转换到[0, 255]
-        img_np = (img_np * 255).astype(np.uint8)
-        return img_np
-
-    def _fgsm_attack(self, img_tensor: torch.Tensor, epsilon: float) -> torch.Tensor:
-        """
-        FGSM攻击（Fast Gradient Sign Method）
-
-        Args:
-            img_tensor: 图像张量
-            epsilon: 扰动强度
-
-        Returns:
-            对抗样本张量
-        """
-        img_tensor = img_tensor.clone().detach().requires_grad_(True)
-
-        # 获取模型预测（简化实现）
-        # 注意：这里需要访问模型的内部结构，实际实现可能需要调整
-        try:
-            # 尝试获取梯度
-            if hasattr(self.model, "model"):
-                output = self.model.model(img_tensor)
-                loss = output.sum() if isinstance(output, torch.Tensor) else 0
-            else:
-                # 使用简化的损失
-                loss = img_tensor.sum()
-
-            loss.backward()
-            gradient = img_tensor.grad.data
-
-            # 生成对抗样本
-            adv_img = img_tensor + epsilon * torch.sign(gradient)
-            adv_img = torch.clamp(adv_img, 0, 1)
-
-            return adv_img.detach()
-        except Exception:
-            # 如果无法计算梯度，使用随机扰动
-            noise = torch.randn_like(img_tensor) * epsilon
-            adv_img = torch.clamp(img_tensor + noise, 0, 1)
-            return adv_img
-
-    def _pgd_attack(
-        self, img_tensor: torch.Tensor, epsilon: float, num_steps: int = 10, step_size: float = 0.01
-    ) -> torch.Tensor:
-        """
-        PGD攻击（Projected Gradient Descent）
-
-        Args:
-            img_tensor: 图像张量
-            epsilon: 扰动强度
-            num_steps: 迭代次数
-            step_size: 步长
-
-        Returns:
-            对抗样本张量
-        """
-        adv_img = img_tensor.clone().detach()
-
-        for _ in range(num_steps):
-            adv_img = adv_img.clone().detach().requires_grad_(True)
-
-            try:
-                if hasattr(self.model, "model"):
-                    output = self.model.model(adv_img)
-                    loss = output.sum() if isinstance(output, torch.Tensor) else 0
-                else:
-                    loss = adv_img.sum()
-
-                loss.backward()
-                gradient = adv_img.grad.data
-
-                # 更新
-                adv_img = adv_img + step_size * torch.sign(gradient)
-
-                # 投影到epsilon球内
-                perturbation = adv_img - img_tensor
-                perturbation = torch.clamp(perturbation, -epsilon, epsilon)
-                adv_img = img_tensor + perturbation
-                adv_img = torch.clamp(adv_img, 0, 1)
-            except Exception:
-                # 如果失败，使用FGSM
-                return self._fgsm_attack(img_tensor, epsilon)
-
-        return adv_img.detach()
-
-    def _cw_attack(self, img_tensor: torch.Tensor, epsilon: float) -> torch.Tensor:
-        """
-        C&W攻击（Carlini & Wagner，简化实现）
-
-        Args:
-            img_tensor: 图像张量
-            epsilon: 扰动强度
-
-        Returns:
-            对抗样本张量
-        """
-        # C&W攻击较复杂，这里使用简化版本
-        # 实际实现需要优化目标函数
-        return self._pgd_attack(img_tensor, epsilon, num_steps=20, step_size=epsilon / 20)
-
-    def _extract_confidence(self, results: List) -> float:
-        """从预测结果中提取置信度"""
-        if not results or len(results) == 0:
-            return 0.0
-
+    def _extract_prediction_evidence(
+        self,
+        results: Any,
+    ) -> PredictionEvidence:
+        if not results:
+            return PredictionEvidence(0.0, (), 0)
         result = results[0]
-        if result.boxes is None or len(result.boxes) == 0:
-            return 0.0
+        boxes = getattr(result, "boxes", None)
+        if boxes is not None and len(boxes) > 0:
+            confidence_value = getattr(boxes, "conf", None)
+            if confidence_value is None:
+                raise ValueError("预测框缺少置信度")
+            confidence_array = np.asarray(
+                confidence_value.detach().cpu().numpy()
+                if isinstance(confidence_value, torch.Tensor)
+                else confidence_value,
+                dtype=np.float64,
+            ).reshape(-1)
+            confidence_array = confidence_array[np.isfinite(confidence_array)]
+            if confidence_array.size == 0:
+                raise ValueError("预测置信度全部无效")
+            confidence_array = np.clip(confidence_array, 0.0, 1.0)
+            confidence = (
+                float(confidence_array.max())
+                if self.settings.confidence_metric == "max"
+                else float(confidence_array.mean())
+            )
+            class_value = getattr(boxes, "cls", None)
+            if class_value is None:
+                class_ids: tuple[int, ...] = ()
+            else:
+                class_array = np.asarray(
+                    class_value.detach().cpu().numpy()
+                    if isinstance(class_value, torch.Tensor)
+                    else class_value,
+                    dtype=np.float64,
+                ).reshape(-1)
+                class_ids = tuple(
+                    sorted(
+                        {
+                            int(item)
+                            for item in class_array
+                            if np.isfinite(item) and item >= 0
+                        }
+                    )
+                )
+            return PredictionEvidence(
+                confidence=confidence,
+                class_ids=class_ids,
+                detection_count=int(confidence_array.size),
+            )
 
-        confidences = result.boxes.conf.cpu().numpy()
-        return float(np.mean(confidences)) if len(confidences) > 0 else 0.0
+        probabilities = getattr(result, "probs", None)
+        if probabilities is not None:
+            top1 = getattr(probabilities, "top1", None)
+            top1_confidence = getattr(probabilities, "top1conf", None)
+            if top1 is not None and top1_confidence is not None:
+                confidence = float(
+                    top1_confidence.item()
+                    if hasattr(top1_confidence, "item")
+                    else top1_confidence
+                )
+                if not np.isfinite(confidence):
+                    raise ValueError("分类置信度不是有限值")
+                return PredictionEvidence(
+                    confidence=float(np.clip(confidence, 0.0, 1.0)),
+                    class_ids=(int(top1),),
+                    detection_count=1,
+                )
+        return PredictionEvidence(0.0, (), 0)
+
+    def _attack_succeeded(
+        self,
+        original: PredictionEvidence,
+        adversarial: PredictionEvidence,
+    ) -> tuple[bool, dict[str, Any]]:
+        absolute_drop = original.confidence - adversarial.confidence
+        relative_drop = (
+            absolute_drop / original.confidence
+            if original.confidence > 0.0
+            else 0.0
+        )
+        eligible = (
+            original.confidence
+            >= self.settings.minimum_original_confidence
+        )
+        detection_disappeared = (
+            eligible
+            and original.detection_count > 0
+            and adversarial.detection_count == 0
+        )
+        class_changed = (
+            eligible
+            and self.settings.class_change_counts_as_success
+            and bool(original.class_ids)
+            and bool(adversarial.class_ids)
+            and original.class_ids != adversarial.class_ids
+        )
+        confidence_reduced = eligible and (
+            relative_drop >= self.settings.relative_confidence_drop
+            or absolute_drop >= self.settings.absolute_confidence_drop
+        )
+        return (
+            detection_disappeared or class_changed or confidence_reduced,
+            {
+                "eligible_original_prediction": eligible,
+                "absolute_confidence_drop": absolute_drop,
+                "relative_confidence_drop": relative_drop,
+                "detection_disappeared": detection_disappeared,
+                "class_changed": class_changed,
+                "confidence_reduced": confidence_reduced,
+            },
+        )
+
+    def _save_adversarial_image(
+        self,
+        image_rgb: np.ndarray,
+        original_path: Path,
+        output_directory: Path | None,
+    ) -> str:
+        if output_directory is None:
+            return ""
+        output_directory = output_directory.expanduser().resolve()
+        output_directory.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(
+            str(original_path.resolve()).encode("utf-8")
+        ).hexdigest()[:12]
+        destination = output_directory / (
+            f"{self.settings.output_prefix}{original_path.stem}_{digest}"
+            f"{self.settings.output_extension}"
+        )
+        image_bgr = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2BGR)
+        if not cv2.imwrite(str(destination), image_bgr):
+            raise OSError(f"保存对抗样本失败: {destination}")
+        return str(destination)
+
+    def _generate_adversarial_sample(
+        self,
+        image_path: Path,
+        attack_type: str,
+        epsilon: float,
+        output_directory: Path | None,
+    ) -> AdversarialResult:
+        if self._attack_engine is None:
+            raise RuntimeError("对抗攻击引擎尚未初始化")
+        image_bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        if image_bgr is None:
+            raise ValueError(f"无法解码图像: {image_path}")
+        image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        clean_tensor = self._preprocess_image(image_rgb)
+        clean_rgb = self._postprocess_image(clean_tensor)
+        attack = self._attack_engine.generate(
+            clean_tensor,
+            attack_type,
+            epsilon,
+        )
+        adversarial_rgb, realized_perturbation = (
+            self._quantize_bounded_adversarial(
+                clean_rgb,
+                attack.image,
+                epsilon,
+            )
+        )
+        # Predictor inference may cache head tensors under inference_mode.
+        # Generate gradients first so those caches cannot poison autograd.
+        original_prediction = self._predict(clean_rgb)
+        adversarial_prediction = self._predict(adversarial_rgb)
+        attack_success, success_evidence = self._attack_succeeded(
+            original_prediction,
+            adversarial_prediction,
+        )
+        saved_path = self._save_adversarial_image(
+            adversarial_rgb,
+            image_path,
+            output_directory,
+        )
+
+        metadata = {
+            "epsilon": epsilon,
+            "iterations": attack.iterations,
+            **realized_perturbation,
+            "continuous_perturbation_linf": attack.perturbation_linf,
+            "continuous_perturbation_l2": attack.perturbation_l2,
+            "continuous_perturbation_rms": attack.perturbation_rms,
+            "gradient_linf": attack.gradient_linf,
+            "attack_loss_before": attack.attack_loss_before,
+            "attack_loss_after": attack.attack_loss_after,
+            "original_detection_count": original_prediction.detection_count,
+            "adversarial_detection_count": adversarial_prediction.detection_count,
+            "original_class_ids": list(original_prediction.class_ids),
+            "adversarial_class_ids": list(adversarial_prediction.class_ids),
+            **success_evidence,
+        }
+        return AdversarialResult(
+            original_image_path=str(image_path.resolve()),
+            adversarial_image_path=saved_path,
+            attack_success=attack_success,
+            original_confidence=original_prediction.confidence,
+            adversarial_confidence=adversarial_prediction.confidence,
+            perturbation_norm=realized_perturbation["perturbation_linf"],
+            attack_type=attack_type,
+            metadata=metadata,
+        )
 
     def _generate_report(
-        self, attack_results: List[AdversarialResult], attack_type: str, epsilon: float
+        self,
+        attack_results: list[AdversarialResult],
+        *,
+        attempted_samples: int,
+        errors: list[dict[str, str]],
     ) -> RobustnessReport:
-        """
-        生成鲁棒性报告
-
-        Args:
-            attack_results: 攻击结果列表
-            attack_type: 攻击类型
-            epsilon: 扰动强度
-
-        Returns:
-            鲁棒性报告
-        """
+        processed = len(attack_results)
+        failed = len(errors)
+        coverage = processed / attempted_samples if attempted_samples else 0.0
         if not attack_results:
+            recommendations = (
+                ["没有成功处理的样本，无法评估模型鲁棒性"]
+                if attempted_samples
+                else ["图像目录中没有符合配置的测试样本"]
+            )
             return RobustnessReport(
                 total_samples=0,
                 successful_attacks=0,
                 attack_success_rate=0.0,
                 average_perturbation_norm=0.0,
-                robustness_score=100.0,
+                robustness_score=0.0,
                 attack_results=[],
-                recommendations=[],
+                recommendations=recommendations,
+                attempted_samples=attempted_samples,
+                failed_samples=failed,
+                coverage_rate=coverage,
+                errors=errors,
             )
 
-        successful_attacks = sum(1 for r in attack_results if r.attack_success)
-        attack_success_rate = successful_attacks / len(attack_results)
-
-        avg_perturbation = np.mean([r.perturbation_norm for r in attack_results])
-
-        # 鲁棒性得分 = 100 * (1 - 攻击成功率)
-        robustness_score = (1.0 - attack_success_rate) * 100.0
-
-        # 生成建议
-        recommendations = []
-        if attack_success_rate > 0.5:
-            recommendations.append("模型鲁棒性较低，建议使用对抗训练提升模型鲁棒性")
-        if avg_perturbation > 10.0:
-            recommendations.append("平均扰动较大，建议减小epsilon或使用更强的防御方法")
-        if attack_success_rate < 0.2:
-            recommendations.append("模型鲁棒性较好，但建议继续测试不同攻击方法")
-
+        successful_attacks = sum(
+            1 for result in attack_results if result.attack_success
+        )
+        attack_success_rate = successful_attacks / processed
+        average_perturbation = float(
+            np.mean(
+                [result.perturbation_norm for result in attack_results],
+                dtype=np.float64,
+            )
+        )
+        robustness_score = (
+            (1.0 - attack_success_rate) * coverage * 100.0
+        )
+        recommendations: list[str] = []
+        if attack_success_rate > self.settings.low_robustness_attack_rate:
+            recommendations.append(
+                "模型鲁棒性较低，建议加入经过验证的对抗训练与再评估"
+            )
+        if (
+            attack_success_rate
+            < self.settings.strong_robustness_attack_rate
+        ):
+            recommendations.append(
+                "当前攻击成功率较低，仍需扩展攻击类型和epsilon范围验证"
+            )
+        if coverage < 1.0:
+            recommendations.append(
+                "部分样本攻击失败，需先解决报告中的梯度或输入错误"
+            )
         return RobustnessReport(
-            total_samples=len(attack_results),
+            total_samples=processed,
             successful_attacks=successful_attacks,
             attack_success_rate=attack_success_rate,
-            average_perturbation_norm=avg_perturbation,
+            average_perturbation_norm=average_perturbation,
             robustness_score=robustness_score,
             attack_results=attack_results,
             recommendations=recommendations,
+            attempted_samples=attempted_samples,
+            failed_samples=failed,
+            coverage_rate=coverage,
+            errors=errors,
         )
 
-    def export_report(self, report: RobustnessReport, output_path: str):
-        """
-        导出鲁棒性报告
+    def export_report(
+        self,
+        report: RobustnessReport,
+        output_path: str | Path,
+    ) -> Path:
+        """Atomically export all report and per-sample evidence as JSON."""
 
-        Args:
-            report: 鲁棒性报告
-            output_path: 输出路径
-        """
-        import json
+        if not isinstance(report, RobustnessReport):
+            raise TypeError("report 必须是 RobustnessReport")
+        target = Path(output_path).expanduser().resolve()
+        payload = json.dumps(
+            asdict(report),
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        if not atomic_write(target, payload, encoding="utf-8"):
+            raise OSError(f"鲁棒性报告写入失败: {target}")
+        self.logger.info("鲁棒性报告已导出: %s", target)
+        return target
 
-        data = {
-            "total_samples": report.total_samples,
-            "successful_attacks": report.successful_attacks,
-            "attack_success_rate": report.attack_success_rate,
-            "average_perturbation_norm": report.average_perturbation_norm,
-            "robustness_score": report.robustness_score,
-            "recommendations": report.recommendations,
-            "attack_results": [
-                {
-                    "original_image_path": r.original_image_path,
-                    "adversarial_image_path": r.adversarial_image_path,
-                    "attack_success": r.attack_success,
-                    "original_confidence": r.original_confidence,
-                    "adversarial_confidence": r.adversarial_confidence,
-                    "perturbation_norm": r.perturbation_norm,
-                    "attack_type": r.attack_type,
-                }
-                for r in report.attack_results
-            ],
-        }
+    def get_statistics(self) -> dict[str, Any]:
+        """Return cumulative attempted, failed, and successful attack counts."""
 
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-
-        self.logger.info(f"鲁棒性报告已导出: {output_path}")
-
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取统计信息
-
-        Returns:
-            统计字典
-        """
+        completed_tests = self._total_tests - self._failed_tests
         return {
             "total_tests": self._total_tests,
             "successful_attacks": self._successful_attacks,
-            "attack_success_rate": (self._successful_attacks / self._total_tests if self._total_tests > 0 else 0.0),
+            "failed_tests": self._failed_tests,
+            "completed_tests": completed_tests,
+            "attack_success_rate": (
+                self._successful_attacks / completed_tests
+                if completed_tests > 0
+                else 0.0
+            ),
+            "coverage_rate": (
+                completed_tests / self._total_tests
+                if self._total_tests > 0
+                else 0.0
+            ),
         }
 
 
 def create_adversarial_tester(
-    model_path: str, logger: Optional[logging.Logger] = None, device: str = "cpu"
+    model_path: str,
+    logger: Optional[logging.Logger] = None,
+    device: str | None = None,
+    *,
+    config: Any = None,
 ) -> AdversarialTester:
-    """
-    创建对抗样本测试器实例
+    """Create an adversarial tester using the unified runtime configuration."""
 
-    Args:
-        model_path: 模型路径
-        logger: 日志记录器
-        device: 设备
+    return AdversarialTester(
+        model_path,
+        logger,
+        device,
+        config=config,
+    )
 
-    Returns:
-        AdversarialTester实例
-    """
-    return AdversarialTester(model_path, logger, device)
+
+__all__ = [
+    "AdversarialResult",
+    "AdversarialTester",
+    "PredictionEvidence",
+    "RobustnessReport",
+    "create_adversarial_tester",
+]

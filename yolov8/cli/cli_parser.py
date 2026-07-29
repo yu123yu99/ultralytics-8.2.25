@@ -27,7 +27,7 @@ def parse_args():
     predict_parser.add_argument("--conf", type=float, help="Confidence threshold")
 
     # AutoML Command
-    automl_parser = subparsers.add_parser("automl", help="Run AutoML hp search")
+    subparsers.add_parser("automl", help="Run AutoML hp search")
 
     # Parse args
     args = parser.parse_args()

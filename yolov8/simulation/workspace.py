@@ -14,6 +14,10 @@ class SimulationProfileLocation:
     source_workspace_required: bool
 
 
+def _has_source_workspace_layout(root: Path) -> bool:
+    return (root / "yolov8").is_dir() and (root / "tests").is_dir()
+
+
 def resolve_simulation_profile_location(
     configured_path: str | Path,
     *,
@@ -28,8 +32,12 @@ def resolve_simulation_profile_location(
         return SimulationProfileLocation(resolved, False)
 
     if explicit_project_root is not None:
-        resolved = (Path(explicit_project_root).expanduser() / configured).resolve()
-        return SimulationProfileLocation(resolved, False)
+        project_root = Path(explicit_project_root).expanduser().resolve()
+        resolved = (project_root / configured).resolve()
+        source_workspace_required = (
+            not resolved.is_file() and not _has_source_workspace_layout(project_root)
+        )
+        return SimulationProfileLocation(resolved, source_workspace_required)
 
     roots = [
         Path(current_directory or Path.cwd()).expanduser().resolve(),

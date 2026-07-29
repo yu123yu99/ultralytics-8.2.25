@@ -20,11 +20,15 @@ class _TestSendThread(QThread):
 
     result_ready = Signal(dict)
 
+    def __init__(self, config, parent=None) -> None:
+        super().__init__(parent)
+        self._config = config
+
     def run(self) -> None:
         try:
             from yolov8.core.notification_hub import NotificationHub
 
-            hub = NotificationHub.instance()
+            hub = NotificationHub.instance(self._config)
             results = hub.test_send()
             self.result_ready.emit(results)
         except Exception as exc:

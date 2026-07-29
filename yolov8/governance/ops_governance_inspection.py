@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,6 +19,9 @@ from yolov8.utils.ops_feature_hub_records import (
     OpsLedgerIndexRepairRecord,
 )
 from yolov8.governance.ops_governance_ledger import _sync_ops_center_sqlite_ledger_impl
+
+
+logger = logging.getLogger(__name__)
 
 
 class _LazyOpsFeatureHub:
@@ -206,8 +211,8 @@ def _run_ops_governance_inspection_once_impl(
                 record.inbox_message_id = matched.message_id
                 rows[0] = asdict(record)
                 _hub._write_list_payload(_hub._ops_governance_path(root), "governance_inspection_runs", rows[:180])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to synchronize governance inspection inbox record: %s", exc)
     return record
 
 
@@ -623,7 +628,7 @@ def _repair_ops_ledger_index_health_impl(
     before = db_path.stat().st_size if db_path.exists() else 0
     snapshot = _sync_ops_center_sqlite_ledger_impl(project_root=root, rebuild=True)
     if db_path.exists():
-        with _hub.sqlite3.connect(db_path) as conn:
+        with sqlite3.connect(db_path) as conn:
             conn.execute("VACUUM")
     after = db_path.stat().st_size if db_path.exists() else 0
     repair_id = f"ops_ledger_repair_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"

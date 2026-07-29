@@ -21,6 +21,11 @@ class FakeConfig:
             "nvr.max_buffer_frames": 20,
             "nvr.worker_join_timeout_sec": 1.0,
             "nvr.sample_interval_sec": 0.01,
+            "nvr.task_queue_maxsize": 8,
+            "nvr.task_submit_timeout_sec": 0.01,
+            "nvr.staging_dirname": ".staging",
+            "nvr.staging_max_age_sec": 60.0,
+            "nvr.concurrent_clip_tasks": 2,
         }
 
     def get(self, key, default=None):

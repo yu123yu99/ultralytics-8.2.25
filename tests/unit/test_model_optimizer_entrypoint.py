@@ -145,13 +145,23 @@ def test_secure_delivery_writes_int8_inventory_atomically(tmp_path):
     source.write_bytes(b"engine")
     exporter = _build_exporter(source)
 
-    result = Path(exporter._secure_delivery(str(source), "tensorrt", "int8"))
+    result = Path(
+        exporter._secure_delivery(
+            str(source),
+            "tensorrt",
+            "int8",
+            artifact_metadata={"runtime_fingerprint_key": "runtime-key"},
+        )
+    )
 
     assert result.is_file()
     assert "_int8_" in result.name
     inventory = json.loads((tmp_path / "inventory.json").read_text(encoding="utf-8"))
     assert inventory[result.name]["precision"] == "int8"
     assert inventory[result.name]["sha256"]
+    assert inventory[result.name]["artifact_metadata"] == {
+        "runtime_fingerprint_key": "runtime-key"
+    }
     assert not list(tmp_path.glob(".inventory.json.*.tmp"))
 
 

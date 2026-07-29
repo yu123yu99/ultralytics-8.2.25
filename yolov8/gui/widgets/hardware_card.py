@@ -194,8 +194,12 @@ class HardwareCard(QFrame):
             logger.debug("pynvml gpu_util: %s", _e)
         try:
             import subprocess
-            out = subprocess.check_output(
-                ["nvidia-smi", "--query-gpu=utilization.gpu",
+
+            from yolov8.utils.common.process_utils import resolve_executable
+
+            nvidia_smi = resolve_executable("nvidia-smi")
+            out = subprocess.check_output(  # noqa: S603 - resolved executable
+                [nvidia_smi, "--query-gpu=utilization.gpu",
                  "--format=csv,noheader,nounits", f"--id={dev_idx}"],
                 timeout=self._gpu_query_timeout_sec,
                 stderr=subprocess.DEVNULL,

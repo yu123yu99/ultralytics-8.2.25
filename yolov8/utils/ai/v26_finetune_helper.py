@@ -9,9 +9,7 @@ YOLOv26 细粒度调优辅助工具
 - 注意力推荐：针对 v26 特性推荐最优注意力组合（如 EMA+CA）
 """
 
-import torch
-import torch.nn as nn
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 import logging
 
 logger = logging.getLogger(__name__)

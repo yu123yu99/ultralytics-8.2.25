@@ -12,6 +12,8 @@ from typing import Any, Iterator
 
 import yaml
 
+from yolov8.utils.common.process_utils import resolve_executable
+
 _NOISE_PARTS = {
     ".git",
     ".github",
@@ -206,8 +208,9 @@ def _iter_guarded_text_files(root: Path, guard_config: dict[str, Any]) -> Iterat
 
 def _iter_guard_candidates(root: Path, guard_config: dict[str, Any]) -> Iterator[Path]:
     if guard_config.get("tracked_only", False):
-        result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z"],
+        git = resolve_executable("git")
+        result = subprocess.run(  # noqa: S603 - resolved executable, fixed arguments
+            [git, "-C", str(root), "ls-files", "-z"],
             capture_output=True,
             check=True,
         )

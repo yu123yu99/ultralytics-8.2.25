@@ -317,6 +317,7 @@ class WindowInferenceRuntimeMixin:
         thread.stats_updated.connect(lm.model_info_card.update_from_stats)  # ← 模型信息卡
         thread.stats_updated.connect(self._on_update_class_filter_names)    # ← 类别名称同步
         thread.status_changed.connect(self.status_bar.set_status)
+        thread.status_changed.connect(lm.set_home_runtime_status)
         thread.error_occurred.connect(self._on_thread_error)
         thread.finished.connect(self._on_thread_finished)
         WindowInferenceRuntimeMixin._connect_runtime_model_reload_feedback(self, thread)

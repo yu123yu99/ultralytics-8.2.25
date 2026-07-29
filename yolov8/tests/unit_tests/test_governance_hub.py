@@ -5,7 +5,6 @@
 """
 
 import unittest
-from unittest.mock import patch, MagicMock
 import time
 import json
 import os
@@ -22,11 +21,7 @@ class TestModelGovernanceHub(unittest.TestCase):
         self.hub = ModelGovernanceHub(node_id=self.node_id)
         # 确保 logs 目录存在且清理测试相关的日志
         self.log_file = Path(os.environ.get("YOLO_EVENTBUS_LOG_FILE", "logs/events.jsonl"))
-        if self.log_file.exists():
-            try:
-                self.log_file.unlink()
-            except Exception:
-                pass
+        self.log_file.unlink(missing_ok=True)
 
     def test_gossip_broadcast_payload(self):
         """测试 Gossip 广播事件载荷字段"""

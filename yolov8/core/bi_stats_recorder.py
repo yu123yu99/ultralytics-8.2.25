@@ -14,14 +14,34 @@ yolov8/core/bi_stats_recorder.py — 时序 BI 统计数据记录器
 """
 from __future__ import annotations
 
+# Dynamic SQL expressions are selected only from _BUCKET_EXPRESSIONS; all caller
+# values remain bound parameters.
+# ruff: noqa: S608
+
 import logging
 import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+_BUCKET_EXPRESSIONS = {
+    "minute": "strftime('%Y-%m-%d %H:%M', datetime(ts, 'unixepoch', 'localtime'))",
+    "hour": "strftime('%Y-%m-%d %H:00', datetime(ts, 'unixepoch', 'localtime'))",
+    "day": "strftime('%Y-%m-%d', datetime(ts, 'unixepoch', 'localtime'))",
+}
+
+
+def _bucket_expression(granularity: str) -> str:
+    try:
+        return _BUCKET_EXPRESSIONS[str(granularity)]
+    except KeyError as exc:
+        allowed = ", ".join(_BUCKET_EXPRESSIONS)
+        raise ValueError(
+            f"granularity must be one of {allowed}: {granularity!r}"
+        ) from exc
 
 _DEFAULT_DB_PATH = "data/bi_stats.db"
 
@@ -170,11 +190,7 @@ class BIStatsRecorder:
         """
         since = time.time() - minutes * 60
         # SQLite 时间分桶
-        bucket_expr = {
-            "minute": "strftime('%Y-%m-%d %H:%M', datetime(ts, 'unixepoch', 'localtime'))",
-            "hour":   "strftime('%Y-%m-%d %H:00', datetime(ts, 'unixepoch', 'localtime'))",
-            "day":    "strftime('%Y-%m-%d', datetime(ts, 'unixepoch', 'localtime'))",
-        }.get(granularity, "strftime('%Y-%m-%d %H:%M', datetime(ts, 'unixepoch', 'localtime'))")
+        bucket_expr = _bucket_expression(granularity)
 
         sql = f"""
             SELECT {bucket_expr} AS bucket,
@@ -217,11 +233,7 @@ class BIStatsRecorder:
             List[{"bucket": str, "rule_id": str, "cam_id": int, "count": int}]
         """
         since = time.time() - minutes * 60
-        bucket_expr = {
-            "minute": "strftime('%Y-%m-%d %H:%M', datetime(ts, 'unixepoch', 'localtime'))",
-            "hour":   "strftime('%Y-%m-%d %H:00', datetime(ts, 'unixepoch', 'localtime'))",
-            "day":    "strftime('%Y-%m-%d', datetime(ts, 'unixepoch', 'localtime'))",
-        }.get(granularity, "strftime('%Y-%m-%d %H:00', datetime(ts, 'unixepoch', 'localtime'))")
+        bucket_expr = _bucket_expression(granularity)
 
         sql = f"""
             SELECT {bucket_expr} AS bucket,

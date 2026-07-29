@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from yolov8.utils.common.path import get_path_helper
+from yolov8.utils.common.filesystem_retry import load_filesystem_retry_settings
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.config import get_config_manager
 from yolov8.utils.detection_analytics_config import DetectionAnalyticsSettings
@@ -89,6 +90,7 @@ class DetectionAnalytics:
             self.history_file,
             self.settings.max_history_records,
             self.logger,
+            load_filesystem_retry_settings(self._config),
         )
         self.detections: list[dict[str, Any]] = []
         self._total_analyses = 0
@@ -321,8 +323,8 @@ class DetectionAnalytics:
                 for detection in record["detections"]
             ]
             counts = Counter(detection["class"] for detection in detections)
-            for class_name in class_trends:
-                class_trends[class_name].append(counts.get(class_name, 0))
+            for class_name, trend in class_trends.items():
+                trend.append(counts.get(class_name, 0))
             confidences = [float(item["confidence"]) for item in detections]
             confidence_trend.append(
                 sum(confidences) / len(confidences) if confidences else 0.0

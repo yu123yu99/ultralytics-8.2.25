@@ -5,10 +5,20 @@
 
 import os
 import json
-import hashlib
+import hmac
 from pathlib import Path
 from typing import Optional, Union, List, Tuple, Dict, Any
 
+from yolov8.utils.common.hashing import (
+    SECURE_HASH_ALGORITHMS,
+    create_hasher,
+    hash_file,
+    infer_digest_algorithm,
+)
+from yolov8.utils.common.filesystem_retry import (
+    FilesystemRetrySettings,
+    retry_filesystem_access_error,
+)
 from yolov8.utils.common.standardized_logger import get_logger
 
 # ✅ 统一错误处理导入
@@ -102,19 +112,25 @@ def safe_json_save(data: Any, file_path: Union[str, Path], indent: int = 2) -> b
 
 
 @handle_file_errors
-def calculate_file_hash(file_path: Union[str, Path], algorithm: str = "md5") -> Optional[str]:
+def calculate_file_hash(
+    file_path: Union[str, Path], algorithm: str = "sha256"
+) -> Optional[str]:
     """
     计算文件哈希值
 
     Args:
         file_path: 文件路径
-        algorithm: 哈希算法 ('md5', 'sha1', 'sha256')
+        algorithm: 哈希算法；默认使用 SHA-256，MD5/SHA-1 仅用于旧数据兼容
 
     Returns:
         哈希值或None
     """
     try:
-        hash_obj = hashlib.new(algorithm)
+        normalized_algorithm = str(algorithm or "").strip().lower()
+        hash_obj = create_hasher(
+            normalized_algorithm,
+            used_for_security=normalized_algorithm not in {"md5", "sha1"},
+        )
         with open(file_path, "rb") as f:
             for chunk in iter(lambda: f.read(4096), b""):
                 hash_obj.update(chunk)
@@ -126,7 +142,9 @@ def calculate_file_hash(file_path: Union[str, Path], algorithm: str = "md5") -> 
 
 @handle_file_errors
 def ensure_file_exists(
-    file_path: Union[str, Path], error_message: Optional[str] = None, raise_error: bool = True
+    file_path: Union[str, Path],
+    error_message: Optional[str] = None,
+    raise_error: bool = True,
 ) -> bool:
     """
     确保文件存在，如果不存在则抛出异常或返回False
@@ -155,7 +173,9 @@ def ensure_file_exists(
 
 
 @handle_file_errors
-def ensure_dir_exists(dir_path: Union[str, Path], create: bool = True, error_message: Optional[str] = None) -> Path:
+def ensure_dir_exists(
+    dir_path: Union[str, Path], create: bool = True, error_message: Optional[str] = None
+) -> Path:
     """
     确保目录存在，如果不存在则创建或抛出异常
 
@@ -182,7 +202,9 @@ def ensure_dir_exists(dir_path: Union[str, Path], create: bool = True, error_mes
 
 @handle_file_errors
 def validate_model_path(
-    model_path: Union[str, Path], allowed_extensions: Optional[List[str]] = None, check_integrity: bool = False
+    model_path: Union[str, Path],
+    allowed_extensions: Optional[List[str]] = None,
+    check_integrity: bool = False,
 ) -> Path:
     """
     验证模型文件路径（增强版：添加完整性检查）
@@ -206,7 +228,10 @@ def validate_model_path(
     ensure_file_exists(model_path, f"模型文件不存在: {model_path}")
 
     if model_path.suffix.lower() not in allowed_extensions:
-        raise ValueError(f"不支持的模型格式: {model_path.suffix}，" f"支持的格式: {', '.join(allowed_extensions)}")
+        raise ValueError(
+            f"不支持的模型格式: {model_path.suffix}，"
+            f"支持的格式: {', '.join(allowed_extensions)}"
+        )
 
     # ✅ 增强：检查文件大小（但允许测试用极小文件，>=1 字节即可）
     file_size = model_path.stat().st_size
@@ -224,7 +249,9 @@ def validate_model_path(
 
 @handle_file_errors
 def backup_file(
-    file_path: Union[str, Path], backup_dir: Optional[Union[str, Path]] = None, suffix: str = ".bak"
+    file_path: Union[str, Path],
+    backup_dir: Optional[Union[str, Path]] = None,
+    suffix: str = ".bak",
 ) -> Optional[Path]:
     """
     备份文件（增强版：新增功能）
@@ -255,7 +282,9 @@ def backup_file(
             from datetime import datetime
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_path = backup_dir / f"{file_path.stem}_{timestamp}{suffix}{file_path.suffix}"
+            backup_path = (
+                backup_dir / f"{file_path.stem}_{timestamp}{suffix}{file_path.suffix}"
+            )
 
         import shutil
 
@@ -264,14 +293,16 @@ def backup_file(
         _file_stats["successful_backups"] += 1
         return backup_path
 
-    except Exception as e:
+    except Exception:
         _file_stats["total_backups"] += 1
         _file_stats["failed_backups"] += 1
         return None
 
 
 def batch_backup_files(
-    file_paths: List[Union[str, Path]], backup_dir: Optional[Union[str, Path]] = None, suffix: str = ".bak"
+    file_paths: List[Union[str, Path]],
+    backup_dir: Optional[Union[str, Path]] = None,
+    suffix: str = ".bak",
 ) -> Dict[str, Optional[Path]]:
     """
     批量备份文件（增强版：新增功能）
@@ -311,7 +342,9 @@ def _check_model_integrity(model_path: Path) -> Tuple[bool, str]:
             try:
                 from yolov8.utils.security import safe_torch_load
 
-                checkpoint = safe_torch_load(model_path, map_location="cpu", weights_only=False)
+                checkpoint = safe_torch_load(
+                    model_path, map_location="cpu", weights_only=False
+                )
 
                 # 检查基本结构
                 if not isinstance(checkpoint, dict):
@@ -351,7 +384,9 @@ def _check_model_integrity(model_path: Path) -> Tuple[bool, str]:
         return False, f"完整性检查异常: {e}"
 
 
-def safe_copy_file(src: Union[str, Path], dst: Union[str, Path], overwrite: bool = False) -> bool:
+def safe_copy_file(
+    src: Union[str, Path], dst: Union[str, Path], overwrite: bool = False
+) -> bool:
     """
     安全复制文件（带重试机制）
 
@@ -400,55 +435,57 @@ def safe_copy_file(src: Union[str, Path], dst: Union[str, Path], overwrite: bool
 
 @handle_file_errors
 def atomic_write(
-    file_path: Union[str, Path], content: Union[str, bytes], mode: str = "w", encoding: str = "utf-8"
+    file_path: Union[str, Path],
+    content: Union[str, bytes],
+    mode: str = "w",
+    encoding: str = "utf-8",
+    *,
+    filesystem_retry_settings: FilesystemRetrySettings | None = None,
 ) -> bool:
     """
     原子写入文件（极限鲁棒版）
     支持跨文件系统分区的原子性保证
     """
     import tempfile
-    import shutil
-
     file_path = Path(file_path).resolve()
     file_path.parent.mkdir(parents=True, exist_ok=True)
     _increment_stat("total_atomic_writes")
 
     # 在同级目录下创建临时文件（确保在同一个挂载点,从而实现原子重命名）
-    fd, temp_path = tempfile.mkstemp(dir=str(file_path.parent), prefix=".tmp_", suffix=".tmp")
+    fd, temp_path = tempfile.mkstemp(
+        dir=str(file_path.parent), prefix=".tmp_", suffix=".tmp"
+    )
     os.close(fd)
     temp_path = Path(temp_path)
 
     try:
         if mode == "wb" or isinstance(content, bytes):
             with open(temp_path, "wb") as f:
-                f.write(content if isinstance(content, bytes) else content.encode(encoding))
+                f.write(
+                    content if isinstance(content, bytes) else content.encode(encoding)
+                )
         else:
             with open(temp_path, mode, encoding=encoding) as f:
                 f.write(content)
 
-        # 原子性替换 (在 Unix 上是原子的，Windows 上若目标已存在则需要特殊处理)
-        if os.name == 'nt' and file_path.exists():
-            # Windows 不允许直接 replace 正在被占用的文件，且 replace 行为略有差异
-            # 使用特定技巧：先 move 再 replace
-            backup_path = file_path.with_suffix(file_path.suffix + ".old")
-            try:
-                if backup_path.exists(): backup_path.unlink()
-                file_path.rename(backup_path)
-                temp_path.rename(file_path)
-                backup_path.unlink()
-            except Exception:
-                # 最后的兜底：强制拷贝
-                shutil.move(str(temp_path), str(file_path))
-        else:
-            temp_path.replace(file_path)
-            
+        retry_filesystem_access_error(
+            lambda: temp_path.replace(file_path),
+            filesystem_retry_settings or FilesystemRetrySettings(1, 0),
+        )
+
         _increment_stat("successful_atomic_writes")
         return True
     except Exception as e:
         logger.error(f"原子写入失败 {file_path}: {e}")
         if temp_path.exists():
-            try: temp_path.unlink()
-            except Exception: pass
+            try:
+                temp_path.unlink()
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Failed to remove temporary atomic-write file %s: %s",
+                    temp_path,
+                    cleanup_exc,
+                )
         _increment_stat("failed_atomic_writes")
         return False
 
@@ -482,7 +519,9 @@ def get_statistics() -> Dict[str, Any]:
         "successful_copies": _file_stats["successful_copies"],
         "failed_copies": _file_stats["failed_copies"],
         "copy_success_rate": (
-            _file_stats["successful_copies"] / _file_stats["total_copies"] if _file_stats["total_copies"] > 0 else 0.0
+            _file_stats["successful_copies"] / _file_stats["total_copies"]
+            if _file_stats["total_copies"] > 0
+            else 0.0
         ),
         "successful_atomic_writes": _file_stats["successful_atomic_writes"],
         "failed_atomic_writes": _file_stats["failed_atomic_writes"],
@@ -517,7 +556,9 @@ def reset_statistics():
 
 
 def validate_file_integrity(
-    file_path: Union[str, Path], expected_size: Optional[int] = None, checksum: Optional[str] = None
+    file_path: Union[str, Path],
+    expected_size: Optional[int] = None,
+    checksum: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """
     验证文件完整性（增强版：新增功能）
@@ -525,7 +566,7 @@ def validate_file_integrity(
     Args:
         file_path: 文件路径
         expected_size: 期望的文件大小（字节）
-        checksum: 期望的校验和（MD5）
+        checksum: 期望的十六进制校验和（按长度识别算法）
 
     Returns:
         (是否完整, 错误消息)
@@ -539,15 +580,24 @@ def validate_file_integrity(
     if expected_size is not None:
         actual_size = file_path.stat().st_size
         if actual_size != expected_size:
-            return False, f"文件大小不匹配: 期望 {expected_size} 字节，实际 {actual_size} 字节"
+            return (
+                False,
+                f"文件大小不匹配: 期望 {expected_size} 字节，实际 {actual_size} 字节",
+            )
 
     # 检查校验和
     if checksum is not None:
-        import hashlib
-
-        with open(file_path, "rb") as f:
-            file_hash = hashlib.md5(f.read()).hexdigest()
-        if file_hash != checksum:
+        try:
+            expected_checksum = str(checksum).strip().lower()
+            algorithm = infer_digest_algorithm(expected_checksum)
+            file_hash = hash_file(
+                file_path,
+                algorithm,
+                used_for_security=algorithm in SECURE_HASH_ALGORITHMS,
+            )
+        except ValueError as exc:
+            return False, f"校验和格式无效: {exc}"
+        if not hmac.compare_digest(file_hash, expected_checksum):
             return False, f"文件校验和不匹配: 期望 {checksum}，实际 {file_hash}"
 
     return True, ""

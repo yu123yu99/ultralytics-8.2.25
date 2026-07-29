@@ -36,15 +36,15 @@ class EcosystemPredictAdapterBase:
         try:
             import cv2
             import numpy as np
-
-            if isinstance(source, np.ndarray):
-                temp_dir = Path(tempfile.gettempdir()) / "yolov8_ecosystem_track_frames"
-                temp_dir.mkdir(parents=True, exist_ok=True)
-                temp_path = temp_dir / f"{uuid4().hex}.jpg"
-                cv2.imwrite(str(temp_path), source)
-                return str(temp_path)
-        except Exception:
-            pass
+        except ImportError as exc:
+            raise RuntimeError("Video frame conversion requires OpenCV and NumPy") from exc
+        if isinstance(source, np.ndarray):
+            temp_dir = Path(tempfile.gettempdir()) / "yolov8_ecosystem_track_frames"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            temp_path = temp_dir / f"{uuid4().hex}.jpg"
+            if not cv2.imwrite(str(temp_path), source):
+                raise OSError(f"Failed to write temporary prediction frame: {temp_path}")
+            return str(temp_path)
         raise RuntimeError("外部生态统一跟踪桥当前仅支持图片、图片列表或视频帧矩阵输入。")
 
     def _assign_track_ids(self, result: Any, *, persist: bool) -> None:
@@ -154,6 +154,8 @@ class EcosystemPredictAdapterBase:
             imgsz=imgsz,
             half=half,
             device=device,
+            run_name=str(_.get("run_name") or ""),
+            project_dir=str(_.get("project_dir") or ""),
             on_line=_forward if verbose else None,
         )
         return result.output_path

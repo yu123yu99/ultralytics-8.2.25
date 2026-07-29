@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Union, List, Dict, Tuple, Any
 from yolov8.utils.common.env_config import ConfigManager
+from yolov8.utils.common.runtime_paths import get_runtime_root, resolve_runtime_path
 
 logger = logging.getLogger(__name__)
 
@@ -89,14 +90,7 @@ class PathHelper:
             config: 配置管理器实例
         """
         self.config = config
-        # ✅ 锚点寻址 V5.0 (抗干扰版)
-        import os
-        # 使用 os.path.abspath 代替 Path.resolve() 以避免某些 Windows 环境下的符号链接死循环或权限异常
-        current_file = os.path.abspath(__file__)
-        # utils/common/path.py -> yolov8/utils/common -> yolov8/ -> project_root/
-        self.base_dir = Path(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_file)))))
-        
-        # 记录实际的项目根目录，用于路径验证
+        self.base_dir = get_runtime_root()
         self.project_root = self.base_dir
 
     def _resolve_path(self, path: Union[str, Path], create: bool = True) -> Path:
@@ -224,7 +218,7 @@ class PathHelper:
         Returns:
             解析后的路径对象
         """
-        return self._resolve_path(model_path)
+        return resolve_runtime_path(model_path, runtime_root=self.base_dir)
 
     def resolve_output_path(self, output_path: Union[str, Path], create: bool = False) -> Path:
         """
@@ -279,12 +273,13 @@ class PathHelper:
         """
         # ✅ 统一配置键名：优先使用新的路径配置格式 model.paths.*
         paths = self.config.get("model.paths", {})
-        if model_type in paths and paths[model_type]:
-            configured_path = self._resolve_path(paths[model_type])
+        model_path = paths.get(model_type)
+        if model_path:
+            configured_path = self.resolve_model_path(model_path)
             # ✅ 增强：如果配置的路径不存在，尝试在模型文件夹中查找
             if not configured_path.exists():
                 model_dir = self.get_model_dir()
-                model_file_in_dir = model_dir / Path(paths[model_type]).name
+                model_file_in_dir = model_dir / Path(model_path).name
                 if model_file_in_dir.exists():
                     return model_file_in_dir
             return configured_path
@@ -299,8 +294,8 @@ class PathHelper:
             "edge": "edge_model_path",
         }
 
-        if model_type in old_config_map:
-            old_key = old_config_map[model_type]
+        old_key = old_config_map.get(model_type)
+        if old_key is not None:
             old_path = self.config.get(old_key)
             if old_path:
                 # 发出警告，提示使用新格式
@@ -313,7 +308,7 @@ class PathHelper:
                     DeprecationWarning,
                     stacklevel=2,
                 )
-                configured_path = self._resolve_path(old_path)
+                configured_path = self.resolve_model_path(old_path)
                 # ✅ 增强：如果配置的路径不存在，尝试在模型文件夹中查找
                 if not configured_path.exists():
                     model_dir = self.get_model_dir()
@@ -361,7 +356,7 @@ class PathHelper:
             return model_file_in_dir
 
         # 否则使用配置的路径（可能是相对路径或绝对路径）
-        return self._resolve_path(model_name)
+        return self.resolve_model_path(model_name)
 
     def get_backup_model_path(self) -> Path:
         """获取备份模型路径"""
@@ -824,7 +819,7 @@ class PathHelper:
         if not file_path.exists() or not file_path.is_file():
             return ""
 
-        hash_md5 = hashlib.md5()
+        hash_md5 = hashlib.md5(usedforsecurity=False)
         with open(file_path, "rb") as handle:
             for chunk in iter(lambda: handle.read(4096), b""):
                 hash_md5.update(chunk)

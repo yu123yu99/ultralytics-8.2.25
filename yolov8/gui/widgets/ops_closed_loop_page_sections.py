@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTextEdit,
     QVBoxLayout,
-    QWidget,
 )
 
 from yolov8.gui.widgets.yolo_support_panel import create_yolo_support_panel

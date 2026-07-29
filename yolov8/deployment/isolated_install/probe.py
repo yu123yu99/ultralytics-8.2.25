@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 from importlib.metadata import distribution
 import json
+import os
 from pathlib import Path
 import threading
 import time
 import traceback
 from typing import Any
+from uuid import uuid4
 
 import psutil
 
@@ -18,10 +20,13 @@ from yolov8.deployment.isolated_install.models import IsolatedInstallSettings
 
 _DISTRIBUTION_NAME = "yolov8-industrial"
 _GUI_ENTRYPOINT_GROUP = "gui_scripts"
+_EMERGENCY_REPORT_MAX_BYTES = 1_048_576
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Probe an isolated YOLOv8 Industrial wheel installation")
+    parser = argparse.ArgumentParser(
+        description="Probe an isolated YOLOv8 Industrial wheel installation"
+    )
     parser.add_argument("--report", type=Path, required=True)
     return parser
 
@@ -41,6 +46,42 @@ def _gui_entrypoints() -> tuple[tuple[str, str], ...]:
             if entry.group == _GUI_ENTRYPOINT_GROUP
         )
     )
+
+
+def _running_child_pids() -> tuple[int, ...]:
+    child_pids = []
+    try:
+        children = psutil.Process().children(recursive=True)
+    except (psutil.Error, OSError):
+        return ()
+    for child in children:
+        try:
+            if child.is_running():
+                child_pids.append(child.pid)
+        except (psutil.Error, OSError):
+            continue
+    return tuple(child_pids)
+
+
+def _write_report_atomic(report_path: Path, payload: bytes) -> None:
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    staging = report_path.with_name(f".{report_path.name}.staging-{uuid4().hex}")
+    descriptor = os.open(
+        staging,
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+        0o600,
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            descriptor = -1
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staging, report_path)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        staging.unlink(missing_ok=True)
 
 
 def run_probe(settings: IsolatedInstallSettings) -> dict[str, Any]:
@@ -64,7 +105,9 @@ def run_probe(settings: IsolatedInstallSettings) -> dict[str, Any]:
     try:
         config = GUIConfigManager()
         payload["config_theme"] = str(config.get("gui.theme", ""))
-        payload["stylesheet_characters"] = len(load_stylesheet(settings.stylesheet_name))
+        payload["stylesheet_characters"] = len(
+            load_stylesheet(settings.stylesheet_name)
+        )
 
         window = MainWindow()
         window.show()
@@ -87,9 +130,15 @@ def run_probe(settings: IsolatedInstallSettings) -> dict[str, Any]:
                 getattr(project_health, "_simulation_profile_source_required", False)
             )
             payload["simulation_acceptance_state"] = (
-                "ready" if profile is not None else "source_required" if source_required else "error"
+                "ready"
+                if profile is not None
+                else "source_required"
+                if source_required
+                else "error"
             )
-            payload["simulation_acceptance_message"] = project_health._simulation_summary_lbl.text()
+            payload["simulation_acceptance_message"] = (
+                project_health._simulation_summary_lbl.text()
+            )
 
         window.close()
         _pump_events(app, settings)
@@ -99,9 +148,7 @@ def run_probe(settings: IsolatedInstallSettings) -> dict[str, Any]:
             for thread in threading.enumerate()
             if thread is not threading.main_thread() and not thread.daemon
         )
-        payload["child_processes_after_close"] = tuple(
-            child.pid for child in psutil.Process().children(recursive=True) if child.is_running()
-        )
+        payload["child_processes_after_close"] = _running_child_pids()
         payload["successful"] = True
     finally:
         if window is not None and window.isVisible():
@@ -114,15 +161,36 @@ def run_probe(settings: IsolatedInstallSettings) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     payload: dict[str, Any]
+    settings = None
     try:
-        payload = run_probe(IsolatedInstallSettings.from_config())
+        settings = IsolatedInstallSettings.from_config()
+        payload = run_probe(settings)
     except Exception:
         payload = {
             "successful": False,
             "errors": [traceback.format_exc()],
         }
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    maximum_bytes = (
+        settings.max_report_bytes
+        if settings is not None
+        else _EMERGENCY_REPORT_MAX_BYTES
+    )
+    serialized = json.dumps(
+        payload,
+        ensure_ascii=False,
+        indent=2,
+    ).encode("utf-8")
+    if len(serialized) > maximum_bytes:
+        payload = {
+            "successful": False,
+            "errors": ["probe report exceeded configured size limit"],
+        }
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=2,
+        ).encode("utf-8")
+    _write_report_atomic(args.report, serialized)
     return 0 if payload.get("successful") else 1
 
 

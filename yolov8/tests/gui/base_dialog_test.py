@@ -29,7 +29,7 @@ class BaseDialogTest:
     def test_dialog_import(self):
         """测试对话框可以导入"""
         if self.dialog_class is None:
-            pytest.skip(f"未设置dialog_class")
+            pytest.skip("未设置dialog_class")
         
         assert self.dialog_class is not None
         assert hasattr(self.dialog_class, '__init__')

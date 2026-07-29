@@ -63,6 +63,7 @@ def config_values(**overrides: object) -> dict[str, object]:
         "workflow_reporter.notification_channels": ["wxwork", "smtp"],
         "workflow_reporter.notification_force": False,
         "workflow_reporter.notification_rule_id": "workflow_daily_report",
+        "workflow_reporter.delivery_state_suffix": ".delivery.json",
     }
     values.update(overrides)
     return values
@@ -97,6 +98,8 @@ def test_canonical_configs_share_workflow_reporter_contract() -> None:
         ("workflow_reporter.notification_channels", [""]),
         ("workflow_reporter.notification_force", 1),
         ("workflow_reporter.notification_rule_id", ""),
+        ("workflow_reporter.delivery_state_suffix", ""),
+        ("workflow_reporter.delivery_state_suffix", "../delivery.json"),
     ],
 )
 def test_settings_reject_invalid_values(key: str, value: object) -> None:
@@ -198,18 +201,23 @@ def test_report_submits_notification_hub_with_configured_contract(tmp_path: Path
     )
     path = reporter.generate_daily_report(str(audit_log))
     assert path is not None
-    assert reporter.get_last_delivery_state()["notification_submitted"] is True
-    assert hub.calls == [
-        {
-            "rule_id": "workflow_daily_report",
-            "force": True,
-            "channels": ("wxwork", "smtp"),
-            "rule_name": "每日运营洞察报告",
-            "triggered_at": "2026-07-17",
-            "matched_classes": "事件 1 / 严重告警 0",
-            "clip_path": str(Path(path).resolve()),
-        }
-    ]
+    state = reporter.get_last_delivery_state()
+    assert state["notification_submitted"] is True
+    assert state["notification_pending"] is True
+    assert len(hub.calls) == 1
+    call = dict(hub.calls[0])
+    assert callable(call.pop("on_complete"))
+    assert call == {
+        "rule_id": "workflow_daily_report",
+        "force": True,
+        "channels": ("wxwork", "smtp"),
+        "rule_name": "每日运营洞察报告",
+        "triggered_at": "2026-07-17",
+        "matched_classes": "事件 1 / 严重告警 0",
+        "clip_path": str(Path(path).resolve()),
+    }
+    sidecar = Path(str(path) + ".delivery.json")
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["notification_pending"] is True
     text = Path(path).read_text(encoding="utf-8")
     assert "当日未记录严重告警" in text
     assert "当日未触发 VLM 分析" in text
@@ -289,3 +297,46 @@ def test_notification_disabled_false_rejected_and_exception_paths(tmp_path: Path
 def test_reporter_rejects_invalid_explicit_output_directory() -> None:
     with pytest.raises(ValueError, match="output_dir"):
         WorkflowReporter(output_dir="", cfg=FlatConfig(config_values()))
+
+
+def test_reporter_isolates_late_callbacks_by_report_and_attempt(tmp_path: Path) -> None:
+    hub = FakeHub()
+    reporter = WorkflowReporter(
+        output_dir=str(tmp_path),
+        cfg=FlatConfig(
+            config_values(
+                **{"workflow_reporter.notification_enabled": True}
+            )
+        ),
+        notification_hub=hub,
+    )
+    report_a = tmp_path / "a.md"
+    report_b = tmp_path / "b.md"
+    report_a.write_text("a", encoding="utf-8")
+    report_b.write_text("b", encoding="utf-8")
+
+    reporter._push_to_notifiers(report_a, {"day": "2026-07-20"})
+    reporter._push_to_notifiers(report_b, {"day": "2026-07-21"})
+    report_b_attempt = reporter.get_last_delivery_state()[
+        "notification_attempt_id"
+    ]
+    hub.calls[0]["on_complete"]({"wxwork": False})
+
+    latest = reporter.get_last_delivery_state()
+    sidecar_a = json.loads(
+        Path(str(report_a) + ".delivery.json").read_text(encoding="utf-8")
+    )
+    assert latest["summary"] == {"day": "2026-07-21"}
+    assert latest["notification_pending"] is True
+    assert latest["notification_attempt_id"] == report_b_attempt
+    assert sidecar_a["summary"] == {"day": "2026-07-20"}
+    assert sidecar_a["notification_error"]
+
+    reporter._push_to_notifiers(report_b, {"day": "2026-07-21"})
+    hub.calls[2]["on_complete"]({"wxwork": True})
+    hub.calls[1]["on_complete"]({"wxwork": False})
+    sidecar_b = json.loads(
+        Path(str(report_b) + ".delivery.json").read_text(encoding="utf-8")
+    )
+    assert sidecar_b["notification_sent"] is True
+    assert reporter.get_last_delivery_state()["notification_sent"] is True

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 
 from yolov8.gui.widgets.model_library_page_workers import EcosystemCapabilitySmokeThread
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.ui_components import batch_table_update
 from yolov8.utils.yolo_ecosystem_capability_smoke import (
     EcosystemCapabilitySmokeResult,
     run_all_ecosystem_capability_smokes,
@@ -43,25 +44,31 @@ class ModelLibrarySupportMixin:
             "ab_test",
             "release",
         ]
-        table.setRowCount(len(profiles))
-        for row, profile in enumerate(profiles):
-            values = [profile.version, profile.task_label]
-            values.extend("支持" if profile.capability_enabled(name) else "灰置" for name in capability_names)
-            primary_reason = ""
-            for name in capability_names:
-                if not profile.capability_enabled(name):
-                    primary_reason = profile.capability_reason(name)
-                    if primary_reason:
-                        break
-            if not primary_reason and profile.notes:
-                primary_reason = profile.notes[0]
-            values.append(primary_reason)
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(str(value))
-                if 2 <= col <= 10:
-                    enabled = values[col] == "支持"
-                    item.setForeground(QColor("#10B981" if enabled else "#F59E0B"))
-                table.setItem(row, col, item)
+        with batch_table_update(table):
+            table.setRowCount(len(profiles))
+            for row, profile in enumerate(profiles):
+                values = [profile.version, profile.task_label]
+                values.extend(
+                    "支持" if profile.capability_enabled(name) else "灰置"
+                    for name in capability_names
+                )
+                primary_reason = ""
+                for name in capability_names:
+                    if not profile.capability_enabled(name):
+                        primary_reason = profile.capability_reason(name)
+                        if primary_reason:
+                            break
+                if not primary_reason and profile.notes:
+                    primary_reason = profile.notes[0]
+                values.append(primary_reason)
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    if 2 <= col <= 10:
+                        enabled = value == "支持"
+                        item.setForeground(
+                            QColor("#10B981" if enabled else "#F59E0B")
+                        )
+                    table.setItem(row, col, item)
 
         if summary is not None:
             enabled_count = sum(

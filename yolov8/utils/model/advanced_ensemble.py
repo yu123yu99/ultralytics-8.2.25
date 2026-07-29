@@ -167,7 +167,11 @@ class AdvancedEnsemble:
     def _load_models(self) -> dict[str, Any]:
         loaded: dict[str, Any] = {}
         try:
-            for model_id, model_path in zip(self._model_ids, self.model_paths):
+            for model_id, model_path in zip(
+                self._model_ids,
+                self.model_paths,
+                strict=True,
+            ):
                 model = self._model_loader(model_path)
                 if model is None:
                     raise ValueError(f"Model loader returned None for {model_path}")
@@ -324,9 +328,9 @@ class AdvancedEnsemble:
             scores = np.empty((0,), dtype=np.float32)
             classes = np.empty((0,), dtype=np.int64)
         else:
-            boxes = _to_numpy(getattr(result_boxes, "xyxy"))
-            scores = _to_numpy(getattr(result_boxes, "conf"))
-            classes = _to_numpy(getattr(result_boxes, "cls"))
+            boxes = _to_numpy(result_boxes.xyxy)
+            scores = _to_numpy(result_boxes.conf)
+            classes = _to_numpy(result_boxes.cls)
         confidence = float(np.mean(scores)) if len(scores) else 0.0
         return validate_prediction(
             ModelPrediction(
@@ -733,7 +737,9 @@ class AdvancedEnsemble:
                 raise FileNotFoundError(
                     f"Validation label file does not exist: {label_path}"
                 )
-        pairs = list(zip(image_paths, label_paths))[: self.settings.learning_max_images]
+        pairs = list(zip(image_paths, label_paths, strict=True))[
+            : self.settings.learning_max_images
+        ]
         params = self._prediction_params(
             conf=self.settings.learning_confidence_threshold,
             iou=None,

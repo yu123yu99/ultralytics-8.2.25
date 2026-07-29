@@ -35,7 +35,7 @@ class GeminiBackend:
 
     def analyze_image(self, image_path: str, prompt: str) -> str:
         request = VLMRequest(prompt=prompt)
-        setattr(request, "image_path", image_path)
+        request.image_path = image_path
         response = self.query(request)
         if response.success:
             return response.raw_text
@@ -66,7 +66,7 @@ class GeminiBackend:
                 frame_rgb = cv2.cvtColor(request.frame, cv2.COLOR_BGR2RGB)
                 pil_img = PIL.Image.fromarray(frame_rgb)
                 contents.append(pil_img)
-            elif hasattr(request, "image_path") and getattr(request, "image_path", None):
+            elif request.image_path:
                 # 兼容 image_path
                 pil_img = PIL.Image.open(request.image_path)
                 contents.append(pil_img)

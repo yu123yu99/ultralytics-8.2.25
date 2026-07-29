@@ -3,8 +3,13 @@ import sys
 
 import numpy as np
 import cv2
+import pytest
 
-from yolov8.data.data_flywheel import DataFlywheel, FlywheelReport
+from yolov8.data.data_flywheel import (
+    DataFlywheel,
+    FlywheelCancelledError,
+    FlywheelReport,
+)
 
 
 def test_data_flywheel_blocks_sample_when_quality_validator_raises(monkeypatch, tmp_path):
@@ -40,3 +45,38 @@ def test_data_flywheel_blocks_sample_when_quality_validator_raises(monkeypatch, 
     assert report.errors
     assert not (output_dir / "images" / image_path.name).exists()
     assert not (output_dir / "labels" / label_path.name).exists()
+
+
+def test_data_flywheel_cancellation_stops_before_next_stage(
+    monkeypatch,
+    tmp_path,
+):
+    flywheel = DataFlywheel(cfg=None)
+    flywheel._report_dir = tmp_path / "reports"
+    state = {"stop": False}
+    called_stages: list[str] = []
+    announced_steps: list[int] = []
+
+    def mine(*_args, **_kwargs):
+        called_stages.append("mine")
+        state["stop"] = True
+        return ["sample.jpg"]
+
+    def label(*_args, **_kwargs):
+        called_stages.append("label")
+        return []
+
+    monkeypatch.setattr(flywheel, "_step1_mine", mine)
+    monkeypatch.setattr(flywheel, "_step2_label_and_verify", label)
+
+    with pytest.raises(FlywheelCancelledError, match="已取消"):
+        flywheel.run_cycle(
+            "candidates",
+            "output",
+            should_cancel=lambda: state["stop"],
+            on_step=announced_steps.append,
+        )
+
+    assert called_stages == ["mine"]
+    assert announced_steps == [0]
+    assert not (tmp_path / "reports").exists()

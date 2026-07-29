@@ -44,6 +44,7 @@ class _SmokeConfig:
             "multi_camera.iou_threshold": 0.45,
             "multi_camera.frame_skip": 0,
             "multi_camera.startup_timeout_sec": 30.0,
+            "multi_camera.startup_manager_grace_sec": 10.0,
             "multi_camera.idle_wait_sec": 0.01,
             "multi_camera.stats_interval_sec": 0.25,
             "multi_camera.online_frame_age_sec": 1.0,
@@ -66,6 +67,11 @@ class _SmokeConfig:
             "inference.rtsp_backoff_max_sec": 1.0,
             "inference.rtsp_reconnect_jitter_ratio": 0.0,
             "inference.rtsp_reconnect_check_interval_sec": 0.1,
+            "inference.rtsp_startup_timeout_sec": 25.0,
+            "inference.rtsp_reconnect_startup_timeout_sec": 25.0,
+            "inference.rtsp_reconnect_probe_enabled": True,
+            "inference.rtsp_reconnect_probe_timeout_sec": 0.25,
+            "inference.rtsp_reconnect_probe_retry_sec": 0.5,
         }
 
     def get(self, key, default=None):

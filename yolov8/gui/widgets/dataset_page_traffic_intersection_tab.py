@@ -224,9 +224,9 @@ def _traffic_refresh_sources(self) -> None:
 
     rows: dict[str, dict[str, Any]] = {}
     for row_index, (source_name, source_payload) in enumerate(dict(payload.get("sources", {}) or {}).items(), start=1):
-        source_payload = dict(source_payload or {})
-        enabled = bool(source_payload.get("enabled", True))
-        root_text = str(source_payload.get("root", "") or "")
+        normalized_source_payload = dict(source_payload or {})
+        enabled = bool(normalized_source_payload.get("enabled", True))
+        root_text = str(normalized_source_payload.get("root", "") or "")
 
         enabled_box = QCheckBox(grid.parentWidget())
         enabled_box.setChecked(enabled)
@@ -256,7 +256,7 @@ def _traffic_refresh_sources(self) -> None:
             "enabled": enabled_box,
             "path": path_edit,
             "status": status_label,
-            "payload": source_payload,
+            "payload": normalized_source_payload,
         }
 
     self._traffic_source_rows = rows

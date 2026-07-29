@@ -31,6 +31,8 @@ def _settings_values():
         f"{prefix}.terminate_timeout_seconds": 1,
         f"{prefix}.output_max_chars": 500,
         f"{prefix}.minimum_stylesheet_characters": 100,
+        f"{prefix}.max_wheel_bytes": 1024 * 1024,
+        f"{prefix}.max_report_bytes": 1024 * 1024,
         f"{prefix}.stylesheet_name": "command_center",
         f"{prefix}.qt_platform": "offscreen",
         f"{prefix}.site_packages_directory": "site-packages",
@@ -53,10 +55,22 @@ def settings():
 
 
 def _passing_report(expected_root: Path) -> IsolatedInstallReport:
+    package_file = expected_root / "yolov8" / "__init__.py"
+    probe_file = (
+        expected_root
+        / "yolov8"
+        / "deployment"
+        / "isolated_install"
+        / "probe.py"
+    )
+    package_file.parent.mkdir(parents=True, exist_ok=True)
+    probe_file.parent.mkdir(parents=True, exist_ok=True)
+    package_file.write_text("# package\n", encoding="utf-8")
+    probe_file.write_text("# probe\n", encoding="utf-8")
     return IsolatedInstallReport(
         successful=True,
-        package_file=str(expected_root / "yolov8" / "__init__.py"),
-        probe_file=str(expected_root / "yolov8" / "deployment" / "isolated_install" / "probe.py"),
+        package_file=str(package_file),
+        probe_file=str(probe_file),
         gui_entrypoints=(("yolov8-industrial", "yolov8.gui.main:main"),),
         stylesheet_characters=200,
         config_theme="dark",

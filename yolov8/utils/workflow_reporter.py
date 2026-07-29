@@ -13,6 +13,11 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from yolov8.apps.notification_delivery import (
+    NotificationDeliveryState,
+    dispatch_notification,
+    notification_attempt_sort_key,
+)
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.workflow_reporter_config import load_workflow_reporter_settings
 
@@ -43,6 +48,12 @@ class WorkflowReporter:
         self._write_lock = threading.Lock()
         self._last_summary: dict[str, Any] | None = None
         self._last_notification_submitted = False
+        self._last_notification_state = NotificationDeliveryState()
+        self._last_report_path: Path | None = None
+        self._notification_states_by_report: dict[
+            Path,
+            NotificationDeliveryState,
+        ] = {}
 
     @staticmethod
     def _normalize_payload(event: Mapping[str, Any]) -> dict[str, Any]:
@@ -57,11 +68,11 @@ class WorkflowReporter:
         events: list[dict[str, Any]] = []
         with Path(audit_log_path).open("r", encoding="utf-8") as stream:
             for line_no, line in enumerate(stream, start=1):
-                line = line.strip()
-                if not line:
+                stripped_line = line.strip()
+                if not stripped_line:
                     continue
                 try:
-                    event = json.loads(line)
+                    event = json.loads(stripped_line)
                 except json.JSONDecodeError as exc:
                     logger.warning("Skipping malformed audit log line %s: %s", line_no, exc)
                     continue
@@ -204,10 +215,9 @@ class WorkflowReporter:
 
         with self._write_lock:
             self._last_summary = deepcopy(summary)
+            self._last_report_path = report_path
         logger.info("Daily report generated: %s", report_path)
-        submitted = self._push_to_notifiers(report_path, summary)
-        with self._write_lock:
-            self._last_notification_submitted = submitted
+        self._push_to_notifiers(report_path, summary)
         return str(report_path)
 
     def _resolve_notification_hub(self) -> Any:
@@ -223,37 +233,111 @@ class WorkflowReporter:
         summary: Mapping[str, Any] | None = None,
     ) -> bool:
         """Submit the report through NotificationHub when notifications are enabled."""
-        if not self._settings.notification_enabled:
-            return False
         if not report_path.is_file():
             raise FileNotFoundError(f"workflow report does not exist: {report_path}")
+        report_path = report_path.resolve()
         summary = dict(summary or self._last_summary or {})
-        try:
-            submitted = bool(
-                self._resolve_notification_hub().send(
-                    rule_id=self._settings.notification_rule_id,
-                    force=self._settings.notification_force,
-                    channels=self._settings.notification_channels,
-                    rule_name="每日运营洞察报告",
-                    triggered_at=str(summary.get("day", self._today_provider().isoformat())),
-                    matched_classes=(
-                        f"事件 {summary.get('total_events', 0)} / 严重告警 {summary.get('critical_alerts', 0)}"
-                    ),
-                    clip_path=str(report_path.resolve()),
-                )
+        with self._write_lock:
+            self._last_summary = deepcopy(summary)
+            self._last_report_path = report_path
+        if not self._settings.notification_enabled:
+            self._set_notification_state(
+                report_path,
+                NotificationDeliveryState(),
+                summary=summary,
             )
-        except Exception as exc:
-            logger.error("Workflow report notification failed: %s", exc, exc_info=True)
             return False
-        if not submitted:
+        state = dispatch_notification(
+            message=str(report_path.resolve()),
+            notification_hub=self._notification_hub,
+            notification_hub_factory=self._resolve_notification_hub,
+            send_kwargs={
+                "rule_id": self._settings.notification_rule_id,
+                "force": self._settings.notification_force,
+                "channels": self._settings.notification_channels,
+                "rule_name": "每日运营洞察报告",
+                "triggered_at": str(
+                    summary.get("day", self._today_provider().isoformat())
+                ),
+                "matched_classes": (
+                    f"事件 {summary.get('total_events', 0)} / "
+                    f"严重告警 {summary.get('critical_alerts', 0)}"
+                ),
+                "clip_path": str(report_path.resolve()),
+            },
+            on_state_change=lambda value, report_summary=deepcopy(summary): self._set_notification_state(
+                report_path,
+                value,
+                summary=report_summary,
+            ),
+        )
+        if not state.dispatch_accepted:
             logger.warning("Workflow report notification was not submitted to any ready channel")
-        return submitted
+        return state.dispatch_accepted
+
+    def _set_notification_state(
+        self,
+        report_path: Path,
+        state: NotificationDeliveryState,
+        *,
+        summary: Mapping[str, Any] | None = None,
+    ) -> None:
+        with self._write_lock:
+            report_key = report_path.resolve()
+            current = self._notification_states_by_report.get(report_key)
+            if (
+                current is not None
+                and notification_attempt_sort_key(current.attempt_started_at)
+                > notification_attempt_sort_key(state.attempt_started_at)
+            ):
+                return
+            self._notification_states_by_report[report_key] = state
+            if (
+                self._last_report_path is not None
+                and self._last_report_path.resolve() == report_key
+            ):
+                self._last_notification_state = state
+                self._last_notification_submitted = state.dispatch_accepted
+            payload = {
+                "report_path": str(report_key),
+                "summary": deepcopy(dict(summary or {})),
+                "notification_submitted": state.dispatch_accepted,
+                "notification_pending": state.pending,
+                "notification_sent": state.sent,
+                "notification_channel_results": dict(state.channel_results),
+                "notification_error": state.error,
+                "notification_completed_at": state.completed_at,
+                "notification_attempt_id": state.attempt_id,
+                "notification_attempt_started_at": state.attempt_started_at,
+            }
+            state_path = report_path.with_name(
+                report_path.name + self._settings.delivery_state_suffix
+            )
+            try:
+                self._write_report(
+                    state_path,
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                )
+            except Exception as exc:
+                logger.error(
+                    "Workflow report delivery state persistence failed: %s",
+                    exc,
+                    exc_info=True,
+                )
 
     def get_last_delivery_state(self) -> dict[str, Any]:
         with self._write_lock:
+            state = self._last_notification_state
             return {
                 "summary": deepcopy(self._last_summary),
                 "notification_submitted": self._last_notification_submitted,
+                "notification_pending": state.pending,
+                "notification_sent": state.sent,
+                "notification_channel_results": dict(state.channel_results),
+                "notification_error": state.error,
+                "notification_completed_at": state.completed_at,
+                "notification_attempt_id": state.attempt_id,
+                "notification_attempt_started_at": state.attempt_started_at,
             }
 
 

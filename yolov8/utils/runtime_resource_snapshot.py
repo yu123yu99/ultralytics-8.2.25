@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import logging
 import time
 from typing import Any
+
+
+logger = logging.getLogger(__name__)
 
 
 def config_value(config: Any, key: str, default: Any) -> Any:
@@ -14,6 +18,7 @@ def config_value(config: Any, key: str, default: Any) -> Any:
 
             config = get_config_manager()
         except Exception:
+            logger.debug("Unable to initialize the configuration manager", exc_info=True)
             return default
     try:
         value = config.get(key, default)
@@ -21,8 +26,10 @@ def config_value(config: Any, key: str, default: Any) -> Any:
         try:
             value = config.get(key)
         except Exception:
+            logger.debug("Unable to read runtime setting %s", key, exc_info=True)
             return default
     except Exception:
+        logger.debug("Unable to read runtime setting %s", key, exc_info=True)
         return default
     return default if value is None else value
 
@@ -136,7 +143,7 @@ def collect_runtime_resource_snapshot(config: Any = None) -> RuntimeResourceSnap
                     "thermal_state": status.state.value,
                 })
     except Exception:
-        pass
+        logger.debug("Hardware watchdog telemetry is unavailable", exc_info=True)
 
     try:
         from yolov8.core.inference.inference_gateway import InferenceGateway
@@ -165,7 +172,7 @@ def collect_runtime_resource_snapshot(config: Any = None) -> RuntimeResourceSnap
                         pressure.get("gpu_memory_scope") or "unavailable"
                     )
     except Exception:
-        pass
+        logger.debug("Inference gateway pressure telemetry is unavailable", exc_info=True)
 
     if state["gpu_provider"] == "unavailable" or state["gpu_memory_pct"] is None:
         try:
@@ -194,7 +201,7 @@ def collect_runtime_resource_snapshot(config: Any = None) -> RuntimeResourceSnap
                     }
                 )
         except Exception:
-            pass
+            logger.debug("Direct GPU telemetry fallback failed", exc_info=True)
 
     state["gpu_available"] = state["gpu_provider"] != "unavailable"
     return RuntimeResourceSnapshot(**state)

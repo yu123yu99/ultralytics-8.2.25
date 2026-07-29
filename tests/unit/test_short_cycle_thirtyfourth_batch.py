@@ -84,20 +84,20 @@ def test_dataset_splitter_duplicate_stems_are_deterministic_and_warned(
         unmatched_labels,
     ) = splitter.load_and_match_files()
 
-    assert matched == [("frame", "frame.jpg", "frame.json")]
+    assert matched == [("frame", "frame.jpg", "frame.txt")]
     assert unmatched_images == ["orphan"]
     assert unmatched_labels == ["label_only"]
     assert any(
         "Duplicate image stem" in msg
         for msg in splitter.logger.warning_messages
     )
-    assert any(
+    assert not any(
         "Duplicate label stem" in msg
         for msg in splitter.logger.warning_messages
     )
 
 
-def test_dataset_splitter_copy_split_continues_after_file_failure(
+def test_dataset_splitter_copy_split_rolls_back_after_file_failure(
     tmp_path,
 ) -> None:
     from yolov8.data.splitter import DatasetSplitter
@@ -115,7 +115,7 @@ def test_dataset_splitter_copy_split_continues_after_file_failure(
 
     splitter = DatasetSplitter(str(images), str(labels), str(out))
     splitter.logger = TestLogger()
-    splitter.copy_split(
+    result = splitter.copy_split(
         [
             ("good", "good.jpg", "good.txt"),
             ("missing", "missing.jpg", "missing.txt"),
@@ -123,8 +123,8 @@ def test_dataset_splitter_copy_split_continues_after_file_failure(
         "train",
     )
 
-    assert (out / "train" / "images" / "good.jpg").read_bytes() == b"image"
-    assert (out / "train" / "labels" / "good.txt").exists()
+    assert result["success"] is False
+    assert not out.exists()
     assert any("missing" in msg for msg in splitter.logger.error_messages)
 
 

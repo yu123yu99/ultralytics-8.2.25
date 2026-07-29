@@ -118,7 +118,7 @@ def resolve_validation_image_samples(
             label_path=image_to_label_path(image_path),
             output_relative_path=output_path,
         )
-        for image_path, output_path in zip(images, output_paths)
+        for image_path, output_path in zip(images, output_paths, strict=True)
     ]
 
 

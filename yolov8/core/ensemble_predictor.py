@@ -47,7 +47,12 @@ def simple_box_fusion(
 
     selected: list[list[float]] = []
     used: set[int] = set()
-    for box, score, class_id in zip(kept_boxes, kept_scores, kept_classes):
+    for box, score, class_id in zip(
+        kept_boxes,
+        kept_scores,
+        kept_classes,
+        strict=True,
+    ):
         for index, row in enumerate(rows):
             if index in used:
                 continue
@@ -130,7 +135,10 @@ class EnsembleHybridPredictor:
                 "fusion_method": method,
             }
             for box, score, class_id in zip(
-                result["boxes"], result["scores"], result["classes"]
+                result["boxes"],
+                result["scores"],
+                result["classes"],
+                strict=True,
             )
         ]
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Compatibility facade for external YOLO ecosystem runtime bridges."""
+# Split bridge facades resolve testable runtime hooks from this module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 from pathlib import Path

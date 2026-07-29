@@ -11,10 +11,13 @@ Stereo Depth Estimation Module
 - 距离测量
 """
 
+import logging
+
 import cv2
 import numpy as np
 from typing import Tuple, Optional, Dict
-from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 class StereoDepthEstimator:
@@ -65,7 +68,8 @@ class StereoDepthEstimator:
                     value = self.config.get(key)
                 except TypeError:
                     value = self.config.get(key, None)
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Stereo config lookup failed for %s: %s", key, exc)
                     continue
                 if value is not None:
                     return value

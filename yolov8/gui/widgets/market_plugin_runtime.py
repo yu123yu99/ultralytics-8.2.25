@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import importlib
+import logging
 from typing import Any, Callable, Mapping
+
+
+logger = logging.getLogger(__name__)
 
 
 class PluginRuntimeError(RuntimeError):
@@ -101,8 +105,8 @@ class PluginRuntimeController:
         if callable(stop):
             try:
                 stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Plugin runtime cleanup failed: %s", exc)
 
 
 __all__ = ["PluginRuntimeController", "PluginRuntimeError", "RuntimeConfigOverlay"]

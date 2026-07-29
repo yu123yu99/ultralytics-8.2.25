@@ -8,6 +8,7 @@ import platform
 import socket
 from pathlib import Path
 
+from yolov8.utils.common.runtime_paths import resolve_runtime_path
 from yolov8.utils.health_check.check_models import (
     FIELD_CHECK_DEFAULT_PORTS,
     FIELD_CHECK_PORT_KEYS,
@@ -18,7 +19,11 @@ from yolov8.utils.health_check.check_models import (
     UNIFIED_MODEL_DIR,
     HealthCheckResult,
 )
-from yolov8.utils.health_check.config_checks import _get_nested, _load_yaml_file, find_missing_config_paths
+from yolov8.utils.health_check.config_checks import (
+    _get_nested,
+    _load_effective_health_config,
+    find_missing_config_paths,
+)
 from yolov8.core.stream_source_validator import (
     collect_configured_stream_targets,
     validate_configured_stream_sources,
@@ -64,9 +69,11 @@ def _check_field_camera() -> HealthCheckResult:
     return HealthCheckResult("摄像头", STATUS_OK, "默认摄像头 0 可以打开")
 
 def _check_configured_stream_sources(root: Path) -> HealthCheckResult:
-    cfg_path = root / "config.yaml"
     try:
-        config = _DictConfig(_load_yaml_file(cfg_path)) if cfg_path.exists() else _DictConfig({})
+        payload, _sources = _load_effective_health_config(root)
+        config = _DictConfig(payload)
+    except FileNotFoundError:
+        config = _DictConfig({})
     except Exception as exc:
         return HealthCheckResult(
             "真实流验证",
@@ -109,7 +116,7 @@ def _check_configured_stream_sources(root: Path) -> HealthCheckResult:
     return HealthCheckResult("真实流验证", STATUS_OK, detail)
 
 def _check_field_models(root: Path) -> HealthCheckResult:
-    weights_dir = root / UNIFIED_MODEL_DIR
+    weights_dir = resolve_runtime_path(UNIFIED_MODEL_DIR, runtime_root=root)
     if not weights_dir.exists():
         return HealthCheckResult(
             "模型文件",
@@ -147,16 +154,15 @@ def _check_field_models(root: Path) -> HealthCheckResult:
     )
 
 def _check_field_config(root: Path) -> HealthCheckResult:
-    cfg_path = root / "config.yaml"
-    if not cfg_path.exists():
+    try:
+        _load_effective_health_config(root)
+    except FileNotFoundError:
         return HealthCheckResult(
             "配置文件",
             STATUS_FAIL,
             "缺少 config.yaml，实机运行参数无法确认",
             "请从 config.example.yaml 复制生成 config.yaml，并根据本机路径补齐模型、数据集和推理参数。",
         )
-    try:
-        _load_yaml_file(cfg_path)
     except Exception as exc:
         return HealthCheckResult(
             "配置文件",
@@ -219,12 +225,11 @@ def _check_field_permissions(root: Path) -> HealthCheckResult:
 
 def _collect_field_ports(root: Path) -> list[int]:
     ports: list[int] = []
-    cfg_path = root / "config.yaml"
-    if cfg_path.exists():
-        try:
-            cfg = _load_yaml_file(cfg_path)
-        except Exception:
-            cfg = {}
+    try:
+        cfg, _sources = _load_effective_health_config(root)
+    except Exception:
+        cfg = {}
+    if cfg:
         for dotted_key in FIELD_CHECK_PORT_KEYS:
             raw_port = _get_nested(cfg, dotted_key)
             try:

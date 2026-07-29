@@ -2,10 +2,50 @@
 """System watchdog and online calibration tab for industrial safety."""
 
 from __future__ import annotations
-import urllib.request
-import urllib.error
 
-from yolov8.gui.widgets.industrial_safety_common import *  # noqa: F403
+import logging
+import urllib.error
+import urllib.request
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFormLayout,
+    QGroupBox,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QSpinBox,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
+from yolov8.gui.widgets.industrial_safety_common import (
+    _ACCENT,
+    _INDIGO,
+    _NEUTRAL,
+    _SUCCESS,
+    _WARN,
+    _apply_input,
+    _btn,
+    _dspin,
+    _set_status_role,
+    _stat_label,
+    _style_group,
+    _style_log,
+    _style_splitter,
+    _ts,
+)
+from yolov8.gui.widgets.responsive_layout import (
+    ResponsiveFlowLayout,
+    ResponsiveSplitter,
+)
+
+
+logger = logging.getLogger(__name__)
+
 
 class _SystemWatchdogTab(QWidget):
     """边缘容灾看门狗与相机在线自校准控制界面。"""
@@ -25,23 +65,22 @@ class _SystemWatchdogTab(QWidget):
 
         # ── 顶部：实时监测仪表盘 ──────────────────────────────────────────────
         dash_box = QGroupBox("容灾自愈与相机外参实时监测")
-        dash_box.setStyleSheet(_group_style())
-        dh = QHBoxLayout(dash_box)
-        dh.setSpacing(24)
+        _style_group(dash_box)
+        dh = ResponsiveFlowLayout(dash_box, horizontal_spacing=12, vertical_spacing=8)
 
-        self._stat_wd = _stat_label("看门狗守护状态", "已禁用", "", _TEXT_MUTED)
-        self._stat_cal = _stat_label("在线外参自校准", "静默中", "", _TEXT_MUTED)
-        self._stat_params = _stat_label("当前相机外参 (Pitch/Height)", "--", "", _CYAN)
+        self._stat_wd = _stat_label("看门狗守护状态", "已禁用", "", _NEUTRAL)
+        self._stat_cal = _stat_label("在线外参自校准", "静默中", "", _NEUTRAL)
+        self._stat_params = _stat_label(
+            "当前相机外参 (Pitch/Height)", "--", "", _ACCENT
+        )
 
         for w in [self._stat_wd, self._stat_cal, self._stat_params]:
             dh.addWidget(w)
-            dh.addWidget(_vline())
-        dh.addStretch()
         root.addWidget(dash_box)
 
         # ── 左右分栏 ────────────────────────────────────────────────────────
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setStyleSheet(f"QSplitter::handle {{ background: {_BORDER}; }}")
+        splitter = ResponsiveSplitter()
+        _style_splitter(splitter)
 
         # ── 左侧：配置面板 ───────────────────────────────────────────────────
         cfg_scroll = QWidget()
@@ -51,13 +90,12 @@ class _SystemWatchdogTab(QWidget):
 
         # 1. 看门狗配置 Box
         wd_box = QGroupBox("容灾看门狗守护配置")
-        wd_box.setStyleSheet(_group_style())
+        _style_group(wd_box)
         wd_form = QFormLayout(wd_box)
         wd_form.setSpacing(8)
 
         self._wd_enabled = QCheckBox("启用看门狗进程级守护")
-        self._wd_enabled.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 11px;")
-        
+
         self._wd_interval = _dspin(1.0, 300.0, 10.0, " 秒（检查周期）")
         self._wd_url = QLineEdit()
         self._wd_url.setPlaceholderText("http://127.0.0.1:8000/health")
@@ -70,7 +108,7 @@ class _SystemWatchdogTab(QWidget):
         _apply_input(self._wd_max_failures)
 
         self._wd_timeout = _dspin(0.5, 30.0, 5.0, " 秒（请求超时时间）")
-        
+
         self._wd_restart_cmd = QLineEdit()
         self._wd_restart_cmd.setPlaceholderText("留空则使用默认主解析器拉起")
         _apply_input(self._wd_restart_cmd)
@@ -86,12 +124,11 @@ class _SystemWatchdogTab(QWidget):
 
         # 2. 相机在线校准 Box
         cal_box = QGroupBox("相机在线自校准算子配置")
-        cal_box.setStyleSheet(_group_style())
+        _style_group(cal_box)
         cal_form = QFormLayout(cal_box)
         cal_form.setSpacing(8)
 
         self._cal_enabled = QCheckBox("启用相机在线自校准算子")
-        self._cal_enabled.setStyleSheet(f"color: {_TEXT_PRIMARY}; font-size: 11px;")
 
         self._cal_interval = QSpinBox()
         self._cal_interval.setRange(10, 10000)
@@ -112,9 +149,9 @@ class _SystemWatchdogTab(QWidget):
         cfg_layout.addWidget(cal_box)
 
         # 动作按钮
-        btn_layout = QHBoxLayout()
+        btn_layout = ResponsiveFlowLayout()
         self._btn_save = _btn("保存系统配置", _INDIGO)
-        self._btn_test_url = _btn("诊断健康 URL", _CYAN)
+        self._btn_test_url = _btn("诊断健康 URL", _ACCENT)
         self._btn_reset_cam = _btn("重置相机外参", _WARN)
 
         self._btn_save.clicked.connect(self._on_save)
@@ -124,21 +161,20 @@ class _SystemWatchdogTab(QWidget):
         btn_layout.addWidget(self._btn_save)
         btn_layout.addWidget(self._btn_test_url)
         btn_layout.addWidget(self._btn_reset_cam)
-        btn_layout.addStretch()
         cfg_layout.addLayout(btn_layout)
 
         splitter.addWidget(cfg_scroll)
 
         # ── 右侧：日志与事件输出 ─────────────────────────────────────────────
         log_box = QGroupBox("容灾守护与外参校准系统日志")
-        log_box.setStyleSheet(_group_style())
+        _style_group(log_box)
         ll = QVBoxLayout(log_box)
-        
+
         self._log_edit = QTextEdit()
         self._log_edit.setReadOnly(True)
-        self._log_edit.setStyleSheet(_log_style())
-        
-        clear_btn = _btn("清空日志", _TEXT_DIM)
+        _style_log(self._log_edit)
+
+        clear_btn = _btn("清空日志", _NEUTRAL)
         clear_btn.clicked.connect(self._log_edit.clear)
 
         ll.addWidget(self._log_edit, 1)
@@ -152,20 +188,35 @@ class _SystemWatchdogTab(QWidget):
     def _load_settings(self):
         try:
             from yolov8.utils.common.env_config import get_config_manager
+
             cm = get_config_manager()
             self._wd_enabled.setChecked(bool(cm.get("watchdog.enabled", False)))
-            self._wd_interval.setValue(float(cm.get("watchdog.check_interval_sec", 10.0)))
-            self._wd_url.setText(str(cm.get("watchdog.health_url", "http://127.0.0.1:8000/health")))
+            self._wd_interval.setValue(
+                float(cm.get("watchdog.check_interval_sec", 10.0))
+            )
+            self._wd_url.setText(
+                str(cm.get("watchdog.health_url", "http://127.0.0.1:8000/health"))
+            )
             self._wd_max_failures.setValue(int(cm.get("watchdog.max_failures", 3)))
             self._wd_timeout.setValue(float(cm.get("watchdog.timeout_sec", 5.0)))
             self._wd_restart_cmd.setText(str(cm.get("watchdog.restart_command", "")))
 
-            self._cal_enabled.setChecked(bool(cm.get("online_calibration.enabled", False)))
-            self._cal_interval.setValue(int(cm.get("online_calibration.calibration_interval_frames", 100)))
-            self._cal_min_depth.setValue(float(cm.get("online_calibration.min_depth_m", 0.5)))
-            self._cal_max_depth.setValue(float(cm.get("online_calibration.max_depth_m", 10.0)))
-            self._cal_smoothing.setValue(float(cm.get("online_calibration.smoothing_alpha", 0.1)))
-            
+            self._cal_enabled.setChecked(
+                bool(cm.get("online_calibration.enabled", False))
+            )
+            self._cal_interval.setValue(
+                int(cm.get("online_calibration.calibration_interval_frames", 100))
+            )
+            self._cal_min_depth.setValue(
+                float(cm.get("online_calibration.min_depth_m", 0.5))
+            )
+            self._cal_max_depth.setValue(
+                float(cm.get("online_calibration.max_depth_m", 10.0))
+            )
+            self._cal_smoothing.setValue(
+                float(cm.get("online_calibration.smoothing_alpha", 0.1))
+            )
+
             self._log("[OK] 配置数据已成功载入")
         except Exception as e:
             self._log(f"[ERROR] 载入配置数据失败: {e}")
@@ -173,6 +224,7 @@ class _SystemWatchdogTab(QWidget):
     def _on_save(self):
         try:
             from yolov8.utils.common.env_config import get_config_manager
+
             cm = get_config_manager()
             cm.set("watchdog.enabled", self._wd_enabled.isChecked())
             cm.set("watchdog.check_interval_sec", self._wd_interval.value())
@@ -182,14 +234,21 @@ class _SystemWatchdogTab(QWidget):
             cm.set("watchdog.restart_command", self._wd_restart_cmd.text())
 
             cm.set("online_calibration.enabled", self._cal_enabled.isChecked())
-            cm.set("online_calibration.calibration_interval_frames", self._cal_interval.value())
+            cm.set(
+                "online_calibration.calibration_interval_frames",
+                self._cal_interval.value(),
+            )
             cm.set("online_calibration.min_depth_m", self._cal_min_depth.value())
             cm.set("online_calibration.max_depth_m", self._cal_max_depth.value())
             cm.set("online_calibration.smoothing_alpha", self._cal_smoothing.value())
             cm.save()
-            
+
             self._log("[OK] 全局配置已成功保存到 config.yaml")
-            QMessageBox.information(self, "保存成功", "系统配置已保存成功！看门狗的配置修改在下一次启动 API 时生效。")
+            QMessageBox.information(
+                self,
+                "保存成功",
+                "系统配置已保存成功！看门狗的配置修改在下一次启动 API 时生效。",
+            )
         except Exception as e:
             self._log(f"[ERROR] 保存配置失败: {e}")
             QMessageBox.critical(self, "错误", f"保存配置失败: {e}")
@@ -202,9 +261,11 @@ class _SystemWatchdogTab(QWidget):
 
         self._log(f"[RUN] 开始对健康 URL [{url}] 进行瞬时连接测试...")
         try:
-            req = urllib.request.Request(url, method="GET")
+            req = build_http_request(url, method="GET")
             req.add_header("User-Agent", "YOLOv8-Watchdog-Diag/1.0")
-            with urllib.request.urlopen(req, timeout=self._wd_timeout.value()) as response:
+            with open_http_url(
+                req, timeout=self._wd_timeout.value()
+            ) as response:
                 status = response.status
                 self._log(f"[OK] 诊断成功! HTTP Response Code: {status}")
         except urllib.error.HTTPError as he:
@@ -217,6 +278,7 @@ class _SystemWatchdogTab(QWidget):
     def _on_reset_cam(self):
         try:
             from yolov8.utils.common.env_config import get_config_manager
+
             cm = get_config_manager()
             # 假定将相机外参自校准覆盖的临时值重置为 config.yaml 的默认定义
             cm.set("vision.camera.pitch_degrees", 10.0)
@@ -229,34 +291,33 @@ class _SystemWatchdogTab(QWidget):
     def _refresh_status(self):
         try:
             from yolov8.utils.common.env_config import get_config_manager
+
             cm = get_config_manager()
 
             wd_on = bool(cm.get("watchdog.enabled", False))
             cal_on = bool(cm.get("online_calibration.enabled", False))
 
             # 更新看门狗标签
-            self._stat_wd.findChild(QLabel, "value").setText("已启用" if wd_on else "已禁用")
-            self._stat_wd.findChild(QLabel, "value").setStyleSheet(
-                f"color: {_SUCCESS if wd_on else _TEXT_MUTED}; font-size: 22px; font-weight: 700;"
-            )
+            wd_value = self._stat_wd.findChild(QLabel, "value")
+            wd_value.setText("已启用" if wd_on else "已禁用")
+            _set_status_role(wd_value, _SUCCESS if wd_on else _NEUTRAL)
 
             # 更新在线自校准标签
-            self._stat_cal.findChild(QLabel, "value").setText("活动中" if cal_on else "静默中")
-            self._stat_cal.findChild(QLabel, "value").setStyleSheet(
-                f"color: {_SUCCESS if cal_on else _TEXT_MUTED}; font-size: 22px; font-weight: 700;"
-            )
+            cal_value = self._stat_cal.findChild(QLabel, "value")
+            cal_value.setText("活动中" if cal_on else "静默中")
+            _set_status_role(cal_value, _SUCCESS if cal_on else _NEUTRAL)
 
             # 更新当前相机参数标签
             pitch = float(cm.get("vision.camera.pitch_degrees", 10.0))
             height = float(cm.get("vision.camera.height_m", 1.0))
-            self._stat_params.findChild(QLabel, "value").setText(f"{pitch:.1f}° / {height:.2f}m")
-            self._stat_params.findChild(QLabel, "value").setStyleSheet(
-                f"color: {_CYAN}; font-size: 22px; font-weight: 700;"
-            )
-        except Exception:
-            pass
+            params_value = self._stat_params.findChild(QLabel, "value")
+            params_value.setText(f"{pitch:.1f}° / {height:.2f}m")
+            _set_status_role(params_value, _ACCENT)
+        except Exception as exc:
+            logger.debug("Unable to refresh watchdog parameter label: %s", exc)
 
     def _log(self, msg: str):
         self._log_edit.append(f"[{_ts()}] {msg}")
+
 
 __all__ = ["_SystemWatchdogTab"]

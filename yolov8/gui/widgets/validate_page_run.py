@@ -3,8 +3,20 @@
 """Validation execution and result handling for ValidatePage."""
 from __future__ import annotations
 
+from yolov8.gui.widgets.background_thread_lifecycle import (
+    delete_thread_later,
+    request_thread_stop,
+)
 from yolov8.gui.widgets.gui_defaults import get_gui_int_default
-from yolov8.gui.widgets.validate_page_common import *  # noqa: F401,F403
+from yolov8.gui.widgets.validate_page_common import (
+    ToastNotification,
+    _page_attr,
+    build_capability_hint,
+    format_validation_summary,
+    logger,
+    profile_from_metrics,
+    task_prefers_directory_dataset,
+)
 
 
 def _validate_page_default_int(key: str) -> int:
@@ -36,6 +48,10 @@ class ValidatePageRunMixin:
 
     def _on_start(self) -> None:
         if self._thread and self._thread.isRunning():
+            request_thread_stop(self._thread)
+            self._btn_val.setEnabled(False)
+            self._btn_val.setText("正在停止...")
+            self._progress_msg.setText("正在等待当前验证批次结束...")
             return
         if not self._capability_profile.capability_enabled("validate"):
             _show_validate_toast(
@@ -85,9 +101,12 @@ class ValidatePageRunMixin:
         )
         self._thread.progress_changed.connect(self._on_progress)
         self._thread.result_ready.connect(self._on_result)
+        self._thread.cancelled.connect(self._on_cancelled)
         self._thread.error_occurred.connect(self._on_error)
         self._thread.finished.connect(self._on_finished)
         self._thread.start()
+        self._btn_val.setEnabled(True)
+        self._btn_val.setText("停止验证")
         _show_validate_toast("模型验证已开始（后台运行）", "INFO", "start")
 
     def _on_progress(self, pct: int, msg: str) -> None:
@@ -157,7 +176,16 @@ class ValidatePageRunMixin:
             "error",
         )
 
+    def _on_cancelled(self) -> None:
+        self._progress.setValue(0)
+        self._progress_msg.setText("验证已取消")
+        _show_validate_toast("模型验证已取消", "WARN", "warning")
+
     def _on_finished(self) -> None:
+        thread = self.sender()
+        if thread is self._thread:
+            self._thread = None
+            delete_thread_later(thread)
         self._btn_val.setEnabled(self._capability_profile.capability_enabled("validate"))
         self._btn_val.setText("开始验证")
 

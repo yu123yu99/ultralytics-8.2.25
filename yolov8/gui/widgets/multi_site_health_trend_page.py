@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import calendar
+from itertools import pairwise
 import logging
 from pathlib import Path
 
@@ -26,7 +27,9 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.apps.notification_delivery import notification_delivery_status
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.gui.widgets.yolo_support_panel import (
     create_yolo_support_panel,
     populate_yolo_support_panel,
@@ -98,7 +101,7 @@ class _TrendLineChart(QWidget):
                 painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, label[5:])
 
         painter.setPen(QPen(self._color, 2.5))
-        for start, end in zip(points, points[1:]):
+        for start, end in pairwise(points):
             painter.drawLine(start, end)
         painter.setBrush(self._color)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -133,7 +136,6 @@ class MultiSiteHealthTrendPage(QWidget):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("多站点健康趋势页")
         title.setObjectName("PageTitle")
@@ -142,7 +144,8 @@ class MultiSiteHealthTrendPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+        header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._group_combo = QComboBox()
         self._group_combo.currentIndexChanged.connect(self._refresh_page)
@@ -606,9 +609,8 @@ class MultiSiteHealthTrendPage(QWidget):
                 site_name = item.get("site_name", "-") if isinstance(item, dict) else getattr(item, "site_name", "-")
                 status = item.get("status", "-") if isinstance(item, dict) else getattr(item, "status", "-")
                 task_id = item.get("inspection_task_id", "") if isinstance(item, dict) else getattr(item, "inspection_task_id", "")
-                notification_sent = item.get("notification_sent", False) if isinstance(item, dict) else getattr(item, "notification_sent", False)
                 lines.append(
-                    f"- {site_name}：{status} | 通知{'已发送' if notification_sent else '未发送'}"
+                    f"- {site_name}：{status} | 通知{notification_delivery_status(item)}"
                     f"{f' | 巡检任务 {task_id}' if task_id else ''}"
                 )
         else:

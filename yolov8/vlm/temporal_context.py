@@ -14,10 +14,9 @@ yolov8/vlm/temporal_context.py — VLM 时序上下文管理器
 from __future__ import annotations
 
 import base64
-import io
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Deque, Dict, List, Optional, Tuple
 
 import numpy as np

@@ -24,6 +24,8 @@ pandas>=1.5.0
 pyyaml>=5.4.0
 pydantic>=2.0.0
 packaging>=23.0
+defusedxml>=0.7.1,<1.0.0
+PyJWT>=2.8.0,<3.0.0
 
 # 进度显示
 tqdm>=4.64.0
@@ -36,9 +38,14 @@ click>=8.1.0
 
 # HTTP请求
 requests>=2.28.0
+aiohttp>=3.10,<4.0
+grpcio>=1.62,<2.0
 urllib3>=1.21.1,<3.0.0
 charset-normalizer>=2.0.0,<4.0.0
 chardet>=3.0.2,<6.0.0  # requests 会优先检查已安装的 chardet，过高版本会触发兼容告警
+
+# MQTT 工业协议
+paho-mqtt>=2.1,<3.0
 
 # 科学计算
 scipy>=1.9.0

@@ -5,6 +5,7 @@
 from datetime import datetime
 
 from yolov8.api.response_models import HealthResponse, RootResponse
+from yolov8.version import __version__
 
 
 def _log_debug(deps, message: str, *args) -> None:
@@ -14,7 +15,7 @@ def _log_debug(deps, message: str, *args) -> None:
     try:
         logger.debug(message, *args)
     except Exception:
-        pass
+        return
 
 
 def _safe_api_middleware(deps):
@@ -49,7 +50,7 @@ def register_health_routes(app, deps) -> None:
     async def root():
         return {
             "message": "YOLOv8 Local API Server",
-            "version": "1.0.0",
+            "version": __version__,
             "status": "running",
             "endpoints": {
                 "health": "/health",

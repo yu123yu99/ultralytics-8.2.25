@@ -111,7 +111,7 @@ class QuantumHPOEngine:
         self.integer_params = set(str(item) for item in (integer_params or configured_integer_params or []))
 
         seed = random_state if random_state is not None else _cfg_get(self.cfg, "automl.quantum.random_seed", None)
-        self._rng = random.Random(seed)
+        self._rng = random.Random(seed)  # noqa: S311 - reproducible HPO exploration
 
         temp = initial_temperature
         if temp is None:

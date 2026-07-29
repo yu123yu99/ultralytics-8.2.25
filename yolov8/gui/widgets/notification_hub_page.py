@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 from yolov8.config.config_utils import GUIConfigManager
@@ -40,6 +41,12 @@ class NotificationHubPage(QWidget):
         self._test_thread: Optional[_TestSendThread] = None
         self._build_ui()
         self._load_values()
+        self._runtime_timer = QTimer(self)
+        self._runtime_timer.timeout.connect(self._refresh_runtime_status)
+        self._runtime_timer.start(
+            get_gui_int_default("notification_hub.runtime_refresh_interval_ms")
+        )
+        self._refresh_runtime_status()
 
     def _set_status(self, msg: str, color: str = _MUTED) -> None:
         self._status_lbl.setText(msg)
@@ -47,6 +54,46 @@ class NotificationHubPage(QWidget):
         self._status_lbl.setObjectName(_STATUS_OBJECT_NAMES.get(color, "MutedText"))
         self._status_lbl.style().unpolish(self._status_lbl)
         self._status_lbl.style().polish(self._status_lbl)
+
+    def _set_runtime_status(self, msg: str, color: str = _MUTED) -> None:
+        self._runtime_status_lbl.setText(msg)
+        self._runtime_status_lbl.setStyleSheet("")
+        self._runtime_status_lbl.setObjectName(
+            _STATUS_OBJECT_NAMES.get(color, "MutedText")
+        )
+        self._runtime_status_lbl.style().unpolish(self._runtime_status_lbl)
+        self._runtime_status_lbl.style().polish(self._runtime_status_lbl)
+
+    def _refresh_runtime_status(self) -> None:
+        try:
+            from yolov8.core.notification_hub import NotificationHub
+
+            hub = NotificationHub.existing_instance()
+            if hub is None:
+                self._set_runtime_status("投递队列：尚未启动")
+                return
+            stats = hub.get_delivery_stats()
+            pending = int(stats.get("pending_tasks", 0))
+            active = int(stats.get("active_tasks", 0))
+            queued = int(stats.get("queued_tasks", 0))
+            failed = int(stats.get("failed_tasks", 0))
+            rejected = int(stats.get("rejected_tasks", 0))
+            completed = int(stats.get("completed_tasks", 0))
+            if stats.get("closed") or stats.get("last_error"):
+                color = _ERROR
+            elif pending or failed or rejected:
+                color = _WARN
+            else:
+                color = _SUCCESS
+            self._set_runtime_status(
+                "投递队列："
+                f"处理中 {active} | 等待 {queued} | 完成 {completed} | "
+                f"失败 {failed} | 拒绝 {rejected}",
+                color,
+            )
+        except Exception as exc:
+            logger.warning("[NotifPage] runtime status refresh failed: %s", exc)
+            self._set_runtime_status(f"投递队列：状态读取失败 ({exc})", _ERROR)
 
     def _load_values(self) -> bool:
         config = self._config
@@ -136,6 +183,7 @@ class NotificationHubPage(QWidget):
             self._set_status(f"配置保存失败: {exc}", _ERROR)
             return False
         self._set_status("配置已保存", _SUCCESS)
+        self._refresh_runtime_status()
         logger.info("[NotifPage] notification config saved")
         return True
 
@@ -146,7 +194,7 @@ class NotificationHubPage(QWidget):
         self._btn_test.setEnabled(False)
         self._set_status("正在发送测试通知...", _WARN)
 
-        self._test_thread = _TestSendThread(self)
+        self._test_thread = _TestSendThread(self._config, self)
         self._test_thread.result_ready.connect(self._on_test_done)
         self._test_thread.start()
 
@@ -176,6 +224,31 @@ class NotificationHubPage(QWidget):
         else:
             self._set_status(" | ".join(parts), color)
         logger.info("[NotifPage] test send results: %s", results)
+        self._refresh_runtime_status()
+
+    def shutdown_background_tasks(self) -> bool:
+        thread = self._test_thread
+        if thread is None or not thread.isRunning():
+            return True
+        timeout_ms = int(
+            float(
+                self._config.get(
+                    "notification.shutdown_timeout_sec",
+                    get_gui_float_default(
+                        "notification_hub.shutdown_timeout_sec"
+                    ),
+                )
+            )
+            * 1000
+        )
+        return bool(thread.wait(timeout_ms))
+
+    def closeEvent(self, event) -> None:
+        if not self.shutdown_background_tasks():
+            self._set_status("测试通知仍在发送，请稍后再次关闭", _WARN)
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     @staticmethod
     def _display_channel(channel: str) -> str:

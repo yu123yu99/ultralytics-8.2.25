@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import ClassVar
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -16,12 +17,13 @@ from yolov8.vision.radar_filter import Radar3DTracker
 
 
 class _StressConfig:
-    values = {
+    values: ClassVar[dict[str, float]] = {
         "vision.radar.filter_dt": 0.033,
         "vision.radar.process_noise": 0.1,
         "vision.radar.measurement_noise": 0.3,
         "vision.radar.max_track_age": 10,
         "vision.radar.assoc_dist_m": 2.0,
+        "vision.radar.measurement_depth_coeff": 0.0,
         "test.stress.duration_sec": 1.0,
         "test.stress.fps": 120,
         "test.stress.threads": 3,
@@ -54,7 +56,7 @@ def run_stress_test(
         stop_event.set()
 
     def writer_worker(thread_idx: int) -> None:
-        rng = random.Random(1000 + thread_idx)
+        rng = random.Random(1000 + thread_idx)  # noqa: S311 - deterministic stress data
         try:
             while not stop_event.is_set():
                 detections = []
@@ -78,7 +80,7 @@ def run_stress_test(
     def reader_worker() -> None:
         try:
             while not stop_event.is_set():
-                for _, track in tracker.snapshot_tracks().items():
+                for track in tracker.snapshot_tracks().values():
                     pos = track.get("last_seen_pos", {})
                     x = pos.get("x_m", 0.0)
                     y = pos.get("y_m", 0.0)

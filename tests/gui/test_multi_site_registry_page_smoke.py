@@ -1,4 +1,3 @@
-from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtWidgets import QWidget

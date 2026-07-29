@@ -1,59 +1,378 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-智能自动标注引擎 (Auto-Labeling Engine)
-利用已有模型自动生成数据集标注。
-"""
+"""Transactional model-assisted labeling for image datasets."""
 
-import os
+from __future__ import annotations
+
+import json
+import logging
+import math
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-import torch
-from ultralytics import YOLO
+from typing import Any, Callable
 
+import numpy as np
+
+from yolov8.data.dataset_auto_label_config import DatasetAutoLabelSettings
+from yolov8.data.dataset_generation_store import (
+    DatasetGenerationStore,
+    GenerationSourceSnapshot,
+)
+from yolov8.utils.common.hashing import hash_text
 from yolov8.utils.data.image_extensions import iter_image_files
 
 
+logger = logging.getLogger(__name__)
+
+
 class AutoLabeler:
-    """自动化标注器"""
+    """Generate complete YOLO label trees and install them atomically."""
 
-    def __init__(self, model_path: str, device: str = "cpu"):
-        self.model = YOLO(model_path)
-        self.device = device
-        print(f"✓ 自动标注引擎已加载模型: {model_path} (Device: {device})")
+    def __init__(
+        self,
+        model_path: str,
+        device: str | None = None,
+        *,
+        cfg: Any = None,
+        model: Any = None,
+        store: DatasetGenerationStore | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.settings = DatasetAutoLabelSettings.from_config(cfg)
+        self.model_path = str(model_path)
+        self.device = device or self.settings.device
+        if model is None:
+            from ultralytics import YOLO
 
-    def run_on_folder(self, input_dir: str, output_dir: str, conf: float = 0.25):
-        """对文件夹内的所有图片执行自动标注"""
-        input_path = Path(input_dir)
-        output_path = Path(output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
+            model = YOLO(model_path)
+        self.model = model
+        self.store = store or DatasetGenerationStore()
+        self.logger = logger
 
-        # 支持的图片格式
-        img_files = iter_image_files(input_path)
+    @staticmethod
+    def _is_within(path: Path, root: Path) -> bool:
+        try:
+            path.relative_to(root)
+            return True
+        except ValueError:
+            return False
 
-        print(f"🚀 开始自动标注 {len(img_files)} 张图片...")
+    def _runtime_settings(self) -> DatasetAutoLabelSettings:
+        settings = getattr(self, "settings", None)
+        if isinstance(settings, DatasetAutoLabelSettings):
+            return settings
+        settings = DatasetAutoLabelSettings.from_config(getattr(self, "cfg", None))
+        self.settings = settings
+        return settings
 
-        for img_file in img_files:
-            results = self.model.predict(str(img_file), conf=conf, device=self.device)
-            self._save_yolo_labels(results[0], output_path / f"{img_file.stem}.txt")
+    @staticmethod
+    def _confidence(value: Any) -> float:
+        if isinstance(value, bool):
+            raise ValueError("Auto-label confidence must be numeric")
+        parsed = float(value)
+        if not math.isfinite(parsed) or not 0.0 <= parsed <= 1.0:
+            raise ValueError("Auto-label confidence must be between 0 and 1")
+        return parsed
 
-    def _save_yolo_labels(self, result, output_txt_path: Path):
-        """将推理结果转换为 YOLO 格式并保存"""
-        if result.boxes is None or len(result.boxes) == 0:
-            # 如果没检测到目标，创建一个空的 txt，或者直接跳过
-            return
+    @staticmethod
+    def _class_names(model: Any) -> tuple[str, ...]:
+        value = getattr(model, "names", None)
+        if isinstance(value, dict):
+            try:
+                keyed = {int(key): str(name).strip() for key, name in value.items()}
+            except (TypeError, ValueError):
+                return ()
+            if sorted(keyed) != list(range(len(keyed))):
+                return ()
+            names = tuple(keyed[index] for index in range(len(keyed)))
+        elif isinstance(value, (list, tuple)):
+            names = tuple(str(name).strip() for name in value)
+        else:
+            return ()
+        if not names or any(not name for name in names):
+            return ()
+        return names
 
-        with open(output_txt_path, "w", encoding="utf-8") as f:
-            # 获取归一化的 xywh 坐标
-            boxes = result.boxes.xywhn.cpu().numpy()
-            cls = result.boxes.cls.cpu().numpy()
+    def _model_identity(self) -> tuple[dict[str, Any], GenerationSourceSnapshot | None]:
+        model_path = str(getattr(self, "model_path", "") or "").strip()
+        if model_path:
+            candidate = Path(model_path).expanduser()
+            if candidate.is_file():
+                snapshot = GenerationSourceSnapshot.capture(candidate)
+                return {"kind": "file", **snapshot.record()}, snapshot
+        model = getattr(self, "model", None)
+        return {
+            "kind": "runtime",
+            "model_path": model_path,
+            "model_class": (
+                f"{model.__class__.__module__}.{model.__class__.__qualname__}"
+                if model is not None
+                else "unknown"
+            ),
+        }, None
 
-            for i in range(len(boxes)):
-                class_id = int(cls[i])
-                x, y, w, h = boxes[i]
-                f.write(f"{class_id} {x:.6f} {y:.6f} {w:.6f} {h:.6f}\n")
+    @staticmethod
+    def _failure(started_at: float, output: Path, message: str) -> dict[str, Any]:
+        return {
+            "success": False,
+            "status": "failed",
+            "error": message,
+            "output_dir": str(output.resolve()),
+            "processed_images": 0,
+            "labels_written": 0,
+            "detections_written": 0,
+            "elapsed_seconds": time.monotonic() - started_at,
+        }
+
+    def run_on_folder(
+        self,
+        input_dir: str,
+        output_dir: str,
+        conf: float = 0.25,
+        *,
+        overwrite: bool | None = None,
+        progress: Callable[[int, int], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        started_at = time.monotonic()
+        output = Path(output_dir).expanduser()
+        try:
+            settings = self._runtime_settings()
+            store = getattr(self, "store", None) or DatasetGenerationStore()
+            self.store = store
+            runtime_logger = getattr(self, "logger", logger)
+            confidence = self._confidence(conf)
+            image_root = Path(input_dir).expanduser().resolve(strict=True)
+            if not image_root.is_dir():
+                raise ValueError(f"Auto-label input is not a directory: {image_root}")
+            resolved_output = output.resolve()
+            if (
+                resolved_output == image_root
+                or self._is_within(resolved_output, image_root)
+                or self._is_within(image_root, resolved_output)
+            ):
+                raise ValueError("Auto-label input and output directories cannot overlap")
+            images = iter_image_files(
+                image_root,
+                recursive=settings.recursive,
+                config=getattr(self, "cfg", None),
+            )
+            if not images:
+                raise ValueError("Auto-label input contains no configured images")
+            if len(images) > settings.max_images:
+                raise ValueError("Auto-label image count exceeds the configured limit")
+
+            snapshots: list[GenerationSourceSnapshot] = []
+            relative_labels: list[Path] = []
+            label_keys: dict[str, Path] = {}
+            for image in images:
+                if should_cancel is not None and should_cancel():
+                    raise RuntimeError("Auto-labeling was cancelled")
+                snapshot = GenerationSourceSnapshot.capture(image)
+                if not self._is_within(snapshot.path, image_root):
+                    raise ValueError(f"Auto-label image escapes its root: {image}")
+                relative = snapshot.path.relative_to(image_root).with_suffix(
+                    settings.label_extension
+                )
+                key = relative.as_posix().casefold()
+                previous = label_keys.get(key)
+                if previous is not None and settings.fail_on_duplicate_stems:
+                    raise ValueError(
+                        "Auto-label inputs contain colliding relative stems: "
+                        f"{previous} and {snapshot.path}"
+                    )
+                label_keys[key] = snapshot.path
+                if key in {
+                    settings.classes_filename.casefold(),
+                    settings.manifest_filename.casefold(),
+                    settings.report_filename.casefold(),
+                }:
+                    raise ValueError(f"Auto-label output collides with metadata: {relative}")
+                snapshots.append(snapshot)
+                relative_labels.append(relative)
+
+            model_identity, model_snapshot = self._model_identity()
+            class_names = self._class_names(self.model)
+            fingerprint_payload = {
+                "schema_version": 1,
+                "operation": "dataset_auto_label",
+                "image_root": str(image_root),
+                "model": model_identity,
+                "device": str(getattr(self, "device", settings.device)),
+                "confidence": confidence,
+                "iou_threshold": settings.iou_threshold,
+                "image_size": settings.image_size,
+                "write_empty_labels": settings.write_empty_labels,
+                "class_names": list(class_names),
+                "sources": [snapshot.record() for snapshot in snapshots],
+            }
+            fingerprint = hash_text(
+                json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True)
+            )
+            replace_existing = settings.overwrite if overwrite is None else bool(overwrite)
+            if resolved_output.exists() and settings.reuse_if_unchanged:
+                valid, reason, existing_report = store.validate_existing(
+                    resolved_output,
+                    settings.manifest_filename,
+                    settings.report_filename,
+                    fingerprint,
+                )
+                if valid:
+                    return {
+                        **(existing_report or {}),
+                        "success": True,
+                        "status": "unchanged",
+                        "output_dir": str(resolved_output),
+                        "manifest_file": str(
+                            resolved_output / settings.manifest_filename
+                        ),
+                        "report_file": str(resolved_output / settings.report_filename),
+                    }
+                if not replace_existing and any(resolved_output.iterdir()):
+                    raise FileExistsError(reason)
+
+            processed = 0
+            labels_written = 0
+            detections_written = 0
+            empty_labels = 0
+            with store.transaction(
+                resolved_output,
+                manifest_filename=settings.manifest_filename,
+                report_filename=settings.report_filename,
+                overwrite=replace_existing,
+                replace_attempts=settings.transaction_retry_attempts,
+                replace_delay_seconds=settings.transaction_retry_delay_seconds,
+            ) as transaction:
+                if model_snapshot is not None:
+                    transaction.add_source(model_snapshot)
+                total = len(snapshots)
+                for index, (snapshot, relative) in enumerate(
+                    zip(snapshots, relative_labels),
+                    start=1,
+                ):
+                    if should_cancel is not None and should_cancel():
+                        raise RuntimeError("Auto-labeling was cancelled")
+                    transaction.add_source(snapshot)
+                    predict_kwargs: dict[str, Any] = {
+                        "conf": confidence,
+                        "iou": settings.iou_threshold,
+                        "imgsz": settings.image_size,
+                        "verbose": False,
+                    }
+                    device = str(getattr(self, "device", settings.device))
+                    if device.casefold() != "auto":
+                        predict_kwargs["device"] = device
+                    results = list(self.model.predict(str(snapshot.path), **predict_kwargs))
+                    if len(results) != 1:
+                        raise ValueError(
+                            f"Auto-label model returned {len(results)} results for one image"
+                        )
+                    destination = transaction.reserve_path(relative)
+                    details = self._save_yolo_labels(results[0], destination)
+                    if destination.is_file():
+                        transaction.register_reserved_path(relative)
+                        labels_written += 1
+                        detections = int((details or {}).get("detections", 0))
+                        detections_written += detections
+                        empty_labels += int(detections == 0)
+                    elif settings.write_empty_labels:
+                        raise OSError(f"Auto-label output was not written: {relative}")
+                    processed += 1
+                    if progress is not None:
+                        progress(index, total)
+                    if index == total or index % settings.progress_interval == 0:
+                        runtime_logger.info("Auto-label progress: %s/%s", index, total)
+
+                if class_names:
+                    transaction.write_text(
+                        Path(settings.classes_filename),
+                        "\n".join(class_names) + "\n",
+                    )
+                created_at = datetime.now(timezone.utc).isoformat()
+                manifest = {
+                    **fingerprint_payload,
+                    "created_at": created_at,
+                    "fingerprint": fingerprint,
+                }
+                report = {
+                    "schema_version": 1,
+                    "operation": "dataset_auto_label",
+                    "status": "ok",
+                    "created_at": created_at,
+                    "fingerprint": fingerprint,
+                    "input_dir": str(image_root),
+                    "output_dir": str(resolved_output),
+                    "total_images": total,
+                    "processed_images": processed,
+                    "labels_written": labels_written,
+                    "empty_labels": empty_labels,
+                    "detections_written": detections_written,
+                    "class_names": list(class_names),
+                }
+                transaction.commit(
+                    manifest,
+                    report,
+                    should_cancel=should_cancel,
+                )
+            return {
+                **report,
+                "success": True,
+                "status": "ok",
+                "manifest_file": str(resolved_output / settings.manifest_filename),
+                "report_file": str(resolved_output / settings.report_filename),
+                "elapsed_seconds": time.monotonic() - started_at,
+            }
+        except Exception as exc:
+            getattr(self, "logger", logger).error("Auto-labeling failed: %s", exc)
+            return self._failure(started_at, output, str(exc))
+
+    def _save_yolo_labels(
+        self,
+        result: Any,
+        output_txt_path: Path,
+    ) -> dict[str, int]:
+        settings = self._runtime_settings()
+        boxes = getattr(result, "boxes", None)
+        if boxes is None or len(boxes) == 0:
+            if settings.write_empty_labels:
+                output_txt_path.write_text("", encoding="utf-8")
+            return {"detections": 0, "invalid": 0}
+
+        coordinates = np.asarray(boxes.xywhn.cpu().numpy(), dtype=np.float64)
+        classes = np.asarray(boxes.cls.cpu().numpy(), dtype=np.float64).reshape(-1)
+        if coordinates.ndim != 2 or coordinates.shape[1] != 4:
+            raise ValueError("Auto-label model returned invalid normalized boxes")
+        if len(coordinates) != len(classes):
+            raise ValueError("Auto-label model returned mismatched boxes and classes")
+        if len(coordinates) > settings.max_detections_per_image:
+            raise ValueError("Auto-label detections exceed the configured per-image limit")
+
+        lines: list[str] = []
+        invalid = 0
+        for class_value, values in zip(classes, coordinates):
+            class_id = int(class_value)
+            valid = (
+                math.isfinite(float(class_value))
+                and class_value == class_id
+                and class_id >= 0
+                and np.isfinite(values).all()
+                and 0.0 <= float(values[0]) <= 1.0
+                and 0.0 <= float(values[1]) <= 1.0
+                and 0.0 < float(values[2]) <= 1.0
+                and 0.0 < float(values[3]) <= 1.0
+            )
+            if not valid:
+                invalid += 1
+                if settings.fail_on_invalid_predictions:
+                    raise ValueError("Auto-label model returned an invalid detection")
+                continue
+            x, y, width, height = (float(value) for value in values)
+            lines.append(
+                f"{class_id} {x:.6f} {y:.6f} {width:.6f} {height:.6f}"
+            )
+        if lines or settings.write_empty_labels:
+            content = "\n".join(lines)
+            output_txt_path.write_text(content + ("\n" if content else ""), encoding="utf-8")
+        return {"detections": len(lines), "invalid": invalid}
 
 
-def example_usage():
-    # 示例调用逻辑
-    labeler = AutoLabeler("yolov8/weights/yolov8x.pt")
-    labeler.run_on_folder("datasets/raw_images", "datasets/labels_auto")
+__all__ = ["AutoLabeler"]

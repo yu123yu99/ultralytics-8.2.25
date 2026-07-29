@@ -1,12 +1,15 @@
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Dict, Optional
 
 import pytest
+import psutil
 import yaml
 
 pytestmark = pytest.mark.skipif(
@@ -115,12 +118,17 @@ def _run_package_script(
     script_name: str,
     timeout: int = 120,
     env_overrides: Optional[Dict[str, str]] = None,
+    script_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess:
     env = _offline_subprocess_env()
     if env_overrides:
         env.update(env_overrides)
     return subprocess.run(
-        [sys.executable, str(package_path / "scripts" / script_name)],
+        [
+            sys.executable,
+            str(package_path / "scripts" / script_name),
+            *script_args,
+        ],
         cwd=str(package_path),
         env=env,
         stdout=subprocess.PIPE,
@@ -273,11 +281,15 @@ def test_packaged_run_deployment_starts_offline_and_loads_onnx_model():
         _deployer, package_path = _create_real_deployment_package(project_root, Path(work_dir))
         script_path = package_path / "scripts" / "run_deployment.py"
 
-        result = _run_package_script(package_path, script_path.name)
+        result = _run_package_script(
+            package_path,
+            script_path.name,
+            script_args=("--verify-only",),
+        )
 
         output = result.stdout or ""
         assert result.returncode == 0, output
-        assert "Model loaded. Ready for inference." in output
+        assert "Model load verification succeeded." in output
         assert str(package_path / "models" / "model.onnx") in output
 
 
@@ -294,7 +306,7 @@ def test_packaged_verify_deployment_starts_offline_and_validates_package():
         assert "Verifying deployment environment" in output
         assert "Models directory found" in output
         assert "Deployment runner smoke succeeded" in output
-        assert "Model loaded. Ready for inference." in output
+        assert "Model load verification succeeded." in output
 
 
 def test_packaged_verify_deployment_returns_nonzero_for_broken_package():
@@ -315,11 +327,12 @@ def test_packaged_verify_deployment_reports_runner_exit_failure():
     _require_optional_smoke("YOLO_RUN_PACKAGE_SCRIPT_SMOKE", "deployment package script")
     project_root = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="yolo_real_verify_runner_failure_") as work_dir:
-        _deployer, package_path = _create_real_deployment_package(project_root, Path(work_dir))
+        deployer, package_path = _create_real_deployment_package(project_root, Path(work_dir))
         (package_path / "scripts" / "run_deployment.py").write_text(
             "import sys\nprint('runner failure marker')\nraise SystemExit(7)\n",
             encoding="utf-8",
         )
+        deployer.packager._create_manifest(package_path)
 
         result = _run_package_script(package_path, "verify_deployment.py")
         output = result.stdout or ""
@@ -333,11 +346,12 @@ def test_packaged_verify_deployment_reports_runner_timeout():
     _require_optional_smoke("YOLO_RUN_PACKAGE_SCRIPT_SMOKE", "deployment package script")
     project_root = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="yolo_real_verify_runner_timeout_") as work_dir:
-        _deployer, package_path = _create_real_deployment_package(project_root, Path(work_dir))
+        deployer, package_path = _create_real_deployment_package(project_root, Path(work_dir))
         (package_path / "scripts" / "run_deployment.py").write_text(
             "import time\nprint('runner timeout marker', flush=True)\ntime.sleep(10)\n",
             encoding="utf-8",
         )
+        deployer.packager._create_manifest(package_path)
 
         result = _run_package_script(
             package_path,
@@ -457,13 +471,47 @@ def test_unified_deployer_exports_real_tensorrt_and_packages_artifact():
 
         packaged_model = package_path / "models" / "model.engine"
         validation = deployer.validate_deployment_package(str(package_path))
+        export_meta_files = list((work / "runs" / "detect" / "export").glob("*.meta.json"))
+        assert len(export_meta_files) == 1
+        export_meta = json.loads(export_meta_files[0].read_text(encoding="utf-8"))
+        source_engine = Path(export_meta["artifacts"]["tensorrt"])
+        source_engine_mtime = source_engine.stat().st_mtime_ns
+        reused_engine = Path(
+            deployer.optimize_model(str(work / "yolov8n.pt"), run_benchmark=False)
+        )
+        inventory = json.loads((work / "inventory.json").read_text(encoding="utf-8"))
+        inventory_entry = inventory[source_engine.name]
+        from yolov8.deployment.tensorrt_validation import (
+            load_tensorrt_validation_settings,
+            validate_tensorrt_engine,
+        )
+        from yolov8.deployment.export_cache import (
+            EXPORT_CACHE_SCHEMA_VERSION,
+        )
+
+        engine_validation = validate_tensorrt_engine(
+            packaged_model,
+            load_tensorrt_validation_settings(deployer.config_manager),
+        )
 
         assert package_path.is_dir()
         assert packaged_model.is_file()
         assert packaged_model.stat().st_size > 0
+        assert reused_engine.resolve() == source_engine.resolve()
+        assert reused_engine.stat().st_mtime_ns == source_engine_mtime
+        assert export_meta["schema_version"] == EXPORT_CACHE_SCHEMA_VERSION
+        runtime_fingerprint = export_meta["runtime_fingerprints"]["tensorrt"]
+        assert runtime_fingerprint["tensorrt_version"]
+        assert runtime_fingerprint["cuda_runtime_version"]
+        assert runtime_fingerprint["gpu_name"]
+        assert runtime_fingerprint["gpu_compute_capability"]
+        assert inventory_entry["artifact_metadata"]["runtime_fingerprint"] == runtime_fingerprint
         assert (package_path / "configs" / "config.yaml").is_file()
         assert (package_path / "scripts" / "run_deployment.py").is_file()
         assert validation["valid"], validation
+        assert engine_validation.input_count >= 1
+        assert engine_validation.output_count >= 1
+        assert engine_validation.context_created is True
         _assert_exported_model_runs_inference(
             packaged_model,
             project_root,
@@ -501,6 +549,149 @@ def test_gui_export_thread_exports_real_onnx_artifact():
         assert exported.stat().st_size > 0
 
 
+def test_gui_field_package_thread_creates_real_transactional_package(
+    monkeypatch,
+):
+    project_root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(
+        prefix="yolo_real_field_package_smoke_"
+    ) as work_dir:
+        work = Path(work_dir)
+        model_path = _copy_smoke_model(project_root, work)
+        config_data = yaml.safe_load(
+            (project_root / "config.yaml").read_text(encoding="utf-8")
+        )
+        config_data["deployment"]["field_package"] = {
+            "output_dir": str(work / "deliveries"),
+            "include_health": False,
+            "compress": True,
+        }
+        config_path = work / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(config_data, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        config_before = config_path.read_bytes()
+        monkeypatch.setenv("YOLOV8_CONFIG_PATH", str(config_path))
+
+        from yolov8.gui.widgets.deploy_page_helpers import _FieldPackageThread
+
+        thread = _FieldPackageThread(str(model_path))
+        results = []
+        errors = []
+        thread.finished_ok.connect(results.append)
+        thread.error_occurred.connect(errors.append)
+
+        thread.run()
+
+        assert errors == []
+        assert len(results) == 1
+        package = results[0]
+        package_dir = Path(package.package_dir)
+        manifest = json.loads(
+            (package_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert (package_dir / manifest["model"]).is_file()
+        assert Path(package.zip_path).is_file()
+        assert config_path.read_bytes() == config_before
+        assert not (work / "deliveries" / ".yolov8_deploy_aux_staging").exists()
+
+
+def test_gui_trt_tune_cancels_real_backend_and_preserves_stable_engine(
+    qtbot,
+    monkeypatch,
+):
+    _require_optional_smoke(
+        "YOLO_RUN_DEPLOY_AUX_TRT_CANCEL_SMOKE",
+        "GUI TensorRT tune cancellation",
+    )
+    _require_optional_smoke("YOLO_RUN_TENSORRT_EXPORT_SMOKE", "TensorRT")
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is not available for TensorRT tuning cancellation")
+    _require_tensorrt_runtime()
+
+    project_root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(
+        prefix="yolo_real_gui_trt_tune_cancel_"
+    ) as work_dir:
+        work = Path(work_dir)
+        model_path = _copy_smoke_model(project_root, work)
+        image_path = work / "test.jpg"
+        from PIL import Image
+
+        Image.new("RGB", (32, 32), color=(0, 0, 0)).save(image_path)
+        stable_engine = work / "yolov8n.fp16.engine"
+        stable_engine.write_bytes(b"stable-engine")
+        config_data = yaml.safe_load(
+            (project_root / "config.yaml").read_text(encoding="utf-8")
+        )
+        config_data["deployment"]["tensorrt_tuning"] = {
+            "workspace_sizes_gb": [2],
+            "warmup_runs": 1,
+        }
+        config_path = work / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(config_data, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        config_before = config_path.read_bytes()
+        monkeypatch.setenv("YOLOV8_CONFIG_PATH", str(config_path))
+
+        from yolov8.gui.widgets.deploy_page_helpers import _TRTTuneThread
+
+        thread = _TRTTuneThread(
+            str(model_path), str(image_path), ["fp16"], 1
+        )
+        logs = []
+        cancelled = []
+        results = []
+        errors = []
+        thread.log_line.connect(logs.append)
+        thread.cancelled.connect(lambda: cancelled.append(True))
+        thread.finished_ok.connect(results.append)
+        thread.error_occurred.connect(errors.append)
+
+        thread.start()
+        try:
+            qtbot.waitUntil(
+                lambda: any("[10%]" in line for line in logs),
+                timeout=90_000,
+            )
+            assert any(
+                "yolov8.gui.widgets.deploy_aux_subprocess_entry"
+                in " ".join(process.info.get("cmdline") or [])
+                for process in psutil.process_iter(["cmdline"])
+            )
+
+            started = time.perf_counter()
+            thread.request_stop()
+            qtbot.waitUntil(lambda: not thread.isRunning(), timeout=10_000)
+            elapsed = time.perf_counter() - started
+            qtbot.waitUntil(lambda: bool(cancelled), timeout=2_000)
+            qtbot.waitUntil(
+                lambda: not any(
+                    "yolov8.gui.widgets.deploy_aux_subprocess_entry"
+                    in " ".join(process.info.get("cmdline") or [])
+                    for process in psutil.process_iter(["cmdline"])
+                ),
+                timeout=5_000,
+            )
+
+            assert elapsed < 5.0
+            assert cancelled == [True]
+            assert results == []
+            assert errors == []
+            assert stable_engine.read_bytes() == b"stable-engine"
+            assert config_path.read_bytes() == config_before
+            assert not (work / ".yolov8_deploy_aux_staging").exists()
+        finally:
+            if thread.isRunning():
+                thread.request_stop()
+                thread.wait(5_000)
+
+
 def test_gui_deploy_thread_exports_packages_verifies_and_updates_page(qtbot, monkeypatch):
     _require_optional_smoke("YOLO_RUN_GUI_DEPLOY_THREAD_SMOKE", "GUI deploy thread")
     pytest.importorskip("onnxruntime", reason="ONNX Runtime is required for GUI deploy verification smoke")
@@ -509,6 +700,7 @@ def test_gui_deploy_thread_exports_packages_verifies_and_updates_page(qtbot, mon
         work = Path(work_dir)
         model_path = _copy_smoke_model(project_root, work)
         config_path = _write_deploy_smoke_config(project_root, work, export_format="onnx")
+        config_before = config_path.read_bytes()
         monkeypatch.setenv("YOLOV8_CONFIG_PATH", str(config_path))
 
         from yolov8.gui.widgets.deploy_page import DeployPage
@@ -562,3 +754,107 @@ def test_gui_deploy_thread_exports_packages_verifies_and_updates_page(qtbot, mon
         assert "[OK] ONNX Runtime found" in checklist_text
         assert "[OK] Deployment runner smoke succeeded" in checklist_text
         assert not any(item.startswith("[ERROR]") for item in checklist_items)
+        assert config_path.read_bytes() == config_before
+
+
+@pytest.mark.parametrize("export_format", ["onnx", "tensorrt"])
+def test_gui_deploy_thread_cancels_real_backend_and_preserves_stable_package(
+    qtbot,
+    monkeypatch,
+    export_format,
+):
+    _require_optional_smoke(
+        "YOLO_RUN_GUI_DEPLOY_CANCEL_SMOKE",
+        "GUI deployment cancellation",
+    )
+    if export_format == "tensorrt":
+        _require_optional_smoke("YOLO_RUN_TENSORRT_EXPORT_SMOKE", "TensorRT")
+        import torch
+
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA is not available for TensorRT export cancellation")
+        _require_tensorrt_runtime()
+
+    project_root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(
+        prefix=f"yolo_real_gui_{export_format}_cancel_"
+    ) as work_dir:
+        work = Path(work_dir)
+        model_path = _copy_smoke_model(project_root, work)
+        config_path = _write_deploy_smoke_config(
+            project_root,
+            work,
+            export_format=export_format,
+        )
+        config_data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config_data["deployment"]["validate_after_deploy"] = False
+        config_path.write_text(
+            yaml.safe_dump(config_data, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        config_before = config_path.read_bytes()
+        package_root = work / "deploy_packages"
+        stable_package = package_root / f"real_{export_format}_smoke_package"
+        stable_package.mkdir(parents=True)
+        stable_marker = stable_package / "stable.txt"
+        stable_marker.write_text("stable", encoding="utf-8")
+        monkeypatch.setenv("YOLOV8_CONFIG_PATH", str(config_path))
+
+        from yolov8.gui.widgets.deploy_page_helpers import _DeployThread
+
+        thread = _DeployThread(
+            model_path=str(model_path),
+            platform="edge",
+            use_onnx=export_format == "onnx",
+            use_trt=export_format == "tensorrt",
+            use_fp16=False,
+            run_benchmark=False,
+        )
+        logs = []
+        cancelled = []
+        results = []
+        errors = []
+        thread.log_line.connect(logs.append)
+        thread.cancelled.connect(cancelled.append)
+        thread.finished_ok.connect(lambda path, size: results.append((path, size)))
+        thread.error_occurred.connect(errors.append)
+
+        backend_marker = "导出为ONNX" if export_format == "onnx" else "导出为TensorRT"
+        thread.start()
+        try:
+            qtbot.waitUntil(
+                lambda: any(backend_marker in line for line in logs),
+                timeout=90_000,
+            )
+            active_pids = [
+                process.info["pid"]
+                for process in psutil.process_iter(["pid", "cmdline"])
+                if "yolov8.gui.widgets.deploy_subprocess_entry"
+                in " ".join(process.info.get("cmdline") or [])
+            ]
+            assert active_pids
+
+            started = time.perf_counter()
+            thread.request_stop()
+            qtbot.waitUntil(lambda: not thread.isRunning(), timeout=10_000)
+            elapsed = time.perf_counter() - started
+            qtbot.waitUntil(
+                lambda: not any(
+                    "yolov8.gui.widgets.deploy_subprocess_entry"
+                    in " ".join(process.info.get("cmdline") or [])
+                    for process in psutil.process_iter(["cmdline"])
+                ),
+                timeout=5_000,
+            )
+
+            assert elapsed < 5.0
+            assert cancelled == [""]
+            assert results == []
+            assert errors == []
+            assert stable_marker.read_text(encoding="utf-8") == "stable"
+            assert not (package_root / ".yolov8_deploy_staging").exists()
+            assert config_path.read_bytes() == config_before
+        finally:
+            if thread.isRunning():
+                thread.request_stop()
+                thread.wait(10_000)

@@ -3,6 +3,7 @@
 """手动标注页（已拆分 helpers 与 sections）。"""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -15,6 +16,9 @@ from yolov8.gui.widgets.manual_annotation_tab_sections import (
 )
 from yolov8.utils.config_manager import ConfigManager
 from yolov8.utils.inference_config import get_inference_model_path
+
+
+logger = logging.getLogger(__name__)
 
 
 class ManualAnnotationTab(QWidget):
@@ -144,8 +148,9 @@ class ManualAnnotationTab(QWidget):
                     boxes.append((class_id, class_name, QRectF(x, y, rect_w, rect_h)))
             self.canvas.boxes = boxes
             self.canvas.update()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load YOLO labels from %s: %s", txt_path, exc)
+            QMessageBox.warning(self, "Label load failed", f"Unable to load labels:\n{exc}")
 
     def on_save_label(self):
         if self.current_idx < 0:
@@ -161,11 +166,6 @@ class ManualAnnotationTab(QWidget):
 
         width = self.canvas.img_pixmap.width()
         height = self.canvas.img_pixmap.height()
-
-        if not self.canvas.boxes:
-            with open(txt_path, "w", encoding="utf-8") as handle:
-                handle.write("")
-            return
 
         lines = []
         for class_id, _, rect in self.canvas.boxes:
@@ -183,9 +183,10 @@ class ManualAnnotationTab(QWidget):
 
         try:
             with open(txt_path, "w", encoding="utf-8") as handle:
-                handle.write("\n".join(lines) + "\n")
-        except Exception:
-            pass
+                handle.write(("\n".join(lines) + "\n") if lines else "")
+        except Exception as exc:
+            logger.error("Failed to save YOLO labels to %s: %s", txt_path, exc)
+            QMessageBox.critical(self, "Label save failed", f"Unable to save labels:\n{exc}")
 
     def on_prev_image(self):
         if self.current_idx > 0:

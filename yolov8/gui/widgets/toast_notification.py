@@ -9,6 +9,7 @@ Toast 轻量消息通知 (ToastNotification)
 from __future__ import annotations
 
 import os
+from typing import ClassVar
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget
@@ -24,7 +25,7 @@ class ToastNotification(QWidget):
         ToastNotification.show_message("模型加载完成", level="OK")
     """
 
-    _LEVEL_ICON = {
+    _LEVEL_ICON: ClassVar[dict[str, str]] = {
         "OK": "OK",
         "INFO": "提",
         "WARN": "警",

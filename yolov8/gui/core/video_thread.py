@@ -462,6 +462,7 @@ class VideoThread(QThread):
                             "frame_idx": frame_idx,
                             "timestamp": time.time(),
                             "model_names": {},
+                            "confidences": [],
                         }
                     )
                     continue
@@ -480,10 +481,13 @@ class VideoThread(QThread):
                 n_dets = len(boxes) if boxes is not None else 0
                 names  = result.names or {}
                 class_counts: dict[str, int] = {}
+                confidences: list[float] = []
                 if boxes is not None and boxes.cls is not None:
                     for cls_id in boxes.cls.tolist():
                         label = names.get(int(cls_id), str(int(cls_id)))
                         class_counts[label] = class_counts.get(label, 0) + 1
+                if boxes is not None and boxes.conf is not None:
+                    confidences = [float(conf) for conf in boxes.conf.tolist()]
 
                 stats = {
                     "fps":          round(current_fps, 1),
@@ -492,8 +496,10 @@ class VideoThread(QThread):
                     "frame_idx":    frame_idx,
                     "timestamp":    time.time(),
                     "model_names":  names,
+                    "confidences":  confidences,
                 }
                 self.stats_updated.emit(stats)
+                self._feed_mlops_confidences(confidences)
 
                 # ── 引擎挂载与联动 ──────────────────────────────────────
                 h, w = frame.shape[:2]
@@ -617,10 +623,13 @@ class VideoThread(QThread):
         names = result.names if result is not None and result.names else {}
         n_dets = len(boxes) if boxes is not None else 0
         class_counts: dict[str, int] = {}
+        confidences: list[float] = []
         if boxes is not None and boxes.cls is not None:
             for cls_id in boxes.cls.tolist():
                 label = names.get(int(cls_id), str(int(cls_id)))
                 class_counts[label] = class_counts.get(label, 0) + 1
+        if boxes is not None and boxes.conf is not None:
+            confidences = [float(conf) for conf in boxes.conf.tolist()]
 
         detections_pixel, detections_norm = self._build_detection_payloads(
             result,
@@ -641,11 +650,26 @@ class VideoThread(QThread):
                 "frame_idx": 1,
                 "timestamp": time.time(),
                 "model_names": names,
+                "confidences": confidences,
             }
         )
+        self._feed_mlops_confidences(confidences)
 
         if result is not None and self._show_frames:
             self.frame_ready.emit(self._bgr_to_qimage(result.plot()))
+
+    @staticmethod
+    def _feed_mlops_confidences(confidences: list[float]) -> None:
+        if not confidences:
+            return
+        try:
+            from yolov8.core.autonomous_mlops import AutonomousMLOps
+
+            runtime = AutonomousMLOps.existing_instance()
+            if runtime is not None:
+                runtime.record_batch_conf(confidences)
+        except Exception as exc:
+            logger.debug("MLOps confidence feed failed: %s", exc)
 
     @staticmethod
     def _bgr_to_qimage(bgr_frame: np.ndarray) -> QImage:

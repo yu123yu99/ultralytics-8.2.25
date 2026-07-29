@@ -7,12 +7,14 @@ from pathlib import Path
 
 import pytest
 import torch
+import yaml
 
 from yolov8.optimization.pruner import ModelPruner
 from yolov8.optimization.pruning_artifact import PrunedCheckpointArtifact
 from yolov8.optimization.pruning_config import StructuralPruningConfig
 from yolov8.optimization.quantizer import ModelQuantizer
 from yolov8.optimization.structural_pruning import StructuralPruningMetrics
+from yolov8.core.int8_quantization import INT8Quantizer
 
 
 class ModelWrapper:
@@ -48,6 +50,70 @@ def pruning_config() -> StructuralPruningConfig:
         minimum_baseline_map50=0.01,
         minimum_map50_retention=0.95,
     )
+
+
+def test_int8_calibration_sampling_handles_empty_and_non_positive_requests(
+    tmp_path: Path,
+) -> None:
+    quantizer = INT8Quantizer.__new__(INT8Quantizer)
+
+    assert quantizer.create_calibration_dataset(str(tmp_path), strategy="diverse") == []
+    assert (
+        quantizer.create_calibration_dataset(
+            str(tmp_path), num_samples=0, strategy="diverse"
+        )
+        == []
+    )
+
+    with pytest.raises(ValueError, match="未知的采样策略"):
+        quantizer.create_calibration_dataset(str(tmp_path), strategy="unsupported")
+
+
+def test_int8_export_builds_dataset_yaml_and_honors_output_path(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from yolov8.core import int8_quantization as module
+
+    model_path = tmp_path / "model.pt"
+    model_path.write_bytes(b"source-model")
+    image_path = tmp_path / "calibration.jpg"
+    image_path.write_bytes(b"image")
+    generated_path = tmp_path / "generated.engine"
+    requested_path = tmp_path / "artifacts" / "model.engine"
+    captured = {}
+
+    class FakeYOLO:
+        names = {0: "defect"}
+
+        def __init__(self, path: str) -> None:
+            assert path == str(model_path)
+
+        def export(self, **kwargs):
+            config_path = Path(kwargs["data"])
+            assert config_path.is_file()
+            payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            image_list = Path(payload["val"])
+            captured["payload"] = payload
+            captured["images"] = image_list.read_text(encoding="utf-8").splitlines()
+            generated_path.write_bytes(b"int8-engine")
+            return generated_path
+
+    import ultralytics
+
+    monkeypatch.setattr(ultralytics, "YOLO", FakeYOLO)
+    monkeypatch.setattr(
+        module,
+        "import_module",
+        lambda name: object() if name == "tensorrt" else None,
+    )
+
+    quantizer = INT8Quantizer.__new__(INT8Quantizer)
+    quantizer.model_path = model_path
+
+    assert quantizer.export_int8(str(requested_path), [str(image_path)]) is True
+    assert requested_path.read_bytes() == b"int8-engine"
+    assert captured["payload"]["names"] == {0: "defect"}
+    assert captured["images"] == [str(image_path.resolve())]
 
 
 def build_pruner(
@@ -163,10 +229,13 @@ def test_dynamic_and_static_quantization_delegate_to_verified_onnx_path(
     )
 
     assert quantizer.dynamic_quantization(imgsz=320) == "model_int8.onnx"
-    assert quantizer.static_quantization(
-        calibration_data=tmp_path / "data.yaml",
-        imgsz=416,
-    ) == "model_int8.onnx"
+    assert (
+        quantizer.static_quantization(
+            calibration_data=tmp_path / "data.yaml",
+            imgsz=416,
+        )
+        == "model_int8.onnx"
+    )
 
     assert calls == [
         {"imgsz": 320, "calibration_data": None},
@@ -289,8 +358,7 @@ def test_int8_static_quantization_uses_qdq_calibration(
         return reader
 
     monkeypatch.setattr(
-        "yolov8.optimization.quantization_calibration."
-        "build_onnx_calibration_reader",
+        "yolov8.optimization.quantization_calibration.build_onnx_calibration_reader",
         build_reader,
     )
     fake_quantization = types.ModuleType("onnxruntime.quantization")

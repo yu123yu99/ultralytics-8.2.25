@@ -1,31 +1,84 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-推理结果去重优化模块
-基于IoU和类别对相似检测结果去重，避免重复检测
-"""
+"""Detection result deduplication utilities."""
+
+from __future__ import annotations
 
 import logging
 import time
-import numpy as np
-from typing import List, Dict, Optional, Any, Tuple
-from dataclasses import dataclass, field
 from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+
+def _validate_unit_interval(name: str, value: float) -> float:
+    """Validate and normalize a finite threshold in the inclusive unit interval."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.number)):
+        raise TypeError(f"{name} must be a real number")
+    normalized = float(value)
+    if not np.isfinite(normalized) or not 0.0 <= normalized <= 1.0:
+        raise ValueError(f"{name} must be finite and within [0, 1]")
+    return normalized
+
+
+def _as_box_array(box: Any) -> Optional[np.ndarray]:
+    """Convert a tensor-like box to a flat finite NumPy array."""
+    try:
+        if hasattr(box, "detach"):
+            box = box.detach()
+        if hasattr(box, "cpu"):
+            box = box.cpu()
+        if hasattr(box, "numpy"):
+            box = box.numpy()
+        normalized = np.asarray(box, dtype=float).reshape(-1)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if normalized.size < 4 or not np.isfinite(normalized[:4]).all():
+        return None
+    return normalized
+
+
+def _calculate_iou(box1: Any, box2: Any) -> float:
+    """Calculate IoU, returning zero for malformed or degenerate boxes."""
+    normalized_box1 = _as_box_array(box1)
+    normalized_box2 = _as_box_array(box2)
+    if normalized_box1 is None or normalized_box2 is None:
+        return 0.0
+
+    x1_min, y1_min, x1_max, y1_max = normalized_box1[:4]
+    x2_min, y2_min, x2_max, y2_max = normalized_box2[:4]
+    if x1_max <= x1_min or y1_max <= y1_min or x2_max <= x2_min or y2_max <= y2_min:
+        return 0.0
+
+    inter_x_min = max(x1_min, x2_min)
+    inter_y_min = max(y1_min, y2_min)
+    inter_x_max = min(x1_max, x2_max)
+    inter_y_max = min(y1_max, y2_max)
+    if inter_x_max <= inter_x_min or inter_y_max <= inter_y_min:
+        return 0.0
+
+    inter_area = (inter_x_max - inter_x_min) * (inter_y_max - inter_y_min)
+    area1 = (x1_max - x1_min) * (y1_max - y1_min)
+    area2 = (x2_max - x2_min) * (y2_max - y2_min)
+    union_area = area1 + area2 - inter_area
+    return float(inter_area / union_area) if union_area > 0 else 0.0
 
 
 @dataclass
 class Detection:
-    """检测结果"""
+    """Normalized detection used by the base deduplicator."""
 
-    box: np.ndarray  # [x1, y1, x2, y2]
+    box: np.ndarray
     confidence: float
     class_id: int
     class_name: str
+    source_index: int = -1
 
 
 @dataclass
 class DeduplicationResult:
-    """去重结果"""
+    """Summary of one deduplication operation."""
 
     original_count: int
     deduplicated_count: int
@@ -34,10 +87,7 @@ class DeduplicationResult:
 
 
 class DetectionDeduplicator:
-    """
-    检测结果去重器
-    基于IoU和类别对相似检测结果去重
-    """
+    """Remove overlapping detections using class-aware NMS."""
 
     def __init__(
         self,
@@ -47,84 +97,57 @@ class DetectionDeduplicator:
         keep_highest_conf: bool = True,
         logger: Optional[logging.Logger] = None,
     ):
-        """
-        初始化去重器
-
-        Args:
-            iou_threshold: IoU阈值，超过此值视为重复
-            conf_threshold: 置信度阈值，低于此值直接过滤
-            class_aware: 是否考虑类别（True则只对同类别的检测去重）
-            keep_highest_conf: 是否保留置信度最高的检测
-            logger: 日志记录器
-        """
         self.logger = logger or logging.getLogger(__name__)
-        self.iou_threshold = iou_threshold
-        self.conf_threshold = conf_threshold
-        self.class_aware = class_aware
-        self.keep_highest_conf = keep_highest_conf
-
-        # 统计信息
+        self.iou_threshold = _validate_unit_interval("iou_threshold", iou_threshold)
+        self.conf_threshold = _validate_unit_interval("conf_threshold", conf_threshold)
+        self.class_aware = bool(class_aware)
+        self.keep_highest_conf = bool(keep_highest_conf)
         self._total_deduplications = 0
         self._total_removed = 0
 
     def deduplicate(self, detections: List[Detection]) -> DeduplicationResult:
-        """
-        对检测结果去重
-
-        Args:
-            detections: 检测结果列表
-
-        Returns:
-            去重结果
-        """
+        """Deduplicate normalized detections and report every removed item."""
         if not detections:
             return DeduplicationResult(0, 0, 0, [])
 
         original_count = len(detections)
-
-        # 1. 过滤低置信度检测
-        filtered = [det for det in detections if det.confidence >= self.conf_threshold]
+        filtered = [detection for detection in detections if detection.confidence >= self.conf_threshold]
+        removed_detections = [
+            detection for detection in detections if detection.confidence < self.conf_threshold
+        ]
 
         if not filtered:
-            return DeduplicationResult(original_count, 0, original_count, detections)
+            self._record_statistics(original_count)
+            return DeduplicationResult(original_count, 0, original_count, removed_detections)
 
-        # 2. 按类别分组（如果启用类别感知）
         if self.class_aware:
-            grouped = defaultdict(list)
-            for det in filtered:
-                grouped[det.class_id].append(det)
+            grouped: Dict[int, List[Detection]] = defaultdict(list)
+            for detection in filtered:
+                grouped[detection.class_id].append(detection)
         else:
-            grouped = {0: filtered}  # 所有检测作为一组
+            grouped = {0: filtered}
 
-        # 3. 对每组进行去重
-        kept_detections = []
-        removed_detections = []
-
-        for class_id, class_detections in grouped.items():
-            if len(class_detections) == 1:
-                kept_detections.append(class_detections[0])
-                continue
-
-            # 按置信度排序（如果保留最高置信度）
-            if self.keep_highest_conf:
-                class_detections = sorted(class_detections, key=lambda d: d.confidence, reverse=True)
-
-            # 使用NMS去重
-            kept, removed = self._nms_deduplicate(class_detections)
+        kept_detections: List[Detection] = []
+        for class_detections in grouped.values():
+            ordered_detections = (
+                sorted(class_detections, key=lambda detection: detection.confidence, reverse=True)
+                if self.keep_highest_conf
+                else class_detections
+            )
+            kept, removed = self._nms_deduplicate(ordered_detections)
             kept_detections.extend(kept)
             removed_detections.extend(removed)
 
-        # 4. 按置信度排序最终结果
-        kept_detections = sorted(kept_detections, key=lambda d: d.confidence, reverse=True)
-
+        kept_detections.sort(key=lambda detection: detection.confidence, reverse=True)
         deduplicated_count = len(kept_detections)
-        removed_count = len(removed_detections)
-
-        self._total_deduplications += 1
-        self._total_removed += removed_count
-
-        self.logger.debug(f"去重完成: 原始={original_count}, " f"保留={deduplicated_count}, " f"移除={removed_count}")
-
+        removed_count = original_count - deduplicated_count
+        self._record_statistics(removed_count)
+        self.logger.debug(
+            "Detection deduplication complete: original=%d, kept=%d, removed=%d",
+            original_count,
+            deduplicated_count,
+            removed_count,
+        )
         return DeduplicationResult(
             original_count=original_count,
             deduplicated_count=deduplicated_count,
@@ -132,130 +155,94 @@ class DetectionDeduplicator:
             removed_detections=removed_detections,
         )
 
+    def _record_statistics(self, removed_count: int) -> None:
+        self._total_deduplications += 1
+        self._total_removed += removed_count
+
     def _nms_deduplicate(self, detections: List[Detection]) -> Tuple[List[Detection], List[Detection]]:
-        """
-        使用NMS算法去重
-
-        Args:
-            detections: 检测结果列表（已按置信度排序）
-
-        Returns:
-            (保留的检测, 移除的检测)
-        """
         if not detections:
             return [], []
 
-        kept = []
-        removed = []
+        kept: List[Detection] = []
+        removed: List[Detection] = []
         used = [False] * len(detections)
-
-        for i, det_i in enumerate(detections):
-            if used[i]:
+        for index, current in enumerate(detections):
+            if used[index]:
                 continue
-
-            # 保留当前检测
-            kept.append(det_i)
-            used[i] = True
-
-            # 检查与其他检测的重叠
-            for j, det_j in enumerate(detections[i + 1 :], i + 1):
-                if used[j]:
+            kept.append(current)
+            used[index] = True
+            for candidate_index in range(index + 1, len(detections)):
+                if used[candidate_index]:
                     continue
-
-                # 计算IoU
-                iou = self._calculate_iou(det_i.box, det_j.box)
-
-                if iou > self.iou_threshold:
-                    # 重叠度高，移除置信度较低的
-                    removed.append(det_j)
-                    used[j] = True
-
+                candidate = detections[candidate_index]
+                if self._calculate_iou(current.box, candidate.box) > self.iou_threshold:
+                    removed.append(candidate)
+                    used[candidate_index] = True
         return kept, removed
 
-    def _calculate_iou(self, box1: np.ndarray, box2: np.ndarray) -> float:
-        """
-        计算两个框的IoU
-
-        Args:
-            box1: 框1 [x1, y1, x2, y2]
-            box2: 框2 [x1, y1, x2, y2]
-
-        Returns:
-            IoU值
-        """
-        # 计算交集
-        x1_min, y1_min, x1_max, y1_max = box1
-        x2_min, y2_min, x2_max, y2_max = box2
-
-        inter_x_min = max(x1_min, x2_min)
-        inter_y_min = max(y1_min, y2_min)
-        inter_x_max = min(x1_max, x2_max)
-        inter_y_max = min(y1_max, y2_max)
-
-        if inter_x_max <= inter_x_min or inter_y_max <= inter_y_min:
-            return 0.0
-
-        inter_area = (inter_x_max - inter_x_min) * (inter_y_max - inter_y_min)
-
-        # 计算并集
-        area1 = (x1_max - x1_min) * (y1_max - y1_min)
-        area2 = (x2_max - x2_min) * (y2_max - y2_min)
-        union_area = area1 + area2 - inter_area
-
-        return inter_area / union_area if union_area > 0 else 0.0
+    @staticmethod
+    def _calculate_iou(box1: Any, box2: Any) -> float:
+        return _calculate_iou(box1, box2)
 
     def deduplicate_yolo_results(self, results: Any) -> Any:
-        """
-        对YOLO检测结果去重
-
-        Args:
-            results: YOLO检测结果（ultralytics Results对象）
-
-        Returns:
-            去重后的结果（简化处理，返回原结果）
-        """
+        """Return an Ultralytics Results object containing only retained boxes."""
         try:
-            if not hasattr(results, "boxes") or results.boxes is None:
+            boxes = getattr(results, "boxes", None)
+            if boxes is None:
                 return results
 
-            # 提取检测结果
-            detections = []
-            boxes = results.boxes
+            detections: List[Detection] = []
+            names = getattr(results, "names", None)
+            for index in range(len(boxes)):
+                box = boxes[index]
+                normalized_box = _as_box_array(box.xyxy[0])
+                if normalized_box is None:
+                    self.logger.warning("Skipping deduplication because YOLO box %d is malformed", index)
+                    return results
+                confidence = float(box.conf[0].item())
+                class_id = int(box.cls[0].item())
+                if isinstance(names, dict):
+                    class_name = str(names.get(class_id, class_id))
+                elif names is not None and 0 <= class_id < len(names):
+                    class_name = str(names[class_id])
+                else:
+                    class_name = str(class_id)
+                detections.append(
+                    Detection(
+                        box=normalized_box[:4],
+                        confidence=confidence,
+                        class_id=class_id,
+                        class_name=class_name,
+                        source_index=index,
+                    )
+                )
 
-            for i in range(len(boxes)):
-                box = boxes[i]
-                xyxy = box.xyxy[0].cpu().numpy()
-                conf = float(box.conf[0].cpu().numpy())
-                cls = int(box.cls[0].cpu().numpy())
-                cls_name = results.names[cls] if hasattr(results, "names") else str(cls)
+            deduplication = self.deduplicate(detections)
+            self.logger.debug(
+                "YOLO result deduplication: %d -> %d",
+                deduplication.original_count,
+                deduplication.deduplicated_count,
+            )
+            if deduplication.removed_count == 0:
+                return results
 
-                detections.append(Detection(box=xyxy, confidence=conf, class_id=cls, class_name=cls_name))
-
-            # 去重
-            dedup_result = self.deduplicate(detections)
-
-            # 更新结果（简化处理：只保留去重后的检测）
-            # 注意：这里需要重新构建Results对象，简化处理
-            self.logger.debug(f"YOLO结果去重: {dedup_result.original_count} -> {dedup_result.deduplicated_count}")
-
-            return results
-
-        except Exception as e:
-            self.logger.warning(f"YOLO结果去重失败: {e}")
+            removed_indices = {
+                detection.source_index
+                for detection in deduplication.removed_detections
+                if detection.source_index >= 0
+            }
+            kept_indices = [index for index in range(len(boxes)) if index not in removed_indices]
+            return results[kept_indices]
+        except Exception as exc:
+            self.logger.warning("YOLO result deduplication failed: %s", exc)
             return results
 
     def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取统计信息
-
-        Returns:
-            统计字典
-        """
         return {
             "total_deduplications": self._total_deduplications,
             "total_removed": self._total_removed,
             "average_removed_per_dedup": (
-                self._total_removed / self._total_deduplications if self._total_deduplications > 0 else 0.0
+                self._total_removed / self._total_deduplications if self._total_deduplications else 0.0
             ),
         }
 
@@ -267,43 +254,39 @@ def create_detection_deduplicator(
     keep_highest_conf: bool = True,
     logger: Optional[logging.Logger] = None,
 ) -> DetectionDeduplicator:
-    """
-    创建检测去重器实例
-
-    Args:
-        iou_threshold: IoU阈值
-        conf_threshold: 置信度阈值
-        class_aware: 是否考虑类别
-        keep_highest_conf: 是否保留最高置信度
-        logger: 日志记录器
-
-    Returns:
-        DetectionDeduplicator实例
-    """
+    """Create a base detection deduplicator."""
     return DetectionDeduplicator(iou_threshold, conf_threshold, class_aware, keep_highest_conf, logger)
-
-
-# -----------------------------
-# Smart (time-window) deduplicator (merged from smart_detection_deduplicator.py)
-# -----------------------------
 
 
 @dataclass
 class DeduplicationConfig:
-    """智能去重配置（兼容 smart_detection_deduplicator.py）"""
+    """Configuration for time-aware dictionary detection deduplication."""
 
-    iou_threshold: float = 0.5  # IoU阈值
-    confidence_threshold: float = 0.3  # 置信度差异阈值
-    time_window: float = 1.0  # 时间窗口（秒）
-    class_specific: bool = True  # 是否按类别去重
-    keep_highest_confidence: bool = True  # 保留最高置信度
+    iou_threshold: float = 0.5
+    confidence_threshold: float = 0.3
+    time_window: float = 1.0
+    class_specific: bool = True
+    keep_highest_confidence: bool = True
+
+    def __post_init__(self) -> None:
+        self.iou_threshold = _validate_unit_interval("iou_threshold", self.iou_threshold)
+        self.confidence_threshold = _validate_unit_interval(
+            "confidence_threshold", self.confidence_threshold
+        )
+        if isinstance(self.time_window, (bool, np.bool_)) or not isinstance(
+            self.time_window, (int, float, np.number)
+        ):
+            raise TypeError("time_window must be a real number")
+        self.time_window = float(self.time_window)
+        if not np.isfinite(self.time_window) or self.time_window < 0.0:
+            raise ValueError("time_window must be finite and non-negative")
 
 
 @dataclass
 class DetectionBox:
-    """检测框（智能去重用）"""
+    """Normalized box used by the time-aware deduplicator."""
 
-    bbox: List[float]  # [x1, y1, x2, y2]
+    bbox: List[float]
     confidence: float
     class_id: int
     class_name: str
@@ -311,128 +294,117 @@ class DetectionBox:
 
 
 class SmartDetectionDeduplicator:
-    """
-    智能检测去重器
-    基于 IoU、置信度差异、时间窗口 等多维度去重
-    """
+    """Deduplicate dictionary detections using overlap, confidence, time, and class."""
 
-    def __init__(self, config: Optional[DeduplicationConfig] = None, logger: Optional[logging.Logger] = None):
+    def __init__(
+        self,
+        config: Optional[DeduplicationConfig] = None,
+        logger: Optional[logging.Logger] = None,
+    ):
         self.logger = logger or logging.getLogger(__name__)
         self.config = config or DeduplicationConfig()
-
-        # 统计信息
         self._total_detections = 0
         self._deduplicated_count = 0
 
     @staticmethod
     def calculate_iou(box1: List[float], box2: List[float]) -> float:
-        """计算IoU"""
-        x1_min, y1_min, x1_max, y1_max = box1
-        x2_min, y2_min, x2_max, y2_max = box2
+        return _calculate_iou(box1, box2)
 
-        inter_x_min = max(x1_min, x2_min)
-        inter_y_min = max(y1_min, y2_min)
-        inter_x_max = min(x1_max, x2_max)
-        inter_y_max = min(y1_max, y2_max)
-
-        if inter_x_max <= inter_x_min or inter_y_max <= inter_y_min:
-            return 0.0
-
-        inter_area = (inter_x_max - inter_x_min) * (inter_y_max - inter_y_min)
-        box1_area = (x1_max - x1_min) * (y1_max - y1_min)
-        box2_area = (x2_max - x2_min) * (y2_max - y2_min)
-        union_area = box1_area + box2_area - inter_area
-
-        if union_area <= 0:
-            return 0.0
-        return inter_area / union_area
-
-    def deduplicate(self, detections: List[Dict[str, Any]], timestamp: Optional[float] = None) -> List[Dict[str, Any]]:
-        """
-        去重检测结果（dict 格式）
-
-        Args:
-            detections: 检测结果列表（每项包含 bbox/confidence/class_id/class_name）
-            timestamp: 时间戳（可选）
-        """
+    def deduplicate(
+        self,
+        detections: List[Dict[str, Any]],
+        timestamp: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """Deduplicate dictionary detections while preserving malformed entries."""
         if not detections:
             return []
 
-        if timestamp is None:
-            timestamp = time.time()
-
+        operation_timestamp = time.time() if timestamp is None else float(timestamp)
+        if not np.isfinite(operation_timestamp):
+            raise ValueError("timestamp must be finite")
         self._total_detections += len(detections)
 
         boxes: List[Tuple[int, DetectionBox]] = []
-        for i, det in enumerate(detections):
-            bbox = det.get("bbox") or det.get("box") or det.get("xyxy") or []
-            if isinstance(bbox, np.ndarray):
-                bbox = bbox.tolist()
-            if len(bbox) >= 4:
-                boxes.append(
-                    (
-                        i,
-                        DetectionBox(
-                            bbox=bbox[:4],
-                            confidence=float(det.get("confidence", 0.0)),
-                            class_id=int(det.get("class_id", 0)),
-                            class_name=str(det.get("class_name", "unknown")),
-                            timestamp=timestamp,
-                        ),
-                    )
+        passthrough_indices = set()
+        for index, detection in enumerate(detections):
+            bbox = next(
+                (
+                    detection[key]
+                    for key in ("bbox", "box", "xyxy")
+                    if key in detection and detection[key] is not None
+                ),
+                None,
+            )
+            normalized_box = _as_box_array(bbox)
+            try:
+                confidence = float(detection.get("confidence", 0.0))
+                class_id = int(detection.get("class_id", 0))
+                raw_timestamp = detection.get("timestamp", operation_timestamp)
+                box_timestamp = operation_timestamp if raw_timestamp is None else float(raw_timestamp)
+            except (TypeError, ValueError):
+                passthrough_indices.add(index)
+                continue
+            if (
+                normalized_box is None
+                or not np.isfinite(confidence)
+                or not np.isfinite(box_timestamp)
+            ):
+                passthrough_indices.add(index)
+                continue
+            boxes.append(
+                (
+                    index,
+                    DetectionBox(
+                        bbox=normalized_box[:4].tolist(),
+                        confidence=confidence,
+                        class_id=class_id,
+                        class_name=str(detection.get("class_name", "unknown")),
+                        timestamp=box_timestamp,
+                    ),
                 )
-
-        if not boxes:
-            return []
+            )
 
         if self.config.class_specific:
-            class_groups: Dict[int, List[Tuple[int, DetectionBox]]] = defaultdict(list)
-            for idx, box in boxes:
-                class_groups[box.class_id].append((idx, box))
-            kept_indices = set()
-            for _, group in class_groups.items():
+            grouped: Dict[int, List[Tuple[int, DetectionBox]]] = defaultdict(list)
+            for index, box in boxes:
+                grouped[box.class_id].append((index, box))
+            kept_indices = set(passthrough_indices)
+            for group in grouped.values():
                 kept_indices.update(self._deduplicate_group(group))
-            result = [detections[i] for i in sorted(kept_indices)]
         else:
-            kept_indices = self._deduplicate_group(boxes)
-            result = [detections[i] for i in sorted(kept_indices)]
+            kept_indices = set(self._deduplicate_group(boxes))
+            kept_indices.update(passthrough_indices)
 
+        result = [detections[index] for index in sorted(kept_indices)]
         self._deduplicated_count += len(detections) - len(result)
         return result
 
     def _deduplicate_group(self, group: List[Tuple[int, DetectionBox]]) -> List[int]:
-        """对一组检测框去重，增加时域平滑控制"""
         if not group:
             return []
-
         if self.config.keep_highest_confidence:
-            group = sorted(group, key=lambda x: x[1].confidence, reverse=True)
+            group = sorted(group, key=lambda item: item[1].confidence, reverse=True)
 
         kept: List[Tuple[int, DetectionBox]] = []
         kept_indices: List[int] = []
-
-        for idx, box in group:
-            is_redundant = False
+        for index, box in group:
+            redundant = False
             for _, kept_box in kept:
-                iou = self.calculate_iou(box.bbox, kept_box.bbox)
-                
-                # 时空重叠判断
-                if iou > self.config.iou_threshold:
-                    # ✅ 增强：增加置信度趋势检查
-                    # 如果当前检测比已保留的检测置信度低且时间极近，视为闪烁/冗余
-                    if box.confidence <= kept_box.confidence:
-                        is_redundant = True
-                        break
-            
-            if not is_redundant:
-                kept.append((idx, box))
-                kept_indices.append(idx)
-
+                if (
+                    self.calculate_iou(box.bbox, kept_box.bbox) > self.config.iou_threshold
+                    and abs(box.confidence - kept_box.confidence)
+                    <= self.config.confidence_threshold
+                    and abs(box.timestamp - kept_box.timestamp) <= self.config.time_window
+                ):
+                    redundant = True
+                    break
+            if not redundant:
+                kept.append((index, box))
+                kept_indices.append(index)
         return kept_indices
 
     def get_statistics(self) -> Dict[str, Any]:
-        """获取统计信息"""
-        rate = (self._deduplicated_count / self._total_detections) if self._total_detections else 0.0
+        rate = self._deduplicated_count / self._total_detections if self._total_detections else 0.0
         return {
             "total_detections": self._total_detections,
             "deduplicated_count": self._deduplicated_count,
@@ -441,7 +413,8 @@ class SmartDetectionDeduplicator:
 
 
 def create_smart_detection_deduplicator(
-    config: Optional[DeduplicationConfig] = None, logger: Optional[logging.Logger] = None
+    config: Optional[DeduplicationConfig] = None,
+    logger: Optional[logging.Logger] = None,
 ) -> SmartDetectionDeduplicator:
-    """创建智能去重器实例（兼容旧模块）"""
+    """Create a smart detection deduplicator."""
     return SmartDetectionDeduplicator(config=config, logger=logger)

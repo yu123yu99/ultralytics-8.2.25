@@ -179,7 +179,7 @@ def _build_ecosystem_smoke_markdown(results: Iterable[object]) -> str:
         if getattr(item, "predict_enabled", False):
             detail_parts.append(f"推理检测数 {getattr(item, 'predict_count', 0)}")
         elif getattr(item, "predict_reason", ""):
-            detail_parts.append(f"推理：{getattr(item, 'predict_reason')}")
+            detail_parts.append(f"推理：{item.predict_reason}")
 
         if getattr(item, "track_enabled", False):
             if track_ids:
@@ -187,14 +187,14 @@ def _build_ecosystem_smoke_markdown(results: Iterable[object]) -> str:
             else:
                 detail_parts.append("跟踪已执行，当前未返回轨迹 ID")
         elif getattr(item, "track_reason", ""):
-            detail_parts.append(f"跟踪：{getattr(item, 'track_reason')}")
+            detail_parts.append(f"跟踪：{item.track_reason}")
 
         if getattr(item, "export_enabled", False):
             detail_parts.append(
                 f"导出产物 {Path(export_output_path).name if export_output_path else getattr(item, 'export_format', '')}"
             )
         elif getattr(item, "export_reason", ""):
-            detail_parts.append(f"导出：{getattr(item, 'export_reason')}")
+            detail_parts.append(f"导出：{item.export_reason}")
 
         lines.append(
             "| "

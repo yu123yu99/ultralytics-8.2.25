@@ -21,6 +21,9 @@ anthropic>=0.18.0  # Claude
 google-generativeai>=0.3.0  # Gemini
 openai>=1.0.0  # OpenAI
 
+# 开放词汇检测文本编码器
+clip @ git+https://github.com/ultralytics/CLIP.git@a57ec09a1668b6a5905ff323d734701f8d11d0e2
+
 # ==================== 高级训练功能 ====================
 # 分布式训练 (PyTorch内置,无需额外安装)
 # torch.distributed 已包含在 torch>=1.13.0 中
@@ -53,6 +56,10 @@ imgaug>=0.4.0
 # 数据集格式转换
 pycocotools>=2.0.6
 lxml>=4.9.0
+
+# 文件MIME安全检查
+python-magic-bin==0.4.14; platform_system == "Windows"
+python-magic>=0.4.27; platform_system != "Windows"
 
 # ==================== 交互插件 ====================
 # 本地文字转语音与 MediaPipe 手势识别

@@ -6,6 +6,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from yolov8.utils.common.file import atomic_write
 from yolov8.utils.model_artifacts import resolve_project_path
 from yolov8.utils.ops_feature_hub_compat_common import (
     _get_project_root,
@@ -13,8 +14,8 @@ from yolov8.utils.ops_feature_hub_compat_common import (
     _now_text,
     _read_json,
 )
-from yolov8.utils.ops_feature_hub_compat_paths import _ops_center_dir
 from yolov8.utils.ops_feature_hub_records import DeploymentUpgradeCheck
+from yolov8.utils.ops_field_upgrade_config import FieldUpgradeSettings
 
 __all__ = ["run_field_upgrade_assistant"]
 
@@ -24,7 +25,11 @@ def _resolve_latest_field_delivery_package(root: Path) -> Path | None:
     if not package_root.is_dir():
         return None
     directories = sorted(
-        [item for item in package_root.iterdir() if item.is_dir()],
+        [
+            item
+            for item in package_root.iterdir()
+            if item.is_dir() and not item.name.startswith(".")
+        ],
         key=lambda item: item.stat().st_mtime,
         reverse=True,
     )
@@ -59,8 +64,10 @@ def run_field_upgrade_assistant(
     *,
     project_root: str | Path | None = None,
     current_model_path: str | Path | None = None,
+    report_dir: str | Path | None = None,
 ) -> DeploymentUpgradeCheck:
     root = _get_project_root(project_root)
+    settings = FieldUpgradeSettings.from_config(root)
     package_path = Path(package_dir) if package_dir else _resolve_latest_field_delivery_package(root)
     if package_path is None:
         raise FileNotFoundError("尚未找到可用的现场交付包")
@@ -125,10 +132,18 @@ def run_field_upgrade_assistant(
     if not issues:
         suggestions.append("升级检查通过，可继续执行交付包应用和现场复核。")
 
-    report_dir = _ops_center_dir(root) / "deployment_upgrade_reports"
-    report_dir.mkdir(parents=True, exist_ok=True)
+    resolved_report_dir = (
+        Path(report_dir).expanduser()
+        if report_dir is not None
+        else settings.report_dir
+    )
+    if not resolved_report_dir.is_absolute():
+        resolved_report_dir = root / resolved_report_dir
+    resolved_report_dir = resolved_report_dir.resolve()
+    resolved_report_dir.mkdir(parents=True, exist_ok=True)
     now_text = _now_text()
-    report_path = report_dir / f"upgrade_assistant_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    report_path = resolved_report_dir / f"upgrade_assistant_{timestamp}.md"
     lines = [
         "# 现场部署升级助手报告",
         "",
@@ -144,10 +159,16 @@ def run_field_upgrade_assistant(
     lines.extend(f"- {item}" for item in config_diff) if config_diff else lines.append("- 未发现配置差异。")
     lines.extend(["", "## 建议"])
     lines.extend(f"- {item}" for item in suggestions) if suggestions else lines.append("- 暂无额外建议。")
-    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if not atomic_write(
+        report_path,
+        "\n".join(lines) + "\n",
+        encoding="utf-8",
+        filesystem_retry_settings=settings.retry,
+    ):
+        raise OSError(f"failed to publish field upgrade report: {report_path}")
 
     return DeploymentUpgradeCheck(
-        check_id=f"upgrade_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+        check_id=f"upgrade_{timestamp}",
         checked_at=now_text,
         package_dir=str(package_path),
         manifest_path=str(manifest_path),

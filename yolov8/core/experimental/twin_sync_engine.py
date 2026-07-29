@@ -6,7 +6,6 @@
 """
 
 import time
-import json
 from typing import Dict, List, Any, Optional
 from yolov8.utils.common.event_bus import event_bus
 
@@ -26,15 +25,13 @@ class DigitalTwinSync:
     def connect(self):
         """建立与 3D 模拟器的双向链接 (WebSocket 驱动)"""
         try:
-            import asyncio
-            import websockets
             # 这里注入异步连接逻辑骨架
             # 在实际运行中，由后台管理协程负责维持长链接
             url = f"ws://{self.simulation_url}/stream"
             print(f"[TwinSync] Attempting WebSocket connection to {url}")
             # 模拟同步确认
             self.is_connected = True
-            print(f"[TwinSync] Handshake verified. 3D Renderer active.")
+            print("[TwinSync] Handshake verified. 3D Renderer active.")
         except Exception as e:
             print(f"[TwinSync] Connection failed: {e}")
             self.is_connected = False

@@ -44,7 +44,7 @@ def check_device():
             # 测试在GPU上创建张量
             try:
                 test_tensor = torch.zeros(1).cuda()
-                print(f"[OK] GPU 测试: 成功在 GPU 上创建张量")
+                print("[OK] GPU 测试: 成功在 GPU 上创建张量")
                 del test_tensor
             except Exception as e:
                 print(f"[ERROR] GPU 测试失败: {e}")
@@ -95,7 +95,7 @@ def check_device():
     print("=" * 60)
 
     try:
-        from yolov8.core.trainer_utils import setup_distributed, get_config_value
+        from yolov8.core.trainer_utils import setup_distributed
         from yolov8.utils.standardized_logger import get_logger
 
         logger = get_logger(__name__)
@@ -104,17 +104,17 @@ def check_device():
         distributed, device = setup_distributed(config, logger)
 
         if distributed:
-            print(f"[OK] 分布式训练: 是")
+            print("[OK] 分布式训练: 是")
             print(f"[OK] 使用设备: {device}")
         else:
             if device == "cpu":
-                print(f"[OK] 使用设备: CPU")
+                print("[OK] 使用设备: CPU")
             elif isinstance(device, int):
                 if cuda_available:
                     gpu_name = torch.cuda.get_device_name(device)
                     print(f"[OK] 使用设备: GPU {device} ({gpu_name})")
                 else:
-                    print(f"[OK] 使用设备: CPU (GPU不可用，已回退)")
+                    print("[OK] 使用设备: CPU (GPU不可用，已回退)")
             else:
                 print(f"[OK] 使用设备: {device}")
 

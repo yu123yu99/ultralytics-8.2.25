@@ -14,16 +14,29 @@ class WindowModelSyncMixin:
     """MainWindow 页面路由与模型资产同步 Mixin"""
 
     def _on_page_changed(self, page_id: str) -> None:
+        model_library_was_loaded = True
+        if page_id == "model_library":
+            get_loaded_page = getattr(
+                self._layout_manager,
+                "get_loaded_page",
+                None,
+            )
+            if callable(get_loaded_page):
+                model_library_was_loaded = get_loaded_page(page_id) is not None
+            else:
+                loaded_pages = getattr(self._layout_manager, "_pages", None)
+                if isinstance(loaded_pages, dict):
+                    model_library_was_loaded = page_id in loaded_pages
+
         self._layout_manager.switch_page(page_id)
         logger.debug("切换页面: %s", page_id)
 
-        if page_id == "dataset":
-            self.open_dialog_by_name("dataset")
-        elif page_id == "train":
+        if page_id == "train":
             self._ensure_train_page_model_sync_connected()
         elif page_id == "model_library":
             self._ensure_model_library_signal_connected()
-            self._refresh_model_library_page()
+            if model_library_was_loaded:
+                self._refresh_model_library_page()
         elif page_id == "model_release_linkage":
             self._ensure_model_release_linkage_signal_connected()
         elif page_id == "project_health":
@@ -102,7 +115,14 @@ class WindowModelSyncMixin:
     def _refresh_project_health_page(self) -> None:
         try:
             project_health_page = self._layout_manager._pages.get("project_health")
-            if project_health_page and hasattr(project_health_page, "_refresh_health"):
+            refresh_on_activation = getattr(
+                project_health_page,
+                "_refresh_health_on_activation",
+                None,
+            )
+            if callable(refresh_on_activation):
+                refresh_on_activation()
+            elif project_health_page and hasattr(project_health_page, "_refresh_health"):
                 project_health_page._refresh_health(show_toast=False)
         except Exception as exc:
             logger.warning("刷新项目健康中心失败: %s", exc)

@@ -1,4 +1,7 @@
 from pathlib import Path
+import unicodedata
+
+from PySide6.QtWidgets import QLabel, QPushButton
 
 from yolov8.core.hard_example_reviewer import ReviewStatus
 from yolov8.gui.widgets import hard_example_review_page as hard_example_review_page_module
@@ -70,6 +73,46 @@ def test_hard_example_review_page_uses_extracted_helpers(qtbot):
         "hard_example_review_page_sections"
     )
     assert page._dir_lbl.text()
+
+
+def test_hard_example_review_page_uses_qt_icons_without_emoji_text(qtbot, tmp_path):
+    page = hard_example_review_page_module.HardExampleReviewPage()
+    qtbot.addWidget(page)
+
+    image_path = tmp_path / "sample.jpg"
+    image_path.write_bytes(b"fake-image")
+    page._reviewer = _Reviewer(
+        [
+            _Sample(image_path, ReviewStatus.PENDING),
+            _Sample(image_path, ReviewStatus.APPROVED),
+            _Sample(image_path, ReviewStatus.REJECTED),
+        ]
+    )
+    page._samples = page._reviewer.get_samples()
+    page._refresh_list()
+
+    text_widgets = page.findChildren(QLabel) + page.findChildren(QPushButton)
+    visible_texts = [widget.text() for widget in text_widgets]
+    visible_texts.extend(
+        page._list_widget.item(index).text()
+        for index in range(page._list_widget.count())
+    )
+    emoji_symbols = [
+        char
+        for text in visible_texts
+        for char in text
+        if unicodedata.category(char) in {"So", "Sk"}
+    ]
+
+    assert emoji_symbols == []
+    assert not page._btn_weather_output.icon().isNull()
+    assert not page._btn_weather_run.icon().isNull()
+    assert not page._btn_prev.icon().isNull()
+    assert not page._btn_reject.icon().isNull()
+    assert not page._btn_approve.icon().isNull()
+    assert not page._btn_next.icon().isNull()
+    assert not page._btn_restore.icon().isNull()
+    assert not page._btn_commit.icon().isNull()
 
 
 def test_hard_example_review_page_can_sync_active_pool_status_flow(qtbot, monkeypatch, tmp_path):

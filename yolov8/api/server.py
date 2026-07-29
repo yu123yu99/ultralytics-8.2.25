@@ -6,8 +6,9 @@
 无需联网，完全本地运行
 """
 
+import asyncio
+import math
 import sys
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,21 +18,16 @@ if __package__ is None:
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
 
-import logging
-import base64
-import time
 from typing import Optional, List, Dict, Any, TYPE_CHECKING
-from datetime import datetime
-import uvicorn
 
 try:
-    from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
-    from fastapi.responses import JSONResponse, StreamingResponse
+    from fastapi import FastAPI, HTTPException, Request
     from starlette.middleware.cors import CORSMiddleware
     from fastapi import status
     from pydantic import BaseModel, Field
     from yolov8.utils.api.api_middleware import create_api_middleware
     from yolov8.utils.api_auth import AuthMethod
+
     FASTAPI_AVAILABLE = True
     WEBSOCKET_AVAILABLE = True
 except ImportError:
@@ -41,13 +37,21 @@ except ImportError:
     status = None
     # 兼容：在未安装 fastapi/pydantic 时允许导入本模块（仅用于类型/工具引用）
     BaseModel = object  # type: ignore
+
     def Field(*args, **kwargs):  # type: ignore
         return None
 
+
 from yolov8.utils.common_init import init_common_modules
-from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
+from yolov8.utils.inference_config import (
+    build_inference_params,
+    get_inference_model_path,
+)
+from yolov8.api.auxiliary_services import ApiAuxiliaryServices
+from yolov8.api.background_services import ApiBackgroundServices
 from yolov8.api.detection_service import DetectionService
 from yolov8.api.runtime import ApiRuntime
+from yolov8.version import __version__
 
 # FastAPI/Starlette 相关依赖在部分环境可能未安装：
 # 将依赖性导入放到 FASTAPI_AVAILABLE 分支里，保证“仅导入模块”不会直接崩溃。
@@ -66,7 +70,9 @@ if FASTAPI_AVAILABLE:
 # 注意：ultralytics/opencv/numpy/PIL 可能在“仅安装GUI/仅跑测试”的环境缺失。
 # 这些依赖应在真正启动 API 或调用检测端点时再要求存在，避免 import 阶段直接崩溃。
 if TYPE_CHECKING:
-    from yolov8.core.inference.inference_engine import InferenceEngine as YOLOType  # pragma: no cover
+    from yolov8.core.inference.inference_engine import (
+        InferenceEngine as YOLOType,
+    )  # pragma: no cover
 else:
     YOLOType = object  # type: ignore
 
@@ -97,6 +103,7 @@ api_middleware = None
 _api_runtime = None
 _model_cache = None
 _detection_service = None
+_background_services = ApiBackgroundServices(logger)
 
 
 def get_detect_semaphore():
@@ -117,6 +124,7 @@ def _refresh_api_runtime(cfg=None, clear_model_cache: bool = False):
 
 class DetectionRequest(BaseModel):
     """检测请求模型"""
+
     model_path: Optional[str] = None
     conf_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
     iou_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
@@ -125,6 +133,7 @@ class DetectionRequest(BaseModel):
 
 class DetectionResponse(BaseModel):
     """检测响应模型"""
+
     success: bool
     detections: List[Dict[str, Any]]
     processing_time: float
@@ -134,6 +143,7 @@ class DetectionResponse(BaseModel):
 
 class ModelInfoResponse(BaseModel):
     """模型信息响应"""
+
     model_path: str
     model_size_mb: float
     classes: List[str]
@@ -168,6 +178,19 @@ def _get_config_bool(cfg: Any, key: str, default: bool) -> bool:
     return bool(value)
 
 
+def _get_positive_config_float(cfg: Any, key: str) -> float:
+    value = _get_config_value(cfg, key, None)
+    if isinstance(value, bool):
+        raise ValueError(f"{key} must be a positive number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} must be a positive number") from exc
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"{key} must be a positive number")
+    return number
+
+
 def _build_cors_options(cfg: Any) -> Dict[str, Any]:
     allow_origins = _get_config_list(
         cfg,
@@ -176,7 +199,9 @@ def _build_cors_options(cfg: Any) -> Dict[str, Any]:
     )
     allow_credentials = _get_config_bool(cfg, "api.cors.allow_credentials", False)
     if "*" in allow_origins and allow_credentials:
-        logger.warning("API CORS credentials disabled because wildcard origins are configured")
+        logger.warning(
+            "API CORS credentials disabled because wildcard origins are configured"
+        )
         allow_credentials = False
 
     return {
@@ -195,7 +220,32 @@ def _build_cors_options(cfg: Any) -> Dict[str, Any]:
     }
 
 
-def create_app(cfg=None) -> Optional[FastAPI]:
+def _shutdown_notification_hub_if_loaded() -> bool:
+    """Shut down the notification singleton without cold-importing the subsystem."""
+    notification_module = sys.modules.get("yolov8.apps.notification_hub")
+    if notification_module is None:
+        return True
+    notification_hub = getattr(notification_module, "NotificationHub", None)
+    if notification_hub is None:
+        return False
+    return bool(notification_hub.shutdown_instance())
+
+
+async def _run_background_service_call(callback):
+    """Finish lifecycle mutations even when the surrounding ASGI task is cancelled."""
+    worker = asyncio.create_task(asyncio.to_thread(callback))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await worker
+        raise
+
+
+def create_app(
+    cfg=None,
+    *,
+    register_global: Optional[bool] = None,
+) -> Optional[FastAPI]:
     """
     FastAPI 应用工厂函数（供测试和生产调用）。
     """
@@ -204,12 +254,17 @@ def create_app(cfg=None) -> Optional[FastAPI]:
     if not FASTAPI_AVAILABLE:
         raise ImportError("FastAPI 未安装，请运行: pip install fastapi uvicorn")
 
+    use_default_config = cfg is None
+    if register_global is None:
+        register_global = use_default_config
+
     # 1. 延迟防循环自调用递归
-    if cfg is None:
+    if use_default_config:
         if app is not None:
             return app
         try:
             from yolov8.api.server import app as global_app
+
             if global_app is not None:
                 return global_app
         except ImportError:
@@ -217,13 +272,14 @@ def create_app(cfg=None) -> Optional[FastAPI]:
 
         # 否则，加载默认的 config
         from yolov8.utils.config import get_config
+
         cfg = get_config()
 
     # 2. 动态创建完全隔离的 FastAPI 实例
     local_app = FastAPI(
         title="YOLOv8 Local API",
         description="本地YOLOv8检测API服务器（无需联网）",
-        version="1.0.0"
+        version=__version__,
     )
 
     local_app.add_middleware(CORSMiddleware, **_build_cors_options(cfg))
@@ -251,7 +307,7 @@ def create_app(cfg=None) -> Optional[FastAPI]:
     )
 
     # 5. 回填到模块级全局变量中（主要用于外界或测试以模块属性方式导入访问）
-    if app is None:
+    if register_global and app is None:
         app = local_app
         config = cfg
         api_middleware = local_runtime.api_middleware
@@ -263,17 +319,27 @@ def create_app(cfg=None) -> Optional[FastAPI]:
     def get_local_model(model_path: Optional[str] = None) -> "YOLOType":
         return local_detection_service.get_model(model_path)
 
-    def process_local_image(image_data: bytes, model: "YOLOType", conf: float, iou: float, imgsz: int) -> Dict[str, Any]:
-        return local_detection_service.process_image(image_data, model, conf, iou, imgsz)
+    def process_local_image(
+        image_data: bytes, model: "YOLOType", conf: float, iou: float, imgsz: int
+    ) -> Dict[str, Any]:
+        return local_detection_service.process_image(
+            image_data, model, conf, iou, imgsz
+        )
 
     def check_local_oom_protection():
         try:
             import torch
+
             if torch.cuda.is_available():
                 free_gb = torch.cuda.mem_get_info()[0] / (1024**3)
-                threshold = cfg.get("api.oom_memory_threshold_gb", default=1.0)
+                threshold = _get_positive_config_float(
+                    local_runtime.config,
+                    "api.oom_memory_threshold_gb",
+                )
                 if free_gb < threshold:
-                    raise HTTPException(503, f"显存不足，请稍后重试 (Free: {free_gb:.2f}GB)")
+                    raise HTTPException(
+                        503, f"显存不足，请稍后重试 (Free: {free_gb:.2f}GB)"
+                    )
         except HTTPException:
             raise
         except Exception as e:
@@ -289,7 +355,7 @@ def create_app(cfg=None) -> Optional[FastAPI]:
         model_info_response_model=ModelInfoResponse,
         build_inference_params=build_inference_params,
         get_api_middleware=lambda: local_runtime.api_middleware,
-        get_config=lambda: cfg,
+        get_config=lambda: local_runtime.config,
         get_detect_semaphore=lambda: local_runtime.get_detect_semaphore(),
         get_model=get_local_model,
         process_image=process_local_image,
@@ -308,41 +374,46 @@ def create_app(cfg=None) -> Optional[FastAPI]:
 
     # 局部应用中间件注册
     if local_runtime.api_middleware is not None:
+
         @local_app.middleware("http")
         async def auth_middleware(request, call_next):
-            return await local_runtime.api_middleware.auth_middleware(request, call_next)
+            return await local_runtime.api_middleware.auth_middleware(
+                request, call_next
+            )
 
     @local_app.on_event("startup")
     async def startup_event():
-        try:
-            from yolov8.core.cluster_ha_manager import ClusterHAController
-            ClusterHAController.instance().start()
-            logger.info("FastAPI 启动事件 (local)：ClusterHAController 启动成功")
-        except Exception as e:
-            logger.error(f"ClusterHAController (local) 启动失败: {e}")
-
-        try:
-            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
-            self_healing_manager.start_monitoring()
-            logger.info("FastAPI 启动事件 (local)：SelfHealingManager 启动成功")
-        except Exception as e:
-            logger.error(f"SelfHealingManager (local) 启动失败: {e}")
+        if getattr(local_app.state, "background_services_acquired", False):
+            return
+        local_app.state.background_services_acquired = True
+        owners = await _run_background_service_call(_background_services.acquire)
+        logger.info("FastAPI 后台服务生命周期已接入，当前应用数: %d", owners)
 
     @local_app.on_event("shutdown")
     async def shutdown_event():
-        try:
-            from yolov8.core.cluster_ha_manager import ClusterHAController
-            ClusterHAController.instance().stop()
-            logger.info("FastAPI 关闭事件 (local)：ClusterHAController 停止成功")
-        except Exception as e:
-            logger.error(f"ClusterHAController (local) 停止失败: {e}")
+        release = None
+        if getattr(local_app.state, "background_services_acquired", False):
+            try:
+                release = await _run_background_service_call(
+                    _background_services.release
+                )
+            finally:
+                local_app.state.background_services_acquired = False
+
+        if release is not None and release.last_owner:
+            try:
+                if _shutdown_notification_hub_if_loaded():
+                    logger.info("FastAPI 关闭事件：通知中心未启动或投递队列已排空")
+                else:
+                    logger.error("FastAPI 关闭事件：通知投递队列未在超时内排空")
+            except Exception:
+                logger.exception("FastAPI 关闭事件：NotificationHub 停止失败")
 
         try:
-            from yolov8.core.experimental.self_healing.self_healing import self_healing_manager
-            self_healing_manager.stop_monitoring()
-            logger.info("FastAPI 关闭事件 (local)：SelfHealingManager 停止成功")
-        except Exception as e:
-            logger.error(f"SelfHealingManager (local) 停止失败: {e}")
+            await asyncio.to_thread(local_runtime.close)
+            logger.info("FastAPI 关闭事件：模型缓存已释放")
+        except Exception:
+            logger.exception("FastAPI 关闭事件：API runtime 停止失败")
 
     return local_app
 
@@ -355,7 +426,9 @@ def get_model(model_path: Optional[str] = None) -> "YOLOType":
     raise RuntimeError("API detection service is not initialized")
 
 
-def process_image(image_data: bytes, model: "YOLOType", conf: float, iou: float, imgsz: int) -> Dict[str, Any]:
+def process_image(
+    image_data: bytes, model: "YOLOType", conf: float, iou: float, imgsz: int
+) -> Dict[str, Any]:
     """处理图像检测。"""
     if _detection_service:
         return _detection_service.process_image(image_data, model, conf, iou, imgsz)
@@ -365,11 +438,17 @@ def process_image(image_data: bytes, model: "YOLOType", conf: float, iou: float,
 def check_oom_protection():
     try:
         import torch
+
         if torch.cuda.is_available():
             free_gb = torch.cuda.mem_get_info()[0] / (1024**3)
-            threshold = config.get("api.oom_memory_threshold_gb", default=1.0)
+            threshold = _get_positive_config_float(
+                config,
+                "api.oom_memory_threshold_gb",
+            )
             if free_gb < threshold:
-                raise HTTPException(503, f"显存不足，请稍后重试 (Free: {free_gb:.2f}GB)")
+                raise HTTPException(
+                    503, f"显存不足，请稍后重试 (Free: {free_gb:.2f}GB)"
+                )
     except HTTPException:
         raise
     except Exception as e:
@@ -408,13 +487,13 @@ def reload_model_weights(model_path: Optional[str] = None) -> bool:
     当自动微调执行器生成最佳权重后，调用此方法清理缓存，以便下次推理时重载。
     """
     if _api_runtime is not None:
-        with _api_runtime.model_lock:
-            if model_path is None:
-                model_path = getattr(_api_runtime, "current_model_path", None)
-            if model_path and model_path in _api_runtime.model_cache:
-                _api_runtime.model_cache.pop(model_path, None)
-                logger.info("[Server] 已成功清理推理模型缓存，下次推理将重载新权重: %s", model_path)
-                return True
+        if model_path is None:
+            model_path = getattr(_api_runtime, "current_model_path", None)
+        if model_path and _api_runtime.discard_cached_model(model_path):
+            logger.info(
+                "[Server] 已成功清理推理模型缓存，下次推理将重载新权重: %s", model_path
+            )
+            return True
     return False
 
 
@@ -429,13 +508,21 @@ def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = Fal
 
     try:
         import uvicorn
+
         server_app = app or create_app()
         if server_app is None:
             logger.error("API应用初始化失败，无法启动API服务器")
             return
         logger.info(f"启动API服务器: http://{host}:{port}")
         logger.info(f"API文档: http://{host}:{port}/docs")
-        uvicorn.run(server_app, host=host, port=port, reload=reload)
+        uvicorn_app = "yolov8.api.server:create_app" if reload else server_app
+        uvicorn.run(
+            uvicorn_app,
+            host=host,
+            port=port,
+            reload=reload,
+            factory=reload,
+        )
     except ImportError:
         logger.error("uvicorn未安装，无法启动API服务器")
         logger.error("安装命令: pip install uvicorn")
@@ -451,12 +538,22 @@ def start_server(cfg=None):
 
     if cfg is not None:
         if app is None:
-            create_app(cfg)
+            create_app(cfg, register_global=True)
         else:
             _refresh_api_runtime(cfg)
         host = cfg.get("api.host", host)
         port = int(cfg.get("api.port", port))
         reload = bool(cfg.get("api.reload", reload))
+
+    auxiliary_services = None
+    if cfg is not None:
+        auxiliary_services = ApiAuxiliaryServices(
+            logger=logger,
+            process_shutdown_timeout_sec=_get_positive_config_float(
+                cfg,
+                "api.auxiliary_shutdown_timeout_sec",
+            ),
+        )
 
     # 启动 OPC-UA 握手监听器（解耦设计，安全自愈，不卡启动）
     _handshake_manager = None
@@ -485,7 +582,15 @@ def start_server(cfg=None):
                     # 摄像头或文件读取失败，生成带白块的 Mock 图像（供 YOLO 和异常检测测试）
                     img = np.zeros((480, 640, 3), dtype=np.uint8)
                     cv2.rectangle(img, (200, 150), (440, 330), (255, 255, 255), -1)
-                    cv2.putText(img, "PLC TRIGGER", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
+                    cv2.putText(
+                        img,
+                        "PLC TRIGGER",
+                        (50, 50),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        1.0,
+                        (0, 255, 0),
+                        2,
+                    )
 
                 _, buffer = cv2.imencode(".jpg", img)
                 image_bytes = buffer.tobytes()
@@ -498,12 +603,16 @@ def start_server(cfg=None):
                 iou = float(cfg.get("prediction.iou", 0.45))
                 imgsz = int(cfg.get("prediction.imgsz", 640))
 
-                res = _detection_service.process_image(image_bytes, model, conf, iou, imgsz)
+                res = _detection_service.process_image(
+                    image_bytes, model, conf, iou, imgsz
+                )
 
                 # 3. 规整结果为 String
                 has_anomaly = res.get("anomaly_result", {}).get("has_anomaly", False)
                 det_count = len(res.get("detections", []))
-                ocr_texts = [d["ocr_text"] for d in res.get("detections", []) if "ocr_text" in d]
+                ocr_texts = [
+                    d["ocr_text"] for d in res.get("detections", []) if "ocr_text" in d
+                ]
 
                 if has_anomaly:
                     return f"NG: Anomaly Detected (score: {res['anomaly_result']['anomaly_score']:.2f})"
@@ -514,10 +623,10 @@ def start_server(cfg=None):
 
             _handshake_manager = OPCUAHandshakeManager(cfg, handshake_trigger_callback)
             _handshake_manager.start()
-
-            # 注册进程关闭时释放资源的 hook，防端口死结
-            import atexit
-            atexit.register(_handshake_manager.stop)
+            auxiliary_services.add(
+                "OPC-UA handshake manager",
+                _handshake_manager.stop,
+            )
             logger.info("OPC-UA 双向握手监听线程已成功注册并后台运行。")
         except Exception as e:
             logger.error(f"启动 OPC-UA 握手监听器失败: {e}", exc_info=True)
@@ -527,11 +636,13 @@ def start_server(cfg=None):
     if cfg is not None and bool(cfg.get("auto_finetune.enabled", False)):
         try:
             from yolov8.data.auto_finetune_executor import AutoFinetuneExecutor
+
             _auto_finetune_executor = AutoFinetuneExecutor.instance(cfg)
             _auto_finetune_executor.start()
-
-            import atexit
-            atexit.register(_auto_finetune_executor.stop)
+            auxiliary_services.add(
+                "automatic finetune executor",
+                _auto_finetune_executor.stop,
+            )
             logger.info("数据飞轮无人值守重训执行器已成功注册并后台运行。")
         except Exception as e:
             logger.error(f"启动数据飞轮无人值守重训执行器失败: {e}", exc_info=True)
@@ -549,12 +660,16 @@ def start_server(cfg=None):
             config_path = getattr(config_mgr, "_config_path", "config.yaml")
 
             # 构建看门狗拉起命令，传入本进程 PID 作为 --parent-pid
-            watchdog_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchdog_daemon.py")
+            watchdog_script = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "watchdog_daemon.py"
+            )
             cmd = [
                 sys.executable,
                 watchdog_script,
-                "--config", os.path.abspath(config_path),
-                "--parent-pid", str(os.getpid())
+                "--config",
+                os.path.abspath(config_path),
+                "--parent-pid",
+                str(os.getpid()),
             ]
 
             # 使用 Popen 后台拉起看门狗，避免阻塞
@@ -562,29 +677,27 @@ def start_server(cfg=None):
             if sys.platform == "win32":
                 creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
 
-            _watchdog_process = subprocess.Popen(
+            _watchdog_process = subprocess.Popen(  # noqa: S603 - sys.executable, fixed script
                 cmd,
                 creationflags=creation_flags,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                close_fds=True
+                close_fds=True,
             )
 
-            # 退出时强制杀掉看门狗，防止进程僵尸堆积
-            def stop_watchdog():
-                if _watchdog_process and _watchdog_process.poll() is None:
-                    try:
-                        _watchdog_process.kill()
-                    except Exception:
-                        pass
-
-            import atexit
-            atexit.register(stop_watchdog)
+            auxiliary_services.add_process(
+                "API watchdog process",
+                _watchdog_process,
+            )
             logger.info("系统级灾后重建看门狗进程已在后台成功拉起。")
         except Exception as e:
             logger.error(f"启动看门狗守护进程失败: {e}", exc_info=True)
 
-    run_api_server(host=host, port=port, reload=reload)
+    try:
+        run_api_server(host=host, port=port, reload=reload)
+    finally:
+        if auxiliary_services is not None:
+            auxiliary_services.close()
 
 
 def init_api() -> bool:
@@ -598,7 +711,9 @@ def init_api() -> bool:
         create_app()
 
     if not _INFERENCE_DEPS_AVAILABLE:
-        logger.warning("API 将启动，但检测相关依赖缺失：请安装 ultralytics opencv-python numpy pillow")
+        logger.warning(
+            "API 将启动，但检测相关依赖缺失：请安装 ultralytics opencv-python numpy pillow"
+        )
 
     return True
 

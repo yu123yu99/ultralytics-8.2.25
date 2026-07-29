@@ -6,12 +6,13 @@
 最终以标准 YOLO '.txt' 格式落地，完成低成本数据翻倍。
 """
 
-import os
 import cv2
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import Optional
 
+from yolov8.utils.ai.active_learning_config import ActiveLearningSettings
 from yolov8.utils.data.image_extensions import iter_image_files
 
 # import ultralytics only when needed to save initial load time
@@ -42,10 +43,11 @@ class PseudoLabeler:
     def generate_yolo_labels(self, 
                              unlabeled_dir: str, 
                              output_labels_dir: Optional[str] = None,
-                             conf_thres: float = 0.75,
-                             min_box_area: int = 400,
-                             ignore_edge_margin: int = 5,
-                             imgsz: int = 640):
+                             conf_thres: Optional[float] = None,
+                             min_box_area: Optional[int] = None,
+                             ignore_edge_margin: Optional[int] = None,
+                             imgsz: Optional[int] = None,
+                             should_cancel: Callable[[], bool] | None = None):
         """
         对指定目录图像进行大批量打标。
         
@@ -59,6 +61,36 @@ class PseudoLabeler:
         input_path = Path(unlabeled_dir)
         if not input_path.exists():
             raise FileNotFoundError(f"目录不存在: {input_path}")
+
+        settings = ActiveLearningSettings.from_config()
+        conf_thres = (
+            settings.pseudo_conf_threshold
+            if conf_thres is None
+            else float(conf_thres)
+        )
+        min_box_area = (
+            settings.min_box_area
+            if min_box_area is None
+            else int(min_box_area)
+        )
+        ignore_edge_margin = (
+            settings.pseudo_label_ignore_edge_margin
+            if ignore_edge_margin is None
+            else int(ignore_edge_margin)
+        )
+        imgsz = (
+            settings.pseudo_label_image_size
+            if imgsz is None
+            else int(imgsz)
+        )
+        if not 0.0 <= conf_thres <= 1.0:
+            raise ValueError("conf_thres 必须位于 [0, 1]")
+        if min_box_area < 0:
+            raise ValueError("min_box_area 不能为负数")
+        if ignore_edge_margin < 0:
+            raise ValueError("ignore_edge_margin 不能为负数")
+        if imgsz <= 0:
+            raise ValueError("imgsz 必须是正整数")
             
         if output_labels_dir:
             out_path = Path(output_labels_dir)
@@ -74,8 +106,12 @@ class PseudoLabeler:
         
         success_count = 0
         deleted_or_empty_count = 0
+        cancelled = False
         
         for img_file in image_files:
+            if should_cancel is not None and should_cancel():
+                cancelled = True
+                break
             # 读取图片获取真实分辨率用于边缘防线检查
             img = cv2.imread(str(img_file))
             if img is None:
@@ -84,6 +120,9 @@ class PseudoLabeler:
             
             # 使用模型进行严格推理
             results = self.model(img, stream=False, verbose=False, imgsz=imgsz, conf=conf_thres)
+            if should_cancel is not None and should_cancel():
+                cancelled = True
+                break
             
             if not results or len(results[0].boxes) == 0:
                 deleted_or_empty_count += 1
@@ -131,8 +170,9 @@ class PseudoLabeler:
                 
             if final_lines:
                 # 只有确认保留下了强标签，才写入磁盘
-                label_filename = img_file.stem + ".txt"
-                label_filepath = out_path / label_filename
+                relative_label = img_file.relative_to(input_path).with_suffix(".txt")
+                label_filepath = out_path / relative_label
+                label_filepath.parent.mkdir(parents=True, exist_ok=True)
                 
                 with open(label_filepath, 'w', encoding='utf-8') as lf:
                     lf.write("\n".join(final_lines))
@@ -140,12 +180,16 @@ class PseudoLabeler:
             else:
                 deleted_or_empty_count += 1
                 
-        logger.info(f"[PseudoLabeler] 伪标注任务达成。")
+        if cancelled:
+            logger.info("[PseudoLabeler] 伪标注任务已取消。")
+        else:
+            logger.info("[PseudoLabeler] 伪标注任务达成。")
         logger.info(f"生成包含置信物体的标签数: {success_count} 个文件 -> 路径: {out_path}")
         logger.info(f"被风控策略抛弃的无目标或只剩脏图: {deleted_or_empty_count} 个")
         
         return {
             "success": success_count,
             "empty_or_filtered": deleted_or_empty_count,
-            "output_dir": str(out_path)
+            "output_dir": str(out_path),
+            "cancelled": cancelled,
         }

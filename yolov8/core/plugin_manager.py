@@ -216,9 +216,9 @@ class PluginManager:
         plugin_name = getattr(instance, "name", None)
         if not isinstance(plugin_name, str) or not plugin_name.strip():
             plugin_name = str(getattr(plugin_cls, "name", "") or plugin_cls.__name__)
-            setattr(instance, "name", plugin_name)
+            instance.name = plugin_name
         if not hasattr(instance, "version"):
-            setattr(instance, "version", str(getattr(plugin_cls, "version", "1.0.0")))
+            instance.version = str(getattr(plugin_cls, "version", "1.0.0"))
         return plugin_name.strip()
 
     def unload_plugin(self, name: str) -> bool:

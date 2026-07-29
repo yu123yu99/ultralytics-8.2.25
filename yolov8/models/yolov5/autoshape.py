@@ -11,6 +11,7 @@ YOLOv5 AutoShape和Detections模块
 """
 
 import cv2
+import math
 import numpy as np
 import pandas as pd
 import requests
@@ -18,8 +19,12 @@ import torch
 import torch.nn as nn
 from copy import copy
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageOps
 from torch.cuda import amp
+
+from .backend import DetectMultiBackend_YOLOv5
+
+_YOLOV5_IMPORT_ERROR: ImportError | None = None
 
 # YOLOv5特定导入 (仅在使用YOLOv5时需要)
 try:
@@ -40,11 +45,20 @@ try:
     from yolocode.yolov8.utils.plotting import Annotator, colors, save_one_box
 
     YOLOV5_AVAILABLE = True
-except ImportError:
+except ImportError as exc:
+    _YOLOV5_IMPORT_ERROR = exc
     # YOLOv5依赖不可用,类定义仍然可以导入但不能实例化
     YOLOV5_AVAILABLE = False
+
     # 提供占位符
-    TryExcept = lambda msg: lambda func: func  # 简单的装饰器占位符
+    def TryExcept(msg):
+        """Return a no-op decorator when YOLOv5 helpers are unavailable."""
+
+        def decorator(func):
+            return func
+
+        return decorator
+
     LOGGER = None
     Profile = None
     colorstr = None
@@ -57,14 +71,21 @@ except ImportError:
     exif_transpose = None
     letterbox = None
     copy_attr = None
-    smart_inference_mode = lambda: lambda func: func  # 装饰器占位符
+
+    def smart_inference_mode():
+        """Return a no-op inference decorator when YOLOv5 is unavailable."""
+
+        def decorator(func):
+            return func
+
+        return decorator
+
     Annotator = None
     colors = None
     save_one_box = None
 
-# 导入DetectMultiBackend
-from .backend import DetectMultiBackend_YOLOv5
 
+# 导入DetectMultiBackend
 # IPython 是可选的,仅在 Jupyter 环境中需要
 try:
     from IPython.display import display
@@ -75,6 +96,50 @@ except ImportError:
 
     def display(*args, **kwargs):
         return None
+
+
+def _require_yolov5_runtime() -> None:
+    if YOLOV5_AVAILABLE:
+        return
+    detail = str(_YOLOV5_IMPORT_ERROR or "YOLOv5 helper modules were not found")
+    raise RuntimeError(
+        "Legacy YOLOv5 Python helpers are unavailable. Configure or install the "
+        "supported runtime through 'legacy_runtime.yolov5.root' and use the "
+        f"legacy runtime bridge. Original import error: {detail}"
+    ) from _YOLOV5_IMPORT_ERROR
+
+
+def _remote_image_timeout_sec() -> float:
+    from yolov8.core.setup import get_config
+
+    value = get_config().get("prediction.remote_image_timeout_sec")
+    if isinstance(value, bool):
+        raise ValueError("prediction.remote_image_timeout_sec must be a positive number")
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "prediction.remote_image_timeout_sec must be a positive number"
+        ) from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("prediction.remote_image_timeout_sec must be a positive number")
+    return timeout
+
+
+def _load_image_source(source: str | Path) -> Image.Image:
+    source_text = str(source)
+    if source_text.startswith(("http://", "https://")):
+        with requests.get(
+            source_text,
+            stream=True,
+            timeout=_remote_image_timeout_sec(),
+        ) as response:
+            response.raise_for_status()
+            with Image.open(response.raw) as image:
+                return ImageOps.exif_transpose(image).copy()
+
+    with Image.open(source) as image:
+        return ImageOps.exif_transpose(image).copy()
 
 
 class AutoShape(nn.Module):
@@ -110,14 +175,24 @@ class AutoShape(nn.Module):
             verbose: 是否打印信息
         """
         super().__init__()
+        _require_yolov5_runtime()
         if verbose:
             LOGGER.info("Adding AutoShape... ")
-        copy_attr(self, model, include=("yaml", "nc", "hyp", "names", "stride", "abc"), exclude=())  # copy attributes
-        self.dmb = isinstance(model, DetectMultiBackend_YOLOv5)  # DetectMultiBackend() instance
+        copy_attr(
+            self,
+            model,
+            include=("yaml", "nc", "hyp", "names", "stride", "abc"),
+            exclude=(),
+        )  # copy attributes
+        self.dmb = isinstance(
+            model, DetectMultiBackend_YOLOv5
+        )  # DetectMultiBackend() instance
         self.pt = not self.dmb or model.pt  # PyTorch model
         self.model = model.eval()
         if self.pt:
-            m = self.model.model.model[-1] if self.dmb else self.model.model[-1]  # Detect()
+            m = (
+                self.model.model.model[-1] if self.dmb else self.model.model[-1]
+            )  # Detect()
             m.inplace = False  # Detect.inplace=False for safe multithread inference
             m.export = True  # do not output loss values
 
@@ -131,9 +206,11 @@ class AutoShape(nn.Module):
         Returns:
             self
         """
-        self = super()._apply(fn)
+        super()._apply(fn)
         if self.pt:
-            m = self.model.model.model[-1] if self.dmb else self.model.model[-1]  # Detect()
+            m = (
+                self.model.model.model[-1] if self.dmb else self.model.model[-1]
+            )  # Detect()
             m.stride = fn(m.stride)
             m.grid = list(map(fn, m.grid))
             if isinstance(m.anchor_grid, list):
@@ -167,34 +244,60 @@ class AutoShape(nn.Module):
         with dt[0]:
             if isinstance(size, int):  # expand
                 size = (size, size)
-            p = next(self.model.parameters()) if self.pt else torch.empty(1, device=self.model.device)  # param
-            autocast = self.amp and (p.device.type != "cpu")  # Automatic Mixed Precision (AMP) inference
+            p = (
+                next(self.model.parameters())
+                if self.pt
+                else torch.empty(1, device=self.model.device)
+            )  # param
+            autocast = self.amp and (
+                p.device.type != "cpu"
+            )  # Automatic Mixed Precision (AMP) inference
             if isinstance(ims, torch.Tensor):  # torch
                 with amp.autocast(autocast):
-                    return self.model(ims.to(p.device).type_as(p), augment=augment)  # inference
+                    return self.model(
+                        ims.to(p.device).type_as(p), augment=augment
+                    )  # inference
 
             # Pre-process
-            n, ims = (len(ims), list(ims)) if isinstance(ims, (list, tuple)) else (1, [ims])  # number, list of images
+            n, ims = (
+                (len(ims), list(ims)) if isinstance(ims, (list, tuple)) else (1, [ims])
+            )  # number, list of images
             shape0, shape1, files = [], [], []  # image and inference shapes, filenames
-            for i, im in enumerate(ims):
+            for i, source_image in enumerate(ims):
+                image = source_image
                 f = f"image{i}"  # filename
-                if isinstance(im, (str, Path)):  # filename or uri
-                    im, f = Image.open(requests.get(im, stream=True).raw if str(im).startswith("http") else im), im
-                    im = np.asarray(exif_transpose(im))
-                elif isinstance(im, Image.Image):  # PIL Image
-                    im, f = np.asarray(exif_transpose(im)), getattr(im, "filename", f) or f
+                if isinstance(image, (str, Path)):  # filename or uri
+                    image, f = _load_image_source(image), image
+                    image = np.asarray(image)
+                elif isinstance(image, Image.Image):  # PIL Image
+                    image, f = (
+                        np.asarray(exif_transpose(image)),
+                        getattr(source_image, "filename", f) or f,
+                    )
                 files.append(Path(f).with_suffix(".jpg").name)
-                if im.shape[0] < 5:  # image in CHW
-                    im = im.transpose((1, 2, 0))  # reverse dataloader .transpose(2, 0, 1)
-                im = im[..., :3] if im.ndim == 3 else cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)  # enforce 3ch input
-                s = im.shape[:2]  # HWC
+                if image.shape[0] < 5:  # image in CHW
+                    image = image.transpose(
+                        (1, 2, 0)
+                    )  # reverse dataloader .transpose(2, 0, 1)
+                image = (
+                    image[..., :3]
+                    if image.ndim == 3
+                    else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+                )  # enforce 3ch input
+                s = image.shape[:2]  # HWC
                 shape0.append(s)  # image shape
                 g = max(size) / max(s)  # gain
                 shape1.append([int(y * g) for y in s])
-                ims[i] = im if im.data.contiguous else np.ascontiguousarray(im)  # update
-            shape1 = [make_divisible(x, self.stride) for x in np.array(shape1).max(0)]  # inf shape
+                ims[i] = (
+                    image if image.data.contiguous else np.ascontiguousarray(image)
+                )  # update
+            shape1 = [
+                make_divisible(x, self.stride) for x in np.array(shape1).max(0)
+            ]  # inf shape
             x = [letterbox(im, shape1, auto=False)[0] for im in ims]  # pad
-            x = np.ascontiguousarray(np.array(x).transpose((0, 3, 1, 2)))  # stack and BHWC to BCHW
+            x = np.ascontiguousarray(
+                np.array(x).transpose((0, 3, 1, 2))
+            )  # stack and BHWC to BCHW
             x = torch.from_numpy(x).to(p.device).type_as(p) / 255  # uint8 to fp16/32
 
         with amp.autocast(autocast):
@@ -238,9 +341,13 @@ class Detections:
             names: 类别名称字典
             shape: 推理形状 (BCHW)
         """
+        _require_yolov5_runtime()
         super().__init__()
         d = pred[0].device  # device
-        gn = [torch.tensor([*(im.shape[i] for i in [1, 0, 1, 0]), 1, 1], device=d) for im in ims]  # normalizations
+        gn = [
+            torch.tensor([*(im.shape[i] for i in [1, 0, 1, 0]), 1, 1], device=d)
+            for im in ims
+        ]  # normalizations
         self.ims = ims  # list of images as numpy arrays
         self.pred = pred  # list of tensors pred[0] = (xyxy, conf, cls)
         self.names = names  # class names
@@ -248,13 +355,22 @@ class Detections:
         self.times = times  # profiling times
         self.xyxy = pred  # xyxy pixels
         self.xywh = [xyxy2xywh(x) for x in pred]  # xywh pixels
-        self.xyxyn = [x / g for x, g in zip(self.xyxy, gn)]  # xyxy normalized
-        self.xywhn = [x / g for x, g in zip(self.xywh, gn)]  # xywh normalized
+        self.xyxyn = [x / g for x, g in zip(self.xyxy, gn, strict=True)]  # xyxy normalized
+        self.xywhn = [x / g for x, g in zip(self.xywh, gn, strict=True)]  # xywh normalized
         self.n = len(self.pred)  # number of images (batch size)
         self.t = tuple(x.t / self.n * 1e3 for x in times)  # timestamps (ms)
         self.s = tuple(shape)  # inference BCHW shape
 
-    def _run(self, pprint=False, show=False, save=False, crop=False, render=False, labels=True, save_dir=Path("")):
+    def _run(
+        self,
+        pprint=False,
+        show=False,
+        save=False,
+        crop=False,
+        render=False,
+        labels=True,
+        save_dir=Path(""),
+    ):
         """
         内部运行方法,处理各种输出需求
 
@@ -271,54 +387,74 @@ class Detections:
             str or list: 打印字符串或裁剪结果列表
         """
         s, crops = "", []
-        for i, (im, pred) in enumerate(zip(self.ims, self.pred)):
-            s += f"\nimage {i + 1}/{len(self.pred)}: {im.shape[0]}x{im.shape[1]} "  # string
+        for i, (source_image, pred) in enumerate(zip(self.ims, self.pred, strict=True)):
+            image = source_image
+            s += f"\nimage {i + 1}/{len(self.pred)}: {image.shape[0]}x{image.shape[1]} "  # string
             if pred.shape[0]:
                 for c in pred[:, -1].unique():
                     n = (pred[:, -1] == c).sum()  # detections per class
                     s += f"{n} {self.names[int(c)]}{'s' * (n > 1)}, "  # add to string
                 s = s.rstrip(", ")
                 if show or save or render or crop:
-                    annotator = Annotator(im, example=str(self.names))
+                    annotator = Annotator(image, example=str(self.names))
                     for *box, conf, cls in reversed(pred):  # xyxy, confidence, class
                         label = f"{self.names[int(cls)]} {conf:.2f}"
                         if crop:
-                            file = save_dir / "crops" / self.names[int(cls)] / self.files[i] if save else None
+                            file = (
+                                save_dir
+                                / "crops"
+                                / self.names[int(cls)]
+                                / self.files[i]
+                                if save
+                                else None
+                            )
                             crops.append(
                                 {
                                     "box": box,
                                     "conf": conf,
                                     "cls": cls,
                                     "label": label,
-                                    "im": save_one_box(box, im, file=file, save=save),
+                                    "im": save_one_box(box, image, file=file, save=save),
                                 }
                             )
                         else:  # all others
-                            annotator.box_label(box, label if labels else "", color=colors(cls))
-                    im = annotator.im
+                            annotator.box_label(
+                                box, label if labels else "", color=colors(cls)
+                            )
+                    image = annotator.im
             else:
                 s += "(no detections)"
 
-            im = Image.fromarray(im.astype(np.uint8)) if isinstance(im, np.ndarray) else im  # from np
+            image = (
+                Image.fromarray(image.astype(np.uint8))
+                if isinstance(image, np.ndarray)
+                else image
+            )  # from np
             if show:
                 if is_jupyter() and IPYTHON_AVAILABLE:
-                    display(im)
+                    display(image)
                 else:
-                    im.show(self.files[i])
+                    image.show(self.files[i])
             if save:
                 f = self.files[i]
-                im.save(save_dir / f)  # save
+                image.save(save_dir / f)  # save
                 if i == self.n - 1:
-                    LOGGER.info(f"Saved {self.n} image{'s' * (self.n > 1)} to {colorstr('bold', save_dir)}")
+                    LOGGER.info(
+                        f"Saved {self.n} image{'s' * (self.n > 1)} to {colorstr('bold', save_dir)}"
+                    )
             if render:
-                self.ims[i] = np.asarray(im)
+                self.ims[i] = np.asarray(image)
         if pprint:
             s = s.lstrip("\n")
-            return f"{s}\nSpeed: %.1fms pre-process, %.1fms inference, %.1fms NMS per image at shape {self.s}" % self.t
+            return (
+                f"{s}\nSpeed: %.1fms pre-process, %.1fms inference, %.1fms NMS per image at shape {self.s}"
+                % self.t
+            )
         if crop:
             if save:
                 LOGGER.info(f"Saved results to {save_dir}\n")
             return crops
+        return None
 
     @TryExcept("Showing images is not supported in this environment")
     def show(self, labels=True):
@@ -373,10 +509,33 @@ class Detections:
             Detections: 包含DataFrame的检测结果对象
         """
         new = copy(self)  # return copy
-        ca = "xmin", "ymin", "xmax", "ymax", "confidence", "class", "name"  # xyxy columns
-        cb = "xcenter", "ycenter", "width", "height", "confidence", "class", "name"  # xywh columns
-        for k, c in zip(["xyxy", "xyxyn", "xywh", "xywhn"], [ca, ca, cb, cb]):
-            a = [[x[:5] + [int(x[5]), self.names[int(x[5])]] for x in x.tolist()] for x in getattr(self, k)]  # update
+        ca = (
+            "xmin",
+            "ymin",
+            "xmax",
+            "ymax",
+            "confidence",
+            "class",
+            "name",
+        )  # xyxy columns
+        cb = (
+            "xcenter",
+            "ycenter",
+            "width",
+            "height",
+            "confidence",
+            "class",
+            "name",
+        )  # xywh columns
+        for k, c in zip(
+            ["xyxy", "xyxyn", "xywh", "xywhn"],
+            [ca, ca, cb, cb],
+            strict=True,
+        ):
+            a = [
+                [x[:5] + [int(x[5]), self.names[int(x[5])]] for x in x.tolist()]
+                for x in getattr(self, k)
+            ]  # update
             setattr(new, k, [pd.DataFrame(x, columns=c) for x in a])
         return new
 

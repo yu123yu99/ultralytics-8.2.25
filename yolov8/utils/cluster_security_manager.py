@@ -12,7 +12,6 @@
 
 import base64
 import json
-import os
 import secrets
 import string
 from typing import List, Optional
@@ -206,7 +205,6 @@ class ClusterSecurityManager:
         从机粘贴此字符串后，可一键完成配对，无需手动输入密钥。
         格式：YOLOv8-CLUSTER::<base64 of JSON>
         """
-        import socket
         cfg = {
             "key": self.get_key() or "",
             "mode": self.get_mode(),

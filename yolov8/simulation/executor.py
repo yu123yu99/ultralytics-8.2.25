@@ -9,9 +9,8 @@ import subprocess
 import time
 from typing import Callable, Sequence
 
-import psutil
-
 from yolov8.simulation.runner import AcceptanceRunResult, SimulationAcceptanceRunner
+from yolov8.utils.common.process_utils import terminate_process_tree
 
 
 PREFLIGHT_FAILED_EXIT_CODE = 2
@@ -44,44 +43,6 @@ class AcceptanceExecutionResult:
     cancelled: bool
     timed_out: bool
     output: str
-
-
-def terminate_process_tree(process: subprocess.Popen, timeout_seconds: float) -> None:
-    """Terminate a process and every descendant it owns, then force-kill survivors."""
-    try:
-        root = psutil.Process(process.pid)
-        descendants = root.children(recursive=True)
-    except psutil.NoSuchProcess:
-        return
-    except psutil.AccessDenied:
-        process.terminate()
-        try:
-            process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=timeout_seconds)
-        return
-
-    targets = [*reversed(descendants), root]
-    for target in targets:
-        try:
-            target.terminate()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-    _, alive = psutil.wait_procs(targets, timeout=timeout_seconds)
-    for target in alive:
-        try:
-            target.kill()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    if alive:
-        psutil.wait_procs(alive, timeout=timeout_seconds)
-    try:
-        process.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=timeout_seconds)
 
 
 class CancellableAcceptanceExecutor:

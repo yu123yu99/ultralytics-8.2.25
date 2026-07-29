@@ -8,7 +8,6 @@
 import time
 import numpy as np
 from PIL import Image
-from typing import Optional
 import logging
 
 logger = logging.getLogger(__name__)
@@ -154,8 +153,6 @@ def warmup_decorator(iterations: int = 3):
             # 首次调用时预热
             if not warmed_up['status']:
                 logger.info("首次调用，执行模型预热...")
-                warmer = ModelWarmer(verbose=True)
-                
                 # 使用实际参数预热
                 for _ in range(iterations):
                     try:

@@ -45,6 +45,8 @@ from yolov8.gui.widgets.dataset_page_workers import (
     _BlendThread as _ExtractedBlendThread,
     _ClusterThread as _ExtractedClusterThread,
     _ConvertThread as _ExtractedConvertThread,
+    _DedupRemovalThread as _ExtractedDedupRemovalThread,
+    _DedupRestoreThread as _ExtractedDedupRestoreThread,
     _DeduplicationThread as _ExtractedDeduplicationThread,
     _PoissonThread as _ExtractedPoissonThread,
     _QualityThread as _ExtractedQualityThread,
@@ -113,6 +115,8 @@ _AutoLabelThread = _ExtractedAutoLabelThread
 _AnalysisThread = _ExtractedAnalysisThread
 _SplitMergeThread = _ExtractedSplitMergeThread
 _DeduplicationThread = _ExtractedDeduplicationThread
+_DedupRemovalThread = _ExtractedDedupRemovalThread
+_DedupRestoreThread = _ExtractedDedupRestoreThread
 _ClusterThread = _ExtractedClusterThread
 _PoissonThread = _ExtractedPoissonThread
 _BlendThread = _ExtractedBlendThread
@@ -576,11 +580,21 @@ class DatasetPage(QWidget):
 
         self._c_btn.setEnabled(False)
         self._c_btn.setText("转换中...")
+        self._c_cancel_btn.setEnabled(True)
         fmt = self._fmt_combo.currentText()
-        self._thread = _ConvertThread(fmt, source, output, parent=self)
+        self._thread = _ConvertThread(
+            fmt,
+            source,
+            output,
+            parent=self,
+            overwrite=self._c_overwrite.isChecked(),
+        )
         self._thread.log_msg.connect(lambda message: self._c_log.append(message))
         self._thread.finished_ok.connect(
             lambda _: _show_dataset_page_toast(f"{fmt} 转换完成", "OK")
+        )
+        self._thread.cancelled.connect(
+            lambda message: _show_dataset_page_toast(message, "WARN")
         )
         self._thread.error_occurred.connect(
             lambda message: _show_dataset_page_toast(
@@ -592,9 +606,17 @@ class DatasetPage(QWidget):
             lambda: (
                 self._c_btn.setEnabled(True),
                 self._c_btn.setText("开始转换"),
+                self._c_cancel_btn.setEnabled(False),
             )
         )
         self._thread.start()
+
+    def _on_convert_cancel(self) -> None:
+        if self._thread is None or not self._thread.isRunning():
+            return
+        self._thread.requestInterruption()
+        self._c_cancel_btn.setEnabled(False)
+        _show_dataset_page_toast("正在取消格式转换...", "INFO")
 
 
 install_dataset_page_sections(DatasetPage)

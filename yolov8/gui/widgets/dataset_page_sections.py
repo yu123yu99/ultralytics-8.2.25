@@ -6,16 +6,19 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
+from yolov8.data.dataset_ingest_config import DatasetIngestSettings
 from yolov8.gui.widgets.ui_components import (
     BatchActionBar,
     create_data_table,
@@ -63,6 +66,7 @@ def _build_ui(self) -> None:
     tabs.setObjectName("DatasetPageTabs")
 
     def add_tab(widget: QWidget, label: str, tab_id: str) -> None:
+        widget.setProperty("datasetTabPage", True)
         self._dataset_tab_ids.append(tab_id)
         tabs.addTab(widget, label)
 
@@ -352,11 +356,26 @@ def _build_convert_tab(self) -> QWidget:
     output_row.addWidget(output_button)
     layout.addLayout(output_row)
 
+    action_row = QHBoxLayout()
+    self._c_cancel_btn = QPushButton("取消")
+    self._c_cancel_btn.setObjectName("BtnSecondary")
+    self._c_cancel_btn.setIcon(
+        self._c_cancel_btn.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop)
+    )
+    self._c_cancel_btn.setFixedWidth(90)
+    self._c_cancel_btn.setEnabled(False)
+    self._c_cancel_btn.clicked.connect(self._on_convert_cancel)
+    action_row.addWidget(self._c_cancel_btn)
     self._c_btn = QPushButton("开始转换")
     self._c_btn.setObjectName("BtnPrimary")
     self._c_btn.setFixedWidth(110)
     self._c_btn.clicked.connect(self._on_convert_run)
-    layout.addWidget(self._c_btn)
+    action_row.addWidget(self._c_btn)
+    self._c_overwrite = QCheckBox("允许替换已存在的转换产物")
+    self._c_overwrite.setChecked(DatasetIngestSettings.from_config().overwrite)
+    action_row.addWidget(self._c_overwrite)
+    action_row.addStretch()
+    layout.addLayout(action_row)
 
     self._c_log = create_log_text_edit()
     layout.addWidget(self._c_log, 1)

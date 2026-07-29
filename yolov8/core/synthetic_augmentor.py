@@ -37,7 +37,16 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
+from uuid import uuid4
+
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
+from yolov8.utils.common.staged_artifact_transaction import (
+    StagedArtifactTransaction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +54,7 @@ logger = logging.getLogger(__name__)
 try:
     import albumentations as A
     import cv2
-    import numpy as np
+
     _AUG_AVAILABLE = True
 except ImportError:
     _AUG_AVAILABLE = False
@@ -154,6 +163,7 @@ class SyntheticAugmentor:
 
     def __init__(self, cfg=None) -> None:
         self._cfg = cfg
+        self._filesystem_retry_settings = load_filesystem_retry_settings(cfg)
         self._running_lock = threading.Lock()
         self._progress_cbs: List[Callable[[int, int], None]] = []
         logger.info(f"[SyntheticAugmentor] 初始化完成（Albumentations {'可用' if _AUG_AVAILABLE else '❌不可用'}）")
@@ -267,8 +277,17 @@ class SyntheticAugmentor:
                         stem = f"{img_path.stem}_aug_{idx:04d}_{copy_idx:03d}"
                         out_img = dst / f"{stem}.jpg"
                         out_lbl = dst / f"{stem}.txt"
-                        cv2.imwrite(str(out_img), aug_image, [cv2.IMWRITE_JPEG_QUALITY, 92])
-                        self._save_labels(out_lbl, aug_bboxes, aug_labels)
+                        if out_img.exists() or out_lbl.exists():
+                            stem = f"{stem}_{uuid4().hex[:8]}"
+                            out_img = dst / f"{stem}.jpg"
+                            out_lbl = dst / f"{stem}.txt"
+                        self._save_variant(
+                            out_img,
+                            out_lbl,
+                            aug_image,
+                            aug_bboxes,
+                            aug_labels,
+                        )
                         generated += 1
                     except Exception as exc:
                         logger.debug(f"[SyntheticAugmentor] 变体生成失败: {exc}")
@@ -279,8 +298,8 @@ class SyntheticAugmentor:
                     for cb in self._progress_cbs:
                         try:
                             cb(done, total_tasks)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning("[SyntheticAugmentor] Progress callback failed: %s", exc)
 
             except Exception as exc:
                 logger.error(f"[SyntheticAugmentor] 处理图像失败 {img_path}: {exc}")
@@ -452,9 +471,16 @@ class SyntheticAugmentor:
         labels: List[int],
     ) -> None:
         """将增强后的标注写出为 YOLO 格式。"""
+        if len(labels) != len(bboxes):
+            raise ValueError(
+                f"label count {len(labels)} does not match bbox count {len(bboxes)}"
+            )
+        temp_path = label_path.with_name(
+            f".{label_path.name}.{uuid4().hex}.tmp"
+        )
         try:
-            with open(label_path, "w", encoding="utf-8") as f:
-                for cls_id, bbox in zip(labels, bboxes):
+            with open(temp_path, "w", encoding="utf-8") as f:
+                for cls_id, bbox in zip(labels, bboxes, strict=True):
                     cx, cy, w, h = [float(v) for v in bbox[:4]]
                     # 裁剪到 [0,1]
                     cx = max(0.0, min(1.0, cx))
@@ -462,8 +488,73 @@ class SyntheticAugmentor:
                     w  = max(0.001, min(1.0, w))
                     h  = max(0.001, min(1.0, h))
                     f.write(f"{cls_id} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n")
+            self._artifact_transaction().commit([(temp_path, label_path)])
         except Exception as exc:
             logger.error(f"[SyntheticAugmentor] 标注保存失败 {label_path}: {exc}")
+            raise
+        finally:
+            self._cleanup_temporary(temp_path)
+
+    def _save_variant(
+        self,
+        image_path: Path,
+        label_path: Path,
+        image: Any,
+        bboxes: List,
+        labels: List[int],
+    ) -> None:
+        """Save a generated image/label pair and roll both back on failure."""
+        temp_image = image_path.with_name(
+            f".{image_path.stem}.{uuid4().hex}.tmp{image_path.suffix}"
+        )
+        temp_label = label_path.with_name(
+            f".{label_path.name}.{uuid4().hex}.stage"
+        )
+        try:
+            if not cv2.imwrite(
+                str(temp_image),
+                image,
+                [cv2.IMWRITE_JPEG_QUALITY, 92],
+            ):
+                raise OSError(f"failed to encode augmented image: {image_path}")
+            self._save_labels(temp_label, bboxes, labels)
+            self._artifact_transaction().commit(
+                [
+                    (temp_image, image_path),
+                    (temp_label, label_path),
+                ]
+            )
+        finally:
+            self._cleanup_temporary(temp_image)
+            self._cleanup_temporary(temp_label)
+
+    def _persistence_retry_settings(self):
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings(getattr(self, "_cfg", None))
+            self._filesystem_retry_settings = settings
+        return settings
+
+    def _artifact_transaction(self) -> StagedArtifactTransaction:
+        return StagedArtifactTransaction(
+            self._persistence_retry_settings(),
+            logger=logger,
+        )
+
+    def _cleanup_temporary(self, path: Path) -> None:
+        if not path.exists():
+            return
+        try:
+            retry_filesystem_access_error(
+                lambda: path.unlink(missing_ok=True),
+                self._persistence_retry_settings(),
+            )
+        except OSError:
+            logger.warning(
+                "[SyntheticAugmentor] Failed to remove temporary artifact %s",
+                path,
+                exc_info=True,
+            )
 
 
 __all__ = ["SyntheticAugmentor", "AugmentResult"]

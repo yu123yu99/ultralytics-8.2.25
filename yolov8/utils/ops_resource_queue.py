@@ -55,10 +55,7 @@ def _legacy_status_variants(text: str) -> set[str]:
     variants = {text}
     for encoding in ("gbk", "gb18030"):
         for errors in ("replace", "ignore"):
-            try:
-                variants.add(text.encode("utf-8").decode(encoding, errors=errors))
-            except Exception:
-                continue
+            variants.add(text.encode("utf-8").decode(encoding, errors=errors))
     return {item.strip() for item in variants if item}
 
 

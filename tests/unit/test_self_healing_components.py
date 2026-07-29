@@ -4,7 +4,6 @@
 tests/unit/test_self_healing_components.py - 对显存降级、VLM 指数退避与 OPC-UA 异步队列的自动化集成单元测试
 """
 import time
-import pytest
 from unittest.mock import MagicMock, patch
 from yolov8.core.inference.inference_gateway import InferenceGateway
 from yolov8.core.vlm_rule_engine import VLMRuleEngine, VLMRule

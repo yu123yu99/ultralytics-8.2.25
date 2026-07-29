@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 
 
 def _build_ui(self) -> None:
@@ -49,8 +50,8 @@ def _build_ui(self) -> None:
     self._cam_spin.valueChanged.connect(self._on_cam_count_changed)
 
 
-def _build_header(self) -> QHBoxLayout:
-    header = QHBoxLayout()
+def _build_header(self) -> ResponsiveFlowLayout:
+    header = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
     title = QLabel("多摄像头检测")
     title.setObjectName("CardTitleAccent")

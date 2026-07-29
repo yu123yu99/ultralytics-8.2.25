@@ -20,7 +20,7 @@
 import logging
 import time
 from pathlib import Path
-from typing import Iterator, List
+from typing import ClassVar, Iterator, List
 
 import cv2
 
@@ -139,7 +139,7 @@ class VideoLoader(AbstractDataLoader):
     帧字典格式与 ImageLoader 相同。
     """
 
-    _SUPPORTED_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv"}
+    _SUPPORTED_EXTS: ClassVar[set[str]] = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv"}
 
     def __init__(self, cfg: ConfigManager, video_path: str) -> None:
         """

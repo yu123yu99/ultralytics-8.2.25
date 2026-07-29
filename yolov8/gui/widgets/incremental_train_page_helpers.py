@@ -38,6 +38,7 @@ class _IncrementalThread(QThread):
 
     def run(self) -> None:
         handler: logging.Handler | None = None
+        trainer = None
         training_logger = logging.getLogger("yolov8.core.incremental_train")
         try:
             class _SignalHandler(logging.Handler):
@@ -49,7 +50,7 @@ class _IncrementalThread(QThread):
                     try:
                         self._sig.emit(self.format(record))
                     except Exception:
-                        pass
+                        self.handleError(record)
 
             handler = _SignalHandler(self.log_line)
             handler.setFormatter(logging.Formatter("%(levelname)s | %(message)s"))
@@ -82,6 +83,8 @@ class _IncrementalThread(QThread):
                 learning_rate=self._lr,
                 freeze=self._freeze,
             )
+            if not result.get("success"):
+                raise RuntimeError(str(result.get("error") or "incremental training failed"))
             stats = trainer.get_statistics()
             self.log_line.emit(
                 "增量训练完成 | "
@@ -96,6 +99,9 @@ class _IncrementalThread(QThread):
         finally:
             if handler is not None:
                 training_logger.removeHandler(handler)
+            cleanup = getattr(trainer, "cleanup", None)
+            if callable(cleanup):
+                cleanup()
 
 
 class _ForgettingEvalThread(QThread):
@@ -116,6 +122,7 @@ class _ForgettingEvalThread(QThread):
         self._test_data = test_data
 
     def run(self) -> None:
+        trainer = None
         try:
             from yolov8.core.incremental_train import create_incremental_trainer
 
@@ -130,20 +137,29 @@ class _ForgettingEvalThread(QThread):
                 from ultralytics import YOLO
 
                 trainer.current_model = YOLO(self._new_model_path)
-            except Exception:
-                pass
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Unable to load updated model for forgetting evaluation: {self._new_model_path}"
+                ) from exc
 
             result = trainer.evaluate_forgetting(test_data_config=self._test_data)
+            metric_label = str(result.get("metric_label") or "mAP50")
+            base_metric = float(result.get("base_metric", result.get("base_map50", 0.0)))
+            current_metric = float(result.get("current_metric", result.get("current_map50", 0.0)))
             self.log_line.emit(
                 "Evaluation finished | "
-                f"base mAP50={result.get('base_map50', 0):.4f} | "
-                f"current mAP50={result.get('current_map50', 0):.4f} | "
+                f"base {metric_label}={base_metric:.4f} | "
+                f"current {metric_label}={current_metric:.4f} | "
                 f"forgetting={result.get('forgetting_rate', 0):.1f}%"
             )
             self.finished_ok.emit(result)
         except Exception as exc:
             logger.error("ForgettingEvalThread error: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
+        finally:
+            cleanup = getattr(trainer, "cleanup", None)
+            if callable(cleanup):
+                cleanup()
 
 
 __all__ = [

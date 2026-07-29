@@ -20,6 +20,7 @@ from yolov8.utils.gpu_telemetry import (
     clear_gpu_cache,
     sample_gpu_telemetry,
 )
+from yolov8.utils.device_resolution import canonicalize_runtime_device_key
 from yolov8.utils.inference_worker import run_on_inference_worker
 
 logger = logging.getLogger(__name__)
@@ -165,17 +166,7 @@ class InferenceGateway:
         return normalized or default
 
     def _resolve_device_key(self, device: Any) -> str:
-        if device == "auto" or device is None:
-            try:
-                import torch
-                device = f"cuda:{torch.cuda.current_device()}" if torch.cuda.is_available() else "cpu"
-            except ImportError:
-                device = "cpu"
-        
-        device_str = str(device).lower().strip()
-        if device_str.isdigit():
-            device_str = f"cuda:{device_str}"
-        return device_str
+        return canonicalize_runtime_device_key(device)
 
     def _get_device_lock(self, device_key: str) -> threading.Lock:
         with self._locks_mutex:
@@ -386,7 +377,9 @@ class InferenceGateway:
         """
         device = kwargs.get("device")
         if device is None:
-            device = self.config.get("prediction.device", self.config.get("system.device", "auto"))
+            from yolov8.utils.inference_config import build_inference_params
+
+            device = build_inference_params(self.config)["device"]
         device_key = self._resolve_device_key(device)
 
         # 执行前检测显存和内存熔断机制，获取分辨率缩放因子
@@ -442,7 +435,20 @@ class InferenceGateway:
                 
             while True:
                 try:
-                    result = run_on_inference_worker(engine._execute_predict_original, source, **kwargs)
+                    worker_key = getattr(engine, "_model_worker_key", None)
+                    if worker_key:
+                        result = run_on_inference_worker(
+                            engine._execute_predict_original,
+                            source,
+                            worker_key=worker_key,
+                            **kwargs,
+                        )
+                    else:
+                        result = run_on_inference_worker(
+                            engine._execute_predict_original,
+                            source,
+                            **kwargs,
+                        )
                     return result
                 except Exception as e:
                     import torch

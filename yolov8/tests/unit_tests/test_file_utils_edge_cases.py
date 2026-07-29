@@ -139,6 +139,7 @@ class TestFileUtilsEdgeCases(unittest.TestCase):
         test_dir = Path(self.temp_dir) / "perm_test"
         result = ensure_dir_exists(test_dir, create=True)
 
+        self.assertEqual(result, test_dir)
         self.assertTrue(os.path.exists(test_dir))
         self.assertTrue(os.path.isdir(test_dir))
 

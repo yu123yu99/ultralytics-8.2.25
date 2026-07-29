@@ -56,6 +56,7 @@ class TestModelOptimizerWithDownload(unittest.TestCase):
         # 首先查找现有模型
         # ✅ 优先使用测试目录中的独立模型（不会影响用户的训练模型）
         possible_model_paths = [
+            Path(__file__).parent.parent / "fixtures" / "yolov8n.pt",
             "yolov8/test_assets/fixtures/yolov8n.pt",
             "test_assets/fixtures/yolov8n.pt",  # 测试专用模型（优先）
             "yolov8n.pt",  # 项目根目录的预训练模型
@@ -83,16 +84,12 @@ class TestModelOptimizerWithDownload(unittest.TestCase):
         # 如果找不到，尝试下载
         cls.logger.info("未找到有效模型文件，尝试下载...")
         try:
-            download_script = Path(__file__).parent.parent / "fixtures" / "download_test_model.py"
-            if download_script.exists():
-                import subprocess
+            from yolov8.tests.fixtures.download_test_model import ensure_test_model
 
-                result = subprocess.run([sys.executable, str(download_script)], capture_output=True, text=True)
-                if result.returncode == 0:
-                    downloaded_path = Path(__file__).parent.parent.parent / "test_assets" / "fixtures" / "yolov8n.pt"
-                    if downloaded_path.exists():
-                        cls.logger.info(f"模型文件下载成功: {downloaded_path}")
-                        return str(downloaded_path)
+            downloaded_path = ensure_test_model()
+            if downloaded_path:
+                cls.logger.info(f"模型文件下载成功: {downloaded_path}")
+                return downloaded_path
         except Exception as e:
             cls.logger.warning(f"下载模型文件失败: {e}")
 

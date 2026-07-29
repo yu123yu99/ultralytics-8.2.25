@@ -107,7 +107,7 @@ def _collect_modern_pairs(
             continue
         if not isinstance(scores, Sequence) or isinstance(scores, (str, bytes)):
             continue
-        for text, score in zip(texts, scores):
+        for text, score in zip(texts, scores, strict=False):
             pair = _valid_pair(text, score)
             if pair is not None:
                 pairs.append(pair)

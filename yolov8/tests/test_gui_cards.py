@@ -1,46 +1,51 @@
 import sys
-import os
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QHBoxLayout, 
-    QLabel, QPushButton, QGridLayout, QFrame
+    QApplication,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QGridLayout,
+    QFrame,
 )
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
+from PySide6.QtCore import Qt
 
 from yolov8.gui.main_window.quick_actions import QUICK_ACTIONS
 
 # 为了测试能够直接运行，我们将部分涉及 svg 的逻辑抽离，直接用基于 Emoji/文本的占位符+精致样式
 # 我们重点展示毛玻璃效果和色彩搭配
 
+
 class QuickStartPreview(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("YOLOv8 快速入口视觉预览 - 非正式主界面")
         self.resize(1000, 600)
-        
+
         # 模拟主窗口 Aurora 渐变背景
         self.setStyleSheet("""
             QuickStartPreview {
                 background-color: #0d1117; /* 深底色，实际中会被 window.py 的背景覆盖 */
             }
         """)
-        
+
         # 使用 QFrame 作为直接的渐变容器，模拟中心区域
         self.bg_frame = QFrame(self)
         self.bg_layout = QVBoxLayout(self.bg_frame)
         self.setLayout(QVBoxLayout())
         self.layout().setContentsMargins(0, 0, 0, 0)
         self.layout().addWidget(self.bg_frame)
-        
+
         self.bg_frame.setStyleSheet("""
             QFrame {
                 background: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:1, 
                                             stop:0 #070B14, stop:0.5 #130A1E, stop:1 #0A1520);
             }
         """)
-        
+
         self.setup_ui()
-        
+
     def setup_ui(self):
         layout = QVBoxLayout()
         layout.setContentsMargins(60, 60, 60, 60)
@@ -50,7 +55,7 @@ class QuickStartPreview(QWidget):
         # 标题区域
         header_layout = QVBoxLayout()
         header_layout.setSpacing(8)
-        
+
         title = QLabel("YOLOv8 快速入口视觉预览")
         title.setStyleSheet("""
             QLabel {
@@ -62,8 +67,10 @@ class QuickStartPreview(QWidget):
             }
         """)
         header_layout.addWidget(title, alignment=Qt.AlignCenter)
-        
-        subtitle = QLabel("设计预览页面 ｜ 正式主界面请运行 python main.py ｜ 入口逻辑以 MainWindow 为准")
+
+        subtitle = QLabel(
+            "设计预览页面 ｜ 正式主界面请运行 python main.py ｜ 入口逻辑以 MainWindow 为准"
+        )
         subtitle.setStyleSheet("""
             QLabel {
                 color: #00E5A0; /* Aurora Teal */
@@ -101,7 +108,7 @@ class QuickStartPreview(QWidget):
         card = QPushButton()
         card.setFixedSize(260, 190)
         card.setCursor(Qt.PointingHandCursor)
-        
+
         # Aurora Glassmorphism QSS
         card.setStyleSheet("""
             QPushButton {
@@ -145,7 +152,7 @@ class QuickStartPreview(QWidget):
         """)
         top_row.addWidget(icon_label)
         top_row.addStretch()
-        
+
         short_lbl = QLabel(shortcut_str)
         short_lbl.setStyleSheet("""
             QLabel {
@@ -160,7 +167,7 @@ class QuickStartPreview(QWidget):
         """)
         top_row.addWidget(short_lbl, alignment=Qt.AlignTop)
         layout.addLayout(top_row)
-        
+
         layout.addStretch()
 
         # Title
@@ -190,19 +197,21 @@ class QuickStartPreview(QWidget):
 
         return card
 
+
 def generate_preview():
-    app = QApplication(sys.argv)
+    _app = QApplication.instance() or QApplication(sys.argv)
     window = QuickStartPreview()
     window.show()
-    
+
     # Let it render, then grab window
     QApplication.processEvents()
     pixmap = window.grab()
-    pixmap.save('preview_aurora_cards.png', 'PNG')
+    pixmap.save("preview_aurora_cards.png", "PNG")
     print("Preview saved to preview_aurora_cards.png")
-    
+
     # Close immediately
     window.close()
+
 
 if __name__ == "__main__":
     generate_preview()

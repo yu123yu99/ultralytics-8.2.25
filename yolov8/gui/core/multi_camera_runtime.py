@@ -182,6 +182,21 @@ class MultiCameraRuntime:
             "sample_interval_sec": float(
                 self.config.get("nvr.sample_interval_sec")
             ),
+            "task_queue_maxsize": int(
+                self.config.get("nvr.task_queue_maxsize")
+            ),
+            "task_submit_timeout_sec": float(
+                self.config.get("nvr.task_submit_timeout_sec")
+            ),
+            "staging_dirname": str(
+                self.config.get("nvr.staging_dirname")
+            ),
+            "staging_max_age_sec": float(
+                self.config.get("nvr.staging_max_age_sec")
+            ),
+            "concurrent_clip_tasks": int(
+                self.config.get("nvr.concurrent_clip_tasks")
+            ),
         }
         for camera_id in range(len(self.camera_sources)):
             clipper = self._nvr_factory(
@@ -225,13 +240,17 @@ class MultiCameraRuntime:
         detections = _extract_detections(result)
         tracker = self.trackers[camera_id]
         tracked = tracker.update([dict(item["tracking"]) for item in detections])
+        if len(tracked) != len(detections):
+            raise RuntimeError(
+                f"tracker returned {len(tracked)} results for {len(detections)} detections"
+            )
 
         clipper = self.nvr_clippers.get(camera_id)
         if clipper is not None:
             clipper.push_frame(frame)
 
         alerts = []
-        for detection, tracked_detection in zip(detections, tracked):
+        for detection, tracked_detection in zip(detections, tracked, strict=True):
             detection["alert"]["track_id"] = tracked_detection["track_id"]
             if self.reid_engine is not None:
                 try:

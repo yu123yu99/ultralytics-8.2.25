@@ -3,6 +3,8 @@
 """UI/retention sections extracted from AuditLogPage."""
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import QDate, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,6 +25,10 @@ from PySide6.QtWidgets import (
 
 from yolov8.gui.widgets.audit_log_page_helpers import _SummaryCard, _make_table
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
+
+
+logger = logging.getLogger(__name__)
 
 class _RetentionRunThread(QThread):
     done = Signal(dict)
@@ -84,8 +90,7 @@ def _setup_ui(self) -> None:
     root.addLayout(card_row)
 
     # ── 查询控制栏 ──
-    ctrl = QHBoxLayout()
-    ctrl.setSpacing(10)
+    ctrl = ResponsiveFlowLayout(horizontal_spacing=10, vertical_spacing=8)
 
     ctrl.addWidget(QLabel("开始日期："))
     self._date_start = QDateEdit(QDate.currentDate().addDays(-1))
@@ -132,7 +137,6 @@ def _setup_ui(self) -> None:
     self._btn_false_positive.clicked.connect(self._on_mark_ticket_false_positive)
     ctrl.addWidget(self._btn_false_positive)
 
-    ctrl.addStretch()
     root.addLayout(ctrl)
 
     # ── Tab 表格区域 ──
@@ -220,6 +224,12 @@ def _setup_ui(self) -> None:
     self._nvr_timer = QTimer(self)
     self._nvr_timer.timeout.connect(self._refresh_nvr_stats)
     self._nvr_timer.start(get_gui_int_default("audit_log.nvr_refresh_interval_ms"))
+
+    self._audit_delivery_lbl = QLabel(
+        "审计写入: 尚未启动 | 待处理: 0 | 重试: 0 | 失败: 0 | 丢弃: 0"
+    )
+    self._audit_delivery_lbl.setObjectName("MutedText")
+    root.addWidget(self._audit_delivery_lbl)
 
     self._status_lbl = QLabel("就绪：选择时间范围后点击查询")
     self._status_lbl.setObjectName("MutedText")
@@ -324,8 +334,8 @@ def _load_retention_cfg(self) -> None:
         self._ret_interval.setValue(
             float(cfg.get("retention.check_interval_h", get_gui_float_default("audit_log.retention_check_interval_h")))
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to load audit retention settings: %s", exc)
 
 
 def _on_retention_save(self) -> None:
@@ -384,8 +394,8 @@ def _refresh_storage_panel(self) -> None:
                 f"录像文件: {stats['clip_count']} 个（{stats['clip_size_gb']:.2f} GB）  |  "
                 f"剩余: {stats['free_gb']:.1f} GB"
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed to refresh audit storage statistics: %s", exc)
 
 
 def install_audit_log_page_sections(page_cls) -> None:

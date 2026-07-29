@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 from contextlib import nullcontext
@@ -45,7 +44,9 @@ class TestLogger:
 
 
 def _cache_key(image_hash: str, prompt: str) -> str:
-    return f"{image_hash}_{hashlib.md5(prompt.encode()).hexdigest()}"
+    from yolov8.utils.common.hashing import hash_text
+
+    return f"{image_hash}_{hash_text(prompt)}"
 
 
 def _install_database(monkeypatch, upserts: list[tuple[str, str]]) -> None:

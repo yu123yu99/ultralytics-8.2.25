@@ -7,12 +7,6 @@
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-
-try:
-    from .conv import Conv
-except ImportError:
-    from yolov8.models.layers.conv import Conv
 
 
 class SELayer(nn.Module):

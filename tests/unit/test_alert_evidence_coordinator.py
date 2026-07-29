@@ -8,20 +8,26 @@ class FakeAuditLogger:
     def __init__(self):
         self.records = []
         self.callbacks = []
+        self.failure_callbacks = []
         self.ready = []
         self.failed = []
+        self.patch_path_result = True
 
-    def log_alert(self, record, on_persisted=None):
+    def log_alert(self, record, on_persisted=None, on_failed=None):
         self.records.append(record)
         self.callbacks.append(on_persisted)
+        self.failure_callbacks.append(on_failed)
         return True
 
     def persist(self, index, alert_id):
         self.callbacks[index](alert_id, self.records[index])
 
+    def fail(self, index, error):
+        self.failure_callbacks[index](self.records[index], error)
+
     def patch_clip_path(self, alert_id, path):
         self.ready.append((alert_id, path))
-        return True
+        return self.patch_path_result
 
     def patch_clip_error(self, alert_id, error):
         self.failed.append((alert_id, error))
@@ -155,3 +161,43 @@ def test_alert_rule_engine_submits_to_coordinator_without_guessing_last_row() ->
 
     assert coordinator.events == [event]
     assert coordinator.configurations[0]["nvr_enabled"] is True
+
+
+def test_coordinator_reports_audit_persistence_failure() -> None:
+    audit = FakeAuditLogger()
+    hub = FakeNotificationHub()
+    clipper = FakeClipper()
+    coordinator = AlertEvidenceCoordinator(
+        audit_logger=audit,
+        clipper_resolver=lambda _camera_id: clipper,
+        notification_hub=hub,
+        nvr_enabled=True,
+    )
+
+    assert coordinator.submit(_event(4))
+    audit.fail(0, "database is read-only")
+
+    assert clipper.tasks == []
+    assert "Audit persistence failed" in hub.messages[0]["clip_path"]
+    assert "read-only" in hub.messages[0]["clip_path"]
+
+
+def test_coordinator_does_not_report_ready_when_path_patch_fails() -> None:
+    audit = FakeAuditLogger()
+    audit.patch_path_result = False
+    hub = FakeNotificationHub()
+    clipper = FakeClipper()
+    coordinator = AlertEvidenceCoordinator(
+        audit_logger=audit,
+        clipper_resolver=lambda _camera_id: clipper,
+        notification_hub=hub,
+        nvr_enabled=True,
+    )
+
+    assert coordinator.submit(_event(5))
+    audit.persist(0, 505)
+    clipper.tasks[0]["on_done"](505, "camera_5/505.mp4")
+
+    assert audit.ready == [(505, "camera_5/505.mp4")]
+    assert audit.failed and audit.failed[0][0] == 505
+    assert "path persistence failed" in hub.messages[0]["clip_path"]

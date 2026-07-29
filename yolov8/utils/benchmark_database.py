@@ -156,7 +156,7 @@ class BenchmarkDatabase:
             columns = [desc[0] for desc in cursor.description]
             results = []
             for row in rows:
-                record = dict(zip(columns, row))
+                record = dict(zip(columns, row, strict=True))
                 # 解析JSON字段
                 if record.get('hardware_info'):
                     record['hardware_info'] = json.loads(record['hardware_info'])

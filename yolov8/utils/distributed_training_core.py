@@ -72,14 +72,18 @@ class DistributedTrainingCoreMixin:
             是否成功设置
         """
         # 从环境变量读取（如果未提供）
-        if rank is None:
-            rank = int(os.environ.get("RANK", -1))
-        if world_size is None:
-            world_size = int(os.environ.get("WORLD_SIZE", 1))
-        if master_addr is None:
-            master_addr = os.environ.get("MASTER_ADDR", "localhost")
-        if master_port is None:
-            master_port = int(os.environ.get("MASTER_PORT", 29500))
+        try:
+            if rank is None:
+                rank = int(os.environ.get("RANK", "-1"))
+            if world_size is None:
+                world_size = int(os.environ.get("WORLD_SIZE", "1"))
+            if master_addr is None:
+                master_addr = os.environ.get("MASTER_ADDR", "localhost")
+            if master_port is None:
+                master_port = int(os.environ.get("MASTER_PORT", "29500"))
+        except (TypeError, ValueError) as exc:
+            self.logger.error("分布式训练环境变量无效: %s", exc)
+            return False
 
         self.rank = rank
         self.world_size = world_size
@@ -359,7 +363,9 @@ class DistributedTrainingCoreMixin:
             self.logger.info(f"启动分布式训练: {' '.join(cmd)}")
             self.logger.info(f"使用 {num_gpus} 个GPU")
 
-            result = subprocess.run(cmd, env=env, check=True)
+            subprocess.run(  # noqa: S603 - active Python and structured DDP arguments
+                cmd, env=env, check=True
+            )
 
             self._total_trainings += 1
             self._distributed_trainings += 1

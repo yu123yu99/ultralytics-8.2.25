@@ -6,13 +6,12 @@
 """
 
 import logging
-import os
-import shutil
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Dict, Any
 from pathlib import Path
 from dataclasses import dataclass
 
 from yolov8.utils.common.standardized_logger import get_logger
+from yolov8.utils.device_resolution import torch_cuda_is_usable
 
 
 @dataclass
@@ -57,11 +56,18 @@ class CrossDeviceResume:
         try:
             import torch
 
-            if torch.cuda.is_available():
-                device_info.device_type = "cuda"
-                device_info.device_id = torch.cuda.current_device()
-                device_info.device_name = torch.cuda.get_device_name(device_info.device_id)
-                device_info.memory_gb = torch.cuda.get_device_properties(device_info.device_id).total_memory / (1024**3)
+            if torch_cuda_is_usable(torch):
+                try:
+                    device_id = int(torch.cuda.current_device())
+                    properties = torch.cuda.get_device_properties(device_id)
+                    device_info = DeviceInfo(
+                        device_type="cuda",
+                        device_id=device_id,
+                        device_name=torch.cuda.get_device_name(device_id),
+                        memory_gb=properties.total_memory / (1024**3),
+                    )
+                except (AssertionError, RuntimeError) as exc:
+                    self.logger.warning("CUDA 设备状态无效，回退到 CPU: %s", exc)
             elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
                 device_info.device_type = "mps"
                 device_info.device_name = "Apple Silicon"
@@ -81,8 +87,6 @@ class CrossDeviceResume:
             设备信息（如果可提取）
         """
         try:
-            import torch
-
             from yolov8.utils.security import safe_torch_load
             checkpoint = safe_torch_load(checkpoint_path, map_location="cpu", weights_only=False)
 
@@ -209,8 +213,6 @@ class CrossDeviceResume:
 
         # 加载检查点
         try:
-            import torch
-
             from yolov8.utils.security import safe_torch_load
             checkpoint = safe_torch_load(adapted_path, map_location="cpu", weights_only=False)
 
@@ -267,4 +269,3 @@ def create_cross_device_resume(logger: Optional[logging.Logger] = None) -> Cross
         CrossDeviceResume实例
     """
     return CrossDeviceResume(logger)
-

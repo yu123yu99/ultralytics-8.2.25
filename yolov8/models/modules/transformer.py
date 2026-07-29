@@ -28,10 +28,10 @@ __all__ = (
 class TransformerEncoderLayer(nn.Module):
     """Defines a single layer of the transformer encoder."""
 
-    def __init__(self, c1, cm=2048, num_heads=8, dropout=0.0, act=nn.GELU(), normalize_before=False):
+    def __init__(self, c1, cm=2048, num_heads=8, dropout=0.0, act=None, normalize_before=False):
         """Initialize the TransformerEncoderLayer with specified parameters."""
         super().__init__()
-        from ...utils.torch_utils import TORCH_1_9
+        from ultralytics.utils.torch_utils import TORCH_1_9
 
         if not TORCH_1_9:
             raise ModuleNotFoundError(
@@ -48,7 +48,7 @@ class TransformerEncoderLayer(nn.Module):
         self.dropout1 = nn.Dropout(dropout)
         self.dropout2 = nn.Dropout(dropout)
 
-        self.act = act
+        self.act = nn.GELU() if act is None else act
         self.normalize_before = normalize_before
 
     @staticmethod
@@ -86,7 +86,7 @@ class TransformerEncoderLayer(nn.Module):
 class AIFI(TransformerEncoderLayer):
     """Defines the AIFI transformer layer."""
 
-    def __init__(self, c1, cm=2048, num_heads=8, dropout=0, act=nn.GELU(), normalize_before=False):
+    def __init__(self, c1, cm=2048, num_heads=8, dropout=0, act=None, normalize_before=False):
         """Initialize the AIFI instance with specified parameters."""
         super().__init__(c1, cm, num_heads, dropout, act, normalize_before)
 
@@ -101,7 +101,10 @@ class AIFI(TransformerEncoderLayer):
     @staticmethod
     def build_2d_sincos_position_embedding(w, h, embed_dim=256, temperature=10000.0):
         """Builds 2D sine-cosine position embedding."""
-        assert embed_dim % 4 == 0, "Embed dimension must be divisible by 4 for 2D sin-cos position embedding"
+        if embed_dim % 4 != 0:
+            raise ValueError(
+                "Embed dimension must be divisible by 4 for 2D sin-cos position embedding"
+            )
         grid_w = torch.arange(w, dtype=torch.float32)
         grid_h = torch.arange(h, dtype=torch.float32)
         grid_w, grid_h = torch.meshgrid(grid_w, grid_h, indexing="ij")
@@ -179,7 +182,14 @@ class MLP(nn.Module):
         super().__init__()
         self.num_layers = num_layers
         h = [hidden_dim] * (num_layers - 1)
-        self.layers = nn.ModuleList(nn.Linear(n, k) for n, k in zip([input_dim] + h, h + [output_dim]))
+        self.layers = nn.ModuleList(
+            nn.Linear(n, k)
+            for n, k in zip(
+                [input_dim] + h,
+                h + [output_dim],
+                strict=True,
+            )
+        )
 
     def forward(self, x):
         """Forward pass for the entire MLP."""
@@ -227,7 +237,6 @@ class MSDeformAttn(nn.Module):
             raise ValueError(f"d_model must be divisible by n_heads, but got {d_model} and {n_heads}")
         _d_per_head = d_model // n_heads
         # Better to set _d_per_head to a power of 2 which is more efficient in a CUDA implementation
-        assert _d_per_head * n_heads == d_model, "`d_model` must be divisible by `n_heads`"
 
         self.im2col_step = 64
 
@@ -283,7 +292,11 @@ class MSDeformAttn(nn.Module):
         """
         bs, len_q = query.shape[:2]
         len_v = value.shape[1]
-        assert sum(s[0] * s[1] for s in value_shapes) == len_v
+        expected_values = sum(s[0] * s[1] for s in value_shapes)
+        if expected_values != len_v:
+            raise ValueError(
+                f"value length {len_v} does not match spatial shapes {expected_values}"
+            )
 
         value = self.value_proj(value)
         if value_mask is not None:
@@ -315,7 +328,7 @@ class DeformableTransformerDecoderLayer(nn.Module):
     https://github.com/fundamentalvision/Deformable-DETR/blob/main/models/deformable_transformer.py
     """
 
-    def __init__(self, d_model=256, n_heads=8, d_ffn=1024, dropout=0.0, act=nn.ReLU(), n_levels=4, n_points=4):
+    def __init__(self, d_model=256, n_heads=8, d_ffn=1024, dropout=0.0, act=None, n_levels=4, n_points=4):
         """Initialize the DeformableTransformerDecoderLayer with the given parameters."""
         super().__init__()
 
@@ -331,7 +344,7 @@ class DeformableTransformerDecoderLayer(nn.Module):
 
         # FFN
         self.linear1 = nn.Linear(d_model, d_ffn)
-        self.act = act
+        self.act = nn.ReLU() if act is None else act
         self.dropout3 = nn.Dropout(dropout)
         self.linear2 = nn.Linear(d_ffn, d_model)
         self.dropout4 = nn.Dropout(dropout)

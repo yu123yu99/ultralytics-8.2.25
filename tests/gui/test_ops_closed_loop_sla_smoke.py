@@ -18,6 +18,8 @@ def test_ops_closed_loop_page_shows_sla_card_and_followup_action(qtbot, monkeypa
                 due_at="2026-04-22 10:00:00",
                 summary="工单 ticket_001 即将超时",
                 report_path=str(tmp_path / "sla_001.md"),
+                notification_dispatch_accepted=True,
+                notification_pending=True,
             )
         ]
     }
@@ -80,6 +82,7 @@ def test_ops_closed_loop_page_shows_sla_card_and_followup_action(qtbot, monkeypa
 
     assert page._sla_card.value_label.text() == "1"
     assert "最近一次 SLA 联动" in page._detail_text.toPlainText()
+    assert "消息推送：发送中" in page._detail_text.toPlainText()
 
     page._run_sla_followups()
 

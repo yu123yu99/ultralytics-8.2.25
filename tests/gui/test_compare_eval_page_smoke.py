@@ -10,6 +10,15 @@ from yolov8.gui.widgets.model_evaluation_center_page import ModelEvaluationCente
 from yolov8.gui.utils.qss_loader import load_stylesheet
 
 
+def test_compare_eval_finite_float_rejects_non_finite_values():
+    convert = compare_eval_page_module.CompareEvalPage._finite_float
+
+    assert convert("3.5") == 3.5
+    assert convert(float("nan"), -1.0) == -1.0
+    assert convert(float("inf"), -1.0) == -1.0
+    assert convert(float("-inf"), -1.0) == -1.0
+
+
 def _dark_pixel_ratio(widget, *, threshold: float = 120.0) -> float:
     image = widget.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
     dark_pixels = 0

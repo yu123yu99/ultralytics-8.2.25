@@ -10,10 +10,13 @@ YOLOv8 边缘部署运行脚本（增强版）
 - 详细的错误处理和故障排查
 """
 import os
+import logging
 import sys
 import subprocess
 import platform
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # 添加当前目录到Python路径
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -43,7 +46,7 @@ def check_and_install_dependencies():
     for module_name, package_name in required_packages.items():
         try:
             __import__(module_name)
-            print(f"✓ {package_name} 已安装")
+            print(f"[OK] {package_name} 已安装")
         except ImportError:
             print(f"⚠️  {package_name} 未安装")
             missing_packages.append(package_name)
@@ -55,12 +58,12 @@ def check_and_install_dependencies():
         for package in missing_packages:
             try:
                 print(f"安装 {package}...")
-                subprocess.check_call(
+                subprocess.check_call(  # noqa: S603 - active Python and declared package
                     [sys.executable, "-m", "pip", "install", package],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL
                 )
-                print(f"✓ {package} 安装成功")
+                print(f"[OK] {package} 安装成功")
             except Exception as e:
                 print(f"❌ {package} 安装失败: {e}")
                 print(f"   请手动安装: pip install {package}")
@@ -104,9 +107,9 @@ def detect_device_type():
                 device_info['recommended_imgsz'] = 416
                 device_info['recommended_conf'] = 0.6
                 return device_info
-    except Exception as e:
+    except Exception as exc:
         # 设备检测失败，继续使用默认值（不影响主流程）
-        pass
+        logger.warning("Device-specific detection failed; using generic defaults: %s", exc)
     
     # 检测ARM架构
     machine = platform.machine().lower()
@@ -186,14 +189,14 @@ def run_inference(model_path, video_source='0'):
         # 检查ONNX Runtime依赖
         try:
             import onnxruntime
-            print(f"✓ ONNX Runtime版本: {onnxruntime.__version__}")
+            print(f"[OK] ONNX Runtime版本: {onnxruntime.__version__}")
         except ImportError:
             print("⚠️  警告: 未检测到 onnxruntime，尝试安装...")
             import subprocess
             try:
                 subprocess.check_call([sys.executable, "-m", "pip", "install", "onnxruntime"], 
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                print("✓ onnxruntime 安装成功")
+                print("[OK] onnxruntime 安装成功")
                 import onnxruntime
             except Exception as e:
                 # 自动安装失败，记录错误并退出
@@ -204,9 +207,9 @@ def run_inference(model_path, video_source='0'):
         
         # 尝试使用YOLO的ONNX支持（推荐方式）
         model = YOLO(model_path)
-        print(f"✓ 成功加载ONNX模型: {model_path}")
+        print(f"[OK] 成功加载ONNX模型: {model_path}")
     except Exception as e:
-        print(f"❌ 错误: 加载ONNX模型失败")
+        print("❌ 错误: 加载ONNX模型失败")
         print(f"   详细错误: {e}")
         print("\n故障排查指南:")
         print("  1. 检查模型文件是否完整: ls -lh " + model_path)
@@ -232,7 +235,7 @@ def run_inference(model_path, video_source='0'):
                 inference_config = dep_config.get('inference', {})
                 conf_threshold = inference_config.get('conf', conf_threshold)
                 imgsz = inference_config.get('imgsz', imgsz)
-                print(f"✓ 从配置文件读取参数: conf={conf_threshold}, imgsz={imgsz}")
+                print(f"[OK] 从配置文件读取参数: conf={conf_threshold}, imgsz={imgsz}")
         except Exception as e:
             print(f"⚠️  配置文件读取失败，使用设备推荐参数: {e}")
     
@@ -263,7 +266,7 @@ def run_inference(model_path, video_source='0'):
     fps = cap.get(cv2.CAP_PROP_FPS)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    print(f"✓ 视频源信息: {width}x{height} @ {fps:.2f}fps")
+    print(f"[OK] 视频源信息: {width}x{height} @ {fps:.2f}fps")
     
     print("\n开始推理，按 'q' 退出，按 's' 保存当前帧")
     print("=" * 60)
@@ -305,7 +308,7 @@ def run_inference(model_path, video_source='0'):
                 elif key == ord('s'):
                     screenshot_path = (Path(package_dir) / f"screenshot_{frame_count}.jpg")
                     cv2.imwrite(screenshot_path, annotated_frame)
-                    print(f"✓ 截图已保存: {screenshot_path}")
+                    print(f"[OK] 截图已保存: {screenshot_path}")
                     
             except Exception as e:
                 print(f"\n⚠️  推理错误（帧 {frame_count}）: {e}")
@@ -388,7 +391,7 @@ def main():
                           imgsz=info['recommended_imgsz'])
             output_path = (Path(package_dir) / f"result_{os.path.basename(image_path)}")
             results[0].save(output_path)
-            print(f"✓ 结果已保存: {output_path}")
+            print(f"[OK] 结果已保存: {output_path}")
         except Exception as e:
             print(f"\n❌ 处理失败: {e}")
     elif choice == "4":
@@ -410,7 +413,7 @@ def main():
             
             avg_time = np.mean(times)
             avg_fps = 1.0 / avg_time if avg_time > 0 else 0
-            print(f"\n性能测试结果:")
+            print("\n性能测试结果:")
             print(f"  平均推理时间: {avg_time*1000:.2f}ms")
             print(f"  平均FPS: {avg_fps:.2f}")
         except Exception as e:

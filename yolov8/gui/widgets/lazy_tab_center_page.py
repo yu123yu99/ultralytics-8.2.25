@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Shared lazy tab container for GUI center pages."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -8,8 +9,16 @@ import importlib
 import logging
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QLabel, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QLabel,
+    QScrollArea,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from yolov8.gui.widgets.ui_components import (
     card_frame,
@@ -60,7 +69,8 @@ class LazyTabCenterPage(QWidget):
             root.addWidget(muted_label(self.SUBTITLE, word_wrap=True, parent=self))
 
         if self.SHOW_OVERVIEW:
-            self._tabs.addTab(self._build_overview_page(), "\u6982\u89c8")
+            overview_page = self._build_overview_page()
+            self._tabs.addTab(self._wrap_tab_page(overview_page), "\u6982\u89c8")
 
         for tab_id, label, module_path, class_name in self.TAB_DEFS:
             self._factories[tab_id] = self._make_factory(module_path, class_name)
@@ -83,7 +93,10 @@ class LazyTabCenterPage(QWidget):
         return {"parent": self}
 
     def _placeholder(self, label: str) -> QWidget:
-        return loading_state_widget(f"{label} \u5c06\u5728\u9996\u6b21\u6253\u5f00\u65f6\u52a0\u8f7d", parent=self)
+        return loading_state_widget(
+            f"{label} \u5c06\u5728\u9996\u6b21\u6253\u5f00\u65f6\u52a0\u8f7d",
+            parent=self,
+        )
 
     def _build_overview_page(self) -> QWidget:
         page = QWidget(self)
@@ -110,8 +123,12 @@ class LazyTabCenterPage(QWidget):
         root.addWidget(section_title("\u5feb\u6377\u5165\u53e3", parent=page))
         grid = QGridLayout()
         grid.setSpacing(10)
-        for index, (tab_id, label, _module_path, _class_name) in enumerate(self.TAB_DEFS):
-            grid.addWidget(self._make_overview_card(tab_id, label), index // 3, index % 3)
+        for index, (tab_id, label, _module_path, _class_name) in enumerate(
+            self.TAB_DEFS
+        ):
+            grid.addWidget(
+                self._make_overview_card(tab_id, label), index // 3, index % 3
+            )
         root.addLayout(grid)
         root.addStretch(1)
         return page
@@ -123,7 +140,9 @@ class LazyTabCenterPage(QWidget):
         grid = QGridLayout()
         grid.setSpacing(8)
         for index, (label, value, detail) in enumerate(items):
-            card, layout = card_frame(parent=parent, margins=(10, 10, 10, 10), spacing=5)
+            card, layout = card_frame(
+                parent=parent, margins=(10, 10, 10, 10), spacing=5
+            )
             title = QLabel(label, card)
             title.setObjectName("MetricLabel")
             value_label = QLabel(value, card)
@@ -166,7 +185,9 @@ class LazyTabCenterPage(QWidget):
 
     def _make_overview_card(self, tab_id: str, label: str) -> QWidget:
         card = overview_card_button(label, tab_id, parent=self)
-        card.clicked.connect(lambda _checked=False, tid=tab_id: self.set_current_tab(tid))
+        card.clicked.connect(
+            lambda _checked=False, tid=tab_id: self.set_current_tab(tid)
+        )
         return card
 
     def _on_tab_changed(self, index: int) -> None:
@@ -204,12 +225,37 @@ class LazyTabCenterPage(QWidget):
         return page
 
     def _replace_tab_widget(self, index: int, page: QWidget, label: str) -> None:
-        old_widget = self._tabs.widget(index)
-        self._tabs.removeTab(index)
-        if old_widget is not None:
-            old_widget.deleteLater()
-        self._tabs.insertTab(index, page, label)
-        self._tabs.setCurrentIndex(index)
+        signal_blocker = QSignalBlocker(self._tabs)
+        try:
+            old_widget = self._tabs.widget(index)
+            self._tabs.removeTab(index)
+            if old_widget is not None:
+                old_widget.deleteLater()
+            self._tabs.insertTab(index, self._wrap_tab_page(page), label)
+            self._tabs.setCurrentIndex(index)
+        finally:
+            del signal_blocker
+
+    def _wrap_tab_page(self, page: QWidget) -> QScrollArea:
+        """Keep dense child pages readable instead of shrinking controls below hints."""
+        scroll = QScrollArea(self._tabs)
+        scroll.setObjectName("CenterTabScrollArea")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        page.setProperty("centerTabPage", True)
+        minimum_readable_width = page.minimumSizeHint().width()
+        if minimum_readable_width > 0:
+            page.setMinimumWidth(minimum_readable_width)
+        minimum_readable_height = max(
+            page.minimumSizeHint().height(),
+            page.sizeHint().height(),
+        )
+        if minimum_readable_height > 0:
+            page.setMinimumHeight(minimum_readable_height)
+        scroll.setWidget(page)
+        return scroll
 
     def apply_navigation_context(self, context: dict | None) -> None:
         context = dict(context or {})
@@ -218,7 +264,9 @@ class LazyTabCenterPage(QWidget):
             return
         self.set_current_tab(requested, context=context)
 
-    def set_current_tab(self, tab_id: str, context: dict | None = None) -> QWidget | None:
+    def set_current_tab(
+        self, tab_id: str, context: dict | None = None
+    ) -> QWidget | None:
         for index, (current_id, _label, _module, _cls) in enumerate(self.TAB_DEFS):
             if current_id == tab_id:
                 tab_index = index + self._tab_index_offset()
@@ -252,7 +300,7 @@ class LazyTabCenterPage(QWidget):
             return
         self._recent_tab_ids = [item for item in self._recent_tab_ids if item != tab_id]
         self._recent_tab_ids.insert(0, tab_id)
-        del self._recent_tab_ids[self.RECENT_LIMIT:]
+        del self._recent_tab_ids[self.RECENT_LIMIT :]
         self._refresh_recent_label()
         self._refresh_status_summary()
 
@@ -285,11 +333,15 @@ class LazyTabCenterPage(QWidget):
                 handler(dict(context))
                 return
 
-    def _forward_context_safely(self, tab_id: str, page: QWidget, context: dict) -> None:
+    def _forward_context_safely(
+        self, tab_id: str, page: QWidget, context: dict
+    ) -> None:
         try:
             self._forward_context(page, context)
         except Exception:
-            logger.exception("Failed to forward navigation context to center tab %s", tab_id)
+            logger.exception(
+                "Failed to forward navigation context to center tab %s", tab_id
+            )
 
 
 __all__ = ["LazyTabCenterPage", "SummaryDefinition", "TabDefinition"]

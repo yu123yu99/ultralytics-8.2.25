@@ -18,17 +18,27 @@ class _ImageSizeConfig:
     def __init__(self, base_config: Any, image_size: int) -> None:
         self._base_config = base_config
         self._image_size = image_size
+        from yolov8.utils.config import get_config_manager
+
+        self._fallback_config = get_config_manager()
 
     def get(self, key: str, default: Any = None) -> Any:
         if key == "training.imgsz":
             return self._image_size
         getter = getattr(self._base_config, "get", None)
         if not callable(getter):
-            return default
+            value = default
+        else:
+            try:
+                value = getter(key, default=default)
+            except TypeError:
+                value = getter(key, default)
+        if value is not default:
+            return value
         try:
-            return getter(key, default=default)
+            return self._fallback_config.get(key, default=default)
         except TypeError:
-            return getter(key, default)
+            return self._fallback_config.get(key, default)
 
 
 def _dataset_root(

@@ -9,6 +9,8 @@
     将 IoU 低于阈值（漏检/误检）的图片复制到指定目录，
     供难例复核页和气象增强面板继续处理。
 """
+# Split modules resolve injected dependencies through this host module.
+# ruff: noqa: F401
 from __future__ import annotations
 
 import logging

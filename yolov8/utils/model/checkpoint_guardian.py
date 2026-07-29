@@ -8,7 +8,7 @@
 import os
 import glob
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, Dict, Any
 from yolov8.utils.common.standardized_logger import get_logger
 
 logger = get_logger(__name__)

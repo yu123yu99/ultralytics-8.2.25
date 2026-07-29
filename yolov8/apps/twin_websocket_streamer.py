@@ -38,6 +38,7 @@ JSON 数据包格式（每帧推送一次）::
 
 严禁引入任何 Qt/GUI 依赖。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -56,8 +57,8 @@ logger = logging.getLogger(__name__)
 
 # WebSocket 库可选导入
 try:
-    import websockets
     from websockets.server import serve as ws_serve
+
     _WS_AVAILABLE = True
 except ImportError:
     _WS_AVAILABLE = False
@@ -69,6 +70,7 @@ except ImportError:
 
 # ── 摄像头标定参数 ────────────────────────────────────────────────────────────
 
+
 @dataclass
 class CameraCalibration:
     """
@@ -77,39 +79,42 @@ class CameraCalibration:
     使用 OpenCV calibrateCamera() 获取 K, dist, rvec, tvec 后填入即可。
     若全部为 None，则退化为比例估算模式。
     """
+
     # 图像分辨率
-    img_width  : int = 1920
-    img_height : int = 1080
+    img_width: int = 1920
+    img_height: int = 1080
 
     # 内参矩阵 K（3x3 numpy array 或 None）
-    K : Optional[Any] = None
+    K: Optional[Any] = None
 
     # 畸变系数（1x5，用于 undistort，可选）
-    dist : Optional[Any] = None
+    dist: Optional[Any] = None
 
     # 外参：旋转向量 rvec（3x1）和平移向量 tvec（3x1）
-    rvec : Optional[Any] = None
-    tvec : Optional[Any] = None
+    rvec: Optional[Any] = None
+    tvec: Optional[Any] = None
 
     # 摄像头安装高度（米），用于地平面约束
-    cam_height_m : float = 4.0
+    cam_height_m: float = 4.0
 
     # 比例估算模式下的参考尺度（地面范围：宽 x 深，米）
-    ground_w_m : float = 30.0
-    ground_d_m : float = 20.0
+    ground_w_m: float = 30.0
+    ground_d_m: float = 20.0
 
     # 自适应数字孪生物体高度与尺寸估算先验（单位：米）
-    height_priors : Dict[str, float] = field(default_factory=dict)
-    size_priors   : Dict[str, Tuple[float, float, float]] = field(default_factory=dict)
+    height_priors: Dict[str, float] = field(default_factory=dict)
+    size_priors: Dict[str, Tuple[float, float, float]] = field(default_factory=dict)
 
     @staticmethod
     def _load_global_config():
         try:
             from yolov8.utils.common.env_config import get_config_manager
+
             return get_config_manager()
         except Exception:
             try:
                 from yolov8.utils.config import get_config_manager
+
                 return get_config_manager()
             except Exception:
                 return None
@@ -118,6 +123,7 @@ class CameraCalibration:
     def _load_default_config_val(key_path: str, default: Any = None) -> Any:
         import yaml
         from pathlib import Path
+
         possible_paths = [
             Path("config.yaml"),
             Path("yolov8/config.yaml"),
@@ -140,8 +146,13 @@ class CameraCalibration:
                                 break
                         if curr is not None:
                             return curr
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "Twin streamer config lookup failed for %s in %s: %s",
+                        key_path,
+                        path,
+                        exc,
+                    )
         return default
 
     @classmethod
@@ -149,7 +160,7 @@ class CameraCalibration:
         """从 config.yaml 加载标定参数（若未配置则使用默认值）。"""
         if cfg is None:
             cfg = cls._load_global_config()
-        
+
         def g(key, default):
             if cfg is None:
                 return default
@@ -162,11 +173,11 @@ class CameraCalibration:
         height_p = g("twin_streamer.height_priors", None)
         if not height_p:
             height_p = cls._load_default_config_val("twin_streamer.height_priors", {})
-            
+
         size_p = g("twin_streamer.size_priors", None)
         if not size_p:
             size_p = cls._load_default_config_val("twin_streamer.size_priors", {})
-            
+
         size_p_tuples = {}
         if isinstance(size_p, dict):
             for k, v in size_p.items():
@@ -175,39 +186,58 @@ class CameraCalibration:
 
         prefix = f"camera_calibration.cam_{cam_id}"
         return cls(
-            img_width  = int(  g(f"{prefix}.width",          1920)),
-            img_height = int(  g(f"{prefix}.height",         1080)),
-            cam_height_m = float(g(f"{prefix}.height_m",    4.0)),
-            ground_w_m   = float(g(f"{prefix}.ground_w_m",  30.0)),
-            ground_d_m   = float(g(f"{prefix}.ground_d_m",  20.0)),
-            height_priors = height_p,
-            size_priors   = size_p_tuples,
+            img_width=int(g(f"{prefix}.width", 1920)),
+            img_height=int(g(f"{prefix}.height", 1080)),
+            cam_height_m=float(g(f"{prefix}.height_m", 4.0)),
+            ground_w_m=float(g(f"{prefix}.ground_w_m", 30.0)),
+            ground_d_m=float(g(f"{prefix}.ground_d_m", 20.0)),
+            height_priors=height_p,
+            size_priors=size_p_tuples,
         )
 
 
 # ── 推流器配置 ────────────────────────────────────────────────────────────────
 
+
 @dataclass
 class StreamerConfig:
-    host          : str   = ""
-    port          : int   = 0
-    max_fps       : float = 0.0    # 推流最大帧率（3D引擎一般 10Hz 足够）
-    max_clients   : int   = 0      # 最大同时订阅方数
-    compress      : bool  = False   # 是否启用 JSON 压缩（gzip）
+    host: str = ""
+    port: int = 0
+    max_fps: float = 0.0  # 推流最大帧率（3D引擎一般 10Hz 足够）
+    max_clients: int = 0  # 最大同时订阅方数
+    compress: bool = False  # 是否启用 JSON 压缩（gzip）
+    shutdown_timeout_sec: float = 0.0
 
     @classmethod
     def from_config(cls, cfg=None) -> "StreamerConfig":
         defaults = twin_streamer_defaults(cfg)
+        configured_timeout = None
+        if cfg is not None:
+            try:
+                configured_timeout = cfg.get(
+                    "twin_streamer.shutdown_timeout_sec", default=None
+                )
+            except TypeError:
+                configured_timeout = cfg.get(
+                    "twin_streamer.shutdown_timeout_sec", None
+                )
+        if configured_timeout is None:
+            configured_timeout = twin_streamer_defaults().get("shutdown_timeout_sec")
+        shutdown_timeout_sec = float(configured_timeout or 0.0)
+        if shutdown_timeout_sec <= 0:
+            raise ValueError("twin_streamer.shutdown_timeout_sec must be positive")
         return cls(
-            host        = str(defaults.get("host") or ""),
-            port        = int(defaults.get("port") or 0),
-            max_fps     = float(defaults.get("max_fps") or 0.0),
-            max_clients = int(defaults.get("max_clients") or 0),
-            compress    = bool(defaults.get("compress")),
+            host=str(defaults.get("host") or ""),
+            port=int(defaults.get("port") or 0),
+            max_fps=float(defaults.get("max_fps") or 0.0),
+            max_clients=int(defaults.get("max_clients") or 0),
+            compress=bool(defaults.get("compress")),
+            shutdown_timeout_sec=shutdown_timeout_sec,
         )
 
 
 # ── 3D 坐标计算器 ─────────────────────────────────────────────────────────────
+
 
 class Projector3D:
     """
@@ -221,9 +251,7 @@ class Projector3D:
     def __init__(self, calib: CameraCalibration) -> None:
         self._calib = calib
         self._use_full_calib = (
-            calib.K is not None and
-            calib.rvec is not None and
-            calib.tvec is not None
+            calib.K is not None and calib.rvec is not None and calib.tvec is not None
         )
         self._auto_scale_factor = 1.0
         self._calibration_samples = []
@@ -232,9 +260,13 @@ class Projector3D:
         if self._use_full_calib:
             logger.info("[Projector3D] 使用完整标定参数模式（透视反投影）")
         else:
-            logger.info("[Projector3D] 使用比例估算模式（支持基于已知目标的自校准比例因子）")
+            logger.info(
+                "[Projector3D] 使用比例估算模式（支持基于已知目标的自校准比例因子）"
+            )
 
-    def pixel_to_world(self, px: float, py: float, bbox_h_px: float = 0.0) -> Dict[str, float]:
+    def pixel_to_world(
+        self, px: float, py: float, bbox_h_px: float = 0.0
+    ) -> Dict[str, float]:
         """
         将 2D 像素坐标（bbox 底边中心）转换为 3D 世界坐标。
 
@@ -254,18 +286,19 @@ class Projector3D:
     def _full_backproject(self, px: float, py: float) -> Dict[str, float]:
         """使用内参+外参做完整透视反投影（地平面约束 Y=0）。"""
         try:
-            K    = np.array(self._calib.K,    dtype=np.float64)
+            K = np.array(self._calib.K, dtype=np.float64)
             rvec = np.array(self._calib.rvec, dtype=np.float64).flatten()
             tvec = np.array(self._calib.tvec, dtype=np.float64).flatten()
 
             import cv2
+
             R, _ = cv2.Rodrigues(rvec)
 
             # 逆投影：像素 → 相机坐标系归一化方向向量
             # p_cam = K^{-1} * [px, py, 1]^T
             K_inv = np.linalg.inv(K)
             p_img = np.array([px, py, 1.0])
-            d_cam = K_inv @ p_img   # 方向向量（相机坐标系）
+            d_cam = K_inv @ p_img  # 方向向量（相机坐标系）
 
             # 世界坐标系：地平面 Z_world = 0（Y_world 为高度轴）
             # 射线：P_world = R^T * (s * d_cam - tvec)
@@ -278,7 +311,7 @@ class Projector3D:
             if abs(d_world[1]) < 1e-8:
                 return {"x": 0.0, "y": 0.0, "z": 0.0}
 
-            s       = -t_world[1] / d_world[1]
+            s = -t_world[1] / d_world[1]
             p_world = s * d_world + t_world
 
             return {
@@ -290,13 +323,15 @@ class Projector3D:
             logger.debug(f"[Projector3D] 透视反投影失败，退化到比例估算: {exc}")
             return self._ratio_estimate(px, py, 0)
 
-    def _ratio_estimate(self, px: float, py: float, bbox_h_px: float) -> Dict[str, float]:
+    def _ratio_estimate(
+        self, px: float, py: float, bbox_h_px: float
+    ) -> Dict[str, float]:
         """
         自适应校正比例估算（无标定参数时使用）。
         将像素位置线性映射到地面范围并结合自校准缩放比。
         """
-        c    = self._calib
-        norm_x = px / max(c.img_width,  1)
+        c = self._calib
+        norm_x = px / max(c.img_width, 1)
         norm_z = py / max(c.img_height, 1)
 
         with self._calibration_lock:
@@ -306,9 +341,9 @@ class Projector3D:
         world_z = norm_z * c.ground_d_m * factor
 
         return {
-            "x": round(world_x,  3),
-            "y": 0.0,             # 地面约束
-            "z": round(world_z,  3),
+            "x": round(world_x, 3),
+            "y": 0.0,  # 地面约束
+            "z": round(world_z, 3),
         }
 
     def auto_calibrate_from_detections(self, detections: List[dict]) -> None:
@@ -320,7 +355,9 @@ class Projector3D:
 
         priors = self._calib.height_priors
         if not priors:
-            priors = self._calib._load_default_config_val("twin_streamer.height_priors", {})
+            priors = self._calib._load_default_config_val(
+                "twin_streamer.height_priors", {}
+            )
 
         c = self._calib
         new_factors = []
@@ -342,7 +379,7 @@ class Projector3D:
                         py_norm = bbox[3] / c.img_height
                         curr_x = (px_norm - 0.5) * c.ground_w_m
                         curr_z = py_norm * c.ground_d_m
-                        curr_dist = (curr_x**2 + curr_z**2 + c.cam_height_m**2)**0.5
+                        curr_dist = (curr_x**2 + curr_z**2 + c.cam_height_m**2) ** 0.5
 
                         if curr_dist > 0.1:
                             factor = target_dist / curr_dist
@@ -355,22 +392,30 @@ class Projector3D:
                 self._calibration_samples.extend(new_factors)
                 if len(self._calibration_samples) > 40:
                     self._calibration_samples = self._calibration_samples[-40:]
-                self._auto_scale_factor = sum(self._calibration_samples) / len(self._calibration_samples)
-                logger.debug(f"[Projector3D] 投影自适应校正比例系数更新: {self._auto_scale_factor:.3f}")
+                self._auto_scale_factor = sum(self._calibration_samples) / len(
+                    self._calibration_samples
+                )
+                logger.debug(
+                    f"[Projector3D] 投影自适应校正比例系数更新: {self._auto_scale_factor:.3f}"
+                )
 
-    def estimate_size_3d(self, bbox_w_px: float, bbox_h_px: float, cls: str = "unknown") -> Dict[str, float]:
+    def estimate_size_3d(
+        self, bbox_w_px: float, bbox_h_px: float, cls: str = "unknown"
+    ) -> Dict[str, float]:
         """
         用 bbox 尺寸估算目标的 3D 尺寸（结合类别先验比例）。
         """
         priors = self._calib.size_priors
         if not priors:
-            raw_size_priors = self._calib._load_default_config_val("twin_streamer.size_priors", {})
+            raw_size_priors = self._calib._load_default_config_val(
+                "twin_streamer.size_priors", {}
+            )
             priors = {}
             if isinstance(raw_size_priors, dict):
                 for k, v in raw_size_priors.items():
                     if isinstance(v, (list, tuple)) and len(v) >= 3:
                         priors[k] = (float(v[0]), float(v[1]), float(v[2]))
-                        
+
         cls_lower = cls.lower()
         if cls_lower in priors:
             w, h, d = priors[cls_lower]
@@ -388,6 +433,7 @@ class Projector3D:
 
 
 # ── 数字孪生 WebSocket 推流器主体 ─────────────────────────────────────────────
+
 
 class TwinWebSocketStreamer:
     """
@@ -410,8 +456,17 @@ class TwinWebSocketStreamer:
                 cls._instance = cls(**kwargs)
             return cls._instance
 
+    @classmethod
+    def shutdown_instance(cls) -> None:
+        """Stop and release the singleton without creating it during shutdown."""
+        with cls._inst_lock:
+            instance = cls._instance
+            cls._instance = None
+        if instance is not None:
+            instance.stop()
+
     def __init__(self, cfg=None) -> None:
-        self._cfg    = cfg
+        self._cfg = cfg
         self._config = StreamerConfig.from_config(cfg)
         self._calibs: Dict[int, CameraCalibration] = {}  # cam_id → 标定参数
         self._projectors: Dict[int, Projector3D] = {}
@@ -423,12 +478,13 @@ class TwinWebSocketStreamer:
 
         # asyncio 事件循环（独立线程）
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._shutdown_event: Optional[asyncio.Event] = None
         self._server_thread: Optional[threading.Thread] = None
 
         # 帧率限速
         self._min_interval = 1.0 / max(self._config.max_fps, 0.1)
         self._last_push_ts = 0.0
-        self._frame_id     = 0
+        self._frame_id = 0
 
         logger.info(
             f"[TwinStreamer] 初始化完成 | "
@@ -442,7 +498,7 @@ class TwinWebSocketStreamer:
 
     def set_calibration(self, cam_id: int, calib: CameraCalibration) -> None:
         """为指定摄像头设置标定参数。"""
-        self._calibs[cam_id]    = calib
+        self._calibs[cam_id] = calib
         self._projectors[cam_id] = Projector3D(calib)
         logger.info(f"[TwinStreamer] 摄像头 {cam_id} 标定参数已设置")
 
@@ -487,14 +543,20 @@ class TwinWebSocketStreamer:
     def stop(self) -> None:
         """停止推流服务。"""
         self._running = False
-        if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._loop.stop)
-        if self._server_thread:
+        loop = self._loop
+        shutdown_event = self._shutdown_event
+        if loop and loop.is_running() and shutdown_event is not None:
+            loop.call_soon_threadsafe(shutdown_event.set)
+        server_thread = self._server_thread
+        if server_thread:
             try:
-                self._server_thread.join(timeout=3.0)
-            except Exception:
-                pass
-            self._server_thread = None
+                server_thread.join(timeout=self._config.shutdown_timeout_sec)
+            except Exception as exc:
+                logger.warning("Failed to join twin streamer server thread: %s", exc)
+            if server_thread.is_alive():
+                logger.warning("Twin streamer server did not stop before the timeout")
+            else:
+                self._server_thread = None
         logger.info("[TwinStreamer] 推流服务已停止")
 
     @property
@@ -528,7 +590,7 @@ class TwinWebSocketStreamer:
         if now - self._last_push_ts < self._min_interval:
             return
         self._last_push_ts = now
-        self._frame_id    += 1
+        self._frame_id += 1
 
         # 无客户端则跳过转换开销
         with self._client_lock:
@@ -540,44 +602,46 @@ class TwinWebSocketStreamer:
             projector.auto_calibrate_from_detections(detections)
         except Exception as e:
             logger.debug(f"[TwinStreamer] 3D投影自适应校正比例计算失败: {e}")
-        entities  = []
+        entities = []
         summary: Dict[str, int] = {}
 
         for det in detections:
-            cls  = str(det.get("class_name", det.get("class", "unknown")))
+            cls = str(det.get("class_name", det.get("class", "unknown")))
             conf = float(det.get("conf", det.get("confidence", 0.0)))
             bbox = det.get("bbox", det.get("xyxy", None))
-            tid  = str(det.get("track_id", det.get("id", f"obj_{len(entities)}")))
+            tid = str(det.get("track_id", det.get("id", f"obj_{len(entities)}")))
 
             if bbox is None:
                 continue
             x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
-            cx_px = (x1 + x2) / 2.0       # bbox 中心 x
-            by_px = y2                      # bbox 底部 y（地面接触点）
+            cx_px = (x1 + x2) / 2.0  # bbox 中心 x
+            by_px = y2  # bbox 底部 y（地面接触点）
             bw_px = x2 - x1
             bh_px = y2 - y1
 
-            pos_3d  = projector.pixel_to_world(cx_px, by_px, bh_px)
+            pos_3d = projector.pixel_to_world(cx_px, by_px, bh_px)
             size_3d = projector.estimate_size_3d(bw_px, bh_px, cls)
 
-            entities.append({
-                "id"      : tid,
-                "class"   : cls,
-                "conf"    : round(conf, 3),
-                "bbox_px" : [round(x1), round(y1), round(x2), round(y2)],
-                "pos_3d"  : pos_3d,
-                "size_3d" : size_3d,
-            })
+            entities.append(
+                {
+                    "id": tid,
+                    "class": cls,
+                    "conf": round(conf, 3),
+                    "bbox_px": [round(x1), round(y1), round(x2), round(y2)],
+                    "pos_3d": pos_3d,
+                    "size_3d": size_3d,
+                }
+            )
             summary[cls] = summary.get(cls, 0) + 1
 
         summary["total"] = len(entities)
 
         packet = {
-            "ts"       : round(now, 3),
-            "cam_id"   : cam_id,
-            "frame_id" : self._frame_id,
-            "entities" : entities,
-            "summary"  : summary,
+            "ts": round(now, 3),
+            "cam_id": cam_id,
+            "frame_id": self._frame_id,
+            "entities": entities,
+            "summary": summary,
         }
 
         self._broadcast(packet)
@@ -590,12 +654,17 @@ class TwinWebSocketStreamer:
         """在独立线程中运行 asyncio 事件循环。"""
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
+        self._shutdown_event = asyncio.Event()
+        if not self._running:
+            self._shutdown_event.set()
         try:
             self._loop.run_until_complete(self._serve())
         except Exception as exc:
             logger.error(f"[TwinStreamer] 服务器异常: {exc}")
         finally:
             self._loop.close()
+            self._shutdown_event = None
+            self._loop = None
 
     async def _serve(self) -> None:
         async with ws_serve(
@@ -604,8 +673,7 @@ class TwinWebSocketStreamer:
             self._config.port,
             max_size=10 * 1024 * 1024,
         ):
-            while self._running:
-                await asyncio.sleep(0.5)
+            await self._shutdown_event.wait()
 
     async def _ws_handler(self, websocket, path=None) -> None:
         """处理新 WebSocket 连接。"""
@@ -622,8 +690,8 @@ class TwinWebSocketStreamer:
         try:
             async for _ in websocket:
                 pass  # 忽略客户端发来的消息（只读模式）
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Twin streamer websocket client disconnected: %s", exc)
         finally:
             with self._client_lock:
                 self._clients.discard(websocket)

@@ -465,6 +465,14 @@ def test_normalize_root_level_model_files_moves_root_models_into_unified_dir(tmp
     assert (tmp_path / "yolov8" / "weights" / "yolov8n.onnx").read_bytes() == b"onnx"
 
 
+def test_model_listing_accepts_missing_project_root_without_creating_it(tmp_path):
+    missing_root = tmp_path / "fresh-install"
+
+    assert artifacts.normalize_root_level_model_files(project_root=missing_root) == []
+    assert artifacts.list_unified_models(project_root=missing_root) == []
+    assert not missing_root.exists()
+
+
 def test_normalize_root_level_model_files_deduplicates_same_named_artifacts(tmp_path):
     unified_dir = tmp_path / "yolov8" / "weights"
     unified_dir.mkdir(parents=True)

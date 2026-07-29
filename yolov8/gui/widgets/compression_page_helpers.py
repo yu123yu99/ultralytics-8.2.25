@@ -56,7 +56,7 @@ class _CompressionThread(QThread):
                     try:
                         self._sig.emit(self.format(record))
                     except Exception:
-                        pass
+                        self.handleError(record)
 
             handler = _Handler(self.log_line)
             handler.setFormatter(logging.Formatter("%(levelname)s | %(message)s"))

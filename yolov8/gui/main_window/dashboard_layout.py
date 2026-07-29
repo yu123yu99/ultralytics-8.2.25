@@ -30,6 +30,8 @@ class DashboardLayoutSettings:
     compact_breakpoint_px: int
     quick_actions_three_column_breakpoint_px: int
     quick_actions_two_column_breakpoint_px: int
+    video_card_min_width_px: int
+    video_card_min_height_px: int
     grid_height_wide_px: int
     grid_height_compact_px: int
     grid_height_single_px: int
@@ -51,6 +53,12 @@ class DashboardLayoutSettings:
             quick_actions_two_column_breakpoint_px=_required_positive_int(
                 config,
                 f"{prefix}.quick_actions_two_column_breakpoint_px",
+            ),
+            video_card_min_width_px=_required_positive_int(
+                config, f"{prefix}.video_card_min_width_px"
+            ),
+            video_card_min_height_px=_required_positive_int(
+                config, f"{prefix}.video_card_min_height_px"
             ),
             grid_height_wide_px=_required_positive_int(
                 config, f"{prefix}.grid_height_wide_px"

@@ -8,6 +8,8 @@ import sys
 from os import PathLike
 from pathlib import Path
 
+from yolov8.utils.common.process_utils import resolve_executable
+
 PathInput = str | PathLike[str]
 
 
@@ -34,7 +36,10 @@ def build_open_path_command(path_like: PathInput, *, select: bool = False) -> li
 
 def open_path(path_like: PathInput, *, select: bool = False) -> subprocess.Popen:
     """Open a file's parent directory or select it in the platform file manager."""
-    return subprocess.Popen(build_open_path_command(path_like, select=select))
+    command = build_open_path_command(path_like, select=select)
+    windows_subdir = "" if sys.platform.startswith("win") else None
+    command[0] = resolve_executable(command[0], windows_system_subdir=windows_subdir)
+    return subprocess.Popen(command)  # noqa: S603 - absolute executable, no shell
 
 
 __all__ = ["build_open_path_command", "open_path"]

@@ -193,6 +193,8 @@ weights/
 !yolov8/weights/
 yolov8/weights/*
 !yolov8/weights/.gitkeep
+!yolov8/weights/_model_library_meta.json
+!yolov8/weights/yolov8n.pt
 minicpm-v-2/
 assets/weights/
 .tmp_yolox_repo/
@@ -233,6 +235,7 @@ temp/
 /tests/pytest_tmp*/
 /data/gui_compare_qa/
 /screenshots/
+/.playwright-cli/
 deploy_package/
 deploy_tools/
 YOLOv8_*.md

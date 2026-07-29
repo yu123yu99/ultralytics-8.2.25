@@ -5,7 +5,7 @@
 将知识图谱的复杂逻辑链路转译为人类可理解的自然语言描述。
 """
 
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any
 import time
 
 class SemanticExplainer:
@@ -22,7 +22,7 @@ class SemanticExplainer:
             return "系统观察到常规场景，暂无异常逻辑触发。"
             
         steps = []
-        for i, link in enumerate(causal_chain):
+        for _index, link in enumerate(causal_chain):
             src = link.get("src", "未知实体")
             rel = link.get("rel", "关联")
             dst = link.get("dst", "目标")

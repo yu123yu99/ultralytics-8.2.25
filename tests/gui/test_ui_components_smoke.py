@@ -1,8 +1,9 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+from PySide6.QtWidgets import QFrame, QHeaderView, QLabel, QPushButton, QTableWidgetItem
 
 from yolov8.gui.widgets.ui_components import (
     BatchActionBar,
+    batch_table_update,
     configure_data_table,
     create_action_toolbar,
     create_data_table,
@@ -126,3 +127,32 @@ def test_table_card_log_panel_and_keyboard_hint_bar_contract(qtbot):
     configure_data_table(table, ["名称", "结果"], stretch_column=1, accessible_name="更新后的表格")
     assert table.columnCount() == 2
     assert table.accessibleName() == "更新后的表格"
+
+
+def test_batch_table_update_restores_resize_and_widget_state(qtbot):
+    table = create_data_table(["名称", "状态"], stretch_column=1)
+    qtbot.addWidget(table)
+    header = table.horizontalHeader()
+    original_modes = [
+        header.sectionResizeMode(column)
+        for column in range(table.columnCount())
+    ]
+
+    with batch_table_update(table, block_signals=True):
+        assert table.signalsBlocked()
+        assert not table.updatesEnabled()
+        assert all(
+            header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
+            for column in range(table.columnCount())
+        )
+        table.setRowCount(1)
+        table.setItem(0, 0, QTableWidgetItem("模型"))
+        table.setItem(0, 1, QTableWidgetItem("就绪"))
+
+    assert not table.signalsBlocked()
+    assert table.updatesEnabled()
+    assert [
+        header.sectionResizeMode(column)
+        for column in range(table.columnCount())
+    ] == original_modes
+    assert table.item(0, 0).text() == "模型"

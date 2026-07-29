@@ -5,16 +5,15 @@
 自动管理训练检查点：清理、压缩、验证、恢复
 """
 
-import os
 import shutil
 import gzip
-import pickle
 import json
 import logging
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple, Union
 from datetime import datetime
-import hashlib
+
+from yolov8.utils.common.hashing import hash_file
 
 # ✅ 统一错误处理导入
 try:
@@ -103,7 +102,6 @@ class CheckpointManager:
             检查点信息字典
         """
         try:
-            import torch
 
             from yolov8.utils.security import safe_torch_load
             checkpoint = safe_torch_load(checkpoint_path, map_location="cpu")
@@ -135,11 +133,7 @@ class CheckpointManager:
     def _compute_file_hash(self, file_path: Path) -> str:
         """计算文件哈希值"""
         try:
-            hash_md5 = hashlib.md5()
-            with open(file_path, "rb") as f:
-                for chunk in iter(lambda: f.read(4096), b""):
-                    hash_md5.update(chunk)
-            return hash_md5.hexdigest()
+            return hash_file(file_path)
         except Exception as e:
             self.logger.warning(f"计算文件哈希失败: {e}")
             return ""
@@ -165,7 +159,6 @@ class CheckpointManager:
             return False, f"检查点文件异常小 ({file_size} 字节)"
 
         try:
-            import torch
 
             # ✅ 增强：使用weights_only=False以支持完整checkpoint，但添加警告
             try:

@@ -1,6 +1,7 @@
 import sys
 from types import SimpleNamespace
 
+from yolov8.core import tensorrt_support as support_module
 from yolov8.core.tensorrt_support import TensorRTExporter
 from yolov8.optimization import exporter as model_exporter_module
 
@@ -30,6 +31,25 @@ def test_tensorrt_exporter_materializes_requested_output_path(tmp_path, monkeypa
 
     monkeypatch.setattr("ultralytics.YOLO", lambda _: fake_model)
     monkeypatch.setattr(model_exporter_module, "load_yolo_model", lambda *_args, **_kwargs: fake_model)
+    monkeypatch.setattr(
+        model_exporter_module,
+        "validate_tensorrt_engine",
+        lambda *_args: SimpleNamespace(
+            input_count=1,
+            output_count=1,
+            dynamic_input_count=0,
+            serialized_size_bytes=1024,
+            runtime_version="10.13.0",
+        ),
+    )
+    monkeypatch.setattr(
+        model_exporter_module,
+        "build_tensorrt_runtime_fingerprint",
+        lambda *_args: SimpleNamespace(
+            to_dict=lambda: {"tensorrt_version": "10.13.0"},
+            cache_key="runtime-key",
+        ),
+    )
 
     exporter = TensorRTExporter()
 
@@ -66,3 +86,27 @@ def test_tensorrt_exporter_returns_false_for_missing_backend_artifact(tmp_path, 
         img_size=(320, 320),
     )
     assert not requested_output.exists()
+
+
+def test_auto_backend_rejects_incompatible_engine_before_selection(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.pt"
+    model_path.write_bytes(b"weights")
+    engine_path = model_path.with_suffix(".engine")
+    engine_path.write_bytes(b"incompatible")
+    onnx_path = model_path.with_suffix(".onnx")
+    onnx_path.write_bytes(b"onnx")
+    config = {"prediction.tensorrt.enabled": True}
+
+    monkeypatch.setattr(
+        support_module,
+        "_validate_engine_for_runtime",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("version mismatch")),
+    )
+    assert support_module.auto_select_backend(str(model_path), config) == "onnx"
+
+    monkeypatch.setattr(
+        support_module,
+        "_validate_engine_for_runtime",
+        lambda *_args: None,
+    )
+    assert support_module.auto_select_backend(str(model_path), config) == "tensorrt"

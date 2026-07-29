@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.utils.ops_feature_hub import (
     archive_ops_periodic_digest_report,
     export_ops_periodic_digest_bundle,
@@ -98,7 +98,6 @@ class OpsPeriodicReportCenterPage(QWidget):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("周报/月报中心")
         title.setObjectName("PageTitle")
@@ -107,18 +106,20 @@ class OpsPeriodicReportCenterPage(QWidget):
         subtitle.setObjectName("MutedText")
         subtitle.setWordWrap(True)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+
+        toolbar = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         self._period_combo = QComboBox()
         self._period_combo.addItem("全部周期", "全部")
         self._period_combo.addItem("周报", "weekly")
         self._period_combo.addItem("月报", "monthly")
         self._period_combo.currentIndexChanged.connect(self._refresh_reports)
-        header.addWidget(self._period_combo)
+        toolbar.addWidget(self._period_combo)
 
         self._site_combo = QComboBox()
         self._site_combo.currentIndexChanged.connect(self._refresh_reports)
-        header.addWidget(self._site_combo)
+        toolbar.addWidget(self._site_combo)
 
         for text, callback, primary in (
             ("生成周报", self._generate_weekly, True),
@@ -130,10 +131,10 @@ class OpsPeriodicReportCenterPage(QWidget):
             btn = QPushButton(text)
             btn.setObjectName("BtnPrimary" if primary else "BtnSecondary")
             btn.clicked.connect(callback)
-            header.addWidget(btn)
-        root.addLayout(header)
+            toolbar.addWidget(btn)
+        root.addLayout(toolbar)
 
-        action_bar = QHBoxLayout()
+        action_bar = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
         for text, callback in (
             ("打开选中报告", self._open_selected_report),
             ("批量导出", self._export_selected_reports),
@@ -145,7 +146,6 @@ class OpsPeriodicReportCenterPage(QWidget):
             btn.setObjectName("BtnSecondary")
             btn.clicked.connect(callback)
             action_bar.addWidget(btn)
-        action_bar.addStretch(1)
         root.addLayout(action_bar)
 
         self._summary_lbl = QLabel("等待生成周报/月报。")
@@ -217,8 +217,8 @@ class OpsPeriodicReportCenterPage(QWidget):
                 site_name = str(_value(site, "site_name", "") or site_id)
                 if site_id:
                     self._site_combo.addItem(f"站点：{site_name}", f"site:{site_id}")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to refresh periodic-report site filters: %s", exc)
         index = self._site_combo.findData(current)
         if index >= 0:
             self._site_combo.setCurrentIndex(index)

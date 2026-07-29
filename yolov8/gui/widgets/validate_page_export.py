@@ -3,7 +3,14 @@
 """Miss-detection export workflow for ValidatePage."""
 from __future__ import annotations
 
-from yolov8.gui.widgets.validate_page_common import *  # noqa: F401,F403
+from yolov8.gui.widgets.background_thread_lifecycle import delete_thread_later
+from yolov8.gui.widgets.validate_page_common import (
+    Path,
+    QFileDialog,
+    ToastNotification,
+    _page_attr,
+    logger,
+)
 
 
 class ValidatePageExportMixin:
@@ -58,6 +65,7 @@ class ValidatePageExportMixin:
             lambda msg: self._exp_log_lbl.setText(msg[-60:] if len(msg) > 60 else msg)
         )
         self._export_thread.finished_ok.connect(self._on_export_done)
+        self._export_thread.partial_result.connect(self._on_export_partial)
         self._export_thread.stopped.connect(self._on_export_stopped)
         self._export_thread.error_occurred.connect(self._on_export_error)
         self._export_thread.finished.connect(self._on_export_thread_finished)
@@ -73,6 +81,13 @@ class ValidatePageExportMixin:
         self._exp_progress.setRange(0, 100)
         self._exp_progress.setValue(100)
         self._exp_log_lbl.setText(f"✅ 完成！漏检导出 {count} 张 → {Path(output_dir).name}")
+        queued_count = self._record_exported_samples(output_dir)
+        ToastNotification.show_message(
+            f"漏检导出完成！共 {count} 张，已加入主动学习样本池 {queued_count} 张 → {Path(output_dir).name}",
+            level="OK",
+        )
+
+    def _record_exported_samples(self, output_dir: str) -> int:
         queued_count = 0
         try:
             queued = _page_attr("record_active_learning_batch")(
@@ -85,9 +100,25 @@ class ValidatePageExportMixin:
             queued_count = len(queued)
         except Exception as exc:
             logger.warning("登记主动学习样本失败: %s", exc)
+        return queued_count
+
+    def _on_export_partial(
+        self,
+        output_dir: str,
+        count: int,
+        failed_count: int,
+        report_path: str,
+    ) -> None:
+        self._exp_progress.setRange(0, 100)
+        self._exp_progress.setValue(100)
+        self._exp_log_lbl.setText(
+            f"部分完成：导出 {count} 张，失败 {failed_count} 张 → {Path(report_path).name}"
+        )
+        queued_count = self._record_exported_samples(output_dir)
         ToastNotification.show_message(
-            f"漏检导出完成！共 {count} 张，已加入主动学习样本池 {queued_count} 张 → {Path(output_dir).name}",
-            level="OK",
+            f"漏检导出部分完成：保留 {count} 张，失败 {failed_count} 张，"
+            f"已加入样本池 {queued_count} 张；详情见 {Path(report_path).name}",
+            level="WARN",
         )
 
     def _on_export_stopped(self, output_dir: str, count: int) -> None:
@@ -103,6 +134,10 @@ class ValidatePageExportMixin:
         self._exp_log_lbl.setText(f"❌ {message[:60]}")
 
     def _on_export_thread_finished(self) -> None:
+        thread = self.sender()
+        if thread is self._export_thread:
+            self._export_thread = None
+            delete_thread_later(thread)
         self._btn_export.setEnabled(self._can_export_hard_examples())
         self._btn_export.setText("导出漏检图片")
 

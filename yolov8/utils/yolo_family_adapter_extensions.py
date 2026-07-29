@@ -16,7 +16,6 @@ if TYPE_CHECKING:
         _load_ultralytics_registry,
         _normalize_task,
         _select_loader,
-        build_model_profile,
         describe_loaded_model,
         infer_model_family,
         infer_model_task_type,

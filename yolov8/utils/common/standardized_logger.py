@@ -3,6 +3,7 @@
 提供统一的日志配置、敏感信息过滤、结构化日志记录
 """
 
+import atexit
 import logging
 import logging.config
 import logging.handlers
@@ -10,10 +11,11 @@ import json
 import re
 import os
 import sys
-from typing import Dict, Any, Optional, List, Union
+import threading
+from typing import ClassVar, Dict, Any, Optional, List, Union
 from datetime import datetime
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, fields
 from enum import Enum
 
 
@@ -42,27 +44,52 @@ class LogConfig:
     backup_count: int = 5
     format_style: str = "standard"  # standard, detailed, json
     console_output: bool = True
-    file_output: bool = True
-    enable_error_file: bool = True
+    file_output: bool = False
+    enable_error_file: bool = False
     enable_sensitive_filter: bool = True
+    async_queue: bool = False
 
 
 class SafeStreamHandler(logging.StreamHandler):
     """安全的流输出Handler，防止把重定向的 stdout/stderr 意外关闭"""
 
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write one record without leaking console encoding failures."""
+        try:
+            payload = self.format(record) + self.terminator
+            stream = self.stream
+            try:
+                stream.write(payload)
+            except UnicodeEncodeError:
+                encoding = getattr(stream, "encoding", None) or "ascii"
+                safe_payload = payload.encode(
+                    encoding,
+                    errors="backslashreplace",
+                ).decode(encoding)
+                stream.write(safe_payload)
+            self.flush()
+        except RecursionError:
+            raise
+        except Exception:
+            self.handleError(record)
+
     def close(self) -> None:
         self.acquire()
         try:
-            self.flush()
+            try:
+                self.flush()
+            except (OSError, ValueError):
+                pass
         finally:
             self.release()
+            logging.Handler.close(self)
 
 
 class SensitiveDataFilter(logging.Filter):
     """敏感数据过滤器"""
 
     # 敏感信息正则模式
-    SENSITIVE_PATTERNS = [
+    SENSITIVE_PATTERNS: ClassVar[list[str]] = [
         # 密码相关 - 修复正则表达式
         (r"password\s*[:=]\s*(\S+)", r"password=***REDACTED***"),
         (r"passwd\s*[:=]\s*(\S+)", r"passwd=***REDACTED***"),
@@ -263,31 +290,63 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(log_data, ensure_ascii=False, default=str)
 
 
-class StandardizedLogger:
-    """标准化日志器"""
+def _clone_config(config: LogConfig) -> LogConfig:
+    """Copy a config so caller mutations cannot invalidate pipeline keys."""
+    values = {config_field.name: getattr(config, config_field.name) for config_field in fields(LogConfig)}
+    return LogConfig(**values)
 
-    def __init__(self, name: str, config: Optional[LogConfig] = None):
-        self.name = name
-        self.config = config or LogConfig()
-        self.logger = logging.getLogger(name)
-        self._setup_logger()
 
-    def _setup_logger(self):
-        """设置日志器"""
-        # 清除现有处理器
-        self.logger.handlers.clear()
+def _config_key(config: LogConfig) -> tuple:
+    """Return a stable, hashable identity for sharing equivalent pipelines."""
+    return tuple((config_field.name, getattr(config, config_field.name)) for config_field in fields(LogConfig))
 
-        # 设置日志级别
-        self.logger.setLevel(getattr(logging, self.config.level.upper()))
-        
-        # ✅ 检测测试环境：避免 Windows COM 错误 (0x8001010d)
-        # 在测试中，QueueListener 的监控线程在测试结束时未被正确清理，导致 COM 错误
-        is_testing = os.getenv('PYTEST_CURRENT_TEST') is not None
-        
-        # 测试环境下不启用文件日志，避免权限/线程副作用影响导入与测试稳定性
+
+def _is_test_environment() -> bool:
+    """Tests use synchronous, console-only logging to avoid process-wide side effects."""
+    return os.getenv("PYTEST_CURRENT_TEST") is not None or "pytest" in sys.modules
+
+
+def _create_formatters() -> Dict[str, logging.Formatter]:
+    return {
+        "standard": ContextualFormatter(
+            fmt="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+            include_context=False,
+        ),
+        "detailed": ContextualFormatter(
+            fmt="%(asctime)s [%(levelname)s] %(name)s:%(funcName)s:%(lineno)d [%(thread_name)s]: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+            include_context=True,
+        ),
+        "json": JSONFormatter(),
+    }
+
+
+class _LoggingPipeline:
+    """Own output handlers and the optional queue shared by equivalent loggers."""
+
+    def __init__(self, config: LogConfig):
+        self.config = _clone_config(config)
+        self.sink_handlers: List[logging.Handler] = []
+        self.queue_handler: Optional[logging.handlers.QueueHandler] = None
+        self.listener: Optional[logging.handlers.QueueListener] = None
+        self.log_queue = None
+        self._attached_loggers: set[logging.Logger] = set()
+        self._closed = False
+        self._lock = threading.RLock()
+        self._setup()
+
+    @property
+    def is_unused(self) -> bool:
+        with self._lock:
+            return not self._attached_loggers
+
+    def _setup(self) -> None:
+        is_testing = _is_test_environment()
         use_file_output = self.config.file_output and not is_testing
         use_error_file = self.config.enable_error_file and not is_testing
         log_dir: Optional[Path] = None
+
         if use_file_output or use_error_file:
             try:
                 log_dir = Path(self.config.log_dir)
@@ -300,105 +359,163 @@ class StandardizedLogger:
                     file=sys.stderr,
                 )
 
-        # 创建格式化器
-        formatters = self._create_formatters()
-
-        # 创建敏感信息过滤器
+        formatters = _create_formatters()
         sensitive_filter = SensitiveDataFilter() if self.config.enable_sensitive_filter else None
 
-        # 真正的处理器列表
-        handlers = []
-
-        # 控制台处理器
         if self.config.console_output:
             console_handler = SafeStreamHandler(sys.stdout)
             console_handler.setLevel(getattr(logging, self.config.console_level.upper()))
             console_handler.setFormatter(formatters["standard"])
             if sensitive_filter:
                 console_handler.addFilter(sensitive_filter)
-            handlers.append(console_handler)
+            self.sink_handlers.append(console_handler)
 
-        # 文件处理器
         if use_file_output and log_dir is not None:
-            try:
-                file_handler = logging.handlers.RotatingFileHandler(
-                    filename=log_dir / self.config.main_log_file,
-                    maxBytes=self.config.max_file_size,
-                    backupCount=self.config.backup_count,
-                    encoding="utf-8",
-                )
-                file_handler.setLevel(getattr(logging, self.config.file_level.upper()))
-                file_handler.setFormatter(formatters["detailed"])
-                if sensitive_filter:
-                    file_handler.addFilter(sensitive_filter)
-                handlers.append(file_handler)
-            except OSError as exc:
-                print(
-                    f"[standardized_logger] skip main log file '{log_dir / self.config.main_log_file}': {exc}",
-                    file=sys.stderr,
-                )
+            self._add_file_handler(
+                log_dir / self.config.main_log_file,
+                self.config.file_level,
+                self.config.backup_count,
+                formatters["detailed"],
+                sensitive_filter,
+                "main",
+            )
 
-        # 错误文件处理器
         if use_error_file and log_dir is not None:
-            try:
-                error_handler = logging.handlers.RotatingFileHandler(
-                    filename=log_dir / self.config.error_log_file,
-                    maxBytes=self.config.max_file_size,
-                    backupCount=self.config.backup_count * 2,  # 错误日志保留更多备份
-                    encoding="utf-8",
-                )
-                error_handler.setLevel(getattr(logging, self.config.error_file_level.upper()))
-                error_handler.setFormatter(formatters["json"])
-                if sensitive_filter:
-                    error_handler.addFilter(sensitive_filter)
-                handlers.append(error_handler)
-            except OSError as exc:
-                print(
-                    f"[standardized_logger] skip error log file '{log_dir / self.config.error_log_file}': {exc}",
-                    file=sys.stderr,
-                )
+            self._add_file_handler(
+                log_dir / self.config.error_log_file,
+                self.config.error_file_level,
+                self.config.backup_count * 2,
+                formatters["json"],
+                sensitive_filter,
+                "error",
+            )
 
-        if is_testing:
-            # ✅ 测试模式：直接使用同步handlers，避免后台线程
-            for handler in handlers:
-                self.logger.addHandler(handler)
-            self.listener = None  # 无需QueueListener
-        else:
-            # 🔴 生产模式：使用异步队列 (Enterprise Edge 优化)
-            # 解决在高负载推理下，由于磁盘 IO 竞争导致的延迟抖动
+        if self.config.async_queue and not is_testing:
             from queue import Queue
-            from logging.handlers import QueueHandler, QueueListener
-            
-            self._log_queue = Queue(-1)  # 无界队列
-            self.queue_handler = QueueHandler(self._log_queue)
-            self.logger.addHandler(self.queue_handler)
-            
-            # 启动队列监听器
-            self.listener = QueueListener(self._log_queue, *handlers, respect_handler_level=True)
-            self.listener.start()
-            
-            # 注意：此处不需要将 handlers 直接 add 到 logger，因为它们由 QueueListener 驱动
-            # 只有 QueueHandler 挂在 logger 上
 
-        # 防止日志传播到根日志器
-        self.logger.propagate = False
+            self.log_queue = Queue(-1)
+            self.queue_handler = logging.handlers.QueueHandler(self.log_queue)
+            self.listener = logging.handlers.QueueListener(
+                self.log_queue,
+                *self.sink_handlers,
+                respect_handler_level=True,
+            )
+            self.listener.start()
+
+    def _add_file_handler(
+        self,
+        path: Path,
+        level: str,
+        backup_count: int,
+        formatter: logging.Formatter,
+        sensitive_filter: Optional[SensitiveDataFilter],
+        label: str,
+    ) -> None:
+        try:
+            handler = logging.handlers.RotatingFileHandler(
+                filename=path,
+                maxBytes=self.config.max_file_size,
+                backupCount=backup_count,
+                encoding="utf-8",
+            )
+            handler.setLevel(getattr(logging, level.upper()))
+            handler.setFormatter(formatter)
+            if sensitive_filter:
+                handler.addFilter(sensitive_filter)
+            self.sink_handlers.append(handler)
+        except OSError as exc:
+            print(f"[standardized_logger] skip {label} log file '{path}': {exc}", file=sys.stderr)
+
+    def attach(self, logger: logging.Logger) -> None:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Cannot attach a logger to a closed logging pipeline")
+            logger.handlers.clear()
+            logger.setLevel(getattr(logging, self.config.level.upper()))
+            logger.propagate = False
+            if self.queue_handler is not None:
+                logger.addHandler(self.queue_handler)
+            else:
+                for handler in self.sink_handlers:
+                    logger.addHandler(handler)
+            self._attached_loggers.add(logger)
+
+    def detach(self, logger: logging.Logger) -> None:
+        with self._lock:
+            attached_handlers = (
+                [self.queue_handler] if self.queue_handler is not None else list(self.sink_handlers)
+            )
+            for handler in attached_handlers:
+                if handler is not None and handler in logger.handlers:
+                    logger.removeHandler(handler)
+            self._attached_loggers.discard(logger)
+
+    def flush(self) -> None:
+        for handler in self.sink_handlers:
+            try:
+                handler.flush()
+            except (OSError, ValueError):
+                continue
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            for logger in tuple(self._attached_loggers):
+                self.detach(logger)
+            if self.listener is not None:
+                self.listener.stop()
+            self.flush()
+            if self.queue_handler is not None:
+                self.queue_handler.close()
+            for handler in self.sink_handlers:
+                handler.close()
+            self._closed = True
+
+
+class StandardizedLogger:
+    """标准化日志器"""
+
+    def __init__(
+        self,
+        name: str,
+        config: Optional[LogConfig] = None,
+        *,
+        _pipeline: Optional[_LoggingPipeline] = None,
+    ):
+        self.name = name
+        self.config = _clone_config(config or LogConfig())
+        self.logger = logging.getLogger(name)
+        self._pipeline = _pipeline or _LoggingPipeline(self.config)
+        self._owns_pipeline = _pipeline is None
+        self._pipeline.attach(self.logger)
+        self._sync_compatibility_attributes()
+
+    def _sync_compatibility_attributes(self) -> None:
+        self.listener = self._pipeline.listener
+        self.queue_handler = self._pipeline.queue_handler
+        self._log_queue = self._pipeline.log_queue
+
+    def reconfigure(self, config: LogConfig, pipeline: _LoggingPipeline) -> None:
+        """Move this wrapper to a new pipeline without invalidating references."""
+        old_pipeline = self._pipeline
+        old_pipeline.detach(self.logger)
+        if self._owns_pipeline:
+            old_pipeline.close()
+        self.config = _clone_config(config)
+        self._pipeline = pipeline
+        self._owns_pipeline = False
+        pipeline.attach(self.logger)
+        self._sync_compatibility_attributes()
+
+    def close(self) -> None:
+        self._pipeline.detach(self.logger)
+        if self._owns_pipeline:
+            self._pipeline.close()
 
     def _create_formatters(self) -> Dict[str, logging.Formatter]:
-        """创建格式化器"""
-        formatters = {
-            "standard": ContextualFormatter(
-                fmt="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-                include_context=False,
-            ),
-            "detailed": ContextualFormatter(
-                fmt="%(asctime)s [%(levelname)s] %(name)s:%(funcName)s:%(lineno)d [%(thread_name)s]: %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-                include_context=True,
-            ),
-            "json": JSONFormatter(),
-        }
-        return formatters
+        """Backward-compatible formatter factory."""
+        return _create_formatters()
 
     def debug(self, message: str, *args, **context):
         """记录DEBUG级别日志"""
@@ -472,15 +589,9 @@ class StandardizedLogger:
             level = getattr(logging, level.upper())
         self.logger.setLevel(level)
 
-        # 更新所有处理器的级别
-        for handler in self.logger.handlers:
-            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
-                # 控制台处理器
-                handler.setLevel(level)
-
     def add_sensitive_pattern(self, pattern: str, replacement: str):
         """添加敏感信息过滤模式"""
-        for handler in self.logger.handlers:
+        for handler in self._pipeline.sink_handlers:
             for filter_obj in handler.filters:
                 if isinstance(filter_obj, SensitiveDataFilter):
                     filter_obj.add_pattern(pattern, replacement)
@@ -489,35 +600,98 @@ class StandardizedLogger:
 class LoggerManager:
     """日志器管理器"""
 
-    _loggers: Dict[str, StandardizedLogger] = {}
-    _default_config: Optional[LogConfig] = None
+    _loggers: ClassVar[Dict[str, StandardizedLogger]] = {}
+    _pipelines: ClassVar[Dict[tuple, _LoggingPipeline]] = {}
+    _default_logger_names: ClassVar[set[str]] = set()
+    _default_config: ClassVar[Optional[LogConfig]] = None
+    _lock: ClassVar[threading.RLock] = threading.RLock()
+
+    @classmethod
+    def _get_or_create_pipeline(cls, config: LogConfig) -> _LoggingPipeline:
+        key = _config_key(config)
+        pipeline = cls._pipelines.get(key)
+        if pipeline is None:
+            pipeline = _LoggingPipeline(config)
+            cls._pipelines[key] = pipeline
+        return pipeline
+
+    @classmethod
+    def _prune_pipeline(cls, pipeline: _LoggingPipeline) -> None:
+        if not pipeline.is_unused:
+            return
+        for key, candidate in tuple(cls._pipelines.items()):
+            if candidate is pipeline:
+                cls._pipelines.pop(key, None)
+                pipeline.close()
+                break
 
     @classmethod
     def set_default_config(cls, config: LogConfig):
-        """设置默认配置"""
-        cls._default_config = config
+        """Set defaults and reconfigure existing default-backed wrappers in place."""
+        new_config = _clone_config(config)
+        with cls._lock:
+            old_key = _config_key(cls._default_config) if cls._default_config is not None else None
+            new_key = _config_key(new_config)
+            cls._default_config = new_config
+            if old_key == new_key:
+                return
+
+            pipeline = None
+            for name in tuple(cls._default_logger_names):
+                logger = cls._loggers.get(name)
+                if logger is None or _config_key(logger.config) == new_key:
+                    continue
+                if pipeline is None:
+                    pipeline = cls._get_or_create_pipeline(new_config)
+                old_pipeline = logger._pipeline
+                logger.reconfigure(new_config, pipeline)
+                cls._prune_pipeline(old_pipeline)
 
     @classmethod
     def get_logger(cls, name: str, config: Optional[LogConfig] = None) -> StandardizedLogger:
         """获取日志器"""
-        if name not in cls._loggers:
-            logger_config = config or cls._default_config or LogConfig()
-            cls._loggers[name] = StandardizedLogger(name, logger_config)
-        return cls._loggers[name]
+        with cls._lock:
+            logger = cls._loggers.get(name)
+            if logger is None:
+                logger_config = _clone_config(config or cls._default_config or LogConfig())
+                pipeline = cls._get_or_create_pipeline(logger_config)
+                logger = StandardizedLogger(name, logger_config, _pipeline=pipeline)
+                cls._loggers[name] = logger
+                if config is None:
+                    cls._default_logger_names.add(name)
+                return logger
+
+            if config is not None:
+                cls._default_logger_names.discard(name)
+                if _config_key(logger.config) != _config_key(config):
+                    old_pipeline = logger._pipeline
+                    new_config = _clone_config(config)
+                    logger.reconfigure(new_config, cls._get_or_create_pipeline(new_config))
+                    cls._prune_pipeline(old_pipeline)
+            return logger
 
     @classmethod
     def set_global_level(cls, level: Union[str, int]):
         """设置全局日志级别"""
-        for logger in cls._loggers.values():
-            logger.set_level(level)
+        with cls._lock:
+            for logger in cls._loggers.values():
+                logger.set_level(level)
 
     @classmethod
     def cleanup(cls):
-        """清理所有日志器"""
-        for logger in cls._loggers.values():
-            for handler in logger.logger.handlers:
-                handler.close()
-        cls._loggers.clear()
+        """Stop listeners, close sinks, and detach all managed wrappers."""
+        with cls._lock:
+            for logger in cls._loggers.values():
+                logger._pipeline.detach(logger.logger)
+            for pipeline in tuple(cls._pipelines.values()):
+                pipeline.close()
+            cls._loggers.clear()
+            cls._pipelines.clear()
+            cls._default_logger_names.clear()
+            cls._default_config = None
+
+
+atexit.register(LoggerManager.cleanup)
 
 
 # 便捷函数
@@ -533,7 +707,17 @@ def setup_logging(config: Optional[LogConfig] = None):
     LoggerManager.set_default_config(config)
 
 
-def setup_logger(name: Optional[str] = None, config_manager: Any = None) -> StandardizedLogger:
+def setup_logger(
+    name: Optional[str] = None,
+    config_manager: Any = None,
+    *,
+    level: Optional[str] = None,
+    log_file: Optional[Union[str, Path]] = None,
+    console: Optional[bool] = None,
+    async_queue: Optional[bool] = None,
+    max_file_size: Optional[int] = None,
+    backup_count: Optional[int] = None,
+) -> StandardizedLogger:
     """向后兼容的日志初始化入口。"""
     if name is None:
         import inspect
@@ -558,6 +742,38 @@ def setup_logger(name: Optional[str] = None, config_manager: Any = None) -> Stan
         config.error_log_file = getter("logging.error_log_file", config.error_log_file)
         config.console_output = getter("logging.console_output", config.console_output)
         config.file_output = getter("logging.file_output", config.file_output)
+        config.enable_error_file = getter("logging.enable_error_file", config.enable_error_file)
+        config.enable_sensitive_filter = getter(
+            "logging.enable_sensitive_filter",
+            config.enable_sensitive_filter,
+        )
+        config.async_queue = getter("logging.async_queue", config.async_queue)
+        config.max_file_size = getter("logging.max_file_size", config.max_file_size)
+        config.backup_count = getter("logging.backup_count", config.backup_count)
+
+    if any(
+        value is not None
+        for value in (level, log_file, console, async_queue, max_file_size, backup_count)
+    ):
+        config = config or LogConfig()
+        if level is not None:
+            config.level = level
+            config.console_level = level
+        if log_file is not None:
+            log_path = Path(log_file)
+            config.log_dir = str(log_path.parent)
+            config.main_log_file = log_path.name
+            config.file_output = True
+        if console is not None:
+            config.console_output = console
+        if async_queue is not None:
+            config.async_queue = async_queue
+        if max_file_size is not None:
+            config.max_file_size = max_file_size
+        if backup_count is not None:
+            config.backup_count = backup_count
+
+    if config_manager is not None and config is not None:
         LoggerManager.set_default_config(config)
 
     return LoggerManager.get_logger(name, config)
@@ -574,7 +790,11 @@ if __name__ == "__main__":
 
     # 测试日志记录
     logger.info("Application started", version="1.0.0", environment="development")
-    logger.warning("This is a warning with sensitive data", password="secret123", api_key="abc123")
+    logger.warning(
+        "This is a warning with sensitive data",
+        password=os.getenv("YOLOV8_LOGGER_DEMO_PASSWORD", ""),
+        api_key=os.getenv("YOLOV8_LOGGER_DEMO_API_KEY", ""),
+    )
     logger.error("An error occurred", error_code=500, user_id=12345)
 
     try:

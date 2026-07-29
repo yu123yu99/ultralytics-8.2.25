@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from dataclasses import dataclass, replace
@@ -9,6 +10,15 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import torch
+
+from yolov8.utils.common.filesystem_retry import (
+    FilesystemRetrySettings,
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -134,6 +144,7 @@ def save_pruned_checkpoint_atomically(
     minimum_file_reduction: float,
     loader_factory: Callable[[str], Any] | None = None,
     additional_validator: Callable[[Path], None] | None = None,
+    filesystem_retry_settings: FilesystemRetrySettings | None = None,
 ) -> PrunedCheckpointArtifact:
     """Save to a temporary checkpoint, validate it, then atomically publish it."""
     target = Path(destination).expanduser()
@@ -143,6 +154,9 @@ def save_pruned_checkpoint_atomically(
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.resolve() == source.resolve():
         raise ValueError("pruned checkpoint destination must differ from source")
+    retry_settings = (
+        filesystem_retry_settings or load_filesystem_retry_settings()
+    )
 
     temporary = target.with_name(
         f".{target.stem}.{uuid.uuid4().hex}.tmp.pt"
@@ -160,10 +174,24 @@ def save_pruned_checkpoint_atomically(
         )
         if additional_validator is not None:
             additional_validator(temporary)
-        os.replace(temporary, target)
+        retry_filesystem_access_error(
+            lambda: os.replace(temporary, target),
+            retry_settings,
+        )
         return replace(metadata, path=target.resolve())
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary.exists():
+            try:
+                retry_filesystem_access_error(
+                    lambda: temporary.unlink(missing_ok=True),
+                    retry_settings,
+                )
+            except OSError:
+                logger.warning(
+                    "Failed to remove pruning temporary file %s",
+                    temporary,
+                    exc_info=True,
+                )
 
 
 __all__ = [

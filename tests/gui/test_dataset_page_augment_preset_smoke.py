@@ -18,9 +18,12 @@ class _FakeSignal:
 
 class _FakeAugmentWorker:
     def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
         self.log_msg = _FakeSignal()
         self.progress = _FakeSignal()
         self.result_ready = _FakeSignal()
+        self.cancelled = _FakeSignal()
         self.error_occurred = _FakeSignal()
         self.finished = _FakeSignal()
 
@@ -29,6 +32,17 @@ class _FakeAugmentWorker:
 
     def start(self):
         return None
+
+
+class _RunningAugmentWorker:
+    def __init__(self):
+        self.interrupted = False
+
+    def isRunning(self):
+        return True
+
+    def requestInterruption(self):
+        self.interrupted = True
 
 
 def test_dataset_page_augment_preset_center(qtbot, monkeypatch):
@@ -198,6 +212,7 @@ def test_dataset_page_augment_run_feedback_uses_configured_preview_and_duration(
         "dataset_page_augment.toast_error_duration_ms": 1400,
         "dataset_page_augment.toast_success_duration_ms": 1200,
         "dataset_page_augment.toast_warning_duration_ms": 1300,
+        "dataset_page_augment.toast_info_duration_ms": 1100,
     }
     monkeypatch.setattr(
         augment_module,
@@ -230,6 +245,44 @@ def test_dataset_page_augment_run_feedback_uses_configured_preview_and_duration(
     page._thread.result_ready.emit({"augmented_images": 7})
     assert notifications[-1][1] == "OK"
     assert notifications[-1][2] == 1200
+
+
+def test_dataset_page_augment_prevents_overlap_and_supports_cancel(
+    qtbot, monkeypatch
+):
+    defaults = {
+        "dataset_page_augment.toast_warning_duration_ms": 1300,
+        "dataset_page_augment.toast_info_duration_ms": 1100,
+    }
+    monkeypatch.setattr(
+        augment_module,
+        "get_gui_int_default",
+        lambda key: defaults[key],
+        raising=False,
+    )
+    monkeypatch.setattr(augment_module, "list_dataset_augmentation_presets", lambda **_kwargs: [])
+    notifications = []
+    monkeypatch.setattr(
+        augment_module.ToastNotification,
+        "show_message",
+        lambda message, level="INFO", duration_ms=None, **_kwargs: notifications.append(
+            (message, level, duration_ms)
+        ),
+    )
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    running = _RunningAugmentWorker()
+    page._thread = running
+
+    page._on_augment_run()
+    assert page._thread is running
+    assert notifications[-1] == ("已有数据集任务正在运行", "WARN", 1300)
+
+    page._a_cancel_btn.setEnabled(True)
+    page._on_augment_cancel()
+    assert running.interrupted is True
+    assert page._a_cancel_btn.isEnabled() is False
+    assert notifications[-1] == ("正在取消数据增强...", "INFO", 1100)
 
 
 def test_dataset_page_augment_feedback_has_no_inline_toast_or_error_slice():

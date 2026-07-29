@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from math import isfinite
 from pathlib import Path
 from typing import Optional
 
@@ -211,7 +212,7 @@ class CompareEvalPage(QWidget):
             number = float(value)
         except (TypeError, ValueError, OverflowError):
             return default
-        if number != number or number in (float("inf"), float("-inf")):
+        if not isfinite(number):
             return default
         return number
 

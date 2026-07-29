@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import sys
 import types
 
@@ -59,7 +60,7 @@ def test_depth_exporter_exports_onnx_with_parameterless_model_and_safe_name(
                     "kwargs": kwargs,
                 }
             )
-            tmp_path.joinpath("depth_model.onnx").write_bytes(b"onnx")
+            Path(path).write_bytes(b"onnx")
 
     class ParameterlessModel:
         def __init__(self) -> None:
@@ -98,6 +99,48 @@ def test_depth_exporter_exports_onnx_with_parameterless_model_and_safe_name(
     assert fake_onnx.calls[0]["dummy_input"].device == "cpu"
     assert fake_onnx.calls[0]["kwargs"]["opset_version"] == 12
     assert [percent for _, percent in progress] == [5, 20, 60]
+
+
+def test_depth_exporter_failed_onnx_preserves_previous_artifact(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from yolov8.vision.depth_learning.depth_exporter import DepthModelExporter
+
+    class FakeTensor:
+        def to(self, _device):
+            return self
+
+    class FailingOnnx:
+        @staticmethod
+        def export(_model, _dummy_input, path: str, **_kwargs) -> None:
+            Path(path).write_bytes(b"partial")
+            raise RuntimeError("simulated export failure")
+
+    class Model:
+        @staticmethod
+        def parameters():
+            return iter(())
+
+        @staticmethod
+        def eval() -> None:
+            return None
+
+    fake_torch = types.SimpleNamespace(
+        zeros=lambda *_shape: FakeTensor(),
+        onnx=FailingOnnx(),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    target = tmp_path / "depth.onnx"
+    target.write_bytes(b"stable")
+
+    with pytest.raises(RuntimeError, match="simulated export failure"):
+        DepthModelExporter(export_dir=str(tmp_path)).export_onnx(
+            Model(), model_name="depth"
+        )
+
+    assert target.read_bytes() == b"stable"
+    assert not list(tmp_path.glob(".depth.staging-*.onnx"))
 
 
 def test_depth_exporter_load_onnx_session_validates_file_and_provider_fallback(

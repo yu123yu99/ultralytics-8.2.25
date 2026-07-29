@@ -1,6 +1,7 @@
 """TTS settings and non-blocking preview controls for the plugin market."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from PySide6.QtCore import QThread, Signal
@@ -21,6 +22,9 @@ from PySide6.QtWidgets import (
 
 from yolov8.gui.widgets.market_plugin_runtime import RuntimeConfigOverlay
 from yolov8.gui.widgets.market_theme import MarketTheme, get_market_theme
+
+
+logger = logging.getLogger(__name__)
 
 
 class _TTSTestWorker(QThread):
@@ -55,8 +59,8 @@ class _TTSTestWorker(QThread):
             if self._plugin is not None:
                 try:
                     self._plugin.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("TTS preview cleanup failed: %s", exc)
             self._plugin = None
 
     def cancel(self) -> None:
@@ -64,8 +68,8 @@ class _TTSTestWorker(QThread):
         if self._plugin is not None:
             try:
                 self._plugin.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("TTS preview cancellation failed: %s", exc)
 
 
 class TTSSettingsWidget(QFrame):

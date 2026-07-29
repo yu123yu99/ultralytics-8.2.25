@@ -65,6 +65,11 @@ class _AcceptanceConfig:
             "inference.rtsp_shm_size_bytes": 2 * 1024 * 1024,
             "inference.rtsp_disconnect_timeout_sec": 2.0,
             "inference.rtsp_process_stop_timeout_sec": 1.0,
+            "inference.rtsp_startup_timeout_sec": 25.0,
+            "inference.rtsp_reconnect_startup_timeout_sec": 25.0,
+            "inference.rtsp_reconnect_probe_enabled": True,
+            "inference.rtsp_reconnect_probe_timeout_sec": 0.25,
+            "inference.rtsp_reconnect_probe_retry_sec": 0.5,
         }
 
     def get(self, key: str, default=None):

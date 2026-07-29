@@ -17,6 +17,8 @@ LAYOUT_VALUES = {
     "gui.defaults.dashboard.compact_breakpoint_px": 720,
     "gui.defaults.dashboard.quick_actions_three_column_breakpoint_px": 1120,
     "gui.defaults.dashboard.quick_actions_two_column_breakpoint_px": 680,
+    "gui.defaults.dashboard.video_card_min_width_px": 420,
+    "gui.defaults.dashboard.video_card_min_height_px": 360,
     "gui.defaults.dashboard.grid_height_wide_px": 600,
     "gui.defaults.dashboard.grid_height_compact_px": 1120,
     "gui.defaults.dashboard.grid_height_single_px": 1900,
@@ -89,6 +91,7 @@ def test_window_geometry_rejects_invalid_contract(key, value):
         ("gui.defaults.dashboard.wide_breakpoint_px", False),
         ("gui.defaults.dashboard.compact_breakpoint_px", 1280),
         ("gui.defaults.dashboard.quick_actions_two_column_breakpoint_px", 1120),
+        ("gui.defaults.dashboard.video_card_min_height_px", 0),
         ("gui.defaults.dashboard.grid_height_compact_px", 600),
     ],
 )
@@ -134,6 +137,8 @@ def test_dashboard_reflows_all_cards_across_width_modes(qtbot):
 
     manager._update_dashboard_layout(1000)
     assert manager.dashboard_layout_mode == "compact"
+    assert manager.video_card.minimumSize().width() == 420
+    assert manager.video_card.minimumSize().height() == 360
     assert _grid_position(manager._grid, manager.video_card) == (0, 0, 1, 2)
     assert _grid_position(manager._grid, manager.stats_card) == (1, 0, 1, 1)
     assert _grid_position(manager._grid, manager.hardware_card) == (1, 1, 1, 1)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from typing import Any, Callable
 
+from yolov8.utils.common.process_utils import prepare_subprocess_command
 from yolov8.utils.common.runtime_paths import resolve_configured_path, to_project_config_path
 from yolov8.utils.yolo_legacy_runtime_common import _config_get, _default_install_root, _project_root
 from yolov8.utils.yolo_legacy_runtime_constants import (
@@ -110,8 +111,9 @@ def _run_capture_command(
     env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     if on_step is not None:
         on_step("执行命令: " + " ".join(command))
-    completed = subprocess.run(
-        command,
+    arguments = prepare_subprocess_command(command)
+    completed = subprocess.run(  # noqa: S603 - executable resolved above
+        arguments,
         cwd=str(cwd),
         env=env,
         capture_output=True,

@@ -43,7 +43,6 @@ from yolov8.utils.yolo_ecosystem_runtime_patches import (
 from yolov8.utils.yolo_ecosystem_runtime_install_helpers import (
     _default_install_root,
     _persist_runtime_dir,
-    _project_root,
     _run_capture_command,
 )
 from yolov8.utils.yolo_ecosystem_runtime_darknet import (

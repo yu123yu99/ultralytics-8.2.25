@@ -8,10 +8,10 @@
 import time
 import json
 import logging
-from typing import Optional, Callable, Dict, Any
+from typing import Optional, Dict, Any
 from pathlib import Path
-from dataclasses import dataclass, asdict
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import timedelta
 
 
 @dataclass

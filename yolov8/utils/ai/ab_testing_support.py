@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from yolov8.utils.ai.ab_testing_types import ModelVariant
+from yolov8.utils.common.filesystem_retry import (
+    FilesystemRetrySettings,
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
 from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.inference_config import build_inference_params
 
@@ -173,7 +178,9 @@ def write_report(
     report_directory: str,
     test_id: str,
     report: dict[str, Any],
+    filesystem_retry_settings: FilesystemRetrySettings | None = None,
 ) -> Path | None:
+    retry_settings = filesystem_retry_settings or load_filesystem_retry_settings()
     temp_path: Path | None = None
     try:
         report_dir = Path(report_directory).expanduser()
@@ -187,7 +194,10 @@ def write_report(
             json.dumps(report, indent=2, ensure_ascii=False, default=str),
             encoding="utf-8",
         )
-        temp_path.replace(report_path)
+        retry_filesystem_access_error(
+            lambda: temp_path.replace(report_path),
+            retry_settings,
+        )
         return report_path
     except Exception:
         logger.exception("生成 A/B 测试报告失败: %s", test_id)
@@ -195,7 +205,7 @@ def write_report(
     finally:
         if temp_path is not None and temp_path.exists():
             try:
-                temp_path.unlink()
+                retry_filesystem_access_error(temp_path.unlink, retry_settings)
             except OSError:
                 logger.debug("清理 A/B 临时报告失败: %s", temp_path)
 

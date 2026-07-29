@@ -10,17 +10,13 @@ YOLOv7 特定模块
 import math
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-import numpy as np
 
 # 从layers导入基础组件
 try:
-    from ..layers.conv import Conv, autopad
-    from ..layers.bottleneck import Bottleneck
+    from ..layers.conv import Conv
 except ImportError:
     # 向后兼容
-    from yolov8.models.layers.conv import Conv, autopad
-    from yolov8.models.layers.bottleneck import Bottleneck
+    from yolov8.models.layers.conv import Conv
 
 
 # ==================== 池化层 ====================
@@ -187,7 +183,6 @@ class ResX(Res):
     """ResNet bottleneck with groups"""
     def __init__(self, c1, c2, shortcut=True, g=32, e=0.5):
         super().__init__(c1, c2, shortcut, g, e)
-        c_ = int(c2 * e)  # hidden channels
 
 
 # 导出所有类

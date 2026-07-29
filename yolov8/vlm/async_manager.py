@@ -8,7 +8,7 @@
 import asyncio
 import logging
 import math
-from typing import List, Union, Optional
+from typing import List, Union
 from pathlib import Path
 from .vlm_manager import VLMManager
 from .optimizations import ResultCache
@@ -128,7 +128,7 @@ class AsyncVLMManager(VLMManager):
         # 创建异步任务
         tasks = [
             self.analyze_async(img, prompt, **kwargs)
-            for img, prompt in zip(images, prompts)
+            for img, prompt in zip(images, prompts, strict=True)
         ]
         
         # 并发执行
@@ -198,7 +198,10 @@ class AsyncVLMManager(VLMManager):
         )
         
         # 构建结果字典
-        return {str(img): result for img, result in zip(images, results)}
+        return {
+            str(img): result
+            for img, result in zip(images, results, strict=True)
+        }
     
     async def generate_report_async(
         self,

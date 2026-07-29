@@ -5,10 +5,10 @@ OCR 识别插件 (OCREngine)
 基于 PaddleOCR，支持无依赖条件下的 VLM/Mock 降级，严格遵循 SOLID 设计原则。
 """
 
-import os
 import cv2
 import tempfile
 import logging
+from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 
@@ -19,6 +19,10 @@ from yolov8.plugins.ocr_compat import (
     run_paddle_ocr,
 )
 from yolov8.utils.common.env_config import ConfigManager
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +43,7 @@ class OCRPlugin(BasePlugin):
         if cfg is None:
             cfg = ConfigManager()
         super().__init__(cfg)
+        self._filesystem_retry_settings = load_filesystem_retry_settings(cfg)
         self.ocr_model = None
         self.vlm_manager = None
         self._paddle_api_major = paddleocr_api_major()
@@ -53,6 +58,8 @@ class OCRPlugin(BasePlugin):
         self.fallback_mode = self.cfg.get("plugins.ocr.fallback_mode", "vlm")
         self.roi_classes = self.cfg.get("plugins.ocr.roi_classes", [])
         self.conf_threshold = self.cfg.get("plugins.ocr.conf_threshold", 0.5)
+        self.vlm_prompt = self.cfg.get("plugins.ocr.vlm_prompt")
+        self.vlm_confidence = self.cfg.get("plugins.ocr.vlm_confidence")
 
     def start(self) -> None:
         """启动插件并加载相应依赖"""
@@ -179,22 +186,40 @@ class OCRPlugin(BasePlugin):
 
         # 2. 降级模式：大模型 VLM
         if self.fallback_mode == "vlm" and self.vlm_manager is not None:
+            tmp_path: Path | None = None
             try:
                 with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-                    tmp_name = tmp.name
-                
-                try:
-                    cv2.imwrite(tmp_name, roi)
-                    prompt = "Extract and output any characters, codes, numbers or text visible in this image region directly, without adding any conversational filler."
-                    text = self.vlm_manager.analyze(tmp_name, prompt=prompt)
-                    text = text.strip()
-                    if text:
-                        return text, 0.90
-                finally:
-                    if os.path.exists(tmp_name):
-                        os.remove(tmp_name)
+                    tmp_path = Path(tmp.name)
+                if not cv2.imwrite(str(tmp_path), roi):
+                    raise OSError("OpenCV failed to encode the OCR fallback image")
+                text = self.vlm_manager.analyze(
+                    str(tmp_path),
+                    prompt=self.vlm_prompt,
+                )
+                text = text.strip()
+                if text:
+                    return text, self.vlm_confidence
             except Exception as e:
                 logger.error(f"VLM 降级推理异常: {e}")
+            finally:
+                if tmp_path is not None:
+                    self._remove_fallback_image(tmp_path)
 
         # 3. 降级模式：Mock 仅表示安全无结果，避免向下游注入高置信假文本。
         return None, 0.0
+
+    def _remove_fallback_image(self, path: Path) -> None:
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings()
+        try:
+            retry_filesystem_access_error(
+                lambda: path.unlink(missing_ok=True),
+                settings,
+            )
+        except OSError:
+            logger.warning(
+                "清理 OCR 降级临时图像失败: %s",
+                path,
+                exc_info=True,
+            )

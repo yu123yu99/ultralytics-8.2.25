@@ -5,7 +5,7 @@
 测试统一 YOLO、工作流和评估器
 """
 import unittest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch
 import sys
 from pathlib import Path
 

@@ -3,8 +3,7 @@
 测试predict.py的主要功能
 """
 import pytest
-from unittest.mock import Mock, patch, MagicMock
-from pathlib import Path
+from unittest.mock import Mock, patch
 
 
 class TestPredictBasics:

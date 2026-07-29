@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+# All interpolated SQL fragments in this module are assembled from fixed predicates;
+# caller-provided values are always passed separately as SQLite parameters.
+# ruff: noqa: S608
+
 import json
 from datetime import datetime, timedelta
 from pathlib import Path

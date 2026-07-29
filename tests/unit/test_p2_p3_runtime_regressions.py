@@ -254,6 +254,17 @@ def test_watchdog_daemon_main_builds_health_url_from_api_config(tmp_path):
     assert run_daemon.call_args.kwargs["health_url"] == "http://192.168.0.12:9014/health"
 
 
+def test_watchdog_daemon_main_honors_disabled_config(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("watchdog:\n  enabled: false\n", encoding="utf-8")
+
+    with patch.object(sys, "argv", ["watchdog_daemon.py", "--config", str(config_path)]), \
+         patch.object(watchdog_daemon, "run_daemon") as run_daemon:
+        watchdog_daemon.main()
+
+    run_daemon.assert_not_called()
+
+
 def test_watchdog_daemon_cleans_port_from_health_url():
     cleaned_ports = []
 

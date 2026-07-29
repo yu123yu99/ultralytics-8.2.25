@@ -1,113 +1,166 @@
-import os
-import sys
+#!/usr/bin/env python3
+"""Validate formal project sources and importable application modules."""
+
+from __future__ import annotations
+
 import ast
-import traceback
 import importlib
-import pkgutil
+import sys
+import tokenize
+from collections import defaultdict
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-# Add project root to path
-PROJECT_ROOT = os.getcwd()
-sys.path.insert(0, PROJECT_ROOT)
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from dev_tools.code_scanner import iter_python_files  # noqa: E402
+
+ImportChecker = Callable[[str], tuple[bool, str | None]]
 
 
-def check_syntax(file_path):
+def check_syntax(file_path: str | Path) -> tuple[bool, str | None]:
+    """Parse one source file using Python's declared-encoding rules."""
+
+    path = Path(file_path)
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            source = f.read()
-        ast.parse(source)
+        with tokenize.open(path) as source_file:
+            ast.parse(source_file.read(), filename=str(path))
         return True, None
-    except Exception as e:
-        return False, str(e)
+    except Exception as exc:
+        return False, str(exc)
 
 
-def check_import(module_name):
+def check_import(module_name: str) -> tuple[bool, str | None]:
+    """Import one module while converting module-level exits into failures."""
+
     try:
         importlib.import_module(module_name)
         return True, None
-    except Exception as e:
-        return False, str(e)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:
+        return False, f"{type(exc).__name__}: {exc}"
 
 
-def scan_directory(root_dir):
-    print(f"Scanning codebase in: {root_dir}")
+def iter_importable_modules(
+    root_dir: str | Path,
+    python_files: Iterable[Path],
+    *,
+    package_name: str = "yolov8",
+) -> Iterable[tuple[Path, str]]:
+    """Yield formal package files and their canonical import names."""
 
-    python_files = []
-    for r, d, f in os.walk(root_dir):
-        for file in f:
-            if file.endswith(".py"):
-                python_files.append(os.path.join(r, file))
+    root = Path(root_dir).resolve()
+    package_root = root / package_name
+    for file_path in python_files:
+        try:
+            relative = file_path.resolve().relative_to(package_root)
+        except ValueError:
+            continue
 
+        if "tests" in relative.parts:
+            continue
+
+        module_parts = relative.with_suffix("").parts
+        if module_parts[-1] == "__init__":
+            module_parts = module_parts[:-1]
+        if not module_parts:
+            yield file_path, package_name
+            continue
+        if not all(part.isidentifier() for part in module_parts):
+            continue
+        yield file_path, ".".join((package_name, *module_parts))
+
+
+def find_module_name_conflicts(
+    importable_modules: Iterable[tuple[Path, str]],
+) -> dict[str, list[Path]]:
+    """Return import names backed by more than one formal source file."""
+
+    files_by_module: dict[str, list[Path]] = defaultdict(list)
+    for file_path, module_name in importable_modules:
+        files_by_module[module_name].append(file_path)
+    return {
+        module_name: paths
+        for module_name, paths in files_by_module.items()
+        if len(paths) > 1
+    }
+
+
+def scan_directory(
+    root_dir: str | Path,
+    *,
+    import_checker: ImportChecker = check_import,
+) -> dict[str, object]:
+    """Run syntax checks over formal sources and imports over app modules."""
+
+    root = Path(root_dir).resolve()
+    python_files = sorted(iter_python_files(root))
+    syntax_errors: list[tuple[str, str]] = []
+    import_errors: list[tuple[str, str]] = []
+
+    print(f"Scanning formal project sources in: {root}")
     print(f"Found {len(python_files)} Python files.")
-
-    syntax_errors = []
-    import_errors = []
-
-    # 1. Syntax Check
     print("\n--- Phase 1: Syntax Check ---")
     for file_path in python_files:
         success, error = check_syntax(file_path)
         if not success:
-            rel_path = os.path.relpath(file_path, PROJECT_ROOT)
-            print(f"Syntax Error in {rel_path}: {error}")
-            syntax_errors.append((rel_path, error))
+            relative = str(file_path.relative_to(root))
+            syntax_errors.append((relative, error or "unknown syntax error"))
+            print(f"Syntax Error in {relative}: {error}")
 
-    if not syntax_errors:
-        print("[PASS] All files passed syntax check.")
-    else:
+    if syntax_errors:
         print(f"FAILED: Found {len(syntax_errors)} syntax errors.")
+    else:
+        print("[PASS] All formal source files passed syntax checks.")
 
-    # 2. Import Check (Module level)
-    # We primarily scan the 'yolov8' package
+    importable_modules = list(iter_importable_modules(root, python_files))
+    module_name_conflicts = find_module_name_conflicts(importable_modules)
     print("\n--- Phase 2: Import Check (yolov8 package) ---")
-
-    # Exclude tests and setup files from strict import checks as they might need args
-    excludes = ["tests", "setup.py"]
-
-    # Explicitly check root scripts
-    root_scripts = [f for f in os.listdir(PROJECT_ROOT) if f.endswith(".py") and f.startswith("yolov8")]
-
-    # Walk yolov8 package
-    yolov8_dir = os.path.join(PROJECT_ROOT, "yolov8")
-    if os.path.exists(yolov8_dir):
-        for r, d, f in os.walk(yolov8_dir):
-            if "tests" in r or "__pycache__" in r or "yolocode" in r:
-                continue
-
-            for file in f:
-                if file.endswith(".py") and file != "__init__.py":
-                    # Convert path to module name
-                    rel_path = os.path.relpath(os.path.join(r, file), PROJECT_ROOT)
-                    module_name = rel_path.replace(os.path.sep, ".")[:-3]
-
-                    # Skip GUI main execution blocks or similar that might run on import
-                    # We can't easily skip, but we catch exceptions
-
-                    # Skip PySide6 dependent files if headless? No, we want to know if they fail.
-                    # But we wrap in try/except
-
-                    try:
-                        # Dry run import
-                        importlib.import_module(module_name)
-                    except Exception as e:
-                        # Filter out expected errors (e.g. missing optional libs like torch/pyside if env is not perfect)
-                        # But here we assume environment is mostly good or we want to know what's broken
-                        error_msg = str(e)
-                        # Ignore "No module named 'ultralytics'" if we know it might be missing,
-                        # but user asked to check if it "works", so missing dependency Is an issue.
-
-                        # Special handling for circular imports or invalid logic
-                        print(f"Import Error in {rel_path}: {error_msg}")
-                        import_errors.append((rel_path, error_msg))
+    for module_name, paths in module_name_conflicts.items():
+        relative_paths = ", ".join(str(path.relative_to(root)) for path in paths)
+        print(f"Module Name Conflict for {module_name}: {relative_paths}")
+    for file_path, module_name in importable_modules:
+        success, error = import_checker(module_name)
+        if not success:
+            relative = str(file_path.relative_to(root))
+            import_errors.append((relative, error or "unknown import error"))
+            print(f"Import Error in {relative}: {error}")
 
     print("\n--- Analysis Report ---")
-    if not syntax_errors and not import_errors:
-        print("SUCCESS: Codebase appears structurally sound.")
-        sys.exit(0)
+    if not syntax_errors and not import_errors and not module_name_conflicts:
+        print("SUCCESS: Formal sources are structurally importable.")
     else:
-        print(f"ISSUES FOUND: {len(syntax_errors)} syntax errors, {len(import_errors)} import/runtime errors.")
-        sys.exit(1)
+        print(
+            f"ISSUES FOUND: {len(syntax_errors)} syntax errors, "
+            f"{len(import_errors)} import/runtime errors, "
+            f"{len(module_name_conflicts)} module name conflicts."
+        )
+
+    return {
+        "root": str(root),
+        "files_checked": len(python_files),
+        "modules_checked": len(importable_modules),
+        "syntax_errors": syntax_errors,
+        "import_errors": import_errors,
+        "module_name_conflicts": module_name_conflicts,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    root = Path(args[0]).resolve() if args else PROJECT_ROOT
+    result = scan_directory(root)
+    return (
+        1
+        if result["syntax_errors"]
+        or result["import_errors"]
+        or result["module_name_conflicts"]
+        else 0
+    )
 
 
 if __name__ == "__main__":
-    scan_directory(PROJECT_ROOT)
+    raise SystemExit(main())

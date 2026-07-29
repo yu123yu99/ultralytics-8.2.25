@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -16,7 +16,7 @@ class _GloProto(Protocol):
 
 
 class _FallbackGlo:
-    _dict: dict[str, Any] = {}
+    _dict: ClassVar[dict[str, Any]] = {}
 
     @staticmethod
     def _init() -> None:

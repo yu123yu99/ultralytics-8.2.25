@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-import pytest
-from pathlib import Path
 from yolov8.optimization.automl import AutoMLTuner
 
 class _MockConfig:

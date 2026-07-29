@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from typing import ClassVar
+
 from PySide6.QtCore    import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel,
@@ -137,7 +139,7 @@ class ClassFilterCard(QFrame):
     # ------------------------------------------------------------------
 
     # ── 英文 COCO 类名 → 中文对照表 ─────────────────
-    _EN_TO_CN: dict[str, str] = {
+    _EN_TO_CN: ClassVar[dict[str, str]] = {
         "person": "人", "bicycle": "自行车", "car": "汽车",
         "motorcycle": "摩托车", "airplane": "飞机", "bus": "公共汽车",
         "train": "火车", "truck": "卡车", "boat": "船",

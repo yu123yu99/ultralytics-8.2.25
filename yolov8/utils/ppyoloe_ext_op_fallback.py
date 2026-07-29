@@ -84,7 +84,7 @@ def matched_rbox_iou(rbox1: paddle.Tensor, rbox2: paddle.Tensor) -> paddle.Tenso
     if boxes1.shape[0] != boxes2.shape[0]:
         raise ValueError("matched_rbox_iou expects the same number of boxes")
     values = np.zeros((boxes1.shape[0],), dtype=np.float64)
-    for index, (box1, box2) in enumerate(zip(boxes1, boxes2)):
+    for index, (box1, box2) in enumerate(zip(boxes1, boxes2, strict=True)):
         values[index] = _polygon_iou(_rbox_to_polygon(box1), _rbox_to_polygon(box2))
     return _as_tensor(values, rbox1)
 

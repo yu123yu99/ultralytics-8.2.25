@@ -591,6 +591,6 @@ class ModelDiagnoser:
                 for item in output:
                     if isinstance(item, torch.Tensor):
                         return item.max()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Unable to extract target score from model output: %s", exc)
         return None

@@ -3,8 +3,10 @@
 """ValidatePage 抽出的后台线程。"""
 from __future__ import annotations
 
+import json
 import logging
 import shutil
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -12,6 +14,7 @@ from PySide6.QtCore import QThread, Signal
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.core.hard_example_export import resolve_validation_image_samples
 from yolov8.core.val import build_validation_params
+from yolov8.utils.common.file import atomic_write
 from yolov8.utils.yolo_family_adapter import (
     build_validation_metric_cards,
     extract_validation_metrics,
@@ -36,6 +39,10 @@ from yolov8.utils.yolo_ecosystem_runtime import (
 logger = logging.getLogger(__name__)
 
 
+class _ValidationCancelled(Exception):
+    """Internal marker used to stop validation without reporting an error."""
+
+
 def _runtime_primary_metric_label(task_type: str) -> str:
     normalized = str(task_type or "").strip().lower()
     if normalized == "classify":
@@ -57,8 +64,8 @@ def _get_config_value(config, *keys: str, default=None):
                 value = fallback_config.get(key, None)
                 if value not in (None, ""):
                     return value
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Validation fallback configuration lookup failed: %s", exc)
     return default
 
 
@@ -118,6 +125,7 @@ def _attach_modern_validation_metadata(payload: dict, metrics, model) -> dict:
 class _ValidateThread(QThread):
     progress_changed = Signal(int, str)
     result_ready = Signal(dict)
+    cancelled = Signal()
     error_occurred = Signal(str)
 
     def __init__(
@@ -140,6 +148,18 @@ class _ValidateThread(QThread):
         self.plots = self.validation_params["plots"]
         self.save_json = self.validation_params["save_json"]
         self.workers = self.validation_params["workers"]
+        self._stop_event = threading.Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+        self.requestInterruption()
+
+    def _cancellation_requested(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
+
+    def _raise_if_cancelled(self, *_args) -> None:
+        if self._cancellation_requested():
+            raise _ValidationCancelled
 
     def _model_validation_kwargs(self, device: str) -> dict:
         kwargs = dict(self.validation_params)
@@ -149,6 +169,7 @@ class _ValidateThread(QThread):
 
     def run(self) -> None:
         try:
+            self._raise_if_cancelled()
             self.progress_changed.emit(10, "加载模型运行环境...")
             import torch
 
@@ -185,7 +206,9 @@ class _ValidateThread(QThread):
                     device=resolve_validation_device(self.device, torch),
                     workers=self.workers,
                     on_line=lambda line: logger.info("[legacy-val] %s", line),
+                    stop_check=self._cancellation_requested,
                 )
+                self._raise_if_cancelled()
                 payload = _build_runtime_validation_payload(
                     result.metrics,
                     task_type=task_type,
@@ -217,7 +240,9 @@ class _ValidateThread(QThread):
                     batch=self.batch,
                     device=resolve_validation_device(self.device, torch),
                     on_line=lambda line: logger.info("[ecosystem-val] %s", line),
+                    stop_check=self._cancellation_requested,
                 )
+                self._raise_if_cancelled()
                 payload = _build_runtime_validation_payload(
                     result.metrics,
                     task_type="detect",
@@ -230,6 +255,7 @@ class _ValidateThread(QThread):
                 return
 
             model, profile = load_yolo_family_model(self.model_path)
+            self._raise_if_cancelled()
             if not profile.supports_val:
                 raise RuntimeError(
                     f"当前模型家族 {profile.version}（{profile.task_label}）暂不支持统一验证入口"
@@ -240,7 +266,16 @@ class _ValidateThread(QThread):
                 50,
                 f"执行{profile.task_label}验证（{profile.version}，可能需要几分钟）...",
             )
+            add_callback = getattr(model, "add_callback", None)
+            if callable(add_callback):
+                for event_name in (
+                    "on_val_start",
+                    "on_val_batch_start",
+                    "on_val_batch_end",
+                ):
+                    add_callback(event_name, self._raise_if_cancelled)
             metrics = model.val(**self._model_validation_kwargs(device))
+            self._raise_if_cancelled()
 
             self.progress_changed.emit(90, "整理验证结果...")
             result = extract_validation_metrics(
@@ -253,7 +288,12 @@ class _ValidateThread(QThread):
             _attach_modern_validation_metadata(result, metrics, model)
             self.progress_changed.emit(100, "完成")
             self.result_ready.emit(result)
+        except _ValidationCancelled:
+            self.cancelled.emit()
         except Exception as exc:
+            if self._cancellation_requested():
+                self.cancelled.emit()
+                return
             logger.error("ValidateThread 错误: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
 
@@ -269,6 +309,7 @@ class _MisDetectExportThread(QThread):
     progress_changed = Signal(int, int, str)
     log_line = Signal(str)
     finished_ok = Signal(str, int)
+    partial_result = Signal(str, int, int, str)
     stopped = Signal(str, int)
     error_occurred = Signal(str)
 
@@ -303,6 +344,43 @@ class _MisDetectExportThread(QThread):
             else _get_config_value(self._config, "validation.hard_example_export.max_export")
         )
         self._imgsz = int(_get_config_value(self._config, "validation.imgsz", "training.imgsz"))
+        self._report_filename = str(
+            _get_config_value(
+                self._config,
+                "validation.hard_example_export.report_filename",
+            )
+        )
+        self._max_failure_records = int(
+            _get_config_value(
+                self._config,
+                "validation.hard_example_export.max_failure_records",
+            )
+        )
+
+    def _write_report(
+        self,
+        output_dir: Path,
+        *,
+        total: int,
+        processed: int,
+        exported: int,
+        failure_count: int,
+        failures: list[dict[str, str]],
+    ) -> Path:
+        report_path = output_dir / self._report_filename
+        payload = {
+            "status": "partial" if failure_count else "completed",
+            "total_images": total,
+            "processed_images": processed,
+            "exported_images": exported,
+            "failed_images": failure_count,
+            "omitted_failure_records": max(failure_count - len(failures), 0),
+            "failures": failures,
+        }
+        content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        if not atomic_write(report_path, content, encoding="utf-8"):
+            raise RuntimeError(f"无法写入困难样本导出报告：{report_path}")
+        return report_path
 
     def request_stop(self) -> None:
         self.requestInterruption()
@@ -391,6 +469,9 @@ class _MisDetectExportThread(QThread):
 
             exported = 0
             total = len(samples)
+            processed = 0
+            failure_count = 0
+            failures: list[dict[str, str]] = []
             for idx, sample in enumerate(samples):
                 if self.isInterruptionRequested():
                     self.log_line.emit(f"导出已停止，已保留 {exported} 个样本")
@@ -424,8 +505,15 @@ class _MisDetectExportThread(QThread):
                         h = (y2 - y1) / img_h
                         pred_boxes.append([int(cls_ids[i]), xc, yc, w, h])
                 except Exception as exc:
+                    failure_count += 1
+                    if len(failures) < self._max_failure_records:
+                        failures.append(
+                            {"image": str(img_path), "error": str(exc)}
+                        )
                     self.log_line.emit(f"  [WARN] 推理失败 {img_path.name}: {exc}")
                     continue
+
+                processed += 1
 
                 if self._is_miss(gt_boxes, pred_boxes):
                     target_image = out_img / sample.output_relative_path
@@ -440,6 +528,24 @@ class _MisDetectExportThread(QThread):
                     if self._max_export > 0 and exported >= self._max_export:
                         self.log_line.emit(f"  已达到最大导出数量 {self._max_export}，提前终止")
                         break
+
+            report_path = self._write_report(
+                out,
+                total=total,
+                processed=processed,
+                exported=exported,
+                failure_count=failure_count,
+                failures=failures,
+            )
+            if failure_count:
+                self.log_line.emit(
+                    f"导出部分完成：成功处理={processed}，推理失败={failure_count}，"
+                    f"漏检导出={exported}，报告={report_path}"
+                )
+                self.partial_result.emit(
+                    str(out), exported, failure_count, str(report_path)
+                )
+                return
 
             self.log_line.emit(
                 f"\n导出完成：总图={total}，漏检导出={exported}，目录={str(out)}"

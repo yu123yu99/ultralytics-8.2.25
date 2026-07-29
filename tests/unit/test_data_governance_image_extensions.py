@@ -42,7 +42,16 @@ def test_active_sampler_discovers_configured_extensions_for_candidates_and_label
     _write_raw_image(candidate)
     _write_raw_image(labeled_image)
 
-    sampler = module.ActiveSampler(str(images), cfg=DictConfig({"model.path": str(tmp_path / "missing.pt")}))
+    class Model:
+        def predict(self, image_path, **_kwargs):
+            assert image_path == str(candidate)
+            return [SimpleNamespace(boxes=EmptyBoxes())]
+
+    sampler = module.ActiveSampler(
+        str(images),
+        cfg=DictConfig(),
+        model=Model(),
+    )
 
     uncertainty = sampler.uncertainty_sampling(budget=1)
     diversity = sampler.diversity_sampling(labeled_images_dir=str(labeled), budget=1)
@@ -109,26 +118,49 @@ def test_label_cleaner_audits_configured_extensions_recursively(monkeypatch, tmp
 
 def test_embedding_visualizer_runs_configured_extension_images(monkeypatch, tmp_path) -> None:
     from yolov8.data import embedding_visualizer as module
+    from yolov8.data.embedding_features import EmbeddingExtractionResult
 
     monkeypatch.setenv("YOLOV8_IMAGE_EXTENSIONS", ".rawimg")
-    monkeypatch.setattr(module, "_try_torch_features", lambda *_args, **_kwargs: None)
 
     seen_paths: list[list[str]] = []
 
-    def fake_extract(paths):
+    def fake_extract(_self, paths, _should_cancel=None):
         seen_paths.append(paths)
-        return np.ones((1, 3), dtype=np.float32)
+        return EmbeddingExtractionResult(
+            image_paths=paths,
+            features=np.ones((1, 3), dtype=np.float32),
+            backend="test",
+            failed_count=0,
+            failures=[],
+            warnings=[],
+        )
 
-    monkeypatch.setattr(module, "_extract_features_batch", fake_extract)
-    monkeypatch.setattr(module, "reduce_to_2d", lambda *_args, **_kwargs: np.zeros((1, 2), dtype=np.float32))
-    monkeypatch.setattr(module, "detect_outliers", lambda *_args, **_kwargs: np.array([False]))
+    monkeypatch.setattr(module.EmbeddingFeatureExtractor, "extract", fake_extract)
+    monkeypatch.setattr(
+        module,
+        "reduce_embeddings",
+        lambda *_args, **_kwargs: module.ReductionResult(
+            embeddings=np.zeros((1, 2), dtype=np.float32),
+            method="pca",
+            warnings=[],
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "analyze_outliers",
+        lambda *_args, **_kwargs: module.OutlierResult(
+            mask=np.array([False]),
+            method="none",
+            warnings=[],
+        ),
+    )
 
     images = tmp_path / "images"
     images.mkdir()
     image = images / "sample.RAWIMG"
     _write_raw_image(image)
 
-    result = module.EmbeddingVisualizer(str(images), cfg=DictConfig()).run(method="pca")
+    result = module.EmbeddingVisualizer(str(images), cfg=None).run(method="pca")
 
     assert seen_paths == [[str(image)]]
     assert result["image_paths"] == [str(image)]
@@ -246,7 +278,7 @@ def test_dataset_version_hash_uses_recursive_paths_and_content_once(monkeypatch,
 
     manager = object.__new__(DatasetVersionManager)
 
-    expected = hashlib.md5()
+    expected = hashlib.sha256()
     for image_path in iter_image_files(images, recursive=True):
         expected.update(image_path.relative_to(images).as_posix().encode("utf-8", errors="ignore"))
         expected.update(image_path.read_bytes())
@@ -254,7 +286,9 @@ def test_dataset_version_hash_uses_recursive_paths_and_content_once(monkeypatch,
         expected.update(label_path.relative_to(labels).as_posix().encode("utf-8", errors="ignore"))
         expected.update(label_path.read_bytes())
 
-    assert manager._calculate_dataset_hash(str(images), str(labels)) == expected.hexdigest()
+    actual = manager._calculate_dataset_hash(str(images), str(labels))
+    assert actual == expected.hexdigest()
+    assert len(actual) == 64
 
 
 def test_dataset_version_metadata_counts_configured_extension_images(monkeypatch, tmp_path) -> None:
@@ -556,6 +590,31 @@ def test_annotation_auto_fixer_processes_configured_extension_images(monkeypatch
 
     assert fixer._total_files_processed == 1
     assert result.errors_found == 0
+
+
+def test_annotation_auto_fixer_removes_class_ids_outside_classes_file(monkeypatch, tmp_path) -> None:
+    from yolov8.utils.data import annotation_auto_fixer as module
+
+    monkeypatch.setattr(module.cv2, "imread", lambda path: np.zeros((16, 16, 3), dtype=np.uint8))
+    images = tmp_path / "images"
+    labels = tmp_path / "labels"
+    images.mkdir()
+    labels.mkdir()
+    (images / "sample.jpg").write_bytes(b"image")
+    label_path = labels / "sample.txt"
+    label_path.write_text(
+        "0 0.5 0.5 0.2 0.2\n2 0.5 0.5 0.2 0.2\n-1 0.5 0.5 0.2 0.2\n",
+        encoding="utf-8",
+    )
+    classes_path = tmp_path / "classes.txt"
+    classes_path.write_text("person\nvehicle\n", encoding="utf-8")
+
+    fixer = module.AnnotationAutoFixer(backup=False)
+    result = fixer.fix_annotations(str(images), str(labels), classes_file=str(classes_path))
+
+    assert result.errors_found == 2
+    assert fixer.get_statistics()["total_errors_found"] == 2
+    assert label_path.read_text(encoding="utf-8") == "0 0.500000 0.500000 0.200000 0.200000\n"
 
 
 def test_auto_annotation_batch_annotates_configured_extension_images(monkeypatch, tmp_path) -> None:

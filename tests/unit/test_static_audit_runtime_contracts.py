@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
+import sys
+import types
 
 import pytest
 
@@ -56,3 +59,37 @@ def test_tensorrt_tuner_default_search_space_is_fresh_per_call(monkeypatch, tmp_
     assert len(calls) == 12
     assert {call["precision"] for call in calls} == {"fp32", "fp16"}
     assert {call["workspace_gb"] for call in calls} == {2, 4, 8}
+    assert {call["warmup_runs"] for call in calls} == {10}
+
+
+def test_tensorrt_tuner_keeps_workspace_candidates_separate(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    model = tmp_path / "model.pt"
+    model.write_bytes(b"model")
+
+    class FakeExporter:
+        def export(self, *, output_path: str, **_kwargs):
+            Path(output_path).write_bytes(b"engine")
+            return True
+
+    class FakePredictor:
+        def __init__(self, _path: str) -> None:
+            pass
+
+        def predict(self, _image: str) -> None:
+            return None
+
+    support = types.ModuleType("yolov8.core.tensorrt_support")
+    support.TensorRTExporter = FakeExporter
+    support.TensorRTPredictor = FakePredictor
+    monkeypatch.setitem(sys.modules, "yolov8.core.tensorrt_support", support)
+    tuner = TensorRTTuner(str(model))
+
+    first = tuner.benchmark_config("fp16", 2, "image.jpg", num_runs=1, warmup_runs=0)
+    second = tuner.benchmark_config("fp16", 4, "image.jpg", num_runs=1, warmup_runs=0)
+
+    assert first["engine_path"] != second["engine_path"]
+    assert Path(first["engine_path"]).name == "model.fp16.ws2.engine"
+    assert Path(second["engine_path"]).name == "model.fp16.ws4.engine"

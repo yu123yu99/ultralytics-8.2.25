@@ -11,14 +11,19 @@
   - 规则测试：输入模拟检测结果，验证规则是否命中
   - 一键启用/禁用所有规则
 """
+
 from __future__ import annotations
 
 import logging
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QSplitter, QMessageBox
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QSplitter,
+    QMessageBox,
 )
 
 from yolov8.gui.widgets.gui_defaults import get_gui_int_default
@@ -28,6 +33,7 @@ from yolov8.gui.widgets.alert_rule_runtime import install_alert_rule_page_runtim
 
 logger = logging.getLogger(__name__)
 
+
 class AlertRulePage(QWidget):
     """工控报警规则联动看板主视图。"""
 
@@ -35,10 +41,13 @@ class AlertRulePage(QWidget):
         super().__init__(parent)
         self._engine = None
         self._setup_ui()
-        QTimer.singleShot(
-            get_gui_int_default("alert_rules.engine_init_delay_ms"),
-            self._init_engine,
+        self._engine_init_timer = QTimer(self)
+        self._engine_init_timer.setSingleShot(True)
+        self._engine_init_timer.setInterval(
+            get_gui_int_default("alert_rules.engine_init_delay_ms")
         )
+        self._engine_init_timer.timeout.connect(self._init_engine)
+        self._engine_init_timer.start()
 
     # ------------------------------------------------------------------
     # UI 构建
@@ -92,6 +101,7 @@ class AlertRulePage(QWidget):
         return w
 
     def closeEvent(self, event) -> None:
+        self._engine_init_timer.stop()
         engine = self._engine
         self._engine = None
         unregister = getattr(engine, "unregister_listener", None)
@@ -130,13 +140,16 @@ class AlertRulePage(QWidget):
         if not rule_id or not self._engine:
             return
         reply = QMessageBox.question(
-            self, "确认删除", "确定要删除该规则吗？",
+            self,
+            "确认删除",
+            "确定要删除该规则吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._engine.remove_rule(rule_id)
             self._refresh_rule_table()
             self._rule_count_lbl.setText(f"规则：{len(self._engine.get_rules())} 条")
+
 
 install_alert_rule_page_panels(AlertRulePage)
 install_alert_rule_page_runtime(AlertRulePage)

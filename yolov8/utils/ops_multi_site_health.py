@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from yolov8.apps.notification_delivery import (
+    NotificationDeliveryPolicy,
+    apply_notification_delivery_state,
+    dispatch_notification,
+    recover_stale_notification_delivery,
+)
 from yolov8.utils.ops_feature_hub_compat import (
     Any,
     MultiSiteHealthPredictionFollowupRecord,
@@ -36,6 +42,7 @@ from yolov8.utils.ops_feature_hub_compat import (
     run_field_inspection_template,
     timedelta,
 )
+from yolov8.utils.ops_notification_store import JsonListRecordStore
 
 __all__ = [
     "list_multi_site_health_snapshots",
@@ -163,7 +170,7 @@ def generate_multi_site_health_predictions(
         by_site.setdefault(item.site_id, []).append(item)
 
     predictions: list[dict[str, Any]] = []
-    for site_id, items in by_site.items():
+    for items in by_site.values():
         ordered = sorted(items, key=lambda value: value.recorded_at)
         if not ordered:
             continue
@@ -253,6 +260,10 @@ def generate_multi_site_health_predictions(
 def _send_health_prediction_followup_notification(
     record: MultiSiteHealthPredictionFollowupRecord,
     sender=None,
+    *,
+    notification_hub=None,
+    on_state_change=None,
+    force: bool = False,
 ) -> bool:
     message = (
         f"健康预测自动联动：{record.site_name}\n"
@@ -260,22 +271,35 @@ def _send_health_prediction_followup_notification(
         f"预警：{'；'.join(record.warnings) or '暂无'}\n"
         f"建议：{'；'.join(record.suggestions) or '请进入健康趋势页查看详情。'}"
     )
-    try:
-        if callable(sender):
-            sender(message)
-        else:
-            from yolov8.core.notification_hub import NotificationHub
+    notification_hub_factory = None
+    if notification_hub is None and not callable(sender):
+        from yolov8.core.notification_hub import NotificationHub
 
-            NotificationHub.instance().send(
-                rule_id=record.event_id,
-                rule_name="健康预测自动联动",
-                triggered_at=record.created_at,
-                matched_classes=f"{record.site_name} / {record.risk_level}",
-                clip_path=record.report_path or record.prediction_report_path or "多站点健康趋势页",
-            )
-        return True
-    except Exception:
-        return False
+        notification_hub_factory = NotificationHub.instance
+
+    def _state_changed(state):
+        applied = apply_notification_delivery_state(record, state)
+        if applied and callable(on_state_change):
+            on_state_change(record, state)
+
+    state = dispatch_notification(
+        message=message,
+        sender=sender,
+        notification_hub=notification_hub,
+        notification_hub_factory=notification_hub_factory,
+        send_kwargs={
+            "rule_id": record.event_id,
+            "force": force,
+            "rule_name": "健康预测自动联动",
+            "triggered_at": record.created_at,
+            "matched_classes": f"{record.site_name} / {record.risk_level}",
+            "clip_path": record.report_path
+            or record.prediction_report_path
+            or "多站点健康趋势页",
+        },
+        on_state_change=_state_changed,
+    )
+    return state.dispatch_accepted
 
 def list_multi_site_health_prediction_followups(
     *,
@@ -298,29 +322,53 @@ def run_multi_site_health_prediction_followups(
     site_group: str = "",
     period_days: int = 30,
     notification_sender=None,
+    notification_hub=None,
+    config=None,
     create_inspection_task: bool = True,
 ) -> list[MultiSiteHealthPredictionFollowupRecord]:
     """把高风险健康预测自动推送到消息中心，并生成预防性巡检任务。"""
 
     root = _get_project_root(project_root)
+    now_dt = datetime.now()
+    policy = NotificationDeliveryPolicy.from_config(config)
     predictions = generate_multi_site_health_predictions(
         project_root=root,
         site_group=site_group,
         period_days=period_days,
     )
-    if not predictions:
-        return []
-
     existing = list_multi_site_health_prediction_followups(project_root=root, limit=500)
+    recovered = [
+        item
+        for item in existing
+        if recover_stale_notification_delivery(
+            item,
+            policy=policy,
+            now=now_dt,
+        )
+    ]
+    if not predictions and not recovered:
+        return []
     existing_keys = {
         (item.site_id, "|".join(sorted(item.warnings)), str(item.created_at)[:10])
         for item in existing
     }
-    site_map = {item.site_id: item for item in list_multi_site_registry_sites(project_root=root, enabled_only=False)}
-    rows = _read_list_payload(_multi_site_health_prediction_followup_path(root), "events")
+    site_map = {
+        item.site_id: item
+        for item in list_multi_site_registry_sites(
+            project_root=root,
+            enabled_only=False,
+        )
+    }
+    followup_store = JsonListRecordStore(
+        path=_multi_site_health_prediction_followup_path(root),
+        collection="events",
+        id_field="event_id",
+        limit=500,
+        sort_field="created_at",
+    )
     report_dir = _ops_center_dir(root) / "multi_site_health_prediction_followups"
     report_dir.mkdir(parents=True, exist_ok=True)
-    created_at = _now_text()
+    created_at = _now_text(now_dt)
     today_key = created_at[:10]
     produced: list[MultiSiteHealthPredictionFollowupRecord] = []
 
@@ -386,15 +434,25 @@ def run_multi_site_health_prediction_followups(
             inspection_report_path=str(getattr(inspection, "report_path", "") or ""),
             prediction_report_path=str(item.get("prediction_report_path", "") or ""),
             report_path=str(report_path),
-            status="已生成预防性巡检任务" if inspection is not None else "已推送提醒",
+            status="已生成预防性巡检任务" if inspection is not None else "已生成提醒记录",
         )
-        record.notification_sent = _send_health_prediction_followup_notification(record, sender=notification_sender)
-        rows.insert(0, asdict(record))
         produced.append(record)
         existing_keys.add(event_key)
 
-    if produced:
-        _write_list_payload(_multi_site_health_prediction_followup_path(root), "events", rows[:500])
+    delivery_candidates = [*recovered, *produced]
+    if delivery_candidates:
+        followup_store.upsert_many(delivery_candidates)
+        recovered_ids = {record.event_id for record in recovered}
+        for record in delivery_candidates:
+            _send_health_prediction_followup_notification(
+                record,
+                sender=notification_sender,
+                notification_hub=notification_hub,
+                force=record.event_id in recovered_ids,
+                on_state_change=lambda updated, _state: followup_store.upsert(
+                    updated
+                ),
+            )
     return produced
 
 def generate_multi_site_health_trend_report(

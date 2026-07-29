@@ -21,7 +21,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional
 
 from yolov8.core.protocol_runtime_config import modbus_defaults
 from yolov8.utils.common.event_bus import event_bus
@@ -119,8 +119,8 @@ class ModbusTCPClient:
                 self.retries = int(cm.get("modbus.retries", 2))
                 self.retry_delay_sec = float(cm.get("modbus.retry_delay_sec", 0.05))
                 self.max_queue_size = int(cm.get("modbus.max_queue_size", 1000))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Invalid Modbus runtime configuration; using defaults: %s", exc)
 
         # 异步队列写入机制
         import queue
@@ -208,11 +208,12 @@ class ModbusTCPClient:
         """FC04：读输入寄存器。"""
         return self._read(0x04, address, count, bool_mode=False)
 
-    def _put_task(self, task: Dict[str, Any]) -> None:
+    def _put_task(self, task: Dict[str, Any]) -> bool:
         """非阻塞安全入队，若队列已满则丢弃最老的一条任务以保证推理主线程永不卡死"""
         import queue
         try:
             self._task_queue.put_nowait(task)
+            return True
         except queue.Full:
             try:
                 event_bus.publish("PROTOCOL_BACKPRESSURE", {
@@ -222,19 +223,21 @@ class ModbusTCPClient:
                     "port": self.port,
                     "message": "Modbus write queue is full. Oldest task has been discarded due to backpressure."
                 }, sender="ModbusTCPClient")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to publish Modbus backpressure event: %s", exc)
             logger.warning("[ModbusTCPClient] 写入队列已满，正在抛弃最老任务（触发 Backpressure 警报）")
 
             try:
                 # 丢弃队列头部的最老任务，不阻塞
                 self._task_queue.get_nowait()
             except queue.Empty:
-                pass
+                logger.debug("Modbus write queue drained before oldest task could be discarded")
             try:
                 self._task_queue.put_nowait(task)
+                return True
             except queue.Full:
-                pass
+                logger.error("Modbus write task was dropped because the queue remained full")
+                return False
 
     # ── 写操作 ────────────────────────────────────────────────────────────
 
@@ -244,8 +247,7 @@ class ModbusTCPClient:
             return self._write_single(0x05, address, 0xFF00 if value else 0x0000)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._put_task({"type": "single_coil", "address": address, "value": value})
-        return True
+        return self._put_task({"type": "single_coil", "address": address, "value": value})
 
     def write_single_register(self, address: int, value: int, sync: bool = False) -> bool:
         """FC06：写单个保持寄存器。"""
@@ -253,8 +255,7 @@ class ModbusTCPClient:
             return self._write_single(0x06, address, value & 0xFFFF)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._put_task({"type": "single_register", "address": address, "value": value})
-        return True
+        return self._put_task({"type": "single_register", "address": address, "value": value})
 
     def write_multiple_registers(self, address: int, values: List[int], sync: bool = False) -> bool:
         """FC16：写多个保持寄存器。"""
@@ -264,8 +265,7 @@ class ModbusTCPClient:
             return self._raw_write_multi(address, values)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._put_task({"type": "multi_registers", "address": address, "values": values})
-        return True
+        return self._put_task({"type": "multi_registers", "address": address, "values": values})
 
     def write_multiple_coils(self, address: int, values: List[bool], sync: bool = False) -> bool:
         """FC15：写多个线圈。"""
@@ -275,8 +275,7 @@ class ModbusTCPClient:
             return self._raw_write_multi_coils(address, values)
 
         # 始终投递到后台队列以避免磁盘 I/O 阻塞主线程
-        self._put_task({"type": "multi_coils", "address": address, "values": values})
-        return True
+        return self._put_task({"type": "multi_coils", "address": address, "values": values})
 
     # ------------------------------------------------------------------
     # 内部连接逻辑
@@ -340,14 +339,14 @@ class ModbusTCPClient:
         if self._pm_client:
             try:
                 self._pm_client.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to close pymodbus client: %s", exc)
             self._pm_client = None
         if self._sock:
             try:
                 self._sock.close()
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning("Failed to close Modbus socket: %s", exc)
             self._sock = None
         self._connected = False
 
@@ -536,8 +535,8 @@ class ModbusTCPClient:
         if self._on_status:
             try:
                 self._on_status(msg)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.exception("Modbus status callback failed: %s", exc)
 
     def get_status_info(self) -> dict:
         return {
@@ -597,7 +596,7 @@ class ModbusTCPClient:
                 if not self._connected:
                     with self._lock:
                         self._offline_buffer.append(task)
-                    logger.debug(f"[ModbusTCP] 后台线程暂存掉线任务至持久化缓存")
+                    logger.debug("[ModbusTCP] 后台线程暂存掉线任务至持久化缓存")
                     self._task_queue.task_done()
                     continue
 
@@ -622,7 +621,7 @@ class ModbusTCPClient:
                 if not success:
                     with self._lock:
                         self._offline_buffer.append(task)
-                    logger.warning(f"[ModbusTCP] 后台写入失败，暂存至持久化缓存")
+                    logger.warning("[ModbusTCP] 后台写入失败，暂存至持久化缓存")
 
                 self._task_queue.task_done()
             except Exception as exc:
@@ -645,7 +644,7 @@ class ModbusTCPClient:
             if not connected:
                 import random
                 wait = min(base_sec * (exp_base ** attempts), max_sec)
-                jitter = wait * random.uniform(0.0, jitter_ratio)
+                jitter = wait * random.uniform(0.0, jitter_ratio)  # noqa: S311 - retry jitter
                 wait_sec = round(wait + jitter, 1)
 
                 logger.info(f"[ModbusTCP] 检测到连接断开，将在 {wait_sec}s 后进行第 {attempts + 1} 次重连...")

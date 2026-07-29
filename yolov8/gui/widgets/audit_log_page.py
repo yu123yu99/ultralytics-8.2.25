@@ -14,9 +14,7 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -31,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from yolov8.gui.utils.open_path import open_path
 from yolov8.gui.widgets.audit_log_page_helpers import (
     _QueryThread,
     _SummaryCard as _SummaryCard,
@@ -47,6 +46,9 @@ from yolov8.utils.ops_feature_hub import (
     update_alert_ticket,
 )
 
+
+logger = logging.getLogger(__name__)
+
 # 视觉常量
 _CYAN      = "#58A6FF"
 _GREEN     = "#3FB950"
@@ -56,6 +58,7 @@ _TEXT_DIM  = "#8B949E"
 
 _EVIDENCE_STATUS = {
     "disabled": ("未启用", _TEXT_DIM),
+    "expired": ("已过期", _TEXT_DIM),
     "failed": ("生成失败", _RED),
     "pending": ("生成中", _YELLOW),
     "ready": ("已就绪", _GREEN),
@@ -491,22 +494,50 @@ class AuditLogPage(QWidget):
                     if clipper is not None:
                         clipper.set_enabled(False)
                         clipper.stop()
-                except Exception:
-                    pass
+                except Exception as cleanup_exc:
+                    logger.error("Failed to roll back NVR state after toggle error: %s", cleanup_exc)
                 previous = self._nvr_chk.blockSignals(True)
                 self._nvr_chk.setChecked(False)
                 self._nvr_chk.blockSignals(previous)
             self._set_status(f"❌ NVR 切换失败: {exc}", "StatusErrorLabel")
 
     def _refresh_nvr_stats(self) -> None:
-        """定时刷新 NVR 内存缓冲帧数显示。"""
+        """定时刷新 NVR 缓冲与审计投递状态。"""
         try:
             from yolov8.core.nvr_clipper import NVRClipper
             clipper = NVRClipper.existing_instance()
             if clipper is not None:
-                self._nvr_buf_lbl.setText(f"缓冲帧数: {clipper.buffer_size}")
-        except Exception:
-            pass
+                self._nvr_buf_lbl.setText(
+                    f"缓冲帧数: {clipper.buffer_size} | "
+                    f"待处理切片: {clipper.pending_task_count}"
+                )
+        except Exception as exc:
+            logger.debug("Failed to refresh NVR buffer statistics: %s", exc)
+
+        try:
+            from yolov8.core.audit_logger import AuditLogger
+
+            audit = AuditLogger.existing_instance()
+            if audit is None:
+                return
+            stats = audit.get_delivery_stats()
+            self._audit_delivery_lbl.setText(
+                "审计写入: "
+                f"{'运行中' if stats['running'] else '已停止'} | "
+                f"待处理: {stats['queue_depth']} | "
+                f"重试: {stats['retry_attempts']} | "
+                f"失败: {stats['failed_records']} | "
+                f"丢弃: {stats['dropped_records']}"
+            )
+            self._audit_delivery_lbl.setObjectName(
+                "StatusErrorLabel"
+                if stats["writer_error"] or stats["failed_records"] or stats["dropped_records"]
+                else "MutedText"
+            )
+            self._audit_delivery_lbl.style().unpolish(self._audit_delivery_lbl)
+            self._audit_delivery_lbl.style().polish(self._audit_delivery_lbl)
+        except Exception as exc:
+            logger.debug("Failed to refresh audit delivery statistics: %s", exc)
 
     def _play_clip(self, clip_path: str) -> None:
         """调用系统默认播放器打开取证录像。"""
@@ -517,12 +548,7 @@ class AuditLogPage(QWidget):
                                 f"取证录像文件不存在：\n{clip_path}")
             return
         try:
-            if sys.platform == "win32":
-                os.startfile(str(p))
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(p)])
-            else:
-                subprocess.Popen(["xdg-open", str(p)])
+            open_path(p)
         except Exception as exc:
             QMessageBox.critical(self, "播放失败", str(exc))
 
@@ -542,12 +568,7 @@ class AuditLogPage(QWidget):
             clips_dir = Path("data/nvr_clips")
         clips_dir.mkdir(parents=True, exist_ok=True)
         try:
-            if sys.platform == "win32":
-                os.startfile(str(clips_dir))
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(clips_dir)])
-            else:
-                subprocess.Popen(["xdg-open", str(clips_dir)])
+            open_path(clips_dir)
         except Exception as exc:
             QMessageBox.warning(self, "打开目录失败", str(exc))
 

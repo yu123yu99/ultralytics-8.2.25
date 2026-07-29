@@ -5,11 +5,10 @@
 使用大模型（教师模型）指导小模型（学生模型）训练，提升小模型性能
 """
 
-import os
-import time
 import logging
+import math
+import time
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional, Dict, Any, List, Tuple
 from pathlib import Path
@@ -34,6 +33,16 @@ class DistillationConfig:
     feature_matching: bool = True  # 是否使用特征匹配
     feature_layers: List[int] = None  # 特征层索引（None则自动选择）
     use_attention: bool = False  # 是否使用注意力机制
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.temperature) or self.temperature <= 0:
+            raise ValueError("temperature 必须是大于零的有限值")
+        if not math.isfinite(self.alpha) or not 0 <= self.alpha <= 1:
+            raise ValueError("alpha 必须位于 [0, 1]")
+        if not math.isfinite(self.beta) or not 0 <= self.beta <= 1:
+            raise ValueError("beta 必须位于 [0, 1]")
+        if not math.isclose(self.alpha + self.beta, 1.0):
+            raise ValueError("alpha 与 beta 之和必须为 1")
 
 
 class KnowledgeDistillationTrainer:
@@ -63,6 +72,8 @@ class KnowledgeDistillationTrainer:
 
         self.logger = logger or logging.getLogger(__name__)
         self.config = config or DistillationConfig()
+        self.teacher_model_path = str(teacher_model_path)
+        self.student_model_path = str(student_model_path)
 
         # 加载模型
         self.logger.info(f"加载教师模型: {teacher_model_path}")
@@ -70,6 +81,10 @@ class KnowledgeDistillationTrainer:
 
         self.logger.info(f"加载学生模型: {student_model_path}")
         self.student_model = YOLO(student_model_path)
+        teacher_task = str(getattr(self.teacher_model, "task", "detect") or "detect")
+        student_task = str(getattr(self.student_model, "task", "detect") or "detect")
+        if teacher_task != "detect" or student_task != "detect":
+            raise ValueError("当前知识蒸馏运行时仅支持目标检测模型")
 
         # 统计信息
         self._total_distillations = 0
@@ -178,8 +193,8 @@ class KnowledgeDistillationTrainer:
         self.logger.info("=" * 60)
         self.logger.info("开始知识蒸馏训练")
         self.logger.info("=" * 60)
-        self.logger.info(f"教师模型: {self.teacher_model.model_path}")
-        self.logger.info(f"学生模型: {self.student_model.model_path}")
+        self.logger.info(f"教师模型: {self.teacher_model_path}")
+        self.logger.info(f"学生模型: {self.student_model_path}")
         self.logger.info(f"蒸馏配置: 温度={self.config.temperature}, α={self.config.alpha}, β={self.config.beta}")
 
         training_start = time.time()
@@ -198,8 +213,8 @@ class KnowledgeDistillationTrainer:
             with open(config_path, "w", encoding="utf-8") as f:
                 json.dump(
                     {
-                        "teacher_model": self.teacher_model.model_path,
-                        "student_model": self.student_model.model_path,
+                        "teacher_model": self.teacher_model_path,
+                        "student_model": self.student_model_path,
                         "temperature": self.config.temperature,
                         "alpha": self.config.alpha,
                         "beta": self.config.beta,
@@ -213,44 +228,87 @@ class KnowledgeDistillationTrainer:
                     ensure_ascii=False,
                 )
 
-            # 训练学生模型（使用标准训练，但可以通过回调注入蒸馏损失）
-            # 注意：YOLOv8的训练API可能不支持直接注入自定义损失
-            # 这里提供一个框架，实际实现可能需要修改ultralytics的训练循环
-
             self.logger.info("开始训练学生模型...")
-            results = self.student_model.train(
-                data=data_config,
-                epochs=epochs,
-                batch=batch_size,
-                lr0=learning_rate,
-                project=save_dir,
-                name="student",
-                **kwargs,
+            requested_device = kwargs.get("device")
+            if isinstance(requested_device, (list, tuple)) and len(requested_device) > 1:
+                raise ValueError("知识蒸馏暂不支持多设备 DDP 训练")
+            if isinstance(requested_device, str) and "," in requested_device:
+                raise ValueError("知识蒸馏暂不支持多设备 DDP 训练")
+
+            from yolov8.core.distillation_runtime import (
+                DetectionDistillationSettings,
+                make_distillation_trainer,
             )
+            from yolov8.utils.device_resolution import preserve_torch_cuda_runtime_state
+
+            settings = DetectionDistillationSettings(
+                temperature=self.config.temperature,
+                alpha=self.config.alpha,
+                beta=self.config.beta,
+                feature_matching=self.config.feature_matching,
+            )
+            trainer_factory = make_distillation_trainer(
+                self.teacher_model.model,
+                settings,
+            )
+            training_kwargs = dict(kwargs)
+            training_device = self._normalize_training_device(
+                training_kwargs.get("device")
+            )
+            if training_device is not None:
+                training_kwargs["device"] = training_device
+            with preserve_torch_cuda_runtime_state(torch):
+                results = self.student_model.train(
+                    trainer=trainer_factory,
+                    data=data_config,
+                    epochs=epochs,
+                    batch=batch_size,
+                    lr0=learning_rate,
+                    project=save_dir,
+                    name="student",
+                    **training_kwargs,
+                )
 
             training_time = time.time() - training_start
             self._total_training_time += training_time
 
-            # 提取最佳指标
-            if hasattr(results, "results_dict"):
-                metrics = results.results_dict
-                self._best_student_metrics = {
-                    "map50": metrics.get("metrics/mAP50(B)", 0.0),
-                    "map50_95": metrics.get("metrics/mAP50-95(B)", 0.0),
-                    "precision": metrics.get("metrics/precision(B)", 0.0),
-                    "recall": metrics.get("metrics/recall(B)", 0.0),
+            # YOLO.train() 返回训练器最终验证结果，避免重复验证和设备状态漂移。
+            self.logger.info("读取学生模型最终验证指标...")
+            self._best_student_metrics = self._extract_metrics(results)
+            if not self._best_student_metrics:
+                validation_kwargs = {
+                    "data": data_config,
+                    "batch": batch_size,
                 }
+                for key in ("device", "imgsz", "workers", "half", "plots", "verbose"):
+                    if key in training_kwargs:
+                        validation_kwargs[key] = training_kwargs[key]
+                with preserve_torch_cuda_runtime_state(torch):
+                    eval_results = self.student_model.val(**validation_kwargs)
+                self._best_student_metrics = self._extract_metrics(eval_results)
 
-            # 评估学生模型
-            self.logger.info("评估学生模型...")
-            eval_results = self.student_model.val(data=data_config)
+            ultralytics_trainer = getattr(self.student_model, "trainer", None)
+            trained_model = getattr(ultralytics_trainer, "model", None)
+            summary_factory = getattr(trained_model, "distillation_summary", None)
+            distillation_summary = (
+                summary_factory()
+                if callable(summary_factory)
+                else {"applied": False, "batches": 0}
+            )
+            if not distillation_summary.get("applied"):
+                raise RuntimeError("训练结束但没有执行任何蒸馏批次")
+
+            best_path = getattr(ultralytics_trainer, "best", None)
+            last_path = getattr(ultralytics_trainer, "last", None)
+            model_path = str(best_path or last_path or Path(save_dir) / "student" / "weights" / "best.pt")
 
             result = {
                 "success": True,
                 "training_time": training_time,
                 "best_metrics": self._best_student_metrics,
-                "model_path": str(Path(save_dir) / "student" / "weights" / "best.pt"),
+                "model_path": model_path,
                 "config_path": str(config_path),
+                "distillation": distillation_summary,
             }
 
             self.logger.info("=" * 60)
@@ -265,6 +323,26 @@ class KnowledgeDistillationTrainer:
         except Exception as e:
             self.logger.error(f"知识蒸馏训练失败: {e}", exc_info=True)
             return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def _normalize_training_device(device: Any) -> Any:
+        """Avoid Ultralytics mutating CUDA visibility for explicit CPU/MPS runs."""
+
+        if isinstance(device, str) and device.strip().lower() in {"cpu", "mps", "mps:0"}:
+            return torch.device(device.strip().lower().replace(":0", ""))
+        return device
+
+    @staticmethod
+    def _extract_metrics(results) -> Dict[str, float]:
+        metrics = getattr(results, "results_dict", None)
+        if not isinstance(metrics, dict):
+            return {}
+        return {
+            "map50": float(metrics.get("metrics/mAP50(B)", 0.0) or 0.0),
+            "map50_95": float(metrics.get("metrics/mAP50-95(B)", 0.0) or 0.0),
+            "precision": float(metrics.get("metrics/precision(B)", 0.0) or 0.0),
+            "recall": float(metrics.get("metrics/recall(B)", 0.0) or 0.0),
+        }
 
     def compare_models(self, test_data: Optional[List[str]] = None, num_samples: int = 100) -> Dict[str, Any]:
         """
@@ -289,24 +367,8 @@ class KnowledgeDistillationTrainer:
             student_results = self.student_model.val()
 
             # 提取指标
-            teacher_metrics = {}
-            student_metrics = {}
-
-            if hasattr(teacher_results, "results_dict"):
-                teacher_metrics = {
-                    "map50": teacher_results.results_dict.get("metrics/mAP50(B)", 0.0),
-                    "map50_95": teacher_results.results_dict.get("metrics/mAP50-95(B)", 0.0),
-                    "precision": teacher_results.results_dict.get("metrics/precision(B)", 0.0),
-                    "recall": teacher_results.results_dict.get("metrics/recall(B)", 0.0),
-                }
-
-            if hasattr(student_results, "results_dict"):
-                student_metrics = {
-                    "map50": student_results.results_dict.get("metrics/mAP50(B)", 0.0),
-                    "map50_95": student_results.results_dict.get("metrics/mAP50-95(B)", 0.0),
-                    "precision": student_results.results_dict.get("metrics/precision(B)", 0.0),
-                    "recall": student_results.results_dict.get("metrics/recall(B)", 0.0),
-                }
+            teacher_metrics = self._extract_metrics(teacher_results)
+            student_metrics = self._extract_metrics(student_results)
 
             # 计算性能差异
             comparison = {

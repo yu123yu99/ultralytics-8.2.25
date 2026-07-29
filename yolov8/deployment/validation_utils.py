@@ -136,7 +136,7 @@ def validate_deployment_environment(logger: logging.Logger) -> None:
         logger.error("  pip install ultralytics opencv-python torch numpy")
         logger.error("=" * 60)
     else:
-        logger.info("✓ All necessary dependencies installed")
+        logger.info("[OK] All necessary dependencies installed")
 
     if version_issues:
         logger.warning("=" * 60)

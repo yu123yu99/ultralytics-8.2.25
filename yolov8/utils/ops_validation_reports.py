@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from datetime import datetime
@@ -10,7 +11,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from yolov8.utils.common.filesystem_retry import (
+    FilesystemRetrySettings,
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
 from yolov8.utils.common.path import get_path_helper
+from yolov8.utils.common.staged_artifact_transaction import StagedArtifactTransaction
 from yolov8.utils.model_artifacts import (
     ModelValidationRecord,
     list_unified_models,
@@ -23,6 +30,9 @@ from yolov8.utils.model_artifacts import (
 from yolov8.utils.ops_feature_hub_records import ValidationReportBundle, ValidationReportRecord
 from yolov8.utils.ops_report_writers import _html_from_markdown, _write_pdf_report
 from yolov8.utils.yolo_family_adapter import build_validation_metric_cards, task_type_to_label
+
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "resolve_validation_report_dir",
@@ -148,19 +158,31 @@ _REPORT_SUFFIXES = {
 _REPORT_FALLBACK_TIME = datetime(1970, 1, 1)
 
 
-def _safe_unlink(path: Path) -> None:
+def _safe_unlink(
+    path: Path,
+    retry_settings: FilesystemRetrySettings | None = None,
+) -> None:
+    settings = retry_settings or load_filesystem_retry_settings()
     try:
-        path.unlink(missing_ok=True)
+        retry_filesystem_access_error(
+            lambda: path.unlink(missing_ok=True),
+            settings,
+        )
     except OSError:
-        pass
+        logger.warning("Failed to remove validation report artifact %s", path, exc_info=True)
 
 
 def _temporary_sibling(path: Path) -> Path:
     return path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
 
 
-def _reserve_report_paths(report_dir: Path, base_stem: str) -> tuple[dict[str, Path], Path]:
+def _reserve_report_paths(
+    report_dir: Path,
+    base_stem: str,
+    retry_settings: FilesystemRetrySettings | None = None,
+) -> tuple[dict[str, Path], Path]:
     """Atomically reserve a non-conflicting report stem for this process."""
+    settings = retry_settings or load_filesystem_retry_settings()
     sequence = 1
     while True:
         stem = base_stem if sequence == 1 else f"{base_stem}_{sequence}"
@@ -170,12 +192,15 @@ def _reserve_report_paths(report_dir: Path, base_stem: str) -> tuple[dict[str, P
             sequence += 1
             continue
         try:
-            reservation.touch(exist_ok=False)
+            retry_filesystem_access_error(
+                lambda: reservation.touch(exist_ok=False),
+                settings,
+            )
         except FileExistsError:
             sequence += 1
             continue
         if any(path.exists() for path in paths.values()):
-            _safe_unlink(reservation)
+            _safe_unlink(reservation, settings)
             sequence += 1
             continue
         return paths, reservation
@@ -189,38 +214,56 @@ def _publish_validation_artifacts(
     pdf_title: str,
     pdf_lines: list[str],
     json_text: str,
+    retry_settings: FilesystemRetrySettings | None = None,
 ) -> None:
     """Publish a complete report bundle, leaving no visible partial bundle on failure."""
+    settings = retry_settings or load_filesystem_retry_settings()
     temporary = {name: _temporary_sibling(path) for name, path in paths.items()}
-    committed: list[Path] = []
     try:
-        temporary["markdown"].write_text(markdown_text, encoding="utf-8")
-        temporary["html"].write_text(html_text, encoding="utf-8")
-        _write_pdf_report(temporary["pdf"], pdf_title, pdf_lines)
-        temporary["json"].write_text(json_text, encoding="utf-8")
+        retry_filesystem_access_error(
+            lambda: temporary["markdown"].write_text(markdown_text, encoding="utf-8"),
+            settings,
+        )
+        retry_filesystem_access_error(
+            lambda: temporary["html"].write_text(html_text, encoding="utf-8"),
+            settings,
+        )
+        retry_filesystem_access_error(
+            lambda: _write_pdf_report(temporary["pdf"], pdf_title, pdf_lines),
+            settings,
+        )
+        retry_filesystem_access_error(
+            lambda: temporary["json"].write_text(json_text, encoding="utf-8"),
+            settings,
+        )
 
         if any(path.exists() for path in paths.values()):
             raise FileExistsError("验证报告目标文件在发布前已被其他进程占用")
         # JSON is the report-center index entry, so publish it only after every sidecar exists.
-        for name in ("markdown", "html", "pdf", "json"):
-            temporary[name].replace(paths[name])
-            committed.append(paths[name])
-    except Exception:
-        for path in committed:
-            _safe_unlink(path)
-        raise
+        StagedArtifactTransaction(settings, logger=logger).commit(
+            (temporary[name], paths[name])
+            for name in ("markdown", "html", "pdf", "json")
+        )
     finally:
         for path in temporary.values():
-            _safe_unlink(path)
+            _safe_unlink(path, settings)
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    retry_settings: FilesystemRetrySettings | None = None,
+) -> None:
+    settings = retry_settings or load_filesystem_retry_settings()
     temporary = _temporary_sibling(path)
     try:
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(path)
+        retry_filesystem_access_error(
+            lambda: temporary.write_text(text, encoding="utf-8"),
+            settings,
+        )
+        StagedArtifactTransaction(settings, logger=logger).commit([(temporary, path)])
     finally:
-        _safe_unlink(temporary)
+        _safe_unlink(temporary, settings)
 
 
 def _next_available_path(path: Path) -> Path:
@@ -256,6 +299,7 @@ def generate_validation_report_bundle(
     ts = checked_at or datetime.now()
     report_dir = Path(output_dir) if output_dir else resolve_validation_report_dir(project_root=root)
     report_dir.mkdir(parents=True, exist_ok=True)
+    retry_settings = load_filesystem_retry_settings()
 
     try:
         rel_model = to_unified_relative_path(resolve_project_path(model_path, root), root)
@@ -367,7 +411,11 @@ def generate_validation_report_bundle(
 
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(rel_model or "report").stem).strip("_") or "report"
     stamp = ts.strftime("%Y%m%d_%H%M%S")
-    paths, reservation = _reserve_report_paths(report_dir, f"{safe_name}_{stamp}")
+    paths, reservation = _reserve_report_paths(
+        report_dir,
+        f"{safe_name}_{stamp}",
+        retry_settings,
+    )
     try:
         payload = {
             "generated_at": ts.strftime("%Y-%m-%d %H:%M:%S"),
@@ -394,9 +442,10 @@ def generate_validation_report_bundle(
                 *suggestion_lines,
             ],
             json_text=json.dumps(payload, ensure_ascii=False, indent=2),
+            retry_settings=retry_settings,
         )
     finally:
-        _safe_unlink(reservation)
+        _safe_unlink(reservation, retry_settings)
     return ValidationReportBundle(
         output_dir=str(report_dir.resolve()),
         markdown_path=str(paths["markdown"].resolve()),

@@ -12,6 +12,7 @@ from typing import Any
 
 from yolov8.core.experimental.coordination_config import load_coordination_settings
 from yolov8.utils.common.event_bus import event_bus
+from yolov8.utils.common.process_utils import prepare_subprocess_command
 
 
 ProcessLauncher = Callable[[Sequence[str]], Any]
@@ -54,8 +55,9 @@ class HotMirrorManager:
     @staticmethod
     def _default_launcher(command: Sequence[str]) -> subprocess.Popen:
         creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        return subprocess.Popen(
-            list(command),
+        arguments = prepare_subprocess_command(command)
+        return subprocess.Popen(  # noqa: S603 - executable resolved above
+            arguments,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

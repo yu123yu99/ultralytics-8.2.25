@@ -39,6 +39,7 @@ yolov8/core/protocols/opcua_client.py — OPC-UA 工业协议客户端
 
 严禁引入任何 Qt/GUI 依赖。
 """
+
 from __future__ import annotations
 
 import logging
@@ -50,19 +51,21 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-logger = logging.getLogger(__name__)
-
 from yolov8.utils.common.event_bus import event_bus
+
+logger = logging.getLogger(__name__)
 
 # OPC-UA 库可选导入
 try:
-    from asyncua.sync import Client as _AsyncuaClient, ua
+    from asyncua.sync import Client as _AsyncuaClient
+
     _ASYNCUA_AVAILABLE = True
     _BACKEND = "asyncua"
 except ImportError:
     _ASYNCUA_AVAILABLE = False
     try:
-        from opcua import Client as _OpcuaClient, ua   # type: ignore
+        from opcua import Client as _OpcuaClient  # type: ignore
+
         _OPCUA_AVAILABLE = True
         _BACKEND = "opcua"
     except ImportError:
@@ -103,8 +106,8 @@ def _cfg_get(cfg, key: str, env_key: str, default=None):
                 break
         if val is not None:
             return val
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Nested OPC-UA config lookup failed for %s: %s", key, exc)
 
     try:
         return cfg.get(key, default=default)
@@ -130,50 +133,71 @@ def _cfg_float(cfg, key: str, env_key: str, default: float = 0.0) -> float:
 
 # ── 连接配置 ─────────────────────────────────────────────────────────────────
 
+
 @dataclass
 class OPCUAConfig:
     """OPC-UA 连接配置（全部从 config.yaml 读取）。"""
-    endpoint      : str   = ""
-    namespace     : str   = ""
-    timeout_sec   : float = 0.0
-    reconnect_sec : float = 5.0   # 断线重连最小间隔
-    reconnect_max_sec : float = 60.0  # 断线重连最大间隔
-    security_mode : str   = "None"  # None / Sign / SignAndEncrypt
-    username      : Optional[str] = None
-    password      : Optional[str] = None
-    retry_delay_sec : float = 0.05
+
+    endpoint: str = ""
+    namespace: str = ""
+    timeout_sec: float = 0.0
+    reconnect_sec: float = 5.0  # 断线重连最小间隔
+    reconnect_max_sec: float = 60.0  # 断线重连最大间隔
+    security_mode: str = "None"  # None / Sign / SignAndEncrypt
+    username: Optional[str] = None
+    password: Optional[str] = None
+    retry_delay_sec: float = 0.05
 
     @classmethod
     def from_config(cls, cfg=None) -> "OPCUAConfig":
         if cfg is None:
             cfg = _load_unified_config()
         return cls(
-            endpoint      = str(_cfg_get(cfg, "opcua.endpoint",      "YOLOV8_OPCUA_ENDPOINT",      "")),
-            namespace     = str(_cfg_get(cfg, "opcua.namespace",     "YOLOV8_OPCUA_NAMESPACE",     "")),
-            timeout_sec   = _cfg_float(cfg, "opcua.timeout_sec",     "YOLOV8_OPCUA_TIMEOUT_SEC"),
-            reconnect_sec = _cfg_float(cfg, "opcua.reconnect_sec",   "YOLOV8_OPCUA_RECONNECT_SEC", 5.0),
-            reconnect_max_sec = _cfg_float(cfg, "opcua.reconnect_max_sec", "YOLOV8_OPCUA_RECONNECT_MAX_SEC", 60.0),
-            security_mode = str(_cfg_get(cfg, "opcua.security_mode", "YOLOV8_OPCUA_SECURITY_MODE", "None")),
-            username      = _cfg_get(cfg, "opcua.username",          "YOLOV8_OPCUA_USERNAME",      None) or None,
-            password      = _cfg_get(cfg, "opcua.password",          "YOLOV8_OPCUA_PASSWORD",      None) or None,
-            retry_delay_sec = _cfg_float(cfg, "opcua.retry_delay_sec", "YOLOV8_OPCUA_RETRY_DELAY_SEC", 0.05),
+            endpoint=str(_cfg_get(cfg, "opcua.endpoint", "YOLOV8_OPCUA_ENDPOINT", "")),
+            namespace=str(
+                _cfg_get(cfg, "opcua.namespace", "YOLOV8_OPCUA_NAMESPACE", "")
+            ),
+            timeout_sec=_cfg_float(
+                cfg, "opcua.timeout_sec", "YOLOV8_OPCUA_TIMEOUT_SEC"
+            ),
+            reconnect_sec=_cfg_float(
+                cfg, "opcua.reconnect_sec", "YOLOV8_OPCUA_RECONNECT_SEC", 5.0
+            ),
+            reconnect_max_sec=_cfg_float(
+                cfg, "opcua.reconnect_max_sec", "YOLOV8_OPCUA_RECONNECT_MAX_SEC", 60.0
+            ),
+            security_mode=str(
+                _cfg_get(
+                    cfg, "opcua.security_mode", "YOLOV8_OPCUA_SECURITY_MODE", "None"
+                )
+            ),
+            username=_cfg_get(cfg, "opcua.username", "YOLOV8_OPCUA_USERNAME", None)
+            or None,
+            password=_cfg_get(cfg, "opcua.password", "YOLOV8_OPCUA_PASSWORD", None)
+            or None,
+            retry_delay_sec=_cfg_float(
+                cfg, "opcua.retry_delay_sec", "YOLOV8_OPCUA_RETRY_DELAY_SEC", 0.05
+            ),
         )
 
 
 # ── 节点订阅记录 ─────────────────────────────────────────────────────────────
 
+
 @dataclass
 class _Subscription:
-    node_id  : str
-    callback : Callable[[Any], None]
-    sub_obj  : Any = field(default=None, repr=False)
-    handle   : Any = field(default=None, repr=False)
+    node_id: str
+    callback: Callable[[Any], None]
+    sub_obj: Any = field(default=None, repr=False)
+    handle: Any = field(default=None, repr=False)
 
 
 # ── 订阅处理器（asyncua 回调接口）────────────────────────────────────────────
 
+
 class _DataChangeHandler:
     """asyncua 的 DataChange 回调处理器。"""
+
     def __init__(self, callbacks: Dict[str, Callable[[Any], None]]) -> None:
         self._callbacks = callbacks
 
@@ -187,6 +211,7 @@ class _DataChangeHandler:
 
 
 # ── OPC-UA 客户端主体 ─────────────────────────────────────────────────────────
+
 
 class OPCUAClient:
     """
@@ -210,13 +235,13 @@ class OPCUAClient:
             return cls._instance
 
     def __init__(self, cfg=None, endpoint: Optional[str] = None) -> None:
-        self._cfg    = cfg
+        self._cfg = cfg
         self._config = OPCUAConfig.from_config(cfg)
         if endpoint:
             self._config.endpoint = endpoint
 
         self._client: Any = None
-        self._lock   = threading.RLock()
+        self._lock = threading.RLock()
         self._status_lock = threading.Lock()
         self._connected = False
         self._subscriptions: Dict[str, _Subscription] = {}
@@ -225,27 +250,31 @@ class OPCUAClient:
 
         # 异步队列写入机制
         import queue
-        max_q = int(_cfg_get(self._cfg, "opcua.max_queue_size", "YOLOV8_OPCUA_MAX_QUEUE_SIZE", 1000))
+
+        max_q = int(
+            _cfg_get(
+                self._cfg, "opcua.max_queue_size", "YOLOV8_OPCUA_MAX_QUEUE_SIZE", 1000
+            )
+        )
         self._task_queue = queue.Queue(maxsize=max_q)
         self._write_thread: Optional[threading.Thread] = None
-        self._stop_write   = threading.Event()
+        self._stop_write = threading.Event()
 
         # 自动重连与指数退避
         self._reconnect_thread: Optional[threading.Thread] = None
-        self._stop_reconnect   = threading.Event()
+        self._stop_reconnect = threading.Event()
         self._reconnect_attempts = 0
 
         # 掉线缓冲 (Offline Buffer) - 本地磁盘持久化
         from yolov8.utils.persistent_buffer import PersistentBuffer
+
         self._offline_buffer = PersistentBuffer(
-            key_prefix="opcua",
-            cfg=cfg,
-            filename="offline_buffer_opcua.jsonl"
+            key_prefix="opcua", cfg=cfg, filename="offline_buffer_opcua.jsonl"
         )
 
         # 心跳包线程管理
         self._heartbeat_thread: Optional[threading.Thread] = None
-        self._stop_heartbeat   = threading.Event()
+        self._stop_heartbeat = threading.Event()
 
         logger.info(
             f"[OPCUAClient] 初始化完成 | backend={_BACKEND} | "
@@ -280,10 +309,7 @@ class OPCUAClient:
         """
         if not block:
             threading.Thread(
-                target=self.connect,
-                args=(True,),
-                daemon=True,
-                name="OPCUAAsyncConnect"
+                target=self.connect, args=(True,), daemon=True, name="OPCUAAsyncConnect"
             ).start()
             return True
 
@@ -331,9 +357,17 @@ class OPCUAClient:
                     self._write_thread.start()
 
                 # 启动心跳包线程（如果配置了 node）
-                heartbeat_node = _cfg_get(self._cfg, "opcua.heartbeat_node", "YOLOV8_OPCUA_HEARTBEAT_NODE", None)
+                heartbeat_node = _cfg_get(
+                    self._cfg,
+                    "opcua.heartbeat_node",
+                    "YOLOV8_OPCUA_HEARTBEAT_NODE",
+                    None,
+                )
                 if heartbeat_node:
-                    if self._heartbeat_thread is None or not self._heartbeat_thread.is_alive():
+                    if (
+                        self._heartbeat_thread is None
+                        or not self._heartbeat_thread.is_alive()
+                    ):
                         self._stop_heartbeat.clear()
                         self._heartbeat_thread = threading.Thread(
                             target=self._heartbeat_loop,
@@ -349,24 +383,32 @@ class OPCUAClient:
             logger.info(
                 f"[OPCUAClient] ✅ 已连接: {self._config.endpoint}，异步写入队列就绪。"
             )
-            event_bus.publish("SYSTEM_OP", {
-                "action": "OPCUA_STATUS",
-                "status": "connected",
-                "message": f"OPCUA Gateway: Connected to OPC-UA endpoint {self._config.endpoint}.",
-                "params": {"endpoint": self._config.endpoint}
-            }, sender="OPCUAGateway")
+            event_bus.publish(
+                "SYSTEM_OP",
+                {
+                    "action": "OPCUA_STATUS",
+                    "status": "connected",
+                    "message": f"OPCUA Gateway: Connected to OPC-UA endpoint {self._config.endpoint}.",
+                    "params": {"endpoint": self._config.endpoint},
+                },
+                sender="OPCUAGateway",
+            )
             return True
         except Exception as exc:
             logger.error(f"[OPCUAClient] 连接失败: {exc}")
             with self._status_lock:
-                self._client    = None
+                self._client = None
                 self._connected = False
-            event_bus.publish("SYSTEM_OP", {
-                "action": "OPCUA_STATUS",
-                "status": "disconnected",
-                "message": f"OPCUA Gateway: Disconnected or connection failed: {exc}",
-                "params": {"endpoint": self._config.endpoint, "error": str(exc)}
-            }, sender="OPCUAGateway")
+            event_bus.publish(
+                "SYSTEM_OP",
+                {
+                    "action": "OPCUA_STATUS",
+                    "status": "disconnected",
+                    "message": f"OPCUA Gateway: Disconnected or connection failed: {exc}",
+                    "params": {"endpoint": self._config.endpoint, "error": str(exc)},
+                },
+                sender="OPCUAGateway",
+            )
             return False
 
     def disconnect(self) -> None:
@@ -387,8 +429,8 @@ class OPCUAClient:
         if client_to_disconnect:
             try:
                 client_to_disconnect.disconnect()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to disconnect OPC-UA client cleanly: %s", exc)
         logger.info("[OPCUAClient] 已断开连接")
 
     def is_connected(self) -> bool:
@@ -398,6 +440,8 @@ class OPCUAClient:
     def start_auto_reconnect(self) -> None:
         """启动后台自动重连线程（断线后每 reconnect_sec 秒重试）。"""
         self._stop_reconnect.clear()
+        if self._reconnect_thread is not None and self._reconnect_thread.is_alive():
+            return
         self._reconnect_thread = threading.Thread(
             target=self._reconnect_loop,
             name="OPCUAReconnect",
@@ -405,6 +449,10 @@ class OPCUAClient:
         )
         self._reconnect_thread.start()
         logger.info("[OPCUAClient] 自动重连线程已启动")
+
+    def stop_auto_reconnect(self) -> None:
+        """停止后台自动重连，不中断当前已建立的连接。"""
+        self._stop_reconnect.set()
 
     # ------------------------------------------------------------------
     # 节点读写
@@ -426,7 +474,7 @@ class OPCUAClient:
                 return None
             try:
                 node = self._client.get_node(node_id)
-                val  = node.get_value()
+                val = node.get_value()
                 logger.debug(f"[OPCUAClient] 读取 {node_id} = {val}")
                 return val
             except Exception as exc:
@@ -439,7 +487,9 @@ class OPCUAClient:
         """内部同步写入方法，由后台工作线程或强制同步参数调用。"""
         with self._lock:
             if not self.is_connected() or self._client is None:
-                logger.debug(f"[OPCUAClient] _execute_write_node_sync 跳过（未连接）: {node_id}={value}")
+                logger.debug(
+                    f"[OPCUAClient] _execute_write_node_sync 跳过（未连接）: {node_id}={value}"
+                )
                 return False
             try:
                 node = self._client.get_node(node_id)
@@ -452,33 +502,44 @@ class OPCUAClient:
                     self._connected = False
                 return False
 
-    def _put_task(self, task: Dict[str, Any]) -> None:
+    def _put_task(self, task: Dict[str, Any]) -> bool:
         """非阻塞安全入队，若队列已满则丢弃最老的一条任务以保证推理主线程永不卡死"""
         import queue
+
         try:
             self._task_queue.put_nowait(task)
+            return True
         except queue.Full:
             try:
                 from yolov8.utils.common.event_bus import event_bus
-                event_bus.publish("PROTOCOL_BACKPRESSURE", {
-                    "protocol": "opcua",
-                    "max_size": self._task_queue.maxsize,
-                    "endpoint": self._config.endpoint,
-                    "message": "OPC-UA write queue is full. Oldest task has been discarded due to backpressure."
-                }, sender="OPCUAClient")
-            except Exception:
-                pass
-            logger.warning("[OPCUAClient] 写入队列已满，正在抛弃最老任务（触发 Backpressure 警报）")
+
+                event_bus.publish(
+                    "PROTOCOL_BACKPRESSURE",
+                    {
+                        "protocol": "opcua",
+                        "max_size": self._task_queue.maxsize,
+                        "endpoint": self._config.endpoint,
+                        "message": "OPC-UA write queue is full. Oldest task has been discarded due to backpressure.",
+                    },
+                    sender="OPCUAClient",
+                )
+            except Exception as exc:
+                logger.debug("Failed to publish OPC-UA backpressure event: %s", exc)
+            logger.warning(
+                "[OPCUAClient] 写入队列已满，正在抛弃最老任务（触发 Backpressure 警报）"
+            )
 
             try:
                 # 丢弃队列头部的最老任务，不阻塞
                 self._task_queue.get_nowait()
             except queue.Empty:
-                pass
+                logger.debug("OPC-UA write queue drained before oldest task could be discarded")
             try:
                 self._task_queue.put_nowait(task)
+                return True
             except queue.Full:
-                pass
+                logger.error("OPC-UA write task was dropped because the queue remained full")
+                return False
 
     def write_node(self, node_id: str, value: Any, sync: bool = False) -> bool:
         """
@@ -499,8 +560,7 @@ class OPCUAClient:
             return False
 
         # 始终投递到后台队列，避免磁盘 I/O 阻塞主推理线程
-        self._put_task({"type": "single", "node_id": node_id, "value": value})
-        return True
+        return self._put_task({"type": "single", "node_id": node_id, "value": value})
 
     def write_batch(self, pairs: Dict[str, Any], sync: bool = False) -> Dict[str, bool]:
         """
@@ -523,8 +583,8 @@ class OPCUAClient:
             return {nid: False for nid in pairs}
 
         # 始终投递到后台队列，避免磁盘 I/O 阻塞主推理线程
-        self._put_task({"type": "batch", "pairs": pairs})
-        return {nid: True for nid in pairs}
+        queued = self._put_task({"type": "batch", "pairs": pairs})
+        return {nid: queued for nid in pairs}
 
     # ------------------------------------------------------------------
     # 节点订阅
@@ -554,7 +614,9 @@ class OPCUAClient:
             self._subscriptions_registry[node_id] = (callback, period_ms)
 
             if not self._connected or self._client is None:
-                logger.warning(f"[OPCUAClient] subscribe 暂存到注册表（未连接，待重连自愈）: {node_id}")
+                logger.warning(
+                    f"[OPCUAClient] subscribe 暂存到注册表（未连接，待重连自愈）: {node_id}"
+                )
                 return False
             try:
                 self._sub_callbacks[node_id] = callback
@@ -587,22 +649,24 @@ class OPCUAClient:
                 try:
                     sub_obj.sub_obj.unsubscribe(sub_obj.handle)
                     sub_obj.sub_obj.delete()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to remove OPC-UA subscription %s: %s", node_id, exc)
 
     def _restore_subscriptions(self) -> None:
         """断开连接并重新连接后，自动重新建立订阅关联。"""
         with self._lock:
             if not self._subscriptions_registry:
                 return
-            logger.info(f"[OPCUAClient] 检测到网络重连，开始尝试自愈恢复 {len(self._subscriptions_registry)} 个先前注册的节点订阅...")
-            
+            logger.info(
+                f"[OPCUAClient] 检测到网络重连，开始尝试自愈恢复 {len(self._subscriptions_registry)} 个先前注册的节点订阅..."
+            )
+
             # 清理旧的底层订阅引用，以便重新建立连接
             self._subscriptions.clear()
-            
+
             # 临时把注册表克隆出来，然后调底层订阅
             registry = dict(self._subscriptions_registry)
-            
+
             for node_id, (callback, period_ms) in registry.items():
                 try:
                     # 重新执行底层订阅建立
@@ -620,7 +684,9 @@ class OPCUAClient:
                     )
                     logger.info(f"[OPCUAClient] 订阅已重新自愈激活: {node_id}")
                 except Exception as exc:
-                    logger.error(f"[OPCUAClient] 重新自愈订阅节点 {node_id} 失败: {exc}")
+                    logger.error(
+                        f"[OPCUAClient] 重新自愈订阅节点 {node_id} 失败: {exc}"
+                    )
 
     # ------------------------------------------------------------------
     # 内部：自动重连与写入守护循环
@@ -630,21 +696,24 @@ class OPCUAClient:
         """从队列中提取写入动作，在后台线程中执行真正的 OPC-UA 网络读写。"""
         logger.info("[OPCUAClient] 后台异步写入 Worker 线程已启动")
         import queue
+
         while not self._stop_write.is_set():
             try:
                 # 优先排空掉线缓冲区里的任务
                 if self.is_connected():
                     with self._lock:
                         buffer_tasks = self._offline_buffer.read_all()
-                    
+
                     if buffer_tasks:
-                        logger.info(f"[OPCUAClient] 重新连接成功，开始补发掉线缓冲区内 {len(buffer_tasks)} 个任务...")
+                        logger.info(
+                            f"[OPCUAClient] 重新连接成功，开始补发掉线缓冲区内 {len(buffer_tasks)} 个任务..."
+                        )
                         failed_index = -1
                         for idx, t in enumerate(buffer_tasks):
                             if self._stop_write.is_set():
                                 failed_index = idx
                                 break
-                            
+
                             if not self.is_connected():
                                 failed_index = idx
                                 break
@@ -652,21 +721,23 @@ class OPCUAClient:
                             t_type = t.get("type")
                             success = False
                             if t_type == "single":
-                                success = self._execute_write_node_sync(t["node_id"], t["value"])
+                                success = self._execute_write_node_sync(
+                                    t["node_id"], t["value"]
+                                )
                             elif t_type == "batch":
                                 success = True
                                 for nid, val in t["pairs"].items():
                                     if not self._execute_write_node_sync(nid, val):
                                         success = False
                                         break
-                            
+
                             if not success:
                                 failed_index = idx
                                 break
-                            
+
                             # 补发间隔流控，降低工控网络瞬时过载（不足三）
                             time.sleep(self._config.retry_delay_sec)
-                        
+
                         # 同步写回未发出的任务到持久化缓存中
                         with self._lock:
                             if failed_index == -1:
@@ -674,15 +745,24 @@ class OPCUAClient:
                             else:
                                 remaining_tasks = buffer_tasks[failed_index:]
                                 self._offline_buffer.write_all(remaining_tasks)
-                                logger.warning(f"[OPCUAClient] 补发过程中网络发生二次中断。未成功发送的 {len(remaining_tasks)} 个任务已安全写回掉线缓存区。")
+                                logger.warning(
+                                    f"[OPCUAClient] 补发过程中网络发生二次中断。未成功发送的 {len(remaining_tasks)} 个任务已安全写回掉线缓存区。"
+                                )
 
                 # 以超时阻塞方式获取队列任务，防止在空闲时无谓死循环
                 queue_timeout = 1.0
                 if self._cfg:
                     try:
-                        queue_timeout = float(_cfg_get(self._cfg, "opcua.queue_timeout_sec", "YOLOV8_OPCUA_QUEUE_TIMEOUT_SEC", 1.0))
-                    except Exception:
-                        pass
+                        queue_timeout = float(
+                            _cfg_get(
+                                self._cfg,
+                                "opcua.queue_timeout_sec",
+                                "YOLOV8_OPCUA_QUEUE_TIMEOUT_SEC",
+                                1.0,
+                            )
+                        )
+                    except Exception as exc:
+                        logger.warning("Invalid OPC-UA queue timeout; using default: %s", exc)
                 try:
                     task = self._task_queue.get(timeout=queue_timeout)
                 except queue.Empty:
@@ -695,7 +775,7 @@ class OPCUAClient:
                 if not self.is_connected():
                     with self._lock:
                         self._offline_buffer.append(task)
-                    logger.debug(f"[OPCUAClient] 后台线程暂存掉线任务至持久化缓存")
+                    logger.debug("[OPCUAClient] 后台线程暂存掉线任务至持久化缓存")
                     self._task_queue.task_done()
                     continue
 
@@ -716,7 +796,7 @@ class OPCUAClient:
                 if not success:
                     with self._lock:
                         self._offline_buffer.append(task)
-                    logger.warning(f"[OPCUAClient] 后台写入失败，暂存至持久化缓存")
+                    logger.warning("[OPCUAClient] 后台写入失败，暂存至持久化缓存")
 
                 self._task_queue.task_done()
             except Exception as exc:
@@ -726,18 +806,39 @@ class OPCUAClient:
     def _reconnect_loop(self) -> None:
         logger.info("[OPCUAClient] 自动重连循环已启动")
         base_sec = max(2.0, self._config.reconnect_sec)
-        max_sec  = max(base_sec, self._config.reconnect_max_sec)
+        max_sec = max(base_sec, self._config.reconnect_max_sec)
 
         exp_base = 2.0
         jitter_ratio = 0.2
         check_interval = 2.0
         if self._cfg:
             try:
-                exp_base = float(_cfg_get(self._cfg, "opcua.reconnect_exp_base", "YOLOV8_OPCUA_RECONNECT_EXP_BASE", 2.0))
-                jitter_ratio = float(_cfg_get(self._cfg, "opcua.reconnect_jitter_ratio", "YOLOV8_OPCUA_RECONNECT_JITTER_RATIO", 0.2))
-                check_interval = float(_cfg_get(self._cfg, "opcua.reconnect_check_interval_sec", "YOLOV8_OPCUA_RECONNECT_CHECK_INTERVAL_SEC", 2.0))
-            except Exception:
-                pass
+                exp_base = float(
+                    _cfg_get(
+                        self._cfg,
+                        "opcua.reconnect_exp_base",
+                        "YOLOV8_OPCUA_RECONNECT_EXP_BASE",
+                        2.0,
+                    )
+                )
+                jitter_ratio = float(
+                    _cfg_get(
+                        self._cfg,
+                        "opcua.reconnect_jitter_ratio",
+                        "YOLOV8_OPCUA_RECONNECT_JITTER_RATIO",
+                        0.2,
+                    )
+                )
+                check_interval = float(
+                    _cfg_get(
+                        self._cfg,
+                        "opcua.reconnect_check_interval_sec",
+                        "YOLOV8_OPCUA_RECONNECT_CHECK_INTERVAL_SEC",
+                        2.0,
+                    )
+                )
+            except Exception as exc:
+                logger.warning("Invalid OPC-UA reconnect configuration; using defaults: %s", exc)
 
         while not self._stop_reconnect.is_set():
             with self._status_lock:
@@ -746,18 +847,29 @@ class OPCUAClient:
 
             if not connected:
                 import random
-                wait = min(base_sec * (exp_base ** attempts), max_sec)
-                jitter = wait * random.uniform(0.0, jitter_ratio)
+
+                wait = min(base_sec * (exp_base**attempts), max_sec)
+                jitter = wait * random.uniform(0.0, jitter_ratio)  # noqa: S311 - retry jitter
                 wait_sec = round(wait + jitter, 1)
 
-                logger.info(f"[OPCUAClient] 检测到连接断开，将在 {wait_sec}s 后进行第 {attempts + 1} 次重连...")
-                event_bus.publish("SYSTEM_OP", {
-                    "action": "OPCUA_RECONNECT_ATTEMPT",
-                    "status": "reconnecting",
-                    "message": f"OPCUA Gateway: Attempting reconnect {attempts + 1} in {wait_sec}s.",
-                    "params": {"attempt": attempts + 1, "wait_sec": wait_sec, "endpoint": self._config.endpoint}
-                }, sender="OPCUAGateway")
-                
+                logger.info(
+                    f"[OPCUAClient] 检测到连接断开，将在 {wait_sec}s 后进行第 {attempts + 1} 次重连..."
+                )
+                event_bus.publish(
+                    "SYSTEM_OP",
+                    {
+                        "action": "OPCUA_RECONNECT_ATTEMPT",
+                        "status": "reconnecting",
+                        "message": f"OPCUA Gateway: Attempting reconnect {attempts + 1} in {wait_sec}s.",
+                        "params": {
+                            "attempt": attempts + 1,
+                            "wait_sec": wait_sec,
+                            "endpoint": self._config.endpoint,
+                        },
+                    },
+                    sender="OPCUAGateway",
+                )
+
                 deadline = time.monotonic() + wait_sec
                 while time.monotonic() < deadline and not self._stop_reconnect.is_set():
                     time.sleep(0.5)
@@ -778,16 +890,23 @@ class OPCUAClient:
         interval = 5.0
         if self._cfg:
             try:
-                interval = float(_cfg_get(self._cfg, "opcua.heartbeat_interval_sec", "YOLOV8_OPCUA_HEARTBEAT_INTERVAL_SEC", 5.0))
-            except Exception:
-                pass
-        
+                interval = float(
+                    _cfg_get(
+                        self._cfg,
+                        "opcua.heartbeat_interval_sec",
+                        "YOLOV8_OPCUA_HEARTBEAT_INTERVAL_SEC",
+                        5.0,
+                    )
+                )
+            except Exception as exc:
+                logger.warning("Invalid OPC-UA heartbeat interval; using default: %s", exc)
+
         val = 0
         while not self._stop_heartbeat.is_set():
             if self.is_connected():
                 val = (val + 1) % 65535
                 self._execute_write_node_sync(node_id, val)
-            
+
             deadline = time.monotonic() + interval
             while time.monotonic() < deadline and not self._stop_heartbeat.is_set():
                 time.sleep(0.5)

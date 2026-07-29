@@ -7,12 +7,21 @@ from __future__ import annotations
 import logging
 import uuid
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QLineEdit, QDoubleSpinBox, QSpinBox, QCheckBox,
-    QComboBox, QDialog, QFormLayout, QDialogButtonBox, QGroupBox,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QLineEdit,
+    QDoubleSpinBox,
+    QSpinBox,
+    QCheckBox,
+    QDialog,
+    QFormLayout,
+    QDialogButtonBox,
+    QGroupBox,
 )
 
 from yolov8.gui.widgets.gui_defaults import (
@@ -26,21 +35,22 @@ from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 logger = logging.getLogger(__name__)
 
 # ── 设计令牌 ─────────────────────────────────────────────────────────────────
-_BG_PRIMARY   = "#0A0E1A"
-_BG_CARD      = "#0F1629"
-_BG_SURFACE   = "#131B2E"
-_BORDER       = "#1A2035"
-_CYAN         = "#00E5FF"
+_BG_PRIMARY = "#0A0E1A"
+_BG_CARD = "#0F1629"
+_BG_SURFACE = "#131B2E"
+_BORDER = "#1A2035"
+_CYAN = "#00E5FF"
 _TEXT_PRIMARY = "#E2E8F0"
-_TEXT_MUTED   = "#6B7280"
-_TEXT_DIM     = "#374151"
-_SUCCESS      = "#10B981"
-_WARN         = "#F59E0B"
-_ERROR        = "#EF4444"
-_ORANGE       = "#F97316"
+_TEXT_MUTED = "#6B7280"
+_TEXT_DIM = "#374151"
+_SUCCESS = "#10B981"
+_WARN = "#F59E0B"
+_ERROR = "#EF4444"
+_ORANGE = "#F97316"
 
 
 # ── 规则编辑对话框 ────────────────────────────────────────────────────────────
+
 
 class _RuleEditDialog(QDialog):
     """新建/编辑规则的模态对话框。"""
@@ -80,7 +90,8 @@ class _RuleEditDialog(QDialog):
             self._fill(rule)
 
     def _build_ui(self) -> None:
-        from PySide6.QtWidgets import QTabWidget, QScrollArea, QInputDialog
+        from PySide6.QtWidgets import QTabWidget, QScrollArea
+
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
@@ -114,10 +125,10 @@ class _RuleEditDialog(QDialog):
         # 基本信息
         basic = QGroupBox("基本信息")
         form = QFormLayout(basic)
-        self._name_edit   = QLineEdit()
-        self._id_edit     = QLineEdit()
+        self._name_edit = QLineEdit()
+        self._id_edit = QLineEdit()
         self._id_edit.setPlaceholderText("自动生成（留空）")
-        self._enabled_cb  = QCheckBox("启用此规则")
+        self._enabled_cb = QCheckBox("启用此规则")
         self._enabled_cb.setChecked(get_gui_bool_default("alert_rules.enabled"))
         form.addRow("规则名称:", self._name_edit)
         form.addRow("规则 ID:", self._id_edit)
@@ -127,18 +138,20 @@ class _RuleEditDialog(QDialog):
         # 触发条件
         cond = QGroupBox("触发条件")
         cform = QFormLayout(cond)
-        self._class_edit  = QLineEdit()
+        self._class_edit = QLineEdit()
         self._class_edit.setPlaceholderText("如 no_helmet，留空=任意类")
-        self._min_count   = QSpinBox()
+        self._min_count = QSpinBox()
         self._min_count.setRange(1, 100)
         self._min_count.setValue(get_gui_int_default("alert_rules.condition_min_count"))
-        self._min_conf    = QDoubleSpinBox()
+        self._min_conf = QDoubleSpinBox()
         self._min_conf.setRange(0.0, 1.0)
         self._min_conf.setSingleStep(get_gui_float_default("alert_rules.conf_step"))
         self._min_conf.setValue(get_gui_float_default("alert_rules.condition_min_conf"))
-        self._cooldown    = QDoubleSpinBox()
+        self._cooldown = QDoubleSpinBox()
         self._cooldown.setRange(0, 3600)
-        self._cooldown.setSingleStep(get_gui_float_default("alert_rules.cooldown_step_sec"))
+        self._cooldown.setSingleStep(
+            get_gui_float_default("alert_rules.cooldown_step_sec")
+        )
         self._cooldown.setValue(get_gui_float_default("alert_rules.cooldown_sec"))
         cform.addRow("检测类名:", self._class_edit)
         cform.addRow("最少数量:", self._min_count)
@@ -149,27 +162,38 @@ class _RuleEditDialog(QDialog):
         # 动作配置
         act = QGroupBox("触发动作")
         aform = QFormLayout(act)
-        self._act_log_cb   = QCheckBox("写入运行日志")
-        self._act_tts_cb   = QCheckBox("TTS 语音播报")
-        self._act_web_cb   = QCheckBox("HTTP Webhook 推送")
-        self._act_ser_cb   = QCheckBox("串口 PLC 发令")
+        self._act_log_cb = QCheckBox("写入运行日志")
+        self._act_tts_cb = QCheckBox("TTS 语音播报")
+        self._act_web_cb = QCheckBox("HTTP Webhook 推送")
+        self._act_ser_cb = QCheckBox("串口 PLC 发令")
         self._act_modbus_cb = QCheckBox("Modbus TCP 联动")
-        self._act_mqtt_cb  = QCheckBox("MQTT 推送")
-        self._tts_text     = QLineEdit()
+        self._act_mqtt_cb = QCheckBox("MQTT 推送")
+        self._tts_text = QLineEdit()
         self._tts_text.setPlaceholderText("语音播报文本（留空 = 规则名称）")
-        self._webhook_url  = QLineEdit()
+        self._webhook_url = QLineEdit()
         self._webhook_url.setPlaceholderText(
             str(get_gui_default("alert_rules.webhook_url_placeholder"))
         )
-        self._serial_cmd   = QLineEdit()
+        self._serial_cmd = QLineEdit()
         self._serial_cmd.setPlaceholderText("HEX 指令（如 FF 01 00）")
-        self._modbus_addr = QSpinBox(); self._modbus_addr.setRange(0, 65535)
-        self._modbus_val  = QSpinBox(); self._modbus_val.setRange(0, 65535); self._modbus_val.setValue(get_gui_int_default("alert_rules.modbus_default_value"))
+        self._modbus_addr = QSpinBox()
+        self._modbus_addr.setRange(0, 65535)
+        self._modbus_val = QSpinBox()
+        self._modbus_val.setRange(0, 65535)
+        self._modbus_val.setValue(
+            get_gui_int_default("alert_rules.modbus_default_value")
+        )
         modbus_h = QHBoxLayout()
-        modbus_h.addWidget(QLabel("线圈/寄存器:")); modbus_h.addWidget(self._modbus_addr)
-        modbus_h.addWidget(QLabel("写入値:"));  modbus_h.addWidget(self._modbus_val)
-        self._mqtt_topic   = QLineEdit(); self._mqtt_topic.setPlaceholderText(f"如 {get_gui_default('alert_rules.mqtt_topic')}")
-        self._mqtt_payload = QLineEdit(); self._mqtt_payload.setPlaceholderText("如 {}（自动填入检测事件）")
+        modbus_h.addWidget(QLabel("线圈/寄存器:"))
+        modbus_h.addWidget(self._modbus_addr)
+        modbus_h.addWidget(QLabel("写入値:"))
+        modbus_h.addWidget(self._modbus_val)
+        self._mqtt_topic = QLineEdit()
+        self._mqtt_topic.setPlaceholderText(
+            f"如 {get_gui_default('alert_rules.mqtt_topic')}"
+        )
+        self._mqtt_payload = QLineEdit()
+        self._mqtt_payload.setPlaceholderText("如 {}（自动填入检测事件）")
 
         aform.addRow("", self._act_log_cb)
         aform.addRow("", self._act_tts_cb)
@@ -183,7 +207,9 @@ class _RuleEditDialog(QDialog):
         aform.addRow("", self._act_mqtt_cb)
         aform.addRow("MQTT 主题:", self._mqtt_topic)
         aform.addRow("MQTT 载荷:", self._mqtt_payload)
-        self._act_log_cb.setChecked(get_gui_bool_default("alert_rules.log_action_enabled"))
+        self._act_log_cb.setChecked(
+            get_gui_bool_default("alert_rules.log_action_enabled")
+        )
         main_lay.addWidget(act)
 
         # 将 Tab1 包裹入滚动区
@@ -201,14 +227,13 @@ class _RuleEditDialog(QDialog):
 
         # 控制栏
         ctrl_row = QHBoxLayout()
-        from PySide6.QtWidgets import QToolButton
 
-        self._roi_mode_grp = []   # 模式按钒组
+        self._roi_mode_grp = []  # 模式按钒组
         for mode, icon, tip in [
-            ("polygon",  "📍 围栏",  "多边形电子围栏（目标中心在内即触发）"),
-            ("tripwire", "📏 绊线",  "虚拟绊线（目标穿越即触发）"),
-            ("mask",     "🚫 盲区",  "屏蔽区域（内部目标不触发）"),
-            ("select",   "🖱 选择",  "选择已绘ROI，Del 键删除"),
+            ("polygon", "📍 围栏", "多边形电子围栏（目标中心在内即触发）"),
+            ("tripwire", "📏 绊线", "虚拟绊线（目标穿越即触发）"),
+            ("mask", "🚫 盲区", "屏蔽区域（内部目标不触发）"),
+            ("select", "🖱 选择", "选择已绘ROI，Del 键删除"),
         ]:
             btn = QPushButton(icon)
             btn.setCheckable(True)
@@ -229,10 +254,10 @@ class _RuleEditDialog(QDialog):
         self._btn_capture = QPushButton("📷 抓取当前帧")
         apply_action_button_metrics(self._btn_capture)
         self._btn_capture.setStyleSheet(
-            f"QPushButton {{ background: rgba(16,185,129,0.15);"
-            f" border: 1px solid #10B981; border-radius: 4px;"
-            f" color: #10B981; padding: 0 10px; }}"
-            f"QPushButton:hover {{ background: rgba(16,185,129,0.25); }}"
+            "QPushButton { background: rgba(16,185,129,0.15);"
+            " border: 1px solid #10B981; border-radius: 4px;"
+            " color: #10B981; padding: 0 10px; }"
+            "QPushButton:hover { background: rgba(16,185,129,0.25); }"
         )
         self._btn_capture.clicked.connect(self._on_capture_frame)
         ctrl_row.addWidget(self._btn_capture)
@@ -251,14 +276,19 @@ class _RuleEditDialog(QDialog):
 
         # ROI 画布
         from yolov8.gui.widgets.roi_canvas import ROICanvas
+
         self._roi_canvas = ROICanvas()
         self._roi_canvas.setMinimumHeight(340)
         self._roi_canvas.roi_updated.connect(self._on_roi_updated)
         roi_lay.addWidget(self._roi_canvas, 1)
 
         # 当前 ROI 数据预览
-        self._roi_hint = QLabel("提示：左键添加锤点 | 双击完成多边形 | 右键取消当前操作")
-        self._roi_hint.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 10px; padding: 2px 4px;")
+        self._roi_hint = QLabel(
+            "提示：左键添加锤点 | 双击完成多边形 | 右键取消当前操作"
+        )
+        self._roi_hint.setStyleSheet(
+            f"color: {_TEXT_MUTED}; font-size: 10px; padding: 2px 4px;"
+        )
         roi_lay.addWidget(self._roi_hint)
 
         tabs.addTab(roi_tab, "📍 空间约束")
@@ -287,13 +317,13 @@ class _RuleEditDialog(QDialog):
     def _on_capture_frame(self) -> None:
         """尝试从 RTSP / 摄像头抓取一帧作为 ROI 背景图。"""
         from PySide6.QtWidgets import QInputDialog
+
         source_str, ok = QInputDialog.getText(
-            self, "视频源", "请输入摄像头 ID（如 0）或 RTSP 链接：",
-            text="0"
+            self, "视频源", "请输入摄像头 ID（如 0）或 RTSP 链接：", text="0"
         )
         if not ok or not source_str:
             return
-        
+
         source = source_str.strip()
         if source.isdigit():
             source = int(source)
@@ -301,14 +331,15 @@ class _RuleEditDialog(QDialog):
         try:
             import cv2
             from PySide6.QtGui import QImage
+
             self._roi_hint.setText("正在连接视频流并抓拍，请稍候...")
             self.repaint()  # 立即刷新UI提示
-            
+
             cap = cv2.VideoCapture(source)
             # 对于网络流可能需要等待，这里设置一个超时或直接抓取
             ret, frame = cap.read()
             cap.release()
-            
+
             if ret:
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 h, w, ch = rgb.shape
@@ -336,7 +367,6 @@ class _RuleEditDialog(QDialog):
         hint = "  |  ".join(parts) if parts else "无空间约束（全局匹配）"
         self._roi_hint.setText(hint)
 
-
     def _fill(self, rule) -> None:
         self._name_edit.setText(rule.name)
         self._id_edit.setText(rule.id)
@@ -363,37 +393,43 @@ class _RuleEditDialog(QDialog):
         # 加载 ROI 数据
         roi_data = {
             "roi_polygon": rule.condition.roi_polygon,
-            "tripwire":    rule.condition.tripwire,
-            "mask_zones":  rule.condition.mask_zones,
+            "tripwire": rule.condition.tripwire,
+            "mask_zones": rule.condition.mask_zones,
         }
         self._roi_canvas.load_roi_data(roi_data)
-
 
     def get_rule(self):
         """返回构造好的 AlertRule 实例，含 ROI 空间约束字段。"""
         from yolov8.core.alert_rule_engine import AlertRule, AlertCondition
+
         actions = []
-        if self._act_log_cb.isChecked(): actions.append("log")
-        if self._act_tts_cb.isChecked(): actions.append("tts")
-        if self._act_web_cb.isChecked(): actions.append("webhook")
-        if self._act_ser_cb.isChecked(): actions.append("serial")
+        if self._act_log_cb.isChecked():
+            actions.append("log")
+        if self._act_tts_cb.isChecked():
+            actions.append("tts")
+        if self._act_web_cb.isChecked():
+            actions.append("webhook")
+        if self._act_ser_cb.isChecked():
+            actions.append("serial")
 
         rule_id = self._id_edit.text().strip() or f"rule_{uuid.uuid4().hex[:8]}"
 
         modbus_action = None
         if self._act_modbus_cb.isChecked():
             from yolov8.core.action_trigger import ModbusAction
+
             modbus_action = ModbusAction(
-                address=self._modbus_addr.value(),
-                value=self._modbus_val.value()
+                address=self._modbus_addr.value(), value=self._modbus_val.value()
             ).to_dict()
 
         mqtt_action = None
         if self._act_mqtt_cb.isChecked():
             from yolov8.core.action_trigger import MQTTAction
+
             mqtt_action = MQTTAction(
-                topic=self._mqtt_topic.text().strip() or str(get_gui_default("alert_rules.mqtt_topic")),
-                payload=self._mqtt_payload.text().strip()
+                topic=self._mqtt_topic.text().strip()
+                or str(get_gui_default("alert_rules.mqtt_topic")),
+                payload=self._mqtt_payload.text().strip(),
             ).to_dict()
 
         # 获取 ROI 数据
@@ -419,4 +455,6 @@ class _RuleEditDialog(QDialog):
             mqtt_action=mqtt_action,
             cooldown_sec=self._cooldown.value(),
         )
+
+
 __all__ = ["_RuleEditDialog"]

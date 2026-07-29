@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import pytest
 import torch
+from shiboken6 import isValid
 
 from yolov8.gui.main_window.window import MainWindow
 from yolov8.utils.common.env_config import get_config_manager
@@ -62,6 +63,7 @@ def test_real_physical_camera_cuda_main_window_pipeline(qtbot, monkeypatch):
     statuses: list[str] = []
     errors: list[str] = []
     finished: list[bool] = []
+    finished_state: list[tuple[bool, object, object]] = []
     thread = None
     stopped_cleanly = True
 
@@ -76,7 +78,14 @@ def test_real_physical_camera_cuda_main_window_pipeline(qtbot, monkeypatch):
         thread.stats_updated.connect(lambda row: stats.append(dict(row)))
         thread.status_changed.connect(statuses.append)
         thread.error_occurred.connect(errors.append)
-        thread.finished.connect(lambda: finished.append(True))
+        thread.finished.connect(
+            lambda: (
+                finished.append(True),
+                finished_state.append(
+                    (thread._running, thread._engine, thread._model)
+                ),
+            )
+        )
 
         qtbot.waitUntil(
             lambda: bool(errors)
@@ -91,6 +100,8 @@ def test_real_physical_camera_cuda_main_window_pipeline(qtbot, monkeypatch):
         assert len(stats) >= target_stats
         assert frames
         assert window.control_bar._running is True
+        assert window._layout_manager.home_empty_state.objectName() == "LoadingStatePanel"
+        assert window._layout_manager._home_status_badge.text() == "LIVE"
         assert window.control_bar._run_state_chip.text() == "推理中"
         assert window.control_bar._btn_start.text() == "停止"
         assert thread._device.startswith("cuda")
@@ -123,7 +134,8 @@ def test_real_physical_camera_cuda_main_window_pipeline(qtbot, monkeypatch):
             encoding="utf-8",
         )
     finally:
-        if thread is not None and thread.isRunning():
+        thread_is_valid = thread is not None and isValid(thread)
+        if thread_is_valid and thread.isRunning():
             if window.control_bar._running:
                 window.control_bar.request_stop()
             else:
@@ -134,12 +146,13 @@ def test_real_physical_camera_cuda_main_window_pipeline(qtbot, monkeypatch):
 
     assert stopped_cleanly
     assert thread is not None
-    assert thread._running is False
-    assert thread._engine is None
-    assert thread._model is None
     assert finished
+    assert finished_state
+    assert finished_state[-1] == (False, None, None)
     assert window._video_thread is None
     assert window.control_bar._running is False
+    assert window._layout_manager.home_empty_state.objectName() == "EmptyStatePanel"
+    assert window._layout_manager._home_status_badge.text() == "READY"
     assert window.control_bar._run_state_chip.text() == "待机"
     assert window.control_bar._btn_start.text() == "开始"
 

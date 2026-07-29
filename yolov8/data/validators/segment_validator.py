@@ -1,129 +1,229 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-实例分割标注校验器 (SegmentValidator)
-校验 YOLO Segment 格式（每行 class_id x1 y1 x2 y2 ... xN yN）的合法性。
-所有配置从 config.yaml 读取，禁止硬编码。
-"""
+"""Validation for normalized YOLO segmentation annotations."""
+
+from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import List, Dict, Any, Optional
+import math
+from typing import Any, Optional
+
+from yolov8.data.validators._label_validation import (
+    atomic_write_lines,
+    collect_label_files,
+    normalize_labels_directory,
+)
 
 logger = logging.getLogger(__name__)
 
-MIN_POLYGON_POINTS = 3  # 多边形至少 3 个顶点
+MIN_POLYGON_POINTS = 3
+_GEOMETRY_EPSILON = 1e-12
+
+
+def _orientation(
+    first: tuple[float, float],
+    second: tuple[float, float],
+    third: tuple[float, float],
+) -> float:
+    return (second[0] - first[0]) * (third[1] - first[1]) - (
+        second[1] - first[1]
+    ) * (third[0] - first[0])
+
+
+def _point_on_segment(
+    first: tuple[float, float],
+    point: tuple[float, float],
+    second: tuple[float, float],
+) -> bool:
+    return (
+        min(first[0], second[0]) - _GEOMETRY_EPSILON
+        <= point[0]
+        <= max(first[0], second[0]) + _GEOMETRY_EPSILON
+        and min(first[1], second[1]) - _GEOMETRY_EPSILON
+        <= point[1]
+        <= max(first[1], second[1]) + _GEOMETRY_EPSILON
+    )
+
+
+def _segments_intersect(
+    first_start: tuple[float, float],
+    first_end: tuple[float, float],
+    second_start: tuple[float, float],
+    second_end: tuple[float, float],
+) -> bool:
+    o1 = _orientation(first_start, first_end, second_start)
+    o2 = _orientation(first_start, first_end, second_end)
+    o3 = _orientation(second_start, second_end, first_start)
+    o4 = _orientation(second_start, second_end, first_end)
+    if (o1 > _GEOMETRY_EPSILON and o2 < -_GEOMETRY_EPSILON) or (
+        o1 < -_GEOMETRY_EPSILON and o2 > _GEOMETRY_EPSILON
+    ):
+        if (o3 > _GEOMETRY_EPSILON and o4 < -_GEOMETRY_EPSILON) or (
+            o3 < -_GEOMETRY_EPSILON and o4 > _GEOMETRY_EPSILON
+        ):
+            return True
+    for orientation, point, start, end in (
+        (o1, second_start, first_start, first_end),
+        (o2, second_end, first_start, first_end),
+        (o3, first_start, second_start, second_end),
+        (o4, first_end, second_start, second_end),
+    ):
+        if (
+            abs(orientation) <= _GEOMETRY_EPSILON
+            and _point_on_segment(start, point, end)
+        ):
+            return True
+    return False
+
+
+def _polygon_self_intersects(points: list[tuple[float, float]]) -> bool:
+    count = len(points)
+    for first_index in range(count):
+        first_end_index = (first_index + 1) % count
+        for second_index in range(first_index + 1, count):
+            second_end_index = (second_index + 1) % count
+            if first_end_index == second_index or second_end_index == first_index:
+                continue
+            if _segments_intersect(
+                points[first_index],
+                points[first_end_index],
+                points[second_index],
+                points[second_end_index],
+            ):
+                return True
+    return False
 
 
 class SegmentValidator:
-    """
-    YOLO Segment 格式标注校验器。
+    """Validate YOLO ``class_id x1 y1 ... xN yN`` label files."""
 
-    校验项：
-    - 格式检查（每行字段数必须为奇数且 ≥ 7，即 class_id + 3对坐标）
-    - 坐标范围检查（所有 x, y 必须在 [0, 1]）
-    - 多边形完整性检查（顶点数不少于 3）
-    - 自相交粗略检测（通过计算面积/凸包比判断）
-    - 过于简单多边形检测（顶点数 ≤ 4 提出警告）
-    """
-
-    def __init__(self, labels_dir: str, classes: Optional[List[str]] = None):
-        self.labels_dir = Path(labels_dir)
-        self.classes = classes or []
+    def __init__(
+        self,
+        labels_dir: str,
+        classes: Optional[list[str]] = None,
+    ) -> None:
+        self.labels_dir = normalize_labels_directory(labels_dir)
+        if isinstance(classes, str):
+            raise TypeError("classes must be a sequence of class names")
+        self.classes = tuple(classes or ())
         self.logger = logging.getLogger(self.__class__.__name__)
 
-    def validate(self, auto_fix: bool = False) -> Dict[str, Any]:
-        """
-        验证所有分割标注文件。
-
-        Returns:
-            dict 包含 errors, warnings, fixed, stats
-        """
-        txt_files = list(self.labels_dir.glob("*.txt"))
-        errors: List[str] = []
-        warnings: List[str] = []
-        fixed: List[str] = []
+    def validate(self, auto_fix: bool = False) -> dict[str, Any]:
+        if not isinstance(auto_fix, bool):
+            raise TypeError("auto_fix must be a boolean")
+        txt_files, errors = collect_label_files(self.labels_dir)
+        warnings: list[str] = []
+        fixed: list[str] = []
         total_polygons = 0
-        simple_polys = 0
+        simple_polygons = 0
+        if not txt_files and not errors:
+            warnings.append(f"标签目录中未发现 .txt 文件: {self.labels_dir}")
 
         for txt in txt_files:
             try:
                 lines = txt.read_text(encoding="utf-8").splitlines()
-                new_lines = []
-                for lno, line in enumerate(lines, 1):
-                    parts = line.strip().split()
-                    if not parts:
-                        continue
+            except (OSError, UnicodeError) as exc:
+                errors.append(f"{txt.name} 读取失败: {exc}")
+                continue
 
-                    # ── 格式检查 ────────────────────────────────────
-                    if len(parts) < 7 or (len(parts) - 1) % 2 != 0:
-                        errors.append(
-                            f"{txt.name}:{lno} 格式错误 —— 需要 class_id + 偶数个坐标"
-                            f"（至少 {MIN_POLYGON_POINTS * 2 + 1} 个字段），实际有 {len(parts)} 个"
+            output_lines = list(lines)
+            file_fixes: list[str] = []
+            for line_index, line in enumerate(lines):
+                line_number = line_index + 1
+                parts = line.strip().split()
+                if not parts:
+                    continue
+                if len(parts) < MIN_POLYGON_POINTS * 2 + 1 or (
+                    len(parts) - 1
+                ) % 2:
+                    errors.append(
+                        f"{txt.name}:{line_number} 格式错误：需要 class_id "
+                        f"+ 至少 {MIN_POLYGON_POINTS} 对坐标"
+                    )
+                    continue
+                try:
+                    class_id = int(parts[0])
+                    coords = [float(value) for value in parts[1:]]
+                except ValueError as exc:
+                    errors.append(
+                        f"{txt.name}:{line_number} 数值解析失败: {exc}"
+                    )
+                    continue
+                if not all(math.isfinite(value) for value in coords):
+                    errors.append(
+                        f"{txt.name}:{line_number} 坐标包含 NaN 或 Inf"
+                    )
+                    continue
+
+                total_polygons += 1
+                if class_id < 0 or (
+                    self.classes and class_id >= len(self.classes)
+                ):
+                    errors.append(
+                        f"{txt.name}:{line_number} class_id={class_id} "
+                        "超出类别范围"
+                    )
+
+                out_of_range = [
+                    value for value in coords if not 0.0 <= value <= 1.0
+                ]
+                if out_of_range:
+                    if auto_fix:
+                        coords = [
+                            max(0.0, min(1.0, value)) for value in coords
+                        ]
+                        file_fixes.append(
+                            f"{txt.name}:{line_number} 坐标裁剪至 [0,1]"
                         )
-                        continue
-
-                    try:
-                        class_id = int(parts[0])
-                        coords = list(map(float, parts[1:]))
-                    except ValueError as e:
-                        errors.append(f"{txt.name}:{lno} 数值解析失败: {e}")
-                        continue
-
-                    # ── 类别 ID 检查 ─────────────────────────────────
-                    if self.classes and class_id >= len(self.classes):
+                        output_lines[line_index] = (
+                            f"{class_id} "
+                            + " ".join(f"{value:.6f}" for value in coords)
+                        )
+                    else:
                         errors.append(
-                            f"{txt.name}:{lno} class_id={class_id} 超出类别范围（最大 {len(self.classes) - 1}）"
+                            f"{txt.name}:{line_number} "
+                            f"{len(out_of_range)} 个坐标超出 [0,1] 范围"
                         )
 
-                    # ── 坐标范围检查 ─────────────────────────────────
-                    out_of_range = [c for c in coords if not (0.0 <= c <= 1.0)]
-                    if out_of_range:
-                        if auto_fix:
-                            coords = [max(0.0, min(1.0, c)) for c in coords]
-                            fixed.append(f"{txt.name}:{lno} 坐标裁剪至 [0,1]")
-                        else:
-                            errors.append(
-                                f"{txt.name}:{lno} {len(out_of_range)} 个坐标超出 [0,1] 范围"
-                            )
+                points = list(zip(coords[0::2], coords[1::2], strict=True))
+                if len(points) <= 4:
+                    simple_polygons += 1
+                    warnings.append(
+                        f"{txt.name}:{line_number} 多边形仅 "
+                        f"{len(points)} 个顶点，建议精细化标注"
+                    )
+                area = abs(
+                    sum(
+                        points[index][0] * points[(index + 1) % len(points)][1]
+                        - points[(index + 1) % len(points)][0]
+                        * points[index][1]
+                        for index in range(len(points))
+                    )
+                ) / 2.0
+                if area < _GEOMETRY_EPSILON:
+                    warnings.append(
+                        f"{txt.name}:{line_number} 多边形面积近似为零"
+                    )
+                if _polygon_self_intersects(points):
+                    errors.append(
+                        f"{txt.name}:{line_number} 多边形存在自相交"
+                    )
 
-                    # ── 顶点数量检查 ─────────────────────────────────
-                    n_points = len(coords) // 2
-                    total_polygons += 1
-                    if n_points < MIN_POLYGON_POINTS:
-                        errors.append(f"{txt.name}:{lno} 多边形顶点数 {n_points} < {MIN_POLYGON_POINTS}")
-                    elif n_points <= 4:
-                        simple_polys += 1
-                        warnings.append(f"{txt.name}:{lno} 多边形仅 {n_points} 个顶点，建议精细化标注")
-
-                    # ── 面积合法性 ───────────────────────────────────
-                    xs = coords[0::2]
-                    ys = coords[1::2]
-                    # Shoelace 公式计算有符号面积
-                    n = len(xs)
-                    area = 0.0
-                    for i in range(n):
-                        j = (i + 1) % n
-                        area += xs[i] * ys[j] - xs[j] * ys[i]
-                    area = abs(area) / 2.0
-                    if area < 1e-6:
-                        warnings.append(f"{txt.name}:{lno} 多边形面积近似为零（可能是退化多边形）")
-
-                    new_line = parts[0] + " " + " ".join(f"{c:.6f}" for c in coords)
-                    new_lines.append(new_line)
-
-                if auto_fix and fixed:
-                    txt.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-
-            except Exception as e:
-                errors.append(f"{txt.name} 读取失败: {e}")
+            if auto_fix and file_fixes:
+                try:
+                    atomic_write_lines(txt, output_lines)
+                except OSError as exc:
+                    errors.append(f"{txt.name} 自动修复写入失败: {exc}")
+                else:
+                    fixed.extend(file_fixes)
 
         return {
             "total_files": len(txt_files),
             "total_polygons": total_polygons,
-            "simple_polygons": simple_polys,
+            "simple_polygons": simple_polygons,
             "errors": errors,
             "warnings": warnings,
             "fixed": fixed,
-            "is_valid": len(errors) == 0,
+            "is_valid": not errors,
         }
+
+
+__all__ = ["MIN_POLYGON_POINTS", "SegmentValidator"]

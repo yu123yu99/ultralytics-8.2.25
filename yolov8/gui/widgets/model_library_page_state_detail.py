@@ -3,7 +3,12 @@
 """Metadata editor and detail panel helpers for the model library page."""
 from __future__ import annotations
 
-from yolov8.gui.widgets.model_library_page_state_common import *  # noqa: F401,F403
+from yolov8.gui.widgets.model_library_page_state_common import (
+    UnifiedModelRecord,
+    build_model_detail,
+    build_model_detail_html,
+    format_tags_for_edit,
+)
 
 
 class ModelLibraryStateDetailMixin:

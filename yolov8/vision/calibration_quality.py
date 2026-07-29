@@ -1,362 +1,371 @@
-"""yolov8/vision/calibration_quality.py — 由3D视觉智能体维护
+"""Stereo calibration quality assessment and hardware-free smoke validation."""
 
-标定质量评估工具 + 合成测试数据生成器
-
-功能:
-  1. CalibrationQualityChecker  — 对已有标定结果进行量化评估，输出质量等级
-  2. SyntheticChessboardGenerator — 合成棋盘格图像生成器，用于离线验证标定流程
-  3. run_calibration_smoke_test — 端到端冒烟测试，无需真实摄像头
-"""
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Tuple
+import math
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 
+from yolov8.vision.calibration_quality_config import (
+    CalibrationQualitySettings,
+    SyntheticCalibrationSettings,
+)
+from yolov8.vision.calibration_synthetic import SyntheticChessboardGenerator
+
+
 logger = logging.getLogger(__name__)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 1. 标定质量评估器
-# ─────────────────────────────────────────────────────────────────────────────
+def _finite_metric(
+    payload: Mapping[str, Any],
+    key: str,
+    issues: list[str],
+    critical_issues: list[str],
+) -> float | None:
+    if key not in payload or payload[key] is None:
+        message = f"{key} is missing"
+        issues.append(message)
+        critical_issues.append(message)
+        return None
+    value = payload[key]
+    if isinstance(value, bool):
+        message = f"{key} must be a finite number"
+        issues.append(message)
+        critical_issues.append(message)
+        return None
+    try:
+        normalized = float(value)
+    except (TypeError, ValueError, OverflowError):
+        normalized = math.nan
+    if not math.isfinite(normalized):
+        message = f"{key} must be a finite number"
+        issues.append(message)
+        critical_issues.append(message)
+        return None
+    return normalized
+
+
+def _rounded(value: float | None) -> float | None:
+    return None if value is None else round(value, 4)
+
+
+def _distortion_relative_displacement(
+    coefficients: np.ndarray,
+    radius: float,
+) -> float:
+    angles = np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False)
+    object_points = np.array(
+        [
+            [radius * np.cos(angle), radius * np.sin(angle), 1.0]
+            for angle in angles
+        ],
+        dtype=np.float64,
+    )
+    projected, _ = cv2.projectPoints(
+        object_points,
+        np.zeros(3, dtype=np.float64),
+        np.zeros(3, dtype=np.float64),
+        np.eye(3, dtype=np.float64),
+        coefficients,
+    )
+    projected_points = projected.reshape(-1, 2)
+    if not np.isfinite(projected_points).all():
+        raise ValueError("distortion projection contains NaN or Inf")
+    displacement = np.linalg.norm(
+        projected_points - object_points[:, :2],
+        axis=1,
+    )
+    return float(np.max(displacement) / radius)
+
 
 class CalibrationQualityChecker:
-    """对双目标定结果进行量化质量评估，输出综合质量报告。
-
-    评估维度:
-      - 重投影 RMS 误差（越小越好，< 0.5px 为优秀）
-      - 外极线偏差（stereoRectify 后左右行偏差）
-      - 畸变系数合理性检查
-      - Q 矩阵有效性检查
-    """
-
-    # 质量阈值（单位：像素）
-    RMS_EXCELLENT = 0.5
-    RMS_GOOD      = 1.0
-    RMS_WARN      = 2.0
-
-    def check(self, calib_result: Dict) -> Dict:
-        """执行完整质量评估，返回 QualityReport 字典。
-
-        Args:
-            calib_result: CameraCalibrator.calibrate_stereo() 的返回字典
-
-        Returns:
-            {
-              'grade':  str,   # 'EXCELLENT' / 'GOOD' / 'WARN' / 'FAIL'
-              'rms':    float, # 双目标定总体 RMS
-              'issues': list[str],  # 问题描述
-              'passed': bool,
-            }
-        """
-        issues: List[str] = []
-        rms = calib_result.get("rms_error", float("inf"))
-        rms_left = calib_result.get("rms_left", float("inf"))
-        rms_right = calib_result.get("rms_right", float("inf"))
-
-        # ① RMS 评估
-        if rms > self.RMS_WARN:
-            issues.append(f"双目 RMS 误差过高: {rms:.3f}px（建议 < {self.RMS_WARN}px，需重新标定）")
-        elif rms > self.RMS_GOOD:
-            issues.append(f"双目 RMS 误差偏高: {rms:.3f}px（建议 < {self.RMS_GOOD}px）")
-
-        if abs(rms_left - rms_right) > 0.5:
-            issues.append(
-                f"左右相机 RMS 不均衡: 左={rms_left:.3f} 右={rms_right:.3f}（差异 > 0.5px，检查右相机图像质量）"
-            )
-
-        # ② Q 矩阵有效性
-        Q: Optional[np.ndarray] = calib_result.get("Q")
-        if Q is None:
-            issues.append("Q 矩阵缺失，3D 重投影将退化为近似估计，精度严重下降")
-        else:
-            if not np.all(np.isfinite(Q)):
-                issues.append("Q 矩阵包含 NaN 或 Inf，标定过程可能存在奇异性")
-            # Q[3,2] 为 -1/baseline（理论上非零）
-            if abs(Q[3, 2]) < 1e-9:
-                issues.append("Q 矩阵 [3,2] 接近零，基线距离估计失效")
-
-        # ③ 畸变系数检查
-        for side in ("dist_coeffs_left", "dist_coeffs_right"):
-            d = calib_result.get(side)
-            if d is None:
-                issues.append(f"{side} 缺失")
-                continue
-            flat = np.array(d).flatten()
-            if np.any(np.abs(flat) > 2.0):
-                issues.append(
-                    f"{side} 畸变系数异常: {flat.tolist()} （abs > 2 通常表示标定图像数量不足或角点误识别）"
-                )
-
-        # ④ 基线距离合理性（必须 > 0）
-        baseline = calib_result.get("baseline", 0.0)
-        if baseline <= 0:
-            issues.append(f"基线距离 ({baseline:.4f}m) 无效，平移向量 T 可能为零或方向错误")
-        elif baseline > 1.0:
-            issues.append(f"基线距离 ({baseline:.3f}m) 异常偏大，请确认单位是否正确（应为米）")
-
-        # ── 综合评分 ──
-        if not issues and rms <= self.RMS_EXCELLENT:
-            grade = "EXCELLENT"
-        elif len([i for i in issues if "过高" in i or "缺失" in i or "无效" in i]) == 0 and rms <= self.RMS_GOOD:
-            grade = "GOOD"
-        elif rms <= self.RMS_WARN and len(issues) <= 1:
-            grade = "WARN"
-        else:
-            grade = "FAIL"
-
-        passed = grade in ("EXCELLENT", "GOOD")
-        report = {
-            "grade": grade,
-            "rms": round(rms, 4),
-            "rms_left": round(rms_left, 4),
-            "rms_right": round(rms_right, 4),
-            "baseline_m": round(baseline, 4),
-            "issues": issues,
-            "passed": passed,
-        }
-
-        if passed:
-            logger.info(f"[标定质量] {grade} — RMS={rms:.4f}px  基线={baseline:.3f}m")
-        else:
-            logger.warning(f"[标定质量] {grade} — 发现 {len(issues)} 项问题: {issues}")
-
-        return report
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 2. 合成棋盘格图像生成器
-# ─────────────────────────────────────────────────────────────────────────────
-
-class SyntheticChessboardGenerator:
-    """生成用于离线标定测试的合成双目棋盘格图像对。
-
-    通过在虚拟相机模型中投影棋盘格，模拟真实标定数据采集，
-    无需实物摄像头即可验证标定流程的端到端正确性。
-    """
+    """Validate stereo calibration output and assign a consistent grade."""
 
     def __init__(
         self,
-        pattern_size: Tuple[int, int] = (9, 6),
-        square_size_m: float = 0.025,
-        image_size: Tuple[int, int] = (640, 480),
-        num_images: int = 20,
-        seed: int = 42,
+        config: Any = None,
+        *,
+        settings: CalibrationQualitySettings | None = None,
     ) -> None:
-        self.pattern_size   = pattern_size   # (cols, rows) 内角点
-        self.square_size_m  = square_size_m
-        self.image_size     = image_size     # (width, height)
-        self.num_images     = num_images
-        self.rng            = np.random.default_rng(seed)
+        if config is not None and settings is not None:
+            raise ValueError("Provide config or settings, not both")
+        self.settings = settings or CalibrationQualitySettings.from_config(config)
 
-        # 虚拟相机内参（左）
-        w, h = image_size
-        self.K_left = np.array([
-            [720.0,   0.0, w / 2],
-            [  0.0, 720.0, h / 2],
-            [  0.0,   0.0,   1.0],
-        ], dtype=np.float64)
+    def check(self, calib_result: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(calib_result, Mapping):
+            raise TypeError("calib_result must be a mapping")
 
-        # 右相机：平移 60mm 基线
-        self.K_right = self.K_left.copy()
-        self.baseline_m = 0.06  # 60mm
+        settings = self.settings
+        issues: list[str] = []
+        critical_issues: list[str] = []
+        rms = _finite_metric(calib_result, "rms_error", issues, critical_issues)
+        rms_left = _finite_metric(calib_result, "rms_left", issues, critical_issues)
+        rms_right = _finite_metric(calib_result, "rms_right", issues, critical_issues)
+        baseline = _finite_metric(calib_result, "baseline", issues, critical_issues)
 
-        self.dist_left  = np.zeros(5, dtype=np.float64)
-        self.dist_right = np.zeros(5, dtype=np.float64)
+        if rms is not None:
+            if rms > settings.rms_warn_px:
+                message = (
+                    f"Stereo RMS is too high: {rms:.3f}px "
+                    f"(maximum {settings.rms_warn_px:.3f}px)"
+                )
+                issues.append(message)
+                critical_issues.append(message)
+            elif rms > settings.rms_good_px:
+                issues.append(
+                    f"Stereo RMS is elevated: {rms:.3f}px "
+                    f"(recommended <= {settings.rms_good_px:.3f}px)"
+                )
 
-        # 棋盘格世界坐标 (内角点)
-        cols, rows = pattern_size
-        self._objp = np.zeros((cols * rows, 3), np.float32)
-        # 内角点对应的格子网格索引是 1 到 cols，1 到 rows
-        for r in range(rows):
-            for c in range(cols):
-                self._objp[r * cols + c] = [
-                    (c + 1) * square_size_m,
-                    (r + 1) * square_size_m,
-                    0.0
-                ]
+        if rms_left is not None and rms_right is not None:
+            difference = abs(rms_left - rms_right)
+            if difference > settings.rms_balance_max_delta_px:
+                issues.append(
+                    f"Left/right RMS imbalance is {difference:.3f}px "
+                    f"(maximum {settings.rms_balance_max_delta_px:.3f}px)"
+                )
 
-        # 用于绘制的所有网格顶点 (cols + 2) * (rows + 2)
-        self.grid_cols = cols + 2
-        self.grid_rows = rows + 2
-        self._draw_objp = np.zeros((self.grid_cols * self.grid_rows, 3), np.float32)
-        for r in range(self.grid_rows):
-            for c in range(self.grid_cols):
-                self._draw_objp[r * self.grid_cols + c] = [
-                    c * square_size_m,
-                    r * square_size_m,
-                    0.0
-                ]
+        q_value = calib_result.get("Q")
+        if q_value is None:
+            message = "Q matrix is missing"
+            issues.append(message)
+            critical_issues.append(message)
+        else:
+            try:
+                q_matrix = np.asarray(q_value, dtype=np.float64)
+            except (TypeError, ValueError, OverflowError):
+                q_matrix = np.empty((0, 0), dtype=np.float64)
+            if q_matrix.shape != (4, 4):
+                message = f"Q matrix must have shape (4, 4), got {q_matrix.shape}"
+                issues.append(message)
+                critical_issues.append(message)
+            elif not np.isfinite(q_matrix).all():
+                message = "Q matrix contains NaN or Inf"
+                issues.append(message)
+                critical_issues.append(message)
+            elif abs(float(q_matrix[3, 2])) <= settings.q_baseline_epsilon:
+                message = "Q matrix baseline term is too close to zero"
+                issues.append(message)
+                critical_issues.append(message)
 
-    def generate_pairs(self) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-        """生成 num_images 对左右目合成棋盘格图像。
+        for side in ("dist_coeffs_left", "dist_coeffs_right"):
+            distortion = calib_result.get(side)
+            if distortion is None:
+                message = f"{side} is missing"
+                issues.append(message)
+                critical_issues.append(message)
+                continue
+            try:
+                coefficients = np.asarray(distortion, dtype=np.float64).reshape(-1)
+            except (TypeError, ValueError, OverflowError):
+                coefficients = np.array([], dtype=np.float64)
+            if coefficients.size == 0:
+                message = f"{side} must contain numeric coefficients"
+                issues.append(message)
+                critical_issues.append(message)
+            elif not np.isfinite(coefficients).all():
+                message = f"{side} contains NaN or Inf"
+                issues.append(message)
+                critical_issues.append(message)
+            else:
+                try:
+                    relative_displacement = _distortion_relative_displacement(
+                        coefficients,
+                        settings.distortion_probe_radius_normalized,
+                    )
+                except (cv2.error, ValueError, TypeError) as exc:
+                    message = f"{side} cannot be evaluated: {exc}"
+                    issues.append(message)
+                    critical_issues.append(message)
+                else:
+                    if (
+                        relative_displacement
+                        > settings.distortion_relative_displacement_max
+                    ):
+                        issues.append(
+                            f"{side} changes points by "
+                            f"{relative_displacement:.1%} at normalized radius "
+                            f"{settings.distortion_probe_radius_normalized:.3f}"
+                        )
 
-        Returns:
-            (left_images, right_images): 各含 num_images 张灰度 numpy 数组
-        """
-        left_images:  List[np.ndarray] = []
-        right_images: List[np.ndarray] = []
+        if baseline is not None:
+            if baseline <= settings.baseline_min_m:
+                message = (
+                    f"Baseline {baseline:.6f}m is not greater than "
+                    f"{settings.baseline_min_m:.6f}m"
+                )
+                issues.append(message)
+                critical_issues.append(message)
+            elif baseline > settings.baseline_max_m:
+                issues.append(
+                    f"Baseline {baseline:.3f}m exceeds "
+                    f"{settings.baseline_max_m:.3f}m; verify units"
+                )
 
-        for _ in range(self.num_images):
-            # 随机棋盘格姿态
-            # 限制旋转角度以防畸变过大导致检测失败
-            rx = self.rng.uniform(-0.15, 0.15)
-            ry = self.rng.uniform(-0.15, 0.15)
-            rz = self.rng.uniform(-0.1, 0.1)
-            # 平移：X和Y轻微偏移，Z在0.8米到1.2米之间
-            tx = self.rng.uniform(-0.05, 0.05)
-            ty = self.rng.uniform(-0.05, 0.05)
-            tz = self.rng.uniform(0.8, 1.2)
-
-            rvec = np.array([rx, ry, rz], dtype=np.float64)
-            
-            # 将棋盘格中心化处理，使得旋转中心在棋盘中心
-            center_x = (self.grid_cols * self.square_size_m) / 2.0
-            center_y = (self.grid_rows * self.square_size_m) / 2.0
-            
-            tvec_left = np.array([tx - center_x, ty - center_y, tz], dtype=np.float64)
-            tvec_right = tvec_left + np.array([-self.baseline_m, 0.0, 0.0], dtype=np.float64)
-
-            img_left  = self._project_board(rvec, tvec_left,  self.K_left,  self.dist_left)
-            img_right = self._project_board(rvec, tvec_right, self.K_right, self.dist_right)
-
-            left_images.append(img_left)
-            right_images.append(img_right)
-
-        return left_images, right_images
-
-    def _project_board(
-        self,
-        rvec: np.ndarray,
-        tvec: np.ndarray,
-        K: np.ndarray,
-        dist: np.ndarray,
-    ) -> np.ndarray:
-        """将棋盘格投影到图像平面，生成灰度合成图像。"""
-        w, h = self.image_size
-        canvas = np.ones((h, w), dtype=np.uint8) * 255  # 纯白底色，提供边框
-
-        # 投影所有的网格点
-        pts_2d, _ = cv2.projectPoints(self._draw_objp, rvec, tvec, K, dist)
-        pts_2d = pts_2d.reshape(self.grid_rows, self.grid_cols, 2)
-
-        # 绘制棋盘格方格 (填充黑白色)
-        for r in range(self.grid_rows - 1):
-            for c in range(self.grid_cols - 1):
-                p0 = pts_2d[r, c]
-                p1 = pts_2d[r, c + 1]
-                p2 = pts_2d[r + 1, c]
-                p3 = pts_2d[r + 1, c + 1]
-
-                # 填充多边形 (r+c 为偶数填充黑色，奇数填充白色)
-                if (r + c) % 2 == 0:
-                    pts = np.array([p0, p1, p3, p2], dtype=np.float32)
-                    # 确保投影点在图像内外都可以画，CV2 会做裁剪
-                    cv2.fillConvexPoly(canvas, pts.astype(np.int32), 0)
-
-        return canvas
+        if critical_issues:
+            grade = "FAIL"
+        elif issues:
+            grade = "WARN"
+        elif rms is not None and rms <= settings.rms_excellent_px:
+            grade = "EXCELLENT"
+        else:
+            grade = "GOOD"
+        passed = grade in {"EXCELLENT", "GOOD"}
+        report = {
+            "grade": grade,
+            "rms": _rounded(rms),
+            "rms_left": _rounded(rms_left),
+            "rms_right": _rounded(rms_right),
+            "baseline_m": _rounded(baseline),
+            "issues": issues,
+            "critical_issue_count": len(critical_issues),
+            "passed": passed,
+        }
+        if passed:
+            logger.info(
+                "Calibration quality %s: RMS=%s px, baseline=%s m",
+                grade,
+                report["rms"],
+                report["baseline_m"],
+            )
+        else:
+            logger.warning(
+                "Calibration quality %s: %s issue(s)",
+                grade,
+                len(issues),
+            )
+        return report
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 3. 端到端冒烟测试（无需真实摄像头）
-# ─────────────────────────────────────────────────────────────────────────────
+def _failed_report(report: dict[str, Any], message: str) -> dict[str, Any]:
+    failed = dict(report)
+    failed["issues"] = [*report.get("issues", []), message]
+    failed["critical_issue_count"] = int(report.get("critical_issue_count", 0)) + 1
+    failed["grade"] = "FAIL"
+    failed["passed"] = False
+    return failed
+
+
+def _smoke_failure(
+    message: str,
+    *,
+    collected: int,
+    quality_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "success": False,
+        "quality_report": quality_report or {},
+        "num_pairs_used": collected,
+        "message": message,
+    }
+
 
 def run_calibration_smoke_test(
-    pattern_size: Tuple[int, int] = (9, 6),
-    num_images: int = 20,
-    image_size: Tuple[int, int] = (640, 480),
-) -> Dict:
-    """完整的端到端标定流程冒烟测试。
-
-    流程:
-      1. 合成棋盘格图像生成
-      2. 角点检测
-      3. 双目标定
-      4. 质量评估
-      5. 保存 + 读取参数验证
-
-    Returns:
-        {
-          'success': bool,
-          'quality_report': dict,
-          'num_pairs_used': int,
-          'message': str,
-        }
-    """
-    import tempfile
-    import os
+    pattern_size: tuple[int, int] | None = None,
+    num_images: int | None = None,
+    image_size: tuple[int, int] | None = None,
+    *,
+    config: Any = None,
+) -> dict[str, Any]:
+    """Run synthetic acquisition, calibration, quality, and persistence checks."""
     from yolov8.vision.camera_calibration import CameraCalibrator
 
-    logger.info("[冒烟测试] 启动标定流程冒烟测试 ...")
-
-    # Step 1: 生成合成图像对
-    gen = SyntheticChessboardGenerator(
+    synthetic_settings = SyntheticCalibrationSettings.from_config(config)
+    generator = SyntheticChessboardGenerator(
         pattern_size=pattern_size,
         num_images=num_images,
         image_size=image_size,
+        settings=synthetic_settings,
     )
-    left_imgs, right_imgs = gen.generate_pairs()
-
-    # Step 2: 角点检测 + 收集标定数据
-    calibrator = CameraCalibrator(pattern_size=pattern_size, square_size=gen.square_size_m)
+    left_images, right_images = generator.generate_pairs()
+    calibrator = CameraCalibrator(
+        pattern_size=generator.pattern_size,
+        square_size=generator.square_size_m,
+    )
     collected = 0
-    for l_img, r_img in zip(left_imgs, right_imgs):
-        # 合成图为灰度，转为 BGR 以兼容 CameraCalibrator
-        l_bgr = cv2.cvtColor(l_img, cv2.COLOR_GRAY2BGR)
-        r_bgr = cv2.cvtColor(r_img, cv2.COLOR_GRAY2BGR)
-        if calibrator.add_calibration_image(l_bgr, r_bgr):
-            collected += 1
-
-    if collected < 10:
-        return {
-            "success": False,
-            "quality_report": {},
-            "num_pairs_used": collected,
-            "message": f"有效标定图像对不足（收集到 {collected} 对，至少需要 10 对）",
-        }
-
-    # Step 3: 执行双目标定
     try:
-        calib_result = calibrator.calibrate_stereo(image_size=image_size)
+        for left_image, right_image in zip(left_images, right_images, strict=True):
+            left_bgr = cv2.cvtColor(left_image, cv2.COLOR_GRAY2BGR)
+            right_bgr = cv2.cvtColor(right_image, cv2.COLOR_GRAY2BGR)
+            if calibrator.add_calibration_image(left_bgr, right_bgr):
+                collected += 1
     except Exception as exc:
-        return {
-            "success": False,
-            "quality_report": {},
-            "num_pairs_used": collected,
-            "message": f"标定过程抛出异常: {exc}",
-        }
-
-    # Step 4: 质量评估
-    checker = CalibrationQualityChecker()
-    quality_report = checker.check(calib_result)
-
-    # Step 5: 保存 + 读取验证
-    with tempfile.TemporaryDirectory() as tmpdir:
-        save_path = os.path.join(tmpdir, "test_calib")
-        calibrator.save_calibration(save_path)
-        loaded = CameraCalibrator.load_calibration(save_path + ".npz")
-        # 验证 Q 矩阵读取一致性
-        q_ok = loaded.get("Q") is not None and np.allclose(
-            calib_result["Q"], loaded["Q"], atol=1e-8
+        return _smoke_failure(
+            f"Calibration image collection failed: {exc}",
+            collected=collected,
         )
 
-    if not q_ok:
-        quality_report["issues"].append("Q 矩阵保存/读取不一致，存在数据丢失风险")
-        quality_report["passed"] = False
+    if collected < synthetic_settings.minimum_pairs:
+        return _smoke_failure(
+            f"Only {collected} valid pair(s); "
+            f"{synthetic_settings.minimum_pairs} required",
+            collected=collected,
+        )
 
-    success = quality_report["passed"]
-    msg = (
-        f"标定冒烟测试 {'通过' if success else '失败'} — "
-        f"等级={quality_report['grade']} RMS={quality_report['rms']}px "
-        f"使用图像对={collected}/{num_images}"
+    try:
+        calibration = calibrator.calibrate_stereo(
+            image_size=generator.image_size,
+        )
+    except Exception as exc:
+        return _smoke_failure(
+            f"Stereo calibration failed: {exc}",
+            collected=collected,
+        )
+
+    quality_report = CalibrationQualityChecker(config).check(calibration)
+    try:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            save_path = Path(temporary_directory) / "test_calibration"
+            calibrator.save_calibration(str(save_path))
+            loaded = CameraCalibrator.load_calibration(f"{save_path}.npz")
+            original_q = calibration.get("Q")
+            loaded_q = loaded.get("Q")
+            q_matches = (
+                original_q is not None
+                and loaded_q is not None
+                and np.asarray(original_q).shape == (4, 4)
+                and np.asarray(loaded_q).shape == (4, 4)
+                and np.allclose(
+                    original_q,
+                    loaded_q,
+                    atol=synthetic_settings.persistence_atol,
+                )
+            )
+    except Exception as exc:
+        quality_report = _failed_report(
+            quality_report,
+            f"Calibration persistence failed: {exc}",
+        )
+    else:
+        if not q_matches:
+            quality_report = _failed_report(
+                quality_report,
+                "Q matrix changed during calibration persistence",
+            )
+
+    success = bool(quality_report["passed"])
+    message = (
+        f"Synthetic calibration {'passed' if success else 'failed'}: "
+        f"grade={quality_report['grade']}, RMS={quality_report['rms']}px, "
+        f"pairs={collected}/{generator.num_images}"
     )
-    logger.info(f"[冒烟测试] {msg}")
-
+    logger.info(message)
     return {
         "success": success,
         "quality_report": quality_report,
         "num_pairs_used": collected,
-        "message": msg,
+        "message": message,
     }
+
+
+__all__ = [
+    "CalibrationQualityChecker",
+    "SyntheticChessboardGenerator",
+    "run_calibration_smoke_test",
+]

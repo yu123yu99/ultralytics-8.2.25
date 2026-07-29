@@ -136,3 +136,42 @@ def test_notification_hub_page_test_send_handles_save_failure(qtbot, monkeypatch
     assert page._btn_test.isEnabled() is True
     assert "disk locked" in page._status_lbl.text()
     assert page._status_lbl.objectName() == "StatusErrorLabel"
+
+
+def test_notification_hub_page_displays_live_dispatcher_state(qtbot, monkeypatch):
+    from yolov8.core.notification_hub import NotificationHub
+
+    page = notification_hub_page_module.NotificationHubPage()
+    qtbot.addWidget(page)
+
+    class _Hub:
+        @staticmethod
+        def get_delivery_stats():
+            return {
+                "pending_tasks": 3,
+                "active_tasks": 1,
+                "queued_tasks": 2,
+                "completed_tasks": 7,
+                "failed_tasks": 1,
+                "rejected_tasks": 2,
+                "last_error": "",
+                "closed": False,
+            }
+
+    monkeypatch.setattr(NotificationHub, "existing_instance", lambda: _Hub())
+
+    page._refresh_runtime_status()
+
+    assert "处理中 1" in page._runtime_status_lbl.text()
+    assert "等待 2" in page._runtime_status_lbl.text()
+    assert "失败 1" in page._runtime_status_lbl.text()
+    assert page._runtime_status_lbl.objectName() == "StatusWarningLabel"
+
+
+def test_notification_test_thread_keeps_page_config(qtbot):
+    page = notification_hub_page_module.NotificationHubPage()
+    qtbot.addWidget(page)
+
+    thread = notification_hub_page_module._TestSendThread(page._config, page)
+
+    assert thread._config is page._config

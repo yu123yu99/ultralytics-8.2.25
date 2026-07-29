@@ -79,7 +79,16 @@ def _refresh_repair_panel(self) -> None:
         self._repair_frame.setVisible(has_issue)
         self._refresh_repair_actions()
         if has_issue:
-            self._repair_hint.setText("发现配置路径不存在，可选择本地文件写回 config.yaml。")
+            issue = self._selected_config_path_issue()
+            if issue and issue.dotted_key == "vision.depth.model_path":
+                self._repair_hint.setText(
+                    "MiDaS 深度模型是可选能力，不影响目标检测、训练和评估。"
+                    "可选择已有权重，或一键下载并安装。"
+                )
+            else:
+                self._repair_hint.setText(
+                    "发现配置路径不存在，可选择本地文件写回 config.yaml。"
+                )
         else:
             self._repair_hint.setText("未发现需要修复的配置路径。")
 
@@ -93,8 +102,15 @@ def _refresh_repair_actions(self) -> None:
         self._repair_open_dir_btn.setEnabled(has_issue)
         self._repair_ignore_btn.setEnabled(has_issue)
         if hasattr(self, "_repair_install_depth_btn"):
+            thread = self._depth_install_thread
+            try:
+                is_installing = thread is not None and thread.isRunning()
+            except RuntimeError:
+                is_installing = False
             self._repair_install_depth_btn.setEnabled(
-                has_issue and issue.dotted_key == "vision.depth.model_path"
+                has_issue
+                and issue.dotted_key == "vision.depth.model_path"
+                and not is_installing
             )
 
 
@@ -214,7 +230,12 @@ def _on_ignore_config_path(self) -> None:
 
 
 def _on_install_depth_model(self) -> None:
-        if self._depth_install_thread and self._depth_install_thread.isRunning():
+        thread = self._depth_install_thread
+        try:
+            is_running = thread is not None and thread.isRunning()
+        except RuntimeError:
+            is_running = False
+        if is_running:
             _show_repair_warning(self, "深度模型正在安装，请稍候")
             return
 
@@ -224,18 +245,20 @@ def _on_install_depth_model(self) -> None:
             return
 
         self._repair_install_depth_btn.setEnabled(False)
-        self._repair_install_depth_btn.setText("正在安装...")
+        self._repair_install_depth_btn.setText("正在安装 MiDaS...")
 
+        thread = None
         try:
-            self._depth_install_thread = _project_health_facade()._DepthModelInstallThread(
+            thread = _project_health_facade()._DepthModelInstallThread(
                 self._project_root,
                 issue.resolved_path,
                 self,
             )
-            self._depth_install_thread.install_done.connect(self._on_depth_model_installed)
-            self._depth_install_thread.install_failed.connect(self._on_depth_model_install_failed)
-            self._depth_install_thread.finished.connect(self._on_depth_model_install_finished)
-            self._depth_install_thread.start()
+            self._depth_install_thread = thread
+            thread.install_done.connect(self._on_depth_model_installed)
+            thread.install_failed.connect(self._on_depth_model_install_failed)
+            thread.finished.connect(self._on_depth_model_install_finished)
+            thread.start()
         except Exception as exc:
             logger.exception("深度模型安装任务启动失败")
             self._on_depth_model_install_finished()
@@ -245,22 +268,28 @@ def _on_install_depth_model(self) -> None:
 def _on_depth_model_installed(self, result) -> None:
         if result.success:
             _project_health_facade().ToastNotification.show_message(result.message, level="OK")
-            self._refresh_health(show_toast=False)
+            self._start_health_refresh(show_toast=False)
         else:
             _set_status_label(self, result.message, "StatusErrorLabel")
+            self._detail_text.setPlainText(result.message)
             _project_health_facade().ToastNotification.show_message(result.message, level="ERROR")
 
 
 def _on_depth_model_install_failed(self, message: str) -> None:
         error_message = f"深度模型安装失败: {message}"
         _set_status_label(self, error_message, "StatusErrorLabel")
+        self._detail_text.setPlainText(error_message)
         _project_health_facade().ToastNotification.show_message(error_message, level="ERROR")
 
 
 def _on_depth_model_install_finished(self) -> None:
-        self._repair_install_depth_btn.setText("下载/安装深度模型")
+        thread = self._depth_install_thread
         self._depth_install_thread = None
+        self._repair_install_depth_btn.setText("安装 MiDaS（可选）")
         self._refresh_repair_actions()
+        delete_later = getattr(thread, "deleteLater", None)
+        if callable(delete_later):
+            delete_later()
 
 
 def _root_path(self) -> Path:

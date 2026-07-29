@@ -80,7 +80,7 @@ class Detect(nn.Module):
         m = self  # self.model[-1]  # Detect() module
         # cf = torch.bincount(torch.tensor(np.concatenate(dataset.labels, 0)[:, 0]).long(), minlength=nc) + 1
         # ncf = math.log(0.6 / (m.nc - 0.999999)) if cf is None else torch.log(cf / cf.sum())  # nominal class frequency
-        for a, b, s in zip(m.cv2, m.cv3, m.stride):  # from
+        for a, b, s in zip(m.cv2, m.cv3, m.stride, strict=True):  # from
             a[-1].bias.data[:] = 1.0  # box
             b[-1].bias.data[: m.nc] = math.log(5 / m.nc / (640 / s) ** 2)  # cls (.01 objects, 80 classes, 640 img)
 
@@ -274,7 +274,7 @@ class RTDETRDecoder(nn.Module):
         ndl=6,  # num decoder layers
         d_ffn=1024,  # dim of feedforward
         dropout=0.0,
-        act=nn.ReLU(),
+        act=None,
         eval_idx=-1,
         # Training args
         nd=100,  # num denoising
@@ -466,7 +466,11 @@ class RTDETRDecoder(nn.Module):
         constant_(self.enc_score_head.bias, bias_cls)
         constant_(self.enc_bbox_head.layers[-1].weight, 0.0)
         constant_(self.enc_bbox_head.layers[-1].bias, 0.0)
-        for cls_, reg_ in zip(self.dec_score_head, self.dec_bbox_head):
+        for cls_, reg_ in zip(
+            self.dec_score_head,
+            self.dec_bbox_head,
+            strict=True,
+        ):
             # linear_init(cls_)
             constant_(cls_.bias, bias_cls)
             constant_(reg_.layers[-1].weight, 0.0)

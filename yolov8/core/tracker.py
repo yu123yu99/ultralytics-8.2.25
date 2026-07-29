@@ -5,15 +5,14 @@
 提供视频中目标跟踪功能，为每个检测到的目标分配唯一ID并跟踪其轨迹
 """
 
-import os
 import sys
 from pathlib import Path
 from typing import Optional, Any, Dict, List
 
 # ✅ 统一初始化通用模块
 from yolov8.utils.common_init import init_common_modules
-from yolov8.utils.unified_error_handler import error_handler, UnifiedErrorHandler, ErrorCategory
-from yolov8.utils.common.file import validate_model_path, ensure_file_exists
+from yolov8.utils.unified_error_handler import error_handler, UnifiedErrorHandler
+from yolov8.utils.common.file import validate_model_path
 from yolov8.utils.yolo_family_adapter import build_capability_hint, load_yolo_family_model
 
 # ✅ 统一初始化通用模块
@@ -72,13 +71,13 @@ def track_video(
     try:
         validate_model_path(model_path)
     except FileNotFoundError:
-        logger.info(f"模型文件不存在，尝试自动下载...")
+        logger.info("模型文件不存在，尝试自动下载...")
         try:
             from yolov8.utils.model_loader import ModelLoader
 
             loader = ModelLoader(config)
             loader.load_for_inference(model_path)
-            logger.info(f"✓ 模型已自动下载")
+            logger.info("✓ 模型已自动下载")
         except Exception as e:
             logger.error(f"自动下载模型失败: {e}")
             raise
@@ -121,7 +120,7 @@ def track_video(
             verbose=False,
         )
         _tracking_stats["successful_tracks"] += 1
-    except Exception as e:
+    except Exception:
         _tracking_stats["failed_tracks"] += 1
         raise
 

@@ -92,7 +92,7 @@ class _HudOverlay(QWidget):
         corners = [(margin, margin), (w - margin, margin),
                    (w - margin, h - margin), (margin, h - margin)]
         dirs    = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
-        for (cx, cy), (dx, dy) in zip(corners, dirs):
+        for (cx, cy), (dx, dy) in zip(corners, dirs, strict=True):
             painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
             painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
 

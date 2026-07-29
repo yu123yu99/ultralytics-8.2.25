@@ -6,22 +6,42 @@
 包含：应用标题、模型选择下拉框、摄像头/文件选择按钮、
       推理启停按钮、置信度快速滑块。
 """
+
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
-from PySide6.QtCore    import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QSlider, QSizePolicy, QSpacerItem, QFileDialog, QStyle, QLayout
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QComboBox,
+    QSlider,
+    QSizePolicy,
+    QSpacerItem,
+    QFileDialog,
+    QStyle,
+    QLayout,
 )
 
 from yolov8.config.config_utils import GUIConfigManager
-from yolov8.gui.widgets.control_bar_layout import ControlBarLayoutSettings, ControlBarMode
+from yolov8.gui.widgets.control_bar_layout import (
+    ControlBarLayoutSettings,
+    ControlBarMode,
+)
 from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.utils.common.env_config import get_config_manager
-from yolov8.utils.model_artifacts import resolve_available_model_path, to_unified_relative_path
+from yolov8.utils.model_artifacts import (
+    resolve_available_model_path,
+    to_unified_relative_path,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 class _CamScanThread(QThread):
@@ -29,6 +49,7 @@ class _CamScanThread(QThread):
     后台摄像头扫描线程（继承 QThread，直接重写 run()）。
     扫描完成后发射 scan_done 信号，Qt 自动跨线程排队到主线程处理。
     """
+
     scan_done = Signal(list)  # [(label, cam_id), ...]
 
     def __init__(self, max_scan: int, parent=None) -> None:
@@ -39,6 +60,7 @@ class _CamScanThread(QThread):
     def run(self) -> None:
         import cv2
         import os
+
         results = []
         try:
             devnull_fd = os.open(os.devnull, os.O_WRONLY)
@@ -56,8 +78,8 @@ class _CamScanThread(QThread):
                 os.dup2(saved_stderr, 2)
                 os.close(saved_stderr)
                 os.close(devnull_fd)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.debug("Camera scan output cleanup failed: %s", exc)
         self.scan_done.emit(results)
 
 
@@ -72,11 +94,11 @@ class ControlBar(QFrame):
         model_changed (str):          选择的模型路径变化。
     """
 
-    start_requested  = Signal(object)
-    stop_requested   = Signal()
-    conf_changed     = Signal(float)
-    model_changed    = Signal(str)
-    record_requested = Signal()   # 开始/停止录制
+    start_requested = Signal(object)
+    stop_requested = Signal()
+    conf_changed = Signal(float)
+    model_changed = Signal(str)
+    record_requested = Signal()  # 开始/停止录制
 
     # 摄像头自动扫描的最大检测数（2 视频足够，筆记本最多前后置摄像头）
     _MAX_CAM_SCAN = 2
@@ -84,11 +106,13 @@ class ControlBar(QFrame):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("ControlBar")
-        self._config    = GUIConfigManager()
-        self._layout_settings = ControlBarLayoutSettings.from_config(get_config_manager())
+        self._config = GUIConfigManager()
+        self._layout_settings = ControlBarLayoutSettings.from_config(
+            get_config_manager()
+        )
         self._layout_mode: ControlBarMode | None = None
         self._responsive_ready = False
-        self._running   = False
+        self._running = False
         self._recording = False
         self._model_switching = False
         self._model_switching_label = ""
@@ -119,13 +143,17 @@ class ControlBar(QFrame):
         self._set_run_state("待机", "idle")
         layout.addWidget(self._run_state_chip)
 
-        layout.addSpacerItem(QSpacerItem(20, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum))
+        layout.addSpacerItem(
+            QSpacerItem(20, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        )
 
         # 模型选择下拉框
         self._model_combo = QComboBox()
         self._model_combo.setFixedWidth(180)
         self._model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._model_combo.setToolTip("当前推理模型，从 yolov8/weights 统一模型目录自动扫描")
+        self._model_combo.setToolTip(
+            "当前推理模型，从 yolov8/weights 统一模型目录自动扫描"
+        )
         self._populate_model_combo()
         self._model_combo.currentTextChanged.connect(self.model_changed.emit)
         self._model_combo.currentIndexChanged.connect(self._update_model_tooltip)
@@ -148,7 +176,9 @@ class ControlBar(QFrame):
         self._btn_refresh_cam = QPushButton("刷新")
         self._btn_refresh_cam.setObjectName("BtnRefreshCam")
         apply_action_button_metrics(self._btn_refresh_cam, fixed_width=60)
-        self._btn_refresh_cam.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self._btn_refresh_cam.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
+        )
         self._btn_refresh_cam.setAccessibleName("刷新摄像头")
         self._btn_refresh_cam.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_refresh_cam.setToolTip("重新扫描可用摄像头（热插拔摄像头后点击刷新）")
@@ -158,10 +188,14 @@ class ControlBar(QFrame):
         # 打开文件按钮
         self._btn_open_file = QPushButton("打开文件")
         self._btn_open_file.setObjectName("BtnSecondary")
-        self._btn_open_file.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
+        self._btn_open_file.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
+        )
         self._btn_open_file.setAccessibleName("打开推理文件")
         self._btn_open_file.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_open_file.setToolTip("打开视频、图片文件用于推理 (支持 mp4/avi/mov/jpg/png 等)")
+        self._btn_open_file.setToolTip(
+            "打开视频、图片文件用于推理 (支持 mp4/avi/mov/jpg/png 等)"
+        )
         self._btn_open_file.clicked.connect(self.open_media_file)
         layout.addWidget(self._btn_open_file)
 
@@ -229,8 +263,19 @@ class ControlBar(QFrame):
         self._btn_start.setFixedWidth(metrics.start_button_width_px)
 
         confidence = self._conf_slider.value()
-        self._conf_label.setText(f"置信度: {confidence}%" if is_wide else f"{confidence}%")
-        self._btn_refresh_cam.setText(("扫描中" if not self._btn_refresh_cam.isEnabled() else "刷新") if is_wide else "")
+        confidence_text = (
+            f"置信度: {confidence}%"
+            if is_wide
+            else f"阈值 {confidence}%"
+            if mode == "compact"
+            else f"{confidence}%"
+        )
+        self._conf_label.setText(confidence_text)
+        self._btn_refresh_cam.setText(
+            ("扫描中" if not self._btn_refresh_cam.isEnabled() else "刷新")
+            if is_wide
+            else ""
+        )
         self._btn_open_file.setText("打开文件" if is_wide else "")
         self._btn_rec.setText("停止录制" if self._recording else "录制")
 
@@ -255,7 +300,11 @@ class ControlBar(QFrame):
     def set_model_switching(self, active: bool, model_path: str | None = None) -> None:
         self._model_switching = bool(active)
         if self._model_switching:
-            model_text = str(model_path or self._model_combo.currentData() or self._model_combo.currentText())
+            model_text = str(
+                model_path
+                or self._model_combo.currentData()
+                or self._model_combo.currentText()
+            )
             self._model_switching_label = Path(model_text).name or model_text
         else:
             self._model_switching_label = ""
@@ -267,7 +316,9 @@ class ControlBar(QFrame):
         from yolov8.utils.common.path import get_path_helper
 
         path_helper = get_path_helper()
-        default_model = resolve_available_model_path(self._config, project_root=path_helper.project_root)
+        default_model = resolve_available_model_path(
+            self._config, project_root=path_helper.project_root
+        )
         default_name = Path(default_model).name
         prev_text = self._model_combo.currentText() or default_name
         prev_data = self._model_combo.currentData() or default_model
@@ -287,7 +338,10 @@ class ControlBar(QFrame):
         if weights_dir.is_dir():
             for pt in sorted(weights_dir.glob("*.pt")):
                 if pt.name not in seen:
-                    self._model_combo.addItem(pt.name, userData=to_unified_relative_path(pt, path_helper.project_root))
+                    self._model_combo.addItem(
+                        pt.name,
+                        userData=to_unified_relative_path(pt, path_helper.project_root),
+                    )
                     seen.add(pt.name)
 
         # 优先恢复指定模型路径，其次恢复之前的选择
@@ -297,7 +351,9 @@ class ControlBar(QFrame):
                 idx = row
                 break
         if idx < 0:
-            idx = self._model_combo.findText(Path(str(target_model_path)).name or prev_text)
+            idx = self._model_combo.findText(
+                Path(str(target_model_path)).name or prev_text
+            )
         if idx < 0:
             idx = self._model_combo.findText(prev_text)
         if idx >= 0:
@@ -308,13 +364,15 @@ class ControlBar(QFrame):
     def _update_model_tooltip(self, *_) -> None:
         """根据当前选中项的 userData（完整路径）更新 Tooltip。"""
         if self._model_switching:
-            label = self._model_switching_label or Path(str(self._model_combo.currentData() or "")).name
+            label = (
+                self._model_switching_label
+                or Path(str(self._model_combo.currentData() or "")).name
+            )
             self._model_combo.setToolTip(f"正在切换推理模型: {label}")
             return
         full_path = self._model_combo.currentData() or ""
         self._model_combo.setToolTip(
-            f"当前模型: {full_path}\n"
-            f"来源: yolov8/weights 统一模型目录"
+            f"当前模型: {full_path}\n来源: yolov8/weights 统一模型目录"
         )
 
     def _scan_cameras(self) -> None:
@@ -338,7 +396,6 @@ class ControlBar(QFrame):
             self._btn_refresh_cam.setEnabled(False)
             self._btn_refresh_cam.setText("扫描中")
             self._apply_responsive_layout(self.width(), force=True)
-
 
     def _on_cam_scan_done(self, results: list) -> None:
         """扫描完毕后在主线程更新 ComboBox，并恢复刷新按鈕状态。"""
@@ -406,8 +463,10 @@ class ControlBar(QFrame):
 
     def _on_open_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择视频/图片文件", "",
-            "媒体文件 (*.mp4 *.avi *.mov *.mkv *.jpg *.jpeg *.png *.bmp)"
+            self,
+            "选择视频/图片文件",
+            "",
+            "媒体文件 (*.mp4 *.avi *.mov *.mkv *.jpg *.jpeg *.png *.bmp)",
         )
         if path:
             self.set_source(path)

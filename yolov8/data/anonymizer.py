@@ -10,6 +10,7 @@ import cv2
 import logging
 import math
 from pathlib import Path
+from collections.abc import Callable
 from typing import List, Optional
 
 from yolov8.utils.data.image_extensions import iter_image_files
@@ -116,7 +117,13 @@ class DataAnonymizer:
             return True
         return False
 
-    def batch_process(self, dir_path: str, model, conf=0.5):
+    def batch_process(
+        self,
+        dir_path: str,
+        model,
+        conf=0.5,
+        should_cancel: Callable[[], bool] | None = None,
+    ):
         """批量对目录下的所有图片进行敏感信息审计并脱敏"""
         p = Path(dir_path)
         if not p.exists() or not p.is_dir():
@@ -130,12 +137,16 @@ class DataAnonymizer:
         failed = 0
 
         for f in files:
+            if should_cancel is not None and should_cancel():
+                break
             try:
                 results = model(str(f), conf=conf, verbose=False)
             except Exception as exc:
                 failed += 1
                 logger.warning("[Anonymizer] Model inference failed for %s: %s", f, exc)
                 continue
+            if should_cancel is not None and should_cancel():
+                break
             if not results:
                 continue
             

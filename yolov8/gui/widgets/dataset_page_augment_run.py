@@ -16,6 +16,9 @@ def _augment_tabs_facade():
 
 def _on_augment_run(self) -> None:
     if self._thread and self._thread.isRunning():
+        _augment_tabs_facade()._show_dataset_augment_toast(
+            "已有数据集任务正在运行", "WARN"
+        )
         return
 
     img_dir = getattr(self, "_a_img_path", "")
@@ -34,6 +37,7 @@ def _on_augment_run(self) -> None:
     self._a_prog.setValue(0)
     self._a_btn.setEnabled(False)
     self._a_btn.setText("增强中...")
+    self._a_cancel_btn.setEnabled(True)
     self._thread = _augment_tabs_facade()._AugmentThread(
         img_dir,
         lbl_dir,
@@ -42,9 +46,16 @@ def _on_augment_run(self) -> None:
         self._a_copy_orig.isChecked(),
         ops,
         parent=self,
+        task_type=str(self._a_task_type_combo.currentData() or "detect"),
+        overwrite=self._a_overwrite.isChecked(),
     )
     self._thread.log_msg.connect(self._a_log.append)
     self._thread.progress.connect(self._a_prog.setValue)
+    self._thread.cancelled.connect(
+        lambda message: _augment_tabs_facade()._show_dataset_augment_toast(
+            message, "WARN"
+        )
+    )
     self._thread.result_ready.connect(
         lambda result: (
             self._a_preset_status.setText(
@@ -69,6 +80,15 @@ def _on_augment_run(self) -> None:
         lambda: (
             self._a_btn.setEnabled(True),
             self._a_btn.setText("开始增强"),
+            self._a_cancel_btn.setEnabled(False),
         )
     )
     self._thread.start()
+
+
+def _on_augment_cancel(self) -> None:
+    if not self._thread or not self._thread.isRunning():
+        return
+    self._thread.requestInterruption()
+    self._a_cancel_btn.setEnabled(False)
+    _augment_tabs_facade()._show_dataset_augment_toast("正在取消数据增强...", "INFO")

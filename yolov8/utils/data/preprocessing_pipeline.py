@@ -1,293 +1,509 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-预处理管道模块
-支持自定义预处理步骤，配置化管道，预处理结果缓存
-"""
+"""Configurable and cache-aware image preprocessing pipeline."""
 
-import cv2
-import numpy as np
-import logging
-from typing import Dict, List, Optional, Callable, Any, Tuple
-from pathlib import Path
-from dataclasses import dataclass
+from __future__ import annotations
+
+import copy
 import json
-import hashlib
-import pickle
+import logging
+import marshal
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+from uuid import uuid4
+
+import numpy as np
+
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
+from yolov8.utils.common.hashing import create_hasher
+from yolov8.utils.data.preprocessing_cache import PreprocessingCache
+from yolov8.utils.data.preprocessing_operations import (
+    BuiltinPreprocessingOperations,
+)
+from yolov8.utils.data.preprocessing_pipeline_config import (
+    PreprocessingPipelineSettings,
+)
 
 
-@dataclass
+@dataclass(slots=True)
 class PreprocessingStep:
-    """预处理步骤"""
+    """One named preprocessing operation and its immutable-at-run parameters."""
 
     name: str
-    func: Callable
-    params: Dict[str, Any]
+    func: Callable[..., np.ndarray]
+    params: dict[str, Any]
     enabled: bool = True
 
 
 class PreprocessingPipeline:
-    """
-    预处理管道
-    支持自定义预处理步骤的配置和执行
-    """
+    """Execute validated image steps with atomic, bounded result caching."""
 
     def __init__(
         self,
-        config: Optional[Dict[str, Any]] = None,
+        config: Optional[dict[str, Any]] = None,
         enable_cache: bool = True,
         cache_dir: Optional[str] = None,
         logger: Optional[logging.Logger] = None,
-    ):
-        """
-        初始化预处理管道
-
-        Args:
-            config: 管道配置字典
-            enable_cache: 是否启用缓存
-            cache_dir: 缓存目录
-            logger: 日志记录器
-        """
-        self.logger = logger or logging.getLogger(__name__)
+        config_manager: Any = None,
+        settings: PreprocessingPipelineSettings | None = None,
+    ) -> None:
+        if settings is not None and config_manager is not None:
+            raise ValueError("settings and config_manager cannot be provided together")
+        if not isinstance(enable_cache, bool):
+            raise TypeError("enable_cache must be a boolean")
+        self.logger = logger if logger is not None else logging.getLogger(__name__)
         self.enable_cache = enable_cache
+        self.settings = settings or PreprocessingPipelineSettings.from_config(
+            config_manager
+        )
+        self._retry_settings = load_filesystem_retry_settings(config_manager)
+        self._lock = threading.RLock()
+        self.steps: list[PreprocessingStep] = []
+        self._operations = BuiltinPreprocessingOperations(self.settings)
 
-        if cache_dir:
-            self.cache_dir = Path(cache_dir)
-        else:
-            try:
-                from yolov8.utils.path import get_path_helper
-                self.cache_dir = get_path_helper().base_dir / "temp/preprocessing_cache"
-            except ImportError:
-                self.cache_dir = Path("temp/preprocessing_cache")
+        self.cache_dir = self._resolve_cache_directory(cache_dir)
+        self._cache = PreprocessingCache(
+            self.cache_dir,
+            enable_cache,
+            self.settings,
+            self._retry_settings,
+            self.logger,
+        )
+        self._cache_write_lock = self._cache.lock
 
-        if self.enable_cache:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-
-        # 预处理步骤列表
-        self.steps: List[PreprocessingStep] = []
-
-        # ✅ 新增：处理统计
         self._process_count = 0
-        self._cache_hits = 0
-        self._cache_misses = 0
+        self._successful_processes = 0
+        self._failed_processes = 0
         self._total_processing_time = 0.0
 
-        # 加载配置
-        if config:
+        if config is not None:
             self.load_config(config)
 
-    def add_step(self, name: str, func: Callable, params: Optional[Dict[str, Any]] = None, enabled: bool = True):
-        """
-        添加预处理步骤
+    def _resolve_cache_directory(self, cache_dir: str | None) -> Path:
+        configured = self.settings.cache_directory if cache_dir is None else cache_dir
+        if not isinstance(configured, str) or not configured.strip():
+            raise ValueError("cache_dir must be a non-empty path")
+        if any(character in configured for character in ("\x00", "\r", "\n")):
+            raise ValueError("cache_dir contains unsafe control characters")
+        path = Path(configured).expanduser()
+        if path.is_absolute():
+            return path
+        try:
+            from yolov8.utils.path import get_path_helper
 
-        Args:
-            name: 步骤名称
-            func: 处理函数
-            params: 参数字典
-            enabled: 是否启用
-        """
-        step = PreprocessingStep(name=name, func=func, params=params or {}, enabled=enabled)
-        self.steps.append(step)
-        self.logger.debug(f"添加预处理步骤: {name}")
+            return get_path_helper().base_dir / path
+        except (ImportError, RuntimeError, AttributeError):
+            self.logger.debug(
+                "路径管理器不可用，使用当前工作目录解析预处理缓存",
+                exc_info=True,
+            )
+            return Path.cwd() / path
 
-    def remove_step(self, name: str):
-        """移除预处理步骤"""
-        self.steps = [s for s in self.steps if s.name != name]
-        self.logger.debug(f"移除预处理步骤: {name}")
+    def add_step(
+        self,
+        name: str,
+        func: Callable[..., np.ndarray],
+        params: Optional[Mapping[str, Any]] = None,
+        enabled: bool = True,
+    ) -> None:
+        step = self._validated_step(name, func, params, enabled)
+        with self._lock:
+            if any(existing.name == step.name for existing in self.steps):
+                raise ValueError(f"duplicate preprocessing step name: {step.name}")
+            if len(self.steps) >= self.settings.max_steps:
+                raise ValueError(
+                    f"preprocessing pipeline exceeds {self.settings.max_steps} steps"
+                )
+            self.steps.append(step)
+        self.logger.debug("添加预处理步骤: %s", step.name)
 
-    def enable_step(self, name: str, enabled: bool = True):
-        """启用/禁用预处理步骤"""
-        for step in self.steps:
-            if step.name == name:
-                step.enabled = enabled
-                self.logger.debug(f"{'启用' if enabled else '禁用'}预处理步骤: {name}")
-                return
-        self.logger.warning(f"预处理步骤不存在: {name}")
+    def _validated_step(
+        self,
+        name: Any,
+        func: Any,
+        params: Mapping[str, Any] | None,
+        enabled: Any,
+    ) -> PreprocessingStep:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("step name must be a non-empty string")
+        if not callable(func):
+            raise TypeError("step func must be callable")
+        if params is not None and not isinstance(params, Mapping):
+            raise TypeError("step params must be a mapping")
+        if not isinstance(enabled, bool):
+            raise TypeError("step enabled must be a boolean")
+        copied_params = copy.deepcopy(dict(params or {}))
+        self._stable_json(copied_params)
+        return PreprocessingStep(name.strip(), func, copied_params, enabled)
 
-    def _get_cache_key(self, image_path: str) -> str:
-        """生成缓存键"""
-        # 使用图像路径和管道配置生成唯一键
-        config_str = json.dumps(
-            [{"name": s.name, "params": s.params, "enabled": s.enabled} for s in self.steps], sort_keys=True
+    def remove_step(self, name: str) -> bool:
+        with self._lock:
+            names = list(map(lambda step: step.name, self.steps))
+            if name not in names:
+                self.logger.warning("预处理步骤不存在: %s", name)
+                return False
+            del self.steps[names.index(name)]
+        self.logger.debug("移除预处理步骤: %s", name)
+        return True
+
+    def enable_step(self, name: str, enabled: bool = True) -> bool:
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a boolean")
+        with self._lock:
+            names = list(map(lambda step: step.name, self.steps))
+            if name not in names:
+                self.logger.warning("预处理步骤不存在: %s", name)
+                return False
+            self.steps[names.index(name)].enabled = enabled
+        self.logger.debug(
+            "%s预处理步骤: %s",
+            "启用" if enabled else "禁用",
+            name,
+        )
+        return True
+
+    def _snapshot_steps(self) -> list[PreprocessingStep]:
+        with self._lock:
+            snapshot: list[PreprocessingStep] = []
+            for step in self.steps:
+                snapshot.append(
+                    PreprocessingStep(
+                    step.name,
+                    step.func,
+                    copy.deepcopy(step.params),
+                    step.enabled,
+                )
+                )
+            return snapshot
+
+    def _get_cache_key(
+        self,
+        image_path: str,
+        image: Optional[np.ndarray] = None,
+    ) -> str:
+        if not isinstance(image_path, str) or not image_path:
+            raise ValueError("image_path must be a non-empty string")
+        pipeline = []
+        callable_payloads: list[bytes] = []
+        for step in self._snapshot_steps():
+            pipeline.append(
+                {
+                    "name": step.name,
+                    "function": self._callable_name(step.func),
+                    "params": step.params,
+                    "enabled": step.enabled,
+                }
+            )
+            callable_payloads.append(self._callable_payload(step.func))
+        descriptor: dict[str, Any] = {
+            "image_path": image_path,
+            "pipeline": pipeline,
+        }
+        if image is not None:
+            self._validate_image(image)
+            descriptor["shape"] = list(image.shape)
+            descriptor["dtype"] = str(image.dtype)
+        hasher = create_hasher()
+        hasher.update(self._stable_json(descriptor).encode("utf-8"))
+        for payload in callable_payloads:
+            hasher.update(payload)
+        if image is not None:
+            hasher.update(np.ascontiguousarray(image).tobytes(order="C"))
+        return hasher.hexdigest()
+
+    @staticmethod
+    def _callable_name(func: Callable[..., Any]) -> str:
+        target = getattr(func, "__func__", func)
+        return (
+            f"{getattr(target, '__module__', '')}."
+            f"{getattr(target, '__qualname__', type(target).__qualname__)}"
         )
 
-        key_str = f"{image_path}_{config_str}"
-        return hashlib.md5(key_str.encode()).hexdigest()
+    def _callable_payload(self, func: Callable[..., Any]) -> bytes:
+        target = getattr(func, "__func__", func)
+        code = getattr(target, "__code__", None)
+        closure = getattr(target, "__closure__", None) or ()
+        metadata = {
+            "defaults": getattr(target, "__defaults__", None),
+            "keyword_defaults": getattr(target, "__kwdefaults__", None),
+            "closure": [cell.cell_contents for cell in closure],
+            "cache_fingerprint": getattr(func, "cache_fingerprint", None),
+        }
+        code_payload = marshal.dumps(code) if code is not None else b""
+        return code_payload + self._stable_json(metadata).encode("utf-8")
+
+    @staticmethod
+    def _stable_json(value: Any) -> str:
+        try:
+            return json.dumps(
+                value,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("preprocessing parameters must be finite JSON data") from exc
 
     def _load_from_cache(self, cache_key: str) -> Optional[np.ndarray]:
-        """从缓存加载"""
+        return self._cache.get(cache_key)
+
+    def _save_to_cache(self, cache_key: str, image: np.ndarray) -> bool:
+        return self._cache.save(cache_key, image)
+
+    def _save_to_cache_locked(self, cache_key: str, image: np.ndarray) -> bool:
         if not self.enable_cache:
-            return None
+            return False
+        with self._cache.lock:
+            return self._cache._save_locked(cache_key, image)
 
-        cache_file = self.cache_dir / f"{cache_key}.npy"
-        if cache_file.exists():
-            try:
-                return np.load(str(cache_file), allow_pickle=False)
-            except Exception as e:
-                self.logger.warning(f"加载缓存失败: {e}")
-        return None
+    def process(
+        self,
+        image: np.ndarray,
+        image_path: Optional[str] = None,
+        use_cache: bool = True,
+    ) -> np.ndarray:
+        self._validate_image(image)
+        if not isinstance(use_cache, bool):
+            raise TypeError("use_cache must be a boolean")
+        if image_path is not None and (
+            not isinstance(image_path, str) or not image_path
+        ):
+            raise ValueError("image_path must be a non-empty string when provided")
 
-    def _save_to_cache(self, cache_key: str, image: np.ndarray):
-        """保存到缓存 (加入防并发崩溃与损坏写入保护)"""
-        if not self.enable_cache:
-            return
-
-        cache_file = self.cache_dir / f"{cache_key}.npy"
-        temp_file = self.cache_dir / f"{cache_key}_tmp.npy"
-        
+        started = time.perf_counter()
         try:
-            # 🚀 提升：原子化写入防并发写入一半中止导致数据永久毁坏
-            np.save(str(temp_file), image)
-            temp_file.replace(cache_file)
-        except Exception as e:
-            self.logger.warning(f"保存缓存失败: {e}")
-            if temp_file.exists():
-                try: temp_file.unlink()
-                except Exception: pass
+            cache_key: str | None = None
+            cache_requested = self.enable_cache and use_cache and image_path is not None
+            if cache_requested:
+                cache_key = self._get_cache_key(image_path, image)
+                cached_image = self._load_from_cache(cache_key)
+                if cached_image is not None:
+                    self.logger.debug("从缓存加载: %s", image_path)
+                    self._record_process(True, time.perf_counter() - started)
+                    return cached_image
 
-    def process(self, image: np.ndarray, image_path: Optional[str] = None, use_cache: bool = True) -> np.ndarray:
-        """
-        处理图像
+            result = image.copy()
+            for step in self._snapshot_steps():
+                if not step.enabled:
+                    continue
+                try:
+                    result = step.func(result, **step.params)
+                    self._validate_image(result, label=f"step {step.name} output")
+                except Exception:
+                    self.logger.exception("预处理步骤 %s 执行失败", step.name)
+                    raise
 
-        Args:
-            image: 输入图像
-            image_path: 图像路径（用于缓存）
-            use_cache: 是否使用缓存
+            if cache_key is not None:
+                self._save_to_cache(cache_key, result)
+        except Exception:
+            self._record_process(False, time.perf_counter() - started)
+            raise
 
-        Returns:
-            处理后的图像
-        """
-        import time
-
-        start_time = time.time()
-
-        # 检查缓存
-        if use_cache and image_path:
-            cache_key = self._get_cache_key(image_path)
-            cached_image = self._load_from_cache(cache_key)
-            if cached_image is not None:
-                self.logger.debug(f"从缓存加载: {image_path}")
-                self._cache_hits += 1
-                self._process_count += 1
-                return cached_image
-            self._cache_misses += 1
-
-        # 执行预处理步骤
-        result = image.copy()
-        for step in self.steps:
-            if not step.enabled:
-                continue
-
-            try:
-                result = step.func(result, **step.params)
-            except Exception as e:
-                self.logger.error(f"预处理步骤 {step.name} 执行失败: {e}")
-                raise
-
-        # 保存到缓存
-        if use_cache and image_path:
-            cache_key = self._get_cache_key(image_path)
-            self._save_to_cache(cache_key, result)
-
-        # 更新统计
-        self._process_count += 1
-        self._total_processing_time += time.time() - start_time
-
+        self._record_process(True, time.perf_counter() - started)
         return result
 
-    def load_config(self, config: Dict[str, Any]):
-        """
-        从配置加载管道
+    @staticmethod
+    def _validate_image(image: Any, label: str = "image") -> None:
+        if not isinstance(image, np.ndarray):
+            raise TypeError(f"{label} must be a numpy array")
+        if image.size == 0:
+            raise ValueError(f"{label} must not be empty")
+        if image.ndim not in {2, 3}:
+            raise ValueError(f"{label} must have 2 or 3 dimensions")
+        if not (
+            np.issubdtype(image.dtype, np.integer)
+            or np.issubdtype(image.dtype, np.floating)
+        ):
+            raise TypeError(f"{label} has unsupported dtype: {image.dtype}")
+        if np.issubdtype(image.dtype, np.floating) and not np.isfinite(image).all():
+            raise ValueError(f"{label} contains NaN or infinity")
 
-        Args:
-            config: 配置字典
-        """
-        self.steps.clear()
+    def _record_process(self, success: bool, elapsed: float) -> None:
+        with self._lock:
+            self._process_count += 1
+            self._successful_processes += int(success)
+            self._failed_processes += int(not success)
+            self._total_processing_time += elapsed
 
-        # 注册内置预处理函数
-        builtin_funcs = self._get_builtin_functions()
+    def load_config(
+        self,
+        config: Mapping[str, Any],
+        function_registry: Mapping[str, Callable[..., np.ndarray]] | None = None,
+    ) -> None:
+        if not isinstance(config, Mapping):
+            raise TypeError("config must be a mapping")
+        raw_steps = config.get("steps", [])
+        if isinstance(raw_steps, (str, bytes)) or not isinstance(raw_steps, Sequence):
+            raise TypeError("config steps must be a sequence")
+        registry = self._get_builtin_functions()
+        if function_registry is not None:
+            if not isinstance(function_registry, Mapping):
+                raise TypeError("function_registry must be a mapping")
+            for name, func in function_registry.items():
+                if not isinstance(name, str) or not name or not callable(func):
+                    raise ValueError("function_registry entries must be named callables")
+                registry[name] = func
 
-        for step_config in config.get("steps", []):
+        loaded: list[PreprocessingStep] = []
+        names: set[str] = set()
+        for index, step_config in enumerate(raw_steps):
+            if not isinstance(step_config, Mapping):
+                raise TypeError(f"step {index} configuration must be a mapping")
+            if "name" not in step_config:
+                raise ValueError(f"step {index} is missing name")
             name = step_config["name"]
             func_name = step_config.get("func", name)
-            params = step_config.get("params", {})
-            enabled = step_config.get("enabled", True)
-
-            # 获取处理函数
-            if func_name in builtin_funcs:
-                func = builtin_funcs[func_name]
-            else:
-                self.logger.warning(f"未知的预处理函数: {func_name}，跳过")
+            if not isinstance(func_name, str) or not func_name:
+                raise ValueError(f"step {index} func must be a non-empty string")
+            func = registry.get(func_name)
+            if func is None:
+                self.logger.warning("未知的预处理函数: %s，跳过", func_name)
                 continue
+            step = self._validated_step(
+                name,
+                func,
+                step_config.get("params", {}),
+                step_config.get("enabled", True),
+            )
+            if step.name in names:
+                raise ValueError(f"duplicate preprocessing step name: {step.name}")
+            names.add(step.name)
+            loaded.append(step)
+        if len(loaded) > self.settings.max_steps:
+            raise ValueError(
+                f"preprocessing pipeline exceeds {self.settings.max_steps} steps"
+            )
+        with self._lock:
+            self.steps = loaded
+        self.logger.info("从配置加载了 %d 个预处理步骤", len(loaded))
 
-            self.add_step(name, func, params, enabled)
+    def load_config_file(
+        self,
+        config_path: str | Path,
+        function_registry: Mapping[str, Callable[..., np.ndarray]] | None = None,
+    ) -> None:
+        path = Path(config_path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"failed to load preprocessing config: {path}: {exc}") from exc
+        self.load_config(data, function_registry=function_registry)
 
-        self.logger.info(f"从配置加载了 {len(self.steps)} 个预处理步骤")
-
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        获取预处理统计信息（增强版：新增功能）
-
-        Returns:
-            统计字典
-        """
-        stats = {
-            "total_processes": self._process_count,
-            "cache_hits": self._cache_hits,
-            "cache_misses": self._cache_misses,
-            "total_processing_time": self._total_processing_time,
-            "average_processing_time": (
-                self._total_processing_time / self._process_count if self._process_count > 0 else 0.0
-            ),
-            "cache_hit_rate": (
-                self._cache_hits / (self._cache_hits + self._cache_misses)
-                if (self._cache_hits + self._cache_misses) > 0
-                else 0.0
-            ),
-            "steps_count": len(self.steps),
-            "enabled_steps": sum(1 for s in self.steps if s.enabled),
+    def save_config(self, config_path: str | Path) -> None:
+        builtins = {
+            self._callable_identity(func): name
+            for name, func in self._get_builtin_functions().items()
         }
-        return stats
+        config = {"steps": []}
+        for step in self._snapshot_steps():
+            identity = self._callable_identity(step.func)
+            function_name = builtins.get(identity)
+            if function_name is None:
+                function_name = getattr(
+                    getattr(step.func, "__func__", step.func),
+                    "__name__",
+                    self._callable_name(step.func),
+                )
+            config["steps"].append(
+                {
+                    "name": step.name,
+                    "func": function_name,
+                    "params": step.params,
+                    "enabled": step.enabled,
+                }
+            )
+        payload = json.dumps(
+            config,
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
 
-    def __enter__(self):
-        """上下文管理器入口（增强版：新增功能）"""
-        return self
+        target = Path(config_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+        try:
+            retry_filesystem_access_error(
+                lambda: temporary.write_text(payload, encoding="utf-8"),
+                self._retry_settings,
+            )
+            retry_filesystem_access_error(
+                lambda: temporary.replace(target),
+                self._retry_settings,
+            )
+        finally:
+            if temporary.exists():
+                try:
+                    retry_filesystem_access_error(
+                        temporary.unlink,
+                        self._retry_settings,
+                    )
+                except OSError:
+                    self.logger.warning(
+                        "清理预处理配置临时文件失败: %s",
+                        temporary,
+                        exc_info=True,
+                    )
+        self.logger.info("配置已保存到: %s", config_path)
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """上下文管理器出口（增强版：新增功能）"""
-        if self.logger:
-            self.logger.info("预处理管道退出。")
-        return False
+    @staticmethod
+    def _callable_identity(func: Callable[..., Any]) -> Any:
+        return getattr(func, "__func__", func)
 
-    def reset_statistics(self):
-        """重置统计信息（增强版：新增功能）"""
-        self._process_count = 0
-        self._cache_hits = 0
-        self._cache_misses = 0
-        self._total_processing_time = 0.0
+    def get_statistics(self) -> dict[str, Any]:
+        cache_stats = self._cache.get_statistics()
+        with self._lock:
+            total = self._process_count
+            enabled_steps = sum(1 for step in self.steps if step.enabled)
+            statistics = {
+                "total_processes": total,
+                "successful_processes": self._successful_processes,
+                "failed_processes": self._failed_processes,
+                "total_processing_time": self._total_processing_time,
+                "average_processing_time": (
+                    self._total_processing_time / total if total else 0.0
+                ),
+                "steps_count": len(self.steps),
+                "enabled_steps": enabled_steps,
+            }
+        statistics.update(cache_stats)
+        attempts = cache_stats["cache_hits"] + cache_stats["cache_misses"]
+        statistics["cache_hit_rate"] = (
+            cache_stats["cache_hits"] / attempts if attempts else 0.0
+        )
+        return statistics
+
+    def reset_statistics(self) -> None:
+        with self._lock:
+            self._process_count = 0
+            self._successful_processes = 0
+            self._failed_processes = 0
+            self._total_processing_time = 0.0
+        self._cache.reset_statistics()
         self.logger.info("预处理管道统计信息已重置。")
 
-    def save_config(self, config_path: str):
-        """保存配置到文件"""
-        config = {
-            "steps": [
-                {
-                    "name": s.name,
-                    "func": s.func.__name__ if hasattr(s.func, "__name__") else str(s.func),
-                    "params": s.params,
-                    "enabled": s.enabled,
-                }
-                for s in self.steps
-            ]
-        }
+    def clear_cache(self) -> int:
+        return self._cache.clear()
 
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
+    def prune_cache(self) -> int:
+        return self._cache.prune()
 
-        self.logger.info(f"配置已保存到: {config_path}")
+    def __enter__(self) -> "PreprocessingPipeline":
+        return self
 
-    def _get_builtin_functions(self) -> Dict[str, Callable]:
-        """获取内置预处理函数"""
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        self.logger.info("预处理管道退出。")
+        return False
+
+    def _get_builtin_functions(self) -> dict[str, Callable[..., np.ndarray]]:
         return {
             "resize": self._resize,
             "normalize": self._normalize,
@@ -301,97 +517,59 @@ class PreprocessingPipeline:
             "rotate": self._rotate,
         }
 
-    # 内置预处理函数
-    @staticmethod
-    def _resize(image: np.ndarray, width: int = 640, height: int = 640, **kwargs) -> np.ndarray:
-        """调整大小"""
-        return cv2.resize(image, (width, height))
+    def _resize(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.resize(image, **kwargs)
 
-    @staticmethod
-    def _normalize(image: np.ndarray, mean: List[float] = None, std: List[float] = None, **kwargs) -> np.ndarray:
-        """归一化"""
-        if mean is None:
-            mean = [0.485, 0.456, 0.406]
-        if std is None:
-            std = [0.229, 0.224, 0.225]
+    def _normalize(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.normalize(image, **kwargs)
 
-        image = image.astype(np.float32) / 255.0
-        image = (image - np.array(mean)) / np.array(std)
-        return (image * 255).astype(np.uint8)
+    def _grayscale(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.grayscale(image, **kwargs)
 
-    @staticmethod
-    def _grayscale(image: np.ndarray, **kwargs) -> np.ndarray:
-        """转灰度"""
-        if len(image.shape) == 3:
-            return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        return image
+    def _blur(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.blur(image, **kwargs)
 
-    @staticmethod
-    def _blur(image: np.ndarray, kernel_size: int = 5, **kwargs) -> np.ndarray:
-        """模糊"""
-        return cv2.GaussianBlur(image, (kernel_size, kernel_size), 0)
+    def _sharpen(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.sharpen(image, **kwargs)
 
-    @staticmethod
-    def _sharpen(image: np.ndarray, **kwargs) -> np.ndarray:
-        """锐化"""
-        kernel = np.array([[-1, -1, -1], [-1, 9, -1], [-1, -1, -1]])
-        return cv2.filter2D(image, -1, kernel)
+    def _adjust_brightness(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.adjust_brightness(image, **kwargs)
 
-    @staticmethod
-    def _adjust_brightness(image: np.ndarray, factor: float = 1.0, **kwargs) -> np.ndarray:
-        """调整亮度"""
-        return cv2.convertScaleAbs(image, alpha=1, beta=int((factor - 1.0) * 100))
+    def _adjust_contrast(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.adjust_contrast(image, **kwargs)
 
-    @staticmethod
-    def _adjust_contrast(image: np.ndarray, factor: float = 1.0, **kwargs) -> np.ndarray:
-        """调整对比度"""
-        return cv2.convertScaleAbs(image, alpha=factor, beta=0)
+    def _crop(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.crop(image, **kwargs)
 
-    @staticmethod
-    def _crop(image: np.ndarray, x: int = 0, y: int = 0, width: int = None, height: int = None, **kwargs) -> np.ndarray:
-        """裁剪"""
-        h, w = image.shape[:2]
-        if width is None:
-            width = w - x
-        if height is None:
-            height = h - y
-        return image[y : y + height, x : x + width]
+    def _flip(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.flip(image, **kwargs)
 
-    @staticmethod
-    def _flip(image: np.ndarray, direction: str = "horizontal", **kwargs) -> np.ndarray:
-        """翻转"""
-        if direction == "horizontal":
-            return cv2.flip(image, 1)
-        elif direction == "vertical":
-            return cv2.flip(image, 0)
-        else:
-            return cv2.flip(image, -1)
-
-    @staticmethod
-    def _rotate(image: np.ndarray, angle: float = 90, **kwargs) -> np.ndarray:
-        """旋转"""
-        h, w = image.shape[:2]
-        center = (w // 2, h // 2)
-        matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
-        return cv2.warpAffine(image, matrix, (w, h))
+    def _rotate(self, image: np.ndarray, **kwargs: Any) -> np.ndarray:
+        return self._operations.rotate(image, **kwargs)
 
 
 def create_preprocessing_pipeline(
-    config: Optional[Dict[str, Any]] = None,
+    config: Optional[dict[str, Any]] = None,
     enable_cache: bool = True,
     cache_dir: Optional[str] = None,
     logger: Optional[logging.Logger] = None,
+    config_manager: Any = None,
+    settings: PreprocessingPipelineSettings | None = None,
 ) -> PreprocessingPipeline:
-    """
-    创建预处理管道实例
+    """Create a configured preprocessing pipeline."""
+    return PreprocessingPipeline(
+        config=config,
+        enable_cache=enable_cache,
+        cache_dir=cache_dir,
+        logger=logger,
+        config_manager=config_manager,
+        settings=settings,
+    )
 
-    Args:
-        config: 管道配置
-        enable_cache: 是否启用缓存
-        cache_dir: 缓存目录
-        logger: 日志记录器
 
-    Returns:
-        PreprocessingPipeline实例
-    """
-    return PreprocessingPipeline(config, enable_cache, cache_dir, logger)
+__all__ = [
+    "PreprocessingPipeline",
+    "PreprocessingPipelineSettings",
+    "PreprocessingStep",
+    "create_preprocessing_pipeline",
+]

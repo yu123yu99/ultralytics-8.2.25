@@ -5,7 +5,7 @@
 实现基于视觉语义的人类意图推断与情感审计。
 """
 
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any
 from yolov8.utils.common.event_bus import event_bus
 
 class AffectiveComputingEngine:

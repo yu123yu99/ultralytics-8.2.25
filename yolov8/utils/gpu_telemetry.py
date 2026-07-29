@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import os
 import shutil
 import subprocess
 from typing import Any, Iterable, Sequence
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -50,8 +54,8 @@ def _sample_nvml(
                 pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
             )
             highest_temp = temperature if highest_temp is None else max(highest_temp, temperature)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("NVML temperature query failed for GPU %s: %s", index, exc)
         try:
             memory = pynvml.nvmlDeviceGetMemoryInfo(handle)
             used = int(memory.used)
@@ -61,8 +65,8 @@ def _sample_nvml(
                 candidate = (used_pct, used, free, total, int(index))
                 if highest_memory is None or candidate[0] > highest_memory[0]:
                     highest_memory = candidate
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("NVML memory query failed for GPU %s: %s", index, exc)
 
     if highest_temp is None and highest_memory is None:
         return None
@@ -130,7 +134,7 @@ def _sample_nvidia_smi(
     ]
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - executable resolved with shutil.which
             command,
             capture_output=True,
             text=True,

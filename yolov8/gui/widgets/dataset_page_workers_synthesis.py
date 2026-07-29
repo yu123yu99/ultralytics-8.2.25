@@ -4,7 +4,14 @@
 
 from __future__ import annotations
 
-from yolov8.gui.widgets.dataset_page_workers_common import *  # noqa: F403
+from yolov8.gui.widgets.dataset_page_workers_common import (
+    Path,
+    QThread,
+    Signal,
+    logger,
+    shutil,
+    tempfile,
+)
 from yolov8.gui.widgets.gui_defaults import get_gui_default
 
 
@@ -146,8 +153,8 @@ class _ClusterThread(QThread):
                     if (index + 1) % 20 == 0:
                         self.progress.emit(int((index + 1) / len(imgs) * 75))
             return np.array(features) if features else None
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.info("ResNet feature extraction unavailable; using color histograms: %s", exc)
 
         try:
             import cv2
@@ -210,21 +217,26 @@ class _PoissonThread(QThread):
 
             clone_flag = cv2.MIXED_CLONE if self._use_mixed else cv2.NORMAL_CLONE
             processed = 0
+            failed = 0
             self.log_msg.emit(f"开始 Poisson 融合，共 {len(sources)} 张，输出到 {out_base}")
 
             for image_path in sources:
                 try:
                     src_image = cv2.imread(str(image_path))
                     if src_image is None:
+                        failed += 1
+                        logger.warning("Poisson source image is unreadable: %s", image_path)
                         continue
                     height, width = src_image.shape[:2]
 
-                    bg_path = random.choice(bg_files)
+                    bg_path = random.choice(bg_files)  # noqa: S311 - synthesis sampling
                     background = cv2.imread(bg_path)
                     if background is None:
+                        failed += 1
+                        logger.warning("Poisson background image is unreadable: %s", bg_path)
                         continue
                     if self._aug_bg:
-                        angle = random.uniform(-15, 15)
+                        angle = random.uniform(-15, 15)  # noqa: S311 - augmentation angle
                         matrix = cv2.getRotationMatrix2D((background.shape[1] // 2, background.shape[0] // 2), angle, 1.0)
                         background = cv2.warpAffine(background, matrix, (background.shape[1], background.shape[0]))
                     background = cv2.resize(background, (width, height))
@@ -259,7 +271,9 @@ class _PoissonThread(QThread):
                     except cv2.error:
                         fused = src_image
 
-                    cv2.imwrite(str(out_base / "images" / image_path.name), fused)
+                    output_path = out_base / "images" / image_path.name
+                    if not cv2.imwrite(str(output_path), fused):
+                        raise OSError(f"Failed to write fused image: {output_path}")
                     for label_path in (
                         image_path.parent.parent / "labels" / f"{image_path.stem}.txt",
                         image_path.parent / f"{image_path.stem}.txt",
@@ -273,9 +287,16 @@ class _PoissonThread(QThread):
                     self.progress.emit(int(processed / len(sources) * 100))
                     if processed % 50 == 0:
                         self.log_msg.emit(f"Poisson 进度: {processed}/{len(sources)}")
-                except Exception:
+                except Exception as exc:
+                    failed += 1
+                    logger.warning("Poisson synthesis skipped %s: %s", image_path, exc)
                     continue
 
+            if processed == 0:
+                self.error_occurred.emit(f"Poisson synthesis produced no images ({failed} failed)")
+                return
+            if failed:
+                self.log_msg.emit(f"Poisson synthesis skipped {failed} images")
             self.log_msg.emit(f"Poisson 融合完成，共处理 {processed} 张")
             self.finished_ok.emit(processed)
         except Exception as exc:
@@ -344,7 +365,8 @@ class _BlendThread(QThread):
                     return {idx: name for idx, name in enumerate(names)}
                 if isinstance(names, dict):
                     return {int(key): value for key, value in names.items()}
-            except Exception:
+            except Exception as exc:
+                logger.warning("Ignoring invalid dataset YAML %s: %s", yaml_file, exc)
                 continue
         return {}
 
@@ -411,7 +433,7 @@ class _BlendThread(QThread):
             names_b = self._parse_names(self._dir_b)
             merged_names = dict(names_a)
             next_id = max(merged_names.keys(), default=-1) + 1
-            for _, name in names_b.items():
+            for name in names_b.values():
                 if name in merged_names.values():
                     continue
                 merged_names[next_id] = name

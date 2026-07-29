@@ -71,7 +71,7 @@ def register_attention_to_layers(
 ) -> None:
     """
     通用的注意力机制注册函数
-    
+
     Args:
         model: YOLO 模型实例
         attention_block_class: 注意力块类（如 SEBlock, CBAMBlock 等）
@@ -81,7 +81,7 @@ def register_attention_to_layers(
         logger: 日志记录器
     """
     logger = _ensure_logger(logger)
-    
+
     layers = _get_backbone_layers(model)
     if layers is None:
         logger.debug(f"{attention_name} 注意力：未能从模型中解析 backbone 层，已跳过")
@@ -92,13 +92,17 @@ def register_attention_to_layers(
 
     for idx in candidate_indices:
         if idx < 0 or idx >= len(layers):
-            logger.debug(f"{attention_name} 注意力：层索引 {idx} 超出范围（总层数: {len(layers)}），已跳过")
+            logger.debug(
+                f"{attention_name} 注意力：层索引 {idx} 超出范围（总层数: {len(layers)}），已跳过"
+            )
             continue
 
         block = layers[idx]
         channels = _infer_out_channels(block)
         if not channels:
-            logger.debug(f"{attention_name} 注意力：无法推断层索引 {idx} 的通道数，已跳过")
+            logger.debug(
+                f"{attention_name} 注意力：无法推断层索引 {idx} 的通道数，已跳过"
+            )
             continue
 
         # 避免重复注册
@@ -130,7 +134,9 @@ def register_attention_to_layers(
             attribute_name=attr_name,
         )
 
-        logger.debug(f"{attention_name} 注意力：已在 backbone 层索引 {idx} 挂载（channels={channels}）")
+        logger.debug(
+            f"{attention_name} 注意力：已在 backbone 层索引 {idx} 挂载（channels={channels}）"
+        )
 
     used_indices = [idx for idx in candidate_indices if 0 <= idx < len(layers)]
     if used_indices:

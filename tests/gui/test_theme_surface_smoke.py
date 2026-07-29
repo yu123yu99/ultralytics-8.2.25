@@ -60,6 +60,62 @@ def _show_dataset_tab(page: DatasetPage, tab_id: str, qapp) -> None:
     qapp.processEvents()
 
 
+def test_dataset_tab_root_follows_dark_theme(qtbot, qapp):
+    previous_stylesheet = qapp.styleSheet()
+    qapp.setStyleSheet(load_stylesheet("command_center"))
+    page = None
+    try:
+        page = DatasetPage()
+        qtbot.addWidget(page)
+        page.resize(900, 600)
+        page.show()
+        qapp.processEvents()
+
+        tab_page = page._dataset_tabs.currentWidget()
+        assert tab_page.property("datasetTabPage") is True
+        assert _dark_pixel_ratio(tab_page) > 0.8
+    finally:
+        if page is not None:
+            page.close()
+            qapp.processEvents()
+        qapp.setStyleSheet(previous_stylesheet)
+
+
+def test_scroll_wrapped_page_roots_follow_dark_theme(qtbot, qapp):
+    previous_stylesheet = qapp.styleSheet()
+    qapp.setStyleSheet(load_stylesheet("command_center"))
+    top_level_scroll = QScrollArea()
+    top_level_scroll.setObjectName("TopLevelPageScrollArea")
+    top_level_scroll.setWidgetResizable(True)
+    top_level_page = QWidget()
+    top_level_page.setProperty("topLevelPage", True)
+    top_level_page.setMinimumSize(620, 340)
+    top_level_scroll.setWidget(top_level_page)
+    center_scroll = QScrollArea()
+    center_scroll.setObjectName("CenterTabScrollArea")
+    center_scroll.setWidgetResizable(True)
+    center_page = QWidget()
+    center_page.setProperty("centerTabPage", True)
+    center_page.setMinimumSize(620, 340)
+    center_scroll.setWidget(center_page)
+    try:
+        for scroll in (top_level_scroll, center_scroll):
+            qtbot.addWidget(scroll)
+            scroll.resize(640, 360)
+            scroll.show()
+        qapp.processEvents()
+
+        assert _dark_pixel_ratio(top_level_scroll.viewport()) > 0.9
+        assert _dark_pixel_ratio(top_level_page) > 0.9
+        assert _dark_pixel_ratio(center_scroll.viewport()) > 0.9
+        assert _dark_pixel_ratio(center_page) > 0.9
+    finally:
+        top_level_scroll.close()
+        center_scroll.close()
+        qapp.processEvents()
+        qapp.setStyleSheet(previous_stylesheet)
+
+
 @pytest.mark.parametrize(
     ("page_type", "surface_name"),
     [
@@ -460,7 +516,30 @@ def test_attention_controls_follow_light_theme(qtbot, qapp):
 
         checkbox_color = page._checkboxes["se"].palette().color(QPalette.ColorRole.WindowText)
         assert _dark_pixel_ratio(page._layer_edit) < 0.08
+        assert page._modules_scroll.objectName() == "AttentionModulesScroll"
+        assert page._modules_surface.objectName() == "AttentionModulesSurface"
+        assert _dark_pixel_ratio(page._modules_scroll.viewport()) < 0.08
         assert checkbox_color.value() < 150
+    finally:
+        if page is not None:
+            page.close()
+            qapp.processEvents()
+        qapp.setStyleSheet(previous_stylesheet)
+
+
+def test_attention_module_surface_follows_dark_theme(qtbot, qapp):
+    previous_stylesheet = qapp.styleSheet()
+    qapp.setStyleSheet(load_stylesheet("command_center"))
+    page = None
+    try:
+        page = AttentionPage()
+        qtbot.addWidget(page)
+        page.resize(1000, 760)
+        page.show()
+        qapp.processEvents()
+
+        assert _dark_pixel_ratio(page._modules_scroll.viewport()) > 0.9
+        assert _dark_pixel_ratio(page._modules_surface) > 0.9
     finally:
         if page is not None:
             page.close()
@@ -793,7 +872,7 @@ def test_dataset_advanced_and_traffic_labels_follow_light_theme(qtbot, qapp):
         _show_dataset_tab(page, "traffic_intersection", qapp)
         source_name = page._traffic_sources_grid.itemAtPosition(1, 1).widget()
         assert source_name.objectName() == "FormLabel"
-        assert source_name.palette().color(QPalette.ColorRole.WindowText).name() == "#9ca3af"
+        assert source_name.palette().color(QPalette.ColorRole.WindowText).name() == "#4b5563"
     finally:
         if page is not None:
             page.close()

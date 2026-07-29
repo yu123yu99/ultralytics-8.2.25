@@ -25,8 +25,8 @@ class GestureEngine(QThread):
             try:
                 from yolov8.utils.common.env_config import get_config_manager
                 cfg = get_config_manager()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("[GestureEngine] Failed to load global configuration: %s", exc)
         self.cfg = cfg
         self._enabled = False
 

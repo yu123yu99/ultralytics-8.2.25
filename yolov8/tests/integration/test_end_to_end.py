@@ -8,7 +8,7 @@
 import unittest
 import sys
 from pathlib import Path
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock
 import torch
 import numpy as np
 

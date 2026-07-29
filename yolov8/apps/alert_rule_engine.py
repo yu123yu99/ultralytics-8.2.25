@@ -541,7 +541,7 @@ class AlertRuleEngine:
 
     def _do_webhook(self, rule: AlertRule) -> None:
         """向 Webhook URL 发送 POST 请求。"""
-        import urllib.request
+        from yolov8.utils.common.http_utils import build_http_request, open_http_url
         url = rule.webhook_url
         if not url:
             return
@@ -550,12 +550,15 @@ class AlertRuleEngine:
             "rule_name": rule.name,
             "ts": time.time(),
         }).encode()
-        req = urllib.request.Request(url, data=payload,
-                                     headers={"Content-Type": "application/json"})
+        req = build_http_request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
         timeout = float(self._get_cfg("alert.webhook_timeout_sec", 3.0))
         def _post():
             try:
-                urllib.request.urlopen(req, timeout=timeout)
+                open_http_url(req, timeout=timeout)
             except Exception as exc:
                 logger.debug(f"[AlertEngine] Webhook 请求失败: {exc}")
         threading.Thread(target=_post, daemon=True).start()
@@ -627,8 +630,8 @@ class AlertRuleEngine:
             try:
                 from yolov8.utils.config import get_config
                 cfg = get_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to load alert-rule configuration: %s", exc)
         if cfg is None:
             return default
         try:

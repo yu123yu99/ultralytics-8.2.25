@@ -6,7 +6,7 @@
 """
 
 import time
-from typing import Dict, List, Any, Optional, Set
+from typing import Dict, Any
 from yolov8.utils.common.event_bus import event_bus
 
 class LogicalShield:

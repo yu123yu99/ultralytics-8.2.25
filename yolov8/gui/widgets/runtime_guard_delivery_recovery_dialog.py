@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Mapping
 
 from PySide6.QtCore import Qt, Signal
@@ -80,21 +79,31 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
         header.addWidget(self._backup_count_label)
         self._refresh_button = QPushButton("刷新备份")
         self._refresh_button.setObjectName("BtnSecondary")
-        self._refresh_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self._refresh_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload)
+        )
         self._refresh_button.clicked.connect(self._refresh_backups)
         header.addWidget(self._refresh_button)
         root.addLayout(header)
 
         self._backup_table = QTableWidget(0, 7)
         self._backup_table.setObjectName("RuntimeGuardRecoveryTable")
-        self._backup_table.setHorizontalHeaderLabels(["创建时间", "类型", "投递记录", "大小", "Schema", "完整性", "校验和"])
-        self._backup_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._backup_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._backup_table.setHorizontalHeaderLabels(
+            ["创建时间", "类型", "投递记录", "大小", "Schema", "完整性", "校验和"]
+        )
+        self._backup_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self._backup_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
         self._backup_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._backup_table.setAlternatingRowColors(True)
         self._backup_table.verticalHeader().setVisible(False)
         self._backup_table.verticalHeader().setDefaultSectionSize(28)
-        self._backup_table.setMinimumHeight(get_gui_int_default("runtime_guard.delivery_recovery_table_min_height"))
+        self._backup_table.setMinimumHeight(
+            get_gui_int_default("runtime_guard.delivery_recovery_table_min_height")
+        )
         table_header = self._backup_table.horizontalHeader()
         table_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, 7):
@@ -105,14 +114,22 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
         self._backup_table.itemSelectionChanged.connect(self._on_selection_changed)
         self._audit_table = QTableWidget(0, 7)
         self._audit_table.setObjectName("RuntimeGuardRecoveryAuditTable")
-        self._audit_table.setHorizontalHeaderLabels(["完成时间", "操作人", "结果", "记录变化", "备份", "耗时", "错误"])
-        self._audit_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._audit_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._audit_table.setHorizontalHeaderLabels(
+            ["完成时间", "操作人", "结果", "记录变化", "备份", "耗时", "错误"]
+        )
+        self._audit_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self._audit_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
         self._audit_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._audit_table.setAlternatingRowColors(True)
         self._audit_table.verticalHeader().setVisible(False)
         self._audit_table.verticalHeader().setDefaultSectionSize(28)
-        self._audit_table.setMinimumHeight(get_gui_int_default("runtime_guard.delivery_recovery_table_min_height"))
+        self._audit_table.setMinimumHeight(
+            get_gui_int_default("runtime_guard.delivery_recovery_table_min_height")
+        )
         audit_header = self._audit_table.horizontalHeader()
         audit_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         audit_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -162,7 +179,9 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
 
         self._selection_detail = QLabel("尚未选择备份")
         self._selection_detail.setObjectName("MutedText")
-        self._selection_detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._selection_detail.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         self._selection_detail.setWordWrap(True)
         self._selection_detail.setMinimumWidth(0)
         self._selection_detail.setSizePolicy(
@@ -195,13 +214,17 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
         actions.addStretch(1)
         self._preview_button = QPushButton("验证并预览")
         self._preview_button.setObjectName("BtnSecondary")
-        self._preview_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
+        self._preview_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView)
+        )
         self._preview_button.setEnabled(False)
         self._preview_button.clicked.connect(self._preview_selected_backup)
         actions.addWidget(self._preview_button)
         self._restore_button = QPushButton("恢复所选备份")
         self._restore_button.setObjectName("BtnDanger")
-        self._restore_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogApplyButton))
+        self._restore_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogApplyButton)
+        )
         self._restore_button.setEnabled(False)
         self._restore_button.clicked.connect(self._restore_selected_backup)
         actions.addWidget(self._restore_button)
@@ -242,7 +265,8 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
         if self._worker_running():
             return
         self._set_busy(True)
-        self._set_status("正在校验受管备份...", STATUS_WARNING)
+        if not self._post_refresh_status:
+            self._set_status("正在校验受管备份...", STATUS_WARNING)
         thread = RuntimeGuardDeliveryBackupListThread(
             self._config,
             project_root=self._project_root,
@@ -316,9 +340,13 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
-                item.setToolTip(str(backup.get("error", "") or backup.get("backup_path", "")))
+                item.setToolTip(
+                    str(backup.get("error", "") or backup.get("backup_path", ""))
+                )
                 if column == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, backup.get("backup_path", ""))
+                    item.setData(
+                        Qt.ItemDataRole.UserRole, backup.get("backup_path", "")
+                    )
                     icon_key = str(backup.get("validation_status", "invalid"))
                     item.setIcon(
                         self.style().standardIcon(
@@ -360,7 +388,11 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(
-                    str(audit.get("error", "") or audit.get("safety_backup_path", "") or audit.get("backup_path", ""))
+                    str(
+                        audit.get("error", "")
+                        or audit.get("safety_backup_path", "")
+                        or audit.get("backup_path", "")
+                    )
                 )
                 if column == 2:
                     item.setIcon(
@@ -442,13 +474,15 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
     def _confirm_restore(self, preview: Mapping[str, Any]) -> bool:
         backup = dict(preview.get("backup", {}) or {})
         impact = dict(preview.get("impact", {}) or {})
+        current_count = impact.get("current_count", 0)
+        backup_count = impact.get("backup_count", 0)
         message_box = QMessageBox(self)
         message_box.setIcon(QMessageBox.Icon.Warning)
         message_box.setWindowTitle("确认恢复投递库")
         message_box.setText("恢复将替换当前投递库")
         message_box.setInformativeText(
             f"备份时间：{backup.get('created_at', '-')}\n"
-            f"记录：{impact.get('current_count', 0)} → {impact.get('backup_count', 0)}\n"
+            f"记录：{current_count} → {backup_count}\n"
             f"恢复后移除 {impact.get('removed_count', 0)} 条，"
             f"新增 {impact.get('restored_count', 0)} 条"
         )
@@ -496,7 +530,9 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
             self._preview = {}
             self._restore_button.setEnabled(False)
             self._post_refresh_status = (
-                f"恢复预览已过期：{result.get('error', '')}" if stale else f"投递库恢复失败：{result.get('error', '')}"
+                f"恢复预览已过期：{result.get('error', '')}"
+                if stale
+                else f"投递库恢复失败：{result.get('error', '')}"
             )
             self._post_refresh_status_object = STATUS_WARNING if stale else STATUS_ERROR
             self._set_status(
@@ -524,7 +560,9 @@ class RuntimeGuardDeliveryRecoveryDialog(QDialog):
         backup_tab_active = self._content_tabs.currentIndex() == 0
         self._refresh_button.setEnabled(not busy)
         self._backup_table.setEnabled(not busy)
-        self._preview_button.setEnabled(backup_tab_active and not busy and self._selected_backup() is not None)
+        self._preview_button.setEnabled(
+            backup_tab_active and not busy and self._selected_backup() is not None
+        )
         if busy or not self._preview.get("restorable"):
             self._restore_button.setEnabled(False)
         elif backup_tab_active:

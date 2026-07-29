@@ -7,10 +7,11 @@ import os
 import sys
 import shutil
 import subprocess
+from importlib import import_module
 
 def check_pyinstaller():
     try:
-        import PyInstaller
+        import_module("PyInstaller")
         print("PyInstaller 已安装。")
         return True
     except ImportError:

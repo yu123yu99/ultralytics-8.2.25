@@ -15,10 +15,8 @@ RTSP 多路流调度管理器 (RTSPStreamManager)
 from __future__ import annotations
 
 import logging
-import math
 import os
 import random
-import struct
 import threading
 import time
 import uuid
@@ -31,6 +29,33 @@ import numpy as np
 
 from yolov8.utils.common.event_bus import event_bus
 from yolov8.utils.media_sources import is_image_source, is_video_source
+from yolov8.core.rtsp_capture_process import RTSPCaptureProcess
+from yolov8.core.rtsp_capture_worker import (
+    advance_capture_deadline as _advance_capture_deadline,  # noqa: F401
+)
+from yolov8.core.rtsp_capture_worker import capture_interval as _capture_interval  # noqa: F401
+from yolov8.core.rtsp_probe import (
+    rtsp_describe_status,
+    rtsp_status_is_explicitly_unavailable,
+)
+from yolov8.core.rtsp_shared_memory import (
+    SHM_HEADER_SIZE as _SHM_HEADER_SIZE,
+)
+from yolov8.core.rtsp_shared_memory import (
+    SHM_READ_ATTEMPTS as _SHM_READ_ATTEMPTS,
+)
+from yolov8.core.rtsp_shared_memory import (
+    SHM_SEQUENCE_FORMAT as _SHM_SEQUENCE_FORMAT,  # noqa: F401
+)
+from yolov8.core.rtsp_shared_memory import (
+    initialize_shm_buffer as _initialize_shm_buffer,
+)
+from yolov8.core.rtsp_shared_memory import (
+    is_valid_shm_commit as _is_valid_shm_commit,
+)
+from yolov8.core.rtsp_shared_memory import read_shm_commit as _read_shm_commit
+from yolov8.core.rtsp_shared_memory import read_shm_header as _read_shm_header
+from yolov8.core.rtsp_shared_memory import write_shm_frame as _write_shm_frame  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -85,226 +110,6 @@ def _validate_local_media_source(source: object) -> tuple[bool, str]:
 _BACKOFF_BASE_SEC = 2.0
 _BACKOFF_MAX_SEC  = 60.0
 _DEFAULT_CAPTURE_BUFFER_SIZE = 2
-_SHM_HEADER_SIZE = 64
-_SHM_SEQUENCE_FORMAT = ">Q"
-_SHM_SEQUENCE_GUARD_OFFSET = struct.calcsize(_SHM_SEQUENCE_FORMAT)
-_SHM_SEQUENCE_MASK = (1 << 64) - 1
-_SHM_PAYLOAD_FORMAT = ">iiiid"
-_SHM_PAYLOAD_OFFSET = _SHM_SEQUENCE_GUARD_OFFSET * 2
-_SHM_READ_ATTEMPTS = 3
-
-
-def _read_shm_commit(buffer) -> tuple[int, int]:
-    sequence = struct.unpack_from(_SHM_SEQUENCE_FORMAT, buffer, 0)[0]
-    guard = struct.unpack_from(
-        _SHM_SEQUENCE_FORMAT,
-        buffer,
-        _SHM_SEQUENCE_GUARD_OFFSET,
-    )[0]
-    return sequence, guard
-
-
-def _is_valid_shm_commit(sequence: int, guard: int) -> bool:
-    return guard == (sequence ^ _SHM_SEQUENCE_MASK)
-
-
-def _read_shm_header(buffer) -> Optional[tuple[int, int, int, int, float, int]]:
-    """Read a consistent shared-memory header using a sequence lock."""
-    for _ in range(_SHM_READ_ATTEMPTS):
-        sequence_before, guard_before = _read_shm_commit(buffer)
-        if (
-            sequence_before == 0
-            or sequence_before & 1
-            or not _is_valid_shm_commit(sequence_before, guard_before)
-        ):
-            continue
-        frame_id, height, width, channels, timestamp = struct.unpack_from(
-            _SHM_PAYLOAD_FORMAT,
-            buffer,
-            _SHM_PAYLOAD_OFFSET,
-        )
-        sequence_after, guard_after = _read_shm_commit(buffer)
-        if (
-            sequence_before == sequence_after
-            and guard_before == guard_after
-            and not sequence_after & 1
-            and _is_valid_shm_commit(sequence_after, guard_after)
-        ):
-            return frame_id, height, width, channels, timestamp, sequence_after
-    return None
-
-
-def _write_shm_frame(buffer, frame_id: int, frame: np.ndarray) -> None:
-    """Publish one frame atomically from the reader's point of view."""
-    height, width, channels = frame.shape
-    sequence_writing = frame_id * 2 - 1
-    struct.pack_into(_SHM_SEQUENCE_FORMAT, buffer, 0, sequence_writing)
-    struct.pack_into(
-        _SHM_SEQUENCE_FORMAT,
-        buffer,
-        _SHM_SEQUENCE_GUARD_OFFSET,
-        sequence_writing ^ _SHM_SEQUENCE_MASK,
-    )
-    data = frame.tobytes()
-    buffer[_SHM_HEADER_SIZE : _SHM_HEADER_SIZE + len(data)] = data
-    struct.pack_into(
-        _SHM_PAYLOAD_FORMAT,
-        buffer,
-        _SHM_PAYLOAD_OFFSET,
-        frame_id,
-        height,
-        width,
-        channels,
-        time.monotonic(),
-    )
-    sequence_ready = sequence_writing + 1
-    struct.pack_into(
-        _SHM_SEQUENCE_FORMAT,
-        buffer,
-        _SHM_SEQUENCE_GUARD_OFFSET,
-        sequence_ready ^ _SHM_SEQUENCE_MASK,
-    )
-    struct.pack_into(_SHM_SEQUENCE_FORMAT, buffer, 0, sequence_ready)
-
-
-def _capture_interval(cap: cv2.VideoCapture, source: object, fps_target: float) -> float:
-    """Use the media timeline for files and the configured cap for live sources."""
-    fps = float(fps_target)
-    if _is_local_video(source):
-        source_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        if math.isfinite(source_fps) and source_fps > 0.0:
-            fps = source_fps
-    return 1.0 / max(fps, 1.0)
-
-
-def _advance_capture_deadline(previous: float, interval: float, now: float) -> float:
-    """Advance a cumulative deadline without accumulating timer oversleep."""
-    deadline = previous + interval
-    return now if deadline < now - interval else deadline
-
-
-# ── 顶层子进程拉流函数 ────────────────────────────────────────────────────────
-
-def _subprocess_capture_loop(
-    channel_id: str,
-    source: str,
-    shm_name: str,
-    shm_size: int,
-    fps_target: float,
-    gpu_decode: bool,
-    rtsp_open_timeout_ms: int,
-    rtsp_read_timeout_ms: int,
-    rtsp_capture_options: str,
-    rtsp_buffer_size: int,
-    stop_evt
-) -> None:
-    """运行在子进程中的独立拉流循环。"""
-    # 附加到主进程创建的共享内存
-    shm = None
-    try:
-        from multiprocessing.shared_memory import SharedMemory
-        shm = SharedMemory(name=shm_name)
-    except Exception:
-        return
-
-    is_static = _is_static_image(source)
-
-    cap = None
-    try:
-        src = source
-        try:
-            if src.isdigit():
-                src = int(src)
-        except (AttributeError, ValueError):
-            pass
-
-        params = []
-        if str(source).lower().startswith("rtsp://"):
-            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
-                params.extend([cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, rtsp_open_timeout_ms])
-            if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
-                params.extend([cv2.CAP_PROP_READ_TIMEOUT_MSEC, rtsp_read_timeout_ms])
-            
-            previous_options = os.environ.get("OPENCV_FFMPEG_CAPTURE_OPTIONS")
-            if rtsp_capture_options:
-                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = rtsp_capture_options
-            try:
-                cap = (
-                    cv2.VideoCapture(src, cv2.CAP_FFMPEG, params)
-                    if params
-                    else cv2.VideoCapture(src, cv2.CAP_FFMPEG)
-                )
-            finally:
-                if previous_options is None:
-                    os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
-                else:
-                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = previous_options
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, rtsp_buffer_size)
-        else:
-            if gpu_decode:
-                cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
-                cap.set(cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY)
-            else:
-                cap = cv2.VideoCapture(src)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, rtsp_buffer_size)
-
-        if cap is None or not cap.isOpened():
-            if cap:
-                cap.release()
-            shm.close()
-            return
-
-        frame_id = 0
-        interval = _capture_interval(cap, source, fps_target)
-        next_frame_at = time.monotonic()
-        
-        while not stop_evt.is_set():
-            ret, frame = cap.read()
-            if not ret:
-                # 读帧失败，代表已播放结束或断开连接
-                break
-
-            data_size = frame.nbytes
-            
-            # 溢出边界保护
-            if _SHM_HEADER_SIZE + data_size <= shm_size:
-                frame_id += 1
-                _write_shm_frame(shm.buf, frame_id, frame)
-
-            # 静态图片读完首帧即可安全退出
-            if is_static:
-                break
-
-            # 帧率限速
-            now = time.monotonic()
-            next_frame_at = _advance_capture_deadline(next_frame_at, interval, now)
-            sleep_t = next_frame_at - now
-            if sleep_t > 0:
-                waiter = getattr(stop_evt, "wait", None)
-                if callable(waiter):
-                    waiter(sleep_t)
-                else:
-                    time.sleep(sleep_t)
-
-    except Exception as e:
-        try:
-            with open("subprocess_error.log", "a", encoding="utf-8") as f:
-                f.write(f"Exception in loop for {channel_id}: {e}\n")
-                import traceback
-                traceback.print_exc(file=f)
-        except Exception:
-            pass
-    finally:
-        if cap:
-            try:
-                cap.release()
-            except Exception:
-                pass
-        if shm:
-            try:
-                shm.close()
-            except Exception:
-                pass
 
 
 # ── 流信息封装 ─────────────────────────────────────────────────────────────
@@ -335,7 +140,11 @@ class StreamInfo:
     _process: Optional[Any] = field(default=None, init=False, repr=False)
     _shm_obj: Optional[Any] = field(default=None, init=False, repr=False)
     _lock:   threading.Lock  = field(default_factory=threading.Lock, init=False, repr=False)
-    _stop_evt: Optional[Any] = field(default=None, init=False, repr=False)
+    _lifecycle_lock: threading.Lock = field(
+        default_factory=threading.Lock,
+        init=False,
+        repr=False,
+    )
     
     # 指数退避重连时间戳
     _reconnect_time: float = field(default=0.0, init=False, repr=False)
@@ -452,6 +261,12 @@ class RTSPStreamManager:
         self.rtsp_shm_size_bytes = 25165888
         self.rtsp_disconnect_timeout_sec = 5.0
         self.rtsp_process_stop_timeout_sec = 1.0
+        self.rtsp_startup_timeout_sec = 25.0
+        self.rtsp_reconnect_startup_timeout_sec = 25.0
+        self.rtsp_reconnect_probe_enabled = True
+        self.rtsp_reconnect_probe_timeout_sec = 0.25
+        self.rtsp_reconnect_probe_retry_sec = 0.5
+        self._worker_process_factory = RTSPCaptureProcess
 
         cm = self._cfg
         if cm:
@@ -470,8 +285,47 @@ class RTSPStreamManager:
                 self.rtsp_process_stop_timeout_sec = float(
                     cm.get("inference.rtsp_process_stop_timeout_sec", 1.0)
                 )
-            except Exception:
-                pass
+                self.rtsp_startup_timeout_sec = max(
+                    float(
+                        cm.get(
+                            "inference.rtsp_startup_timeout_sec",
+                            cm.get("inference.startup_timeout_sec", 25.0),
+                        )
+                    ),
+                    0.1,
+                )
+                self.rtsp_reconnect_startup_timeout_sec = max(
+                    float(
+                        cm.get(
+                            "inference.rtsp_reconnect_startup_timeout_sec",
+                            25.0,
+                        )
+                    ),
+                    0.1,
+                )
+                self.rtsp_reconnect_probe_enabled = bool(
+                    cm.get("inference.rtsp_reconnect_probe_enabled", True)
+                )
+                self.rtsp_reconnect_probe_timeout_sec = max(
+                    float(
+                        cm.get(
+                            "inference.rtsp_reconnect_probe_timeout_sec",
+                            0.25,
+                        )
+                    ),
+                    0.05,
+                )
+                self.rtsp_reconnect_probe_retry_sec = max(
+                    float(
+                        cm.get(
+                            "inference.rtsp_reconnect_probe_retry_sec",
+                            0.5,
+                        )
+                    ),
+                    0.05,
+                )
+            except Exception as exc:
+                logger.warning("Invalid RTSP runtime configuration; using defaults: %s", exc)
 
         # 全局守护监控看门狗线程
         self._monitor_thread: Optional[threading.Thread] = None
@@ -481,7 +335,7 @@ class RTSPStreamManager:
         try:
             self.stop_all()
         except Exception:
-            pass
+            return
 
     def add_stream(
         self,
@@ -515,7 +369,19 @@ class RTSPStreamManager:
     def start_stream(self, channel_id: str) -> bool:
         """启动指定流的后台拉流子进程。"""
         info = self._get(channel_id)
-        if info is None or info.is_running:
+        if info is None:
+            return False
+
+        if not info._lifecycle_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._start_stream(info)
+        finally:
+            info._lifecycle_lock.release()
+
+    def _start_stream(self, info: StreamInfo) -> bool:
+        channel_id = info.channel_id
+        if info.is_running:
             return False
 
         source_valid, source_error = _validate_local_media_source(info.source)
@@ -536,65 +402,52 @@ class RTSPStreamManager:
             old_shm = SharedMemory(name=shm_name)
             old_shm.close()
             old_shm.unlink()
-        except Exception:
-            pass
+        except FileNotFoundError:
+            old_shm = None
+        except Exception as exc:
+            logger.warning("Failed to remove stale shared memory %s: %s", shm_name, exc)
 
         # 创建进程共享内存段
         try:
             from multiprocessing.shared_memory import SharedMemory
             info._shm_obj = SharedMemory(name=shm_name, create=True, size=self.rtsp_shm_size_bytes)
-            struct.pack_into(_SHM_SEQUENCE_FORMAT, info._shm_obj.buf, 0, 0)
-            struct.pack_into(
-                _SHM_SEQUENCE_FORMAT,
-                info._shm_obj.buf,
-                _SHM_SEQUENCE_GUARD_OFFSET,
-                _SHM_SEQUENCE_MASK,
-            )
-            struct.pack_into(
-                _SHM_PAYLOAD_FORMAT,
-                info._shm_obj.buf,
-                _SHM_PAYLOAD_OFFSET,
-                0,
-                0,
-                0,
-                0,
-                0.0,
-            )
+            _initialize_shm_buffer(info._shm_obj.buf)
         except Exception as e:
             logger.error(f"[RTSPMgr] 无法为通道 {channel_id} 分配共享内存: {e}")
             return False
-
-        from multiprocessing import Process, Event as MEvent
-        info._stop_evt = MEvent()
-        info._stop_evt.clear()
 
         open_timeout = int(self._get_config_value("inference.rtsp_open_timeout_ms", 5000))
         read_timeout = int(self._get_config_value("inference.rtsp_read_timeout_ms", 5000))
         options = str(self._get_config_value("inference.rtsp_capture_options", "rtsp_transport;tcp") or "")
         buffer_size = self._capture_buffer_size()
 
-        # 启动拉流子进程，隔离 FFMPEG 卡死风险
-        info._process = Process(
-            target=_subprocess_capture_loop,
-            args=(
-                channel_id,
-                info.source,
-                shm_name,
-                self.rtsp_shm_size_bytes,
-                info.fps_target,
-                info.gpu_decode,
-                open_timeout,
-                read_timeout,
-                options,
-                buffer_size,
-                info._stop_evt
-            ),
-            daemon=True,
-            name=f"rtsp-proc-{channel_id}"
-        )
+        # 独立脚本不会重新导入主进程的 pytest/Qt/Torch/Paddle/TensorRT 状态。
+        try:
+            process = self._worker_process_factory(
+                channel_id=channel_id,
+                source=info.source,
+                shm_name=shm_name,
+                shm_size=self.rtsp_shm_size_bytes,
+                fps_target=info.fps_target,
+                gpu_decode=info.gpu_decode,
+                static_image=_is_static_image(info.source),
+                open_timeout_ms=open_timeout,
+                read_timeout_ms=read_timeout,
+                capture_options=options,
+                buffer_size=buffer_size,
+            )
+        except Exception as exc:
+            with info._lock:
+                info.is_running = False
+                info.is_reconnecting = False
+                info.error_msg = f"拉流子进程创建失败: {exc}"
+            self._cleanup_stream_resources(info)
+            logger.error("[RTSPMgr] 通道 %s 子进程创建失败: %s", channel_id, exc)
+            return False
 
         with info._lock:
-            info.is_running = True
+            info._process = process
+            info.is_running = False
             info.is_reconnecting = False
             info.retry_in_sec = 0.0
             info.frame_count = 0
@@ -606,11 +459,8 @@ class RTSPStreamManager:
             info._last_fps_calc_ts = 0.0
             info._last_fps_calc_frame_id = 0
         
-        # 临时设置环境变量以跳过子进程中沉重的 Torch 预热
-        old_prime = os.environ.get("YOLOV8_SKIP_TORCH_PRIME")
-        os.environ["YOLOV8_SKIP_TORCH_PRIME"] = "1"
         try:
-            info._process.start()
+            process.start()
         except Exception as exc:
             with info._lock:
                 info.is_running = False
@@ -619,13 +469,16 @@ class RTSPStreamManager:
             self._cleanup_stream_resources(info)
             logger.error("[RTSPMgr] 通道 %s 子进程启动失败: %s", channel_id, exc)
             return False
-        finally:
-            if old_prime is None:
-                os.environ.pop("YOLOV8_SKIP_TORCH_PRIME", None)
-            else:
-                os.environ["YOLOV8_SKIP_TORCH_PRIME"] = old_prime
-        
-        logger.info(f"[RTSPMgr] 成功拉起子进程通道: {channel_id} | pid={info._process.pid}")
+
+        process_id = process.pid
+        with info._lock:
+            info.is_running = True
+
+        logger.info(
+            "[RTSPMgr] 成功拉起子进程通道: %s | pid=%s",
+            channel_id,
+            process_id,
+        )
 
         # 启动主进程看门狗巡检
         self._ensure_monitor_running()
@@ -637,13 +490,14 @@ class RTSPStreamManager:
         if info is None:
             return
         
-        with info._lock:
-            info.is_running = False
-            info.is_reconnecting = False
-            info._reconnect_time = 0.0
-            info._consecutive_reconnects = 0
-            info.retry_in_sec = 0.0
-        self._cleanup_stream_resources(info)
+        with info._lifecycle_lock:
+            with info._lock:
+                info.is_running = False
+                info.is_reconnecting = False
+                info._reconnect_time = 0.0
+                info._consecutive_reconnects = 0
+                info.retry_in_sec = 0.0
+            self._cleanup_stream_resources(info)
         logger.info(f"[RTSPMgr] 通道 {channel_id} 已彻底释放")
 
     def start_all(self) -> None:
@@ -695,8 +549,12 @@ class RTSPStreamManager:
                             frame_id, _, _, _, timestamp, _ = header
                             info.frame_count = frame_id
                             info.last_frame_ts = timestamp
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to refresh stream status for %s: %s",
+                            info.channel_id,
+                            exc,
+                        )
 
                 last_frame_age = None
                 if info.last_frame_ts > 0:
@@ -763,10 +621,10 @@ class RTSPStreamManager:
                         if info._reconnect_time > 0:
                             info.retry_in_sec = max(0.0, info._reconnect_time - now)
                             if now >= info._reconnect_time:
+                                if self._defer_reconnect_until_source_ready(info):
+                                    continue
                                 logger.info(f"[RTSPMgr] 通道 {channel_id} 指数退避期满，尝试重新拉起子进程...")
-                                info.is_reconnecting = False
-                                info._reconnect_time = 0.0
-                                self.start_stream(channel_id)
+                                self._start_reconnecting_stream(info)
                         continue
 
                     # 检查运行期进程健康度与拉流心跳
@@ -778,13 +636,11 @@ class RTSPStreamManager:
 
                     # 前置快速检测：如果是一个本地文件源，且在磁盘上并不存在，直接判定为损坏
                     is_local_file = False
-                    try:
-                        from pathlib import Path
-                        src_str = str(info.source).strip()
-                        if not src_str.isdigit() and not src_str.lower().startswith(("rtsp://", "http://", "https://")) and Path(src_str).suffix:
-                            is_local_file = True
-                    except Exception:
-                        pass
+                    src_str = str(info.source).strip()
+                    if not src_str.isdigit() and not src_str.lower().startswith(
+                        ("rtsp://", "http://", "https://")
+                    ) and Path(src_str).suffix:
+                        is_local_file = True
 
                     if is_local_file and not os.path.exists(info.source):
                         is_broken = True
@@ -806,15 +662,19 @@ class RTSPStreamManager:
                                     continue
                                 _, _, _, _, last_frame_ts, _ = header
                             uptime = now - getattr(info, "_last_start_ts", now)
+                            startup_timeout_sec = self._stream_startup_timeout(info)
                             if last_frame_ts > 0:
                                 if now - last_frame_ts > self.rtsp_disconnect_timeout_sec:
                                     is_broken = True
                                     error_reason = f"拉流信号卡死 ({round(now - last_frame_ts, 1)}s 无帧刷新)"
                                 else:
                                     self._mark_stream_healthy(info)
-                            elif uptime > 8.0:
+                            elif uptime > startup_timeout_sec:
                                 is_broken = True
-                                error_reason = "通道启动超时（超 8s 未收到首帧数据）"
+                                error_reason = (
+                                    "通道启动超时（超 "
+                                    f"{startup_timeout_sec:g}s 未收到首帧数据）"
+                                )
                         except Exception as e:
                             is_broken = True
                             error_reason = f"读取共享内存异常: {e}"
@@ -830,37 +690,22 @@ class RTSPStreamManager:
                                 error_reason,
                             )
                             with info._lock:
-                                info.is_running = False
-                                info.is_reconnecting = False
-                                info.retry_in_sec = 0.0
                                 info.error_msg = error_reason
-                            self._cleanup_stream_resources(info)
+                            self.stop_stream(channel_id)
                             continue
                         if (is_static_image or is_local_video_file) and info.frame_count > 0 and "不存在" not in error_reason and "超时" not in error_reason:
                             logger.info(f"[RTSPMgr] 静态资源/视频文件通道 {channel_id} 读取完成，正在安全下线。")
-                            with info._lock:
-                                info.is_running = False
-                                info.is_reconnecting = False
-                                info.retry_in_sec = 0.0
-                            self._cleanup_stream_resources(info)
+                            self.stop_stream(channel_id)
                             continue
 
                         logger.warning(f"[RTSPMgr] ⚠️ 发现通道 {channel_id} 异常: {error_reason}。强制启动子进程自愈强杀机制...")
-                        with info._lock:
-                            info.is_running = False
-                        self._cleanup_stream_resources(info)
-
-                        attempt = info._consecutive_reconnects + 1
-                        info._consecutive_reconnects = attempt
-                        info.reconnect_count += 1
-                        wait_sec = self._reconnect_delay(attempt)
-
-                        with info._lock:
-                            info.is_reconnecting = True
-                            info._reconnect_time = now + wait_sec
-                            info.retry_in_sec = wait_sec
-                            info.error_msg = error_reason
-                            info.actual_fps = 0.0
+                        transition = self._quarantine_stream_for_reconnect(
+                            info,
+                            error_reason,
+                        )
+                        if transition is None:
+                            continue
+                        attempt, wait_sec = transition
 
                         logger.warning(
                             f"[RTSPMgr] 通道 {channel_id} 已退避隔离。将在 {wait_sec}s 后尝试第 {attempt} 次重新拉起..."
@@ -869,8 +714,12 @@ class RTSPStreamManager:
                         if info._on_reconnect:
                             try:
                                 info._on_reconnect(info.channel_id, attempt, wait_sec)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.exception(
+                                    "RTSP reconnect callback failed for %s: %s",
+                                    info.channel_id,
+                                    exc,
+                                )
 
                         event_bus.publish("SYSTEM_OP", {
                             "action": "RTSP_STREAM_BROKEN",
@@ -885,14 +734,76 @@ class RTSPStreamManager:
             # 使用自适应 check_interval 睡眠
             time.sleep(check_interval)
 
+    def _quarantine_stream_for_reconnect(
+        self,
+        info: StreamInfo,
+        error_reason: str,
+    ) -> tuple[int, float] | None:
+        with info._lifecycle_lock:
+            with info._lock:
+                if not info.is_running:
+                    return None
+                info.is_running = False
+
+            self._cleanup_stream_resources(info)
+            with info._lock:
+                attempt = info._consecutive_reconnects + 1
+                info._consecutive_reconnects = attempt
+                info.reconnect_count += 1
+                wait_sec = self._reconnect_delay(attempt)
+                info.is_reconnecting = True
+                info._reconnect_time = time.monotonic() + wait_sec
+                info.retry_in_sec = wait_sec
+                info.error_msg = error_reason
+                info.actual_fps = 0.0
+        return attempt, wait_sec
+
+    def _defer_reconnect_until_source_ready(self, info: StreamInfo) -> bool:
+        if (
+            not self.rtsp_reconnect_probe_enabled
+            or not str(info.source).strip().lower().startswith("rtsp://")
+        ):
+            return False
+
+        status_code = rtsp_describe_status(
+            str(info.source),
+            timeout_sec=self.rtsp_reconnect_probe_timeout_sec,
+        )
+        if not rtsp_status_is_explicitly_unavailable(status_code):
+            return False
+
+        with info._lock:
+            if not info.is_reconnecting:
+                return True
+            info._reconnect_time = (
+                time.monotonic() + self.rtsp_reconnect_probe_retry_sec
+            )
+            info.retry_in_sec = self.rtsp_reconnect_probe_retry_sec
+            info.error_msg = f"RTSP 源尚未就绪（状态码 {status_code}）"
+        logger.info(
+            "[RTSPMgr] 通道 %s 的 RTSP 源尚未就绪（状态码 %s），%.2fs 后重试探测",
+            info.channel_id,
+            status_code,
+            self.rtsp_reconnect_probe_retry_sec,
+        )
+        return True
+
+    def _start_reconnecting_stream(self, info: StreamInfo) -> bool:
+        if not info._lifecycle_lock.acquire(blocking=False):
+            return False
+        try:
+            with info._lock:
+                if not info.is_reconnecting:
+                    return False
+                info.is_reconnecting = False
+                info._reconnect_time = 0.0
+                info.retry_in_sec = 0.0
+            return self._start_stream(info)
+        finally:
+            info._lifecycle_lock.release()
+
     def _cleanup_stream_resources(self, info: StreamInfo) -> None:
         """强行杀死子进程并清空关联的系统共享内存段。"""
-        if getattr(info, "_stop_evt", None):
-            try:
-                info._stop_evt.set()
-            except Exception:
-                pass
-        
         proc = getattr(info, "_process", None)
         if proc:
             try:
@@ -902,14 +813,14 @@ class RTSPStreamManager:
                     if proc.is_alive():
                         proc.kill()
                         proc.join(timeout=self.rtsp_process_stop_timeout_sec)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.error("Failed to terminate RTSP worker for %s: %s", info.channel_id, exc)
             try:
                 close = getattr(proc, "close", None)
                 if callable(close) and not proc.is_alive():
                     close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to close RTSP worker handle for %s: %s", info.channel_id, exc)
             info._process = None
         
         shm = getattr(info, "_shm_obj", None)
@@ -917,10 +828,9 @@ class RTSPStreamManager:
             try:
                 shm.close()
                 shm.unlink()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to release RTSP shared memory for %s: %s", info.channel_id, exc)
             info._shm_obj = None
-        info._stop_evt = None
 
     def _mark_stream_healthy(self, info: StreamInfo) -> None:
         """Reset consecutive backoff state after a stream publishes fresh frames."""
@@ -931,12 +841,19 @@ class RTSPStreamManager:
             info.retry_in_sec = 0.0
             info.error_msg = ""
 
+    def _stream_startup_timeout(self, info: StreamInfo) -> float:
+        if info._consecutive_reconnects > 0:
+            return self.rtsp_reconnect_startup_timeout_sec
+        return self.rtsp_startup_timeout_sec
+
     def _reconnect_delay(self, attempt: int) -> float:
         wait = min(
             self.backoff_base_sec * (self.reconnect_exp_base ** (attempt - 1)),
             self.backoff_max_sec,
         )
-        jitter = wait * random.uniform(0, self.reconnect_jitter_ratio)
+        jitter = wait * random.uniform(  # noqa: S311 - retry jitter
+            0, self.reconnect_jitter_ratio
+        )
         return round(wait + jitter, 3)
 
     def _open_capture(self, src, gpu_decode: bool) -> Optional[cv2.VideoCapture]:

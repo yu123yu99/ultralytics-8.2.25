@@ -85,8 +85,6 @@ class DistributedTrainingMultiNodeMixin:
         commands = {}
 
         for node_idx, node_addr in enumerate(node_list):
-            node_start_rank = node_idx * gpus_per_node
-
             # 检查PyTorch版本
             torch_version = torch.__version__
             if torch_version >= "1.9.0":

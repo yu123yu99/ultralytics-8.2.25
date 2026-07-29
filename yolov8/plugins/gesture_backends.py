@@ -3,14 +3,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import logging
 import os
 from pathlib import Path
 import time
 from typing import Any
-from urllib.parse import urlparse
 from urllib.request import urlopen
+from uuid import uuid4
 
 from yolov8.plugins import PluginNotAvailable
+from yolov8.utils.common.filesystem_retry import (
+    FilesystemRetrySettings,
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
+)
+from yolov8.utils.common.http_utils import validate_http_url
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -95,24 +105,49 @@ def _ensure_model_asset(
     auto_download: bool,
     timeout_sec: float,
     chunk_bytes: int,
+    filesystem_retry_settings: FilesystemRetrySettings | None = None,
 ) -> None:
     expected = expected_sha256.strip().lower()
-    if not expected:
-        raise PluginNotAvailable("手势模型 SHA-256 配置不能为空")
-    if path.is_file() and _file_sha256(path, chunk_bytes) == expected:
-        return
-    if not auto_download:
-        raise PluginNotAvailable(f"手势识别模型缺失或校验失败: {path}")
-    if urlparse(url).scheme.lower() != "https":
-        raise PluginNotAvailable("手势模型下载地址必须使用 HTTPS")
+    if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
+        raise PluginNotAvailable("手势模型 SHA-256 配置必须是 64 位十六进制摘要")
     if timeout_sec <= 0 or chunk_bytes <= 0:
         raise PluginNotAvailable("手势模型下载超时与分块大小必须大于 0")
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_suffix(path.suffix + ".download")
+    retry_settings = (
+        filesystem_retry_settings
+        if filesystem_retry_settings is not None
+        else load_filesystem_retry_settings()
+    )
+    try:
+        if retry_filesystem_access_error(path.is_file, retry_settings):
+            actual = retry_filesystem_access_error(
+                lambda: _file_sha256(path, chunk_bytes),
+                retry_settings,
+            )
+            if actual == expected:
+                return
+    except OSError as exc:
+        raise PluginNotAvailable(f"手势模型读取失败: {path}: {exc}") from exc
+    if not auto_download:
+        raise PluginNotAvailable(f"手势识别模型缺失或校验失败: {path}")
+    try:
+        validate_http_url(url, allowed_schemes={"https"})
+    except ValueError as exc:
+        raise PluginNotAvailable("手势模型下载地址必须使用有效 HTTPS URL") from exc
+
+    temporary_path = path.with_name(
+        f".{path.name}.{uuid4().hex}.download"
+    )
     digest = hashlib.sha256()
     try:
-        with urlopen(url, timeout=timeout_sec) as response, temporary_path.open("wb") as output:
+        retry_filesystem_access_error(
+            lambda: path.parent.mkdir(parents=True, exist_ok=True),
+            retry_settings,
+        )
+        with urlopen(  # noqa: S310 - validated HTTPS URL above
+            url,
+            timeout=timeout_sec,
+        ) as response, temporary_path.open("wb") as output:
             while True:
                 chunk = response.read(chunk_bytes)
                 if not chunk:
@@ -124,14 +159,27 @@ def _ensure_model_asset(
             raise PluginNotAvailable(
                 f"手势模型校验失败: expected={expected}, actual={actual}"
             )
-        os.replace(temporary_path, path)
+        retry_filesystem_access_error(
+            lambda: os.replace(temporary_path, path),
+            retry_settings,
+        )
     except PluginNotAvailable:
         raise
     except Exception as exc:
         raise PluginNotAvailable(f"手势模型下载失败: {exc}") from exc
     finally:
-        if temporary_path.exists():
-            temporary_path.unlink()
+        try:
+            if retry_filesystem_access_error(temporary_path.exists, retry_settings):
+                retry_filesystem_access_error(
+                    temporary_path.unlink,
+                    retry_settings,
+                )
+        except OSError:
+            logger.warning(
+                "Failed to remove gesture model download %s",
+                temporary_path,
+                exc_info=True,
+            )
 
 
 def _file_sha256(path: Path, chunk_bytes: int) -> str:

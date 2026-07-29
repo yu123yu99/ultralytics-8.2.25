@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import math
+import logging
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 from yolov8.utils.runtime_resource_snapshot import config_float, config_int, config_value
+
+
+logger = logging.getLogger(__name__)
 
 
 _POLICY_CONFIG_KEYS = {
@@ -270,8 +274,8 @@ def save_runtime_guard_alert_policy(
         for key, config_key in _POLICY_CONFIG_KEYS.items():
             try:
                 config.set(config_key, previous[key])
-            except Exception:
-                pass
+            except Exception as rollback_exc:
+                logger.critical("Failed to restore runtime-guard config key %s: %s", config_key, rollback_exc)
         raise
     return policy
 
@@ -280,6 +284,7 @@ def save_runtime_guard_alert_policy(
 class RuntimeGuardNotificationRetryPolicy:
     max_attempts: int
     cooldown_sec: float
+    pending_timeout_sec: float
     auto_retry_enabled: bool
     auto_retry_batch_size: int
     health_window_minutes: float
@@ -312,6 +317,14 @@ class RuntimeGuardNotificationRetryPolicy:
                     30.0,
                 ),
                 0.0,
+            ),
+            pending_timeout_sec=max(
+                config_float(
+                    config,
+                    "runtime_guard.notification_pending_timeout_sec",
+                    120.0,
+                ),
+                1.0,
             ),
             auto_retry_enabled=_config_bool(
                 config,

@@ -9,6 +9,7 @@ import os
 import statistics
 import time
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 
 import cv2
@@ -314,7 +315,7 @@ def test_real_video_inference_resource_soak(qtbot, tmp_path):
     assert len(stats) >= max(10, int(duration_sec))
     assert all(
         current["frame_idx"] > previous["frame_idx"]
-        for previous, current in zip(stats, stats[1:])
+        for previous, current in pairwise(stats)
     )
     peak_rss_growth_mb = max(rss_samples_mb, default=warm_rss_mb) - warm_rss_mb
     peak_vram_growth_mb = max(vram_samples_mb, default=warm_vram_mb) - warm_vram_mb
@@ -368,7 +369,7 @@ def test_real_video_inference_resource_soak(qtbot, tmp_path):
 
     frame_intervals_ms = [
         (float(current["timestamp"]) - float(previous["timestamp"])) * 1000.0
-        for previous, current in zip(stats, stats[1:])
+        for previous, current in pairwise(stats)
     ]
 
     print(

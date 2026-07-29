@@ -3,7 +3,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from yolov8.utils.model_artifacts import record_model_validation_result
 from yolov8.utils.ops_feature_hub import (
     build_camera_health_history_view,
     build_gui_localization_fix_candidates,

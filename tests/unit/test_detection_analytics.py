@@ -15,6 +15,7 @@ from yolov8.utils.detection_analytics import (
 )
 from yolov8.utils.detection_analytics_config import DetectionAnalyticsSettings
 from yolov8.utils.detection_analytics_store import write_json_atomic
+from yolov8.utils.common.filesystem_retry import FilesystemRetrySettings
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -356,6 +357,35 @@ def test_atomic_replace_failure_removes_temporary_file(tmp_path, monkeypatch):
     )
     assert list(tmp_path.glob(".*.tmp")) == []
     assert target.exists() is False
+
+
+def test_atomic_json_write_retries_transient_sharing_conflict(
+    tmp_path,
+    monkeypatch,
+):
+    target = tmp_path / "report.json"
+    real_replace = Path.replace
+    attempts = 0
+
+    def transient_replace(self, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("simulated sharing conflict")
+        return real_replace(self, destination)
+
+    monkeypatch.setattr(Path, "replace", transient_replace)
+
+    assert write_json_atomic(
+        target,
+        {"value": 1},
+        logging.getLogger("test.atomic.retry"),
+        "write test JSON",
+        FilesystemRetrySettings(2, 0),
+    )
+    assert attempts == 2
+    assert json.loads(target.read_text(encoding="utf-8")) == {"value": 1}
+    assert list(tmp_path.glob(".*.tmp")) == []
 
 
 def test_disabled_auto_save_and_external_bad_record_are_handled(tmp_path):

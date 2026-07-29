@@ -5,7 +5,6 @@
 测试量化器、剪枝器和压缩流水线
 """
 import unittest
-from unittest.mock import Mock, patch, MagicMock
 import sys
 from pathlib import Path
 

@@ -5,10 +5,8 @@
 用于生产环境部署时，在边缘流或视频流推理过程中，自动截获处于“置信度模糊边缘（如 0.25~0.45 之间）”的困难样本。
 将其脱敏保存至本地特定库中，并通过异步后台发送给云端完成自适应训练（Data Flywheel / Active Learning）。
 """
-import os
 import cv2
 import time
-import shutil
 import threading
 import logging
 from pathlib import Path

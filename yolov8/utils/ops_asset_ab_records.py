@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+
 
 @dataclass
-class _LegacyModelABExperimentRecord:
+class ModelABExperimentRecord:
     experiment_id: str
     created_at: str
     baseline_model_path: str
@@ -16,6 +16,9 @@ class _LegacyModelABExperimentRecord:
     traffic_ratio: int = 50
     task_type: str = ""
     dataset_path: str = ""
+    primary_metric_label: str = "mAP50"
+    baseline_primary_metric: float = -1.0
+    candidate_primary_metric: float = -1.0
     baseline_map50: float = -1.0
     candidate_map50: float = -1.0
     baseline_precision: float = -1.0
@@ -47,4 +50,7 @@ class _LegacyModelABExperimentRecord:
     promoted_release_id: str = ""
     promoted_at: str = ""
 
-__all__ = ["_LegacyModelABExperimentRecord"]
+
+_LegacyModelABExperimentRecord = ModelABExperimentRecord
+
+__all__ = ["ModelABExperimentRecord", "_LegacyModelABExperimentRecord"]

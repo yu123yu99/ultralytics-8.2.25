@@ -303,6 +303,10 @@ def _build_upgrade_tab(self) -> QWidget:
     )
     self._btn_choose_restore.clicked.connect(self._choose_restore_backup)
     backup_row.addWidget(self._btn_choose_restore)
+    layout.addLayout(backup_row)
+
+    restore_action_row = QHBoxLayout()
+    restore_action_row.setSpacing(8)
     self._btn_verify_restore = QPushButton("校验备份")
     self._btn_verify_restore.setObjectName("BtnSecondary")
     apply_action_button_metrics(
@@ -310,7 +314,7 @@ def _build_upgrade_tab(self) -> QWidget:
         min_width=_RESTORE_BUTTON_MIN_WIDTH,
     )
     self._btn_verify_restore.clicked.connect(self._on_verify_site_backup)
-    backup_row.addWidget(self._btn_verify_restore)
+    restore_action_row.addWidget(self._btn_verify_restore)
     self._btn_preview_restore = QPushButton("预览恢复")
     self._btn_preview_restore.setObjectName("BtnSecondary")
     apply_action_button_metrics(
@@ -318,7 +322,7 @@ def _build_upgrade_tab(self) -> QWidget:
         min_width=_RESTORE_BUTTON_MIN_WIDTH,
     )
     self._btn_preview_restore.clicked.connect(self._on_preview_site_restore)
-    backup_row.addWidget(self._btn_preview_restore)
+    restore_action_row.addWidget(self._btn_preview_restore)
     self._btn_site_restore = QPushButton("恢复站点配置")
     self._btn_site_restore.setObjectName("BtnSecondary")
     apply_action_button_metrics(
@@ -326,8 +330,9 @@ def _build_upgrade_tab(self) -> QWidget:
         min_width=_RESTORE_WIDE_BUTTON_MIN_WIDTH,
     )
     self._btn_site_restore.clicked.connect(self._on_restore_site_backup)
-    backup_row.addWidget(self._btn_site_restore)
-    layout.addLayout(backup_row)
+    restore_action_row.addWidget(self._btn_site_restore)
+    restore_action_row.addStretch()
+    layout.addLayout(restore_action_row)
 
     restore_module_row = QHBoxLayout()
     restore_module_row.addWidget(QLabel("恢复模块:"))
@@ -348,6 +353,14 @@ def _build_upgrade_tab(self) -> QWidget:
     restore_module_row.addWidget(self._restore_weights_chk)
     restore_module_row.addStretch()
     layout.addLayout(restore_module_row)
+
+    self._upgrade_progress = QProgressBar()
+    self._upgrade_progress.setRange(0, 100)
+    self._upgrade_progress.setValue(0)
+    self._upgrade_progress.setVisible(False)
+    self._upgrade_progress.setFixedHeight(6)
+    self._upgrade_progress.setObjectName("DeployProgress")
+    layout.addWidget(self._upgrade_progress)
 
     self._upgrade_log = QTextEdit()
     self._upgrade_log.setReadOnly(True)

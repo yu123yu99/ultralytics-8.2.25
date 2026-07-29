@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -19,12 +20,14 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QTextEdit,
     QVBoxLayout,
     QWidget,
     QFileDialog,
 )
 
+from yolov8.data.dataset_auto_label_config import DatasetAutoLabelSettings
 from yolov8.gui.widgets.dataset_page_workers import (
     _AnalysisThread,
     _AutoLabelThread,
@@ -32,6 +35,9 @@ from yolov8.gui.widgets.dataset_page_workers import (
 )
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
+
+
+logger = logging.getLogger(__name__)
 
 
 def _dataset_curation_default_int(key: str) -> int:
@@ -218,8 +224,8 @@ def _parse_names_from_yaml(yaml_path: Path) -> list[str]:
                     values = ast.literal_eval(rest)
                     if isinstance(values, list):
                         return [str(value) for value in values]
-                except Exception:
-                    pass
+                except (SyntaxError, ValueError) as exc:
+                    logger.debug("Dataset class list is not a valid inline literal: %s", exc)
             in_names = True
             continue
         if in_names:
@@ -327,6 +333,7 @@ def _on_remap_done(self, count: int) -> None:
 
 def _build_autolabel_tab(self) -> QWidget:
     """Build the auto-label tab."""
+    settings = DatasetAutoLabelSettings.from_config()
     widget = QWidget()
     layout = QVBoxLayout(widget)
     layout.setSpacing(8)
@@ -383,7 +390,9 @@ def _build_autolabel_tab(self) -> QWidget:
     self._al_conf.setFixedWidth(70)
     conf_row.addWidget(self._al_conf)
     conf_row.addSpacing(12)
-    conf_row.addWidget(QLabel("（标注将保存到图片目录同级 auto_labels/）"))
+    conf_row.addWidget(
+        QLabel(f"（标注将保存到图片目录同级 {settings.output_dirname}/）")
+    )
     conf_row.addStretch()
     layout.addLayout(conf_row)
 
@@ -402,8 +411,22 @@ def _build_autolabel_tab(self) -> QWidget:
 
     btn_row = QHBoxLayout()
     btn_row.addStretch()
-    self._al_btn = QPushButton("🤖 开始自动标注")
+    self._al_cancel_btn = QPushButton("取消")
+    self._al_cancel_btn.setObjectName("BtnSecondary")
+    self._al_cancel_btn.setIcon(
+        self._al_cancel_btn.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop)
+    )
+    self._al_cancel_btn.setToolTip("取消自动标注")
+    self._al_cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    self._al_cancel_btn.setEnabled(False)
+    self._al_cancel_btn.clicked.connect(self._on_al_cancel)
+    btn_row.addWidget(self._al_cancel_btn)
+
+    self._al_btn = QPushButton("开始自动标注")
     self._al_btn.setObjectName("BtnPrimary")
+    self._al_btn.setIcon(
+        self._al_btn.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
+    )
     self._al_btn.setCursor(Qt.CursorShape.PointingHandCursor)
     self._al_btn.clicked.connect(self._on_al_start)
     btn_row.addWidget(self._al_btn)
@@ -432,6 +455,7 @@ def _on_al_browse_model(self) -> None:
 
 def _on_al_start(self) -> None:
     if self._thread and self._thread.isRunning():
+        _show_dataset_curation_toast("已有数据集任务正在运行", "WARN")
         return
 
     img_dir = getattr(self, "_al_img_dir", "")
@@ -443,12 +467,16 @@ def _on_al_start(self) -> None:
     self._al_log.clear()
     self._al_progress.setValue(0)
     self._al_btn.setEnabled(False)
-    self._al_btn.setText("⏳ 推理中…")
+    self._al_btn.setText("推理中…")
+    self._al_cancel_btn.setEnabled(True)
     self._thread = _AutoLabelThread(img_dir, model_path, self._al_conf.value(), parent=self)
     self._thread.log_msg.connect(
         lambda message: self._append_plain_log(self._al_log, message)
     )
     self._thread.progress.connect(self._al_progress.setValue)
+    self._thread.cancelled.connect(
+        lambda message: _show_dataset_curation_toast(message, "WARN")
+    )
     self._thread.finished_ok.connect(
         lambda count: _show_dataset_curation_toast(
             f"自动标注完成！共处理 {count} 张图片", "OK"
@@ -463,10 +491,19 @@ def _on_al_start(self) -> None:
     self._thread.finished.connect(
         lambda: (
             self._al_btn.setEnabled(True),
-            self._al_btn.setText("🤖 开始自动标注"),
+            self._al_btn.setText("开始自动标注"),
+            self._al_cancel_btn.setEnabled(False),
         )
     )
     self._thread.start()
+
+
+def _on_al_cancel(self) -> None:
+    if not self._thread or not self._thread.isRunning():
+        return
+    self._thread.requestInterruption()
+    self._al_cancel_btn.setEnabled(False)
+    _show_dataset_curation_toast("正在取消自动标注…", "INFO")
 
 
 def _build_analysis_tab(self) -> QWidget:
@@ -566,7 +603,9 @@ def _on_an_start(self) -> None:
 def _on_an_done(self, result: dict) -> None:
     self._an_summary.setText(result.get("summary", ""))
     chart_paths = result.get("charts", [])
-    for lbl, path in zip(self._an_chart_lbls, chart_paths):
+    for index, lbl in enumerate(self._an_chart_lbls):
+        path = chart_paths[index] if index < len(chart_paths) else ""
+        lbl.setPixmap(QPixmap())
         if path and Path(path).exists():
             pixmap = QPixmap(path)
             if not pixmap.isNull():
@@ -578,8 +617,8 @@ def _on_an_done(self, result: dict) -> None:
                 )
                 lbl.setPixmap(pixmap)
                 lbl.setText("")
-        else:
-            lbl.setText("无数据")
+                continue
+        lbl.setText("无数据")
 
     _show_dataset_curation_toast("数据集分析完成", "OK")
 
@@ -600,6 +639,7 @@ def install_dataset_page_curation_tabs(dataset_page_cls) -> None:
         _on_al_browse_img,
         _on_al_browse_model,
         _on_al_start,
+        _on_al_cancel,
         _build_analysis_tab,
         _on_an_browse,
         _on_an_start,

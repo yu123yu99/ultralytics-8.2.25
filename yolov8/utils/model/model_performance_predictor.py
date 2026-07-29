@@ -1,289 +1,473 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-模型性能预测器
-在训练前预估训练时间和资源需求，预测模型大小和推理速度
-"""
+"""Evidence-based training, inference, and resource prediction facade."""
+
+from __future__ import annotations
 
 import logging
-import json
-from pathlib import Path
-from typing import Dict, Any, Optional, List
+import math
 import time
+from pathlib import Path
+from typing import Any, Callable, Optional
 
-logger = logging.getLogger(__name__)
+from yolov8.utils.common.env_config import get_config_manager
+
+from .performance_prediction_config import PerformancePredictionSettings
+from .performance_prediction_history import (
+    PerformanceHistoryStore,
+    TrainingRunRecord,
+)
+from .performance_prediction_resources import ResourceEstimator
+from .performance_prediction_training import TrainingTimeEstimator
 
 
 class ModelPerformancePredictor:
-    """
-    模型性能预测器
-    基于历史数据和模型配置预测性能指标
-    """
+    """Blend declared hardware baselines with validated completed runs."""
 
-    def __init__(self, history_file: Optional[str] = None, logger: Optional[logging.Logger] = None):
-        """
-        初始化性能预测器
-
-        Args:
-            history_file: 历史数据文件路径
-            logger: 日志记录器
-        """
+    def __init__(
+        self,
+        history_file: Optional[str] = None,
+        logger: Optional[logging.Logger] = None,
+        *,
+        config: Any = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.logger = logger or logging.getLogger(__name__)
+        self._config = config if config is not None else get_config_manager()
+        self.settings = PerformancePredictionSettings.from_config(self._config)
+        self._clock = clock
+        configured_history = (
+            Path(history_file).expanduser()
+            if history_file
+            else self.settings.history_file.expanduser()
+        )
+        self.history_file = self._resolve_history_path(configured_history)
+        self._history = PerformanceHistoryStore(
+            self.history_file,
+            self.settings.history_max_records,
+            self.logger,
+        )
+        self._training_estimator = TrainingTimeEstimator(
+            self.settings,
+            self._history,
+            self._clock,
+        )
+        self._resource_estimator = ResourceEstimator(self.settings)
+        self.history_data = self._history.as_dicts()
+        self._active_training_request: dict[str, Any] | None = None
+        self._last_training_request: dict[str, Any] | None = None
+
+    def _resolve_history_path(self, path: Path) -> Path:
+        if path.is_absolute():
+            return path.resolve()
         try:
             from yolov8.utils.path import get_path_helper
-            base = get_path_helper().base_dir
-        except ImportError:
-            base = Path(".")
-        self.history_file = Path(history_file) if history_file else base / "runs/performance_history.json"
-        self.history_data: List[Dict[str, Any]] = []
-        self._load_history()
 
-    def _load_history(self):
-        """加载历史数据"""
-        if self.history_file.exists():
+            return (Path(get_path_helper().base_dir) / path).resolve()
+        except Exception as exc:
+            self.logger.debug(
+                "PathHelper 无法解析性能历史路径，使用当前工作目录: %s",
+                exc,
+            )
+            return (Path.cwd() / path).resolve()
+
+    @staticmethod
+    def _positive_int(value: Any, name: str) -> int:
+        if isinstance(value, bool):
+            raise ValueError(f"{name} 必须是正整数")
+        try:
+            normalized = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} 必须是正整数") from exc
+        if normalized <= 0 or normalized != value:
+            raise ValueError(f"{name} 必须是正整数")
+        return normalized
+
+    @staticmethod
+    def _artifact_path(model_size: str | Path | None) -> Path | None:
+        if model_size is None:
+            return None
+        candidate = Path(str(model_size)).expanduser()
+        return candidate if candidate.is_file() else None
+
+    def resolve_model_profile(
+        self,
+        model_size: str | Path | None,
+        *,
+        allow_default: bool = False,
+    ) -> str:
+        if model_size is None:
+            return self.settings.default_model_profile
+        raw_value = str(model_size).strip()
+        if not raw_value:
+            raise ValueError("model_size 不能为空")
+        stem = Path(raw_value).stem.lower()
+        for profile_name in sorted(
+            self.settings.model_profiles,
+            key=len,
+            reverse=True,
+        ):
+            if stem == profile_name or stem.startswith(profile_name):
+                return profile_name
+        if allow_default:
+            self.logger.warning(
+                "模型 %s 无法映射到性能档案，使用显式默认档案 %s",
+                raw_value,
+                self.settings.default_model_profile,
+            )
+            return self.settings.default_model_profile
+        raise ValueError(f"不支持的模型性能档案: {raw_value}")
+
+    def resolve_device(self, device: Any = None) -> str:
+        value = (
+            self.settings.default_device
+            if device is None
+            else str(device).strip().lower()
+        )
+        if value == "auto":
             try:
-                with open(self.history_file, "r", encoding="utf-8") as f:
-                    self.history_data = json.load(f)
-            except Exception as e:
-                self.logger.warning(f"加载历史数据失败: {e}")
-                self.history_data = []
+                import torch
+
+                value = "cuda" if torch.cuda.is_available() else "cpu"
+            except ImportError:
+                value = "cpu"
+        elif value == "cpu":
+            value = "cpu"
+        elif value.startswith("cuda") or value.replace(",", "").isdigit():
+            value = "cuda"
+        if value not in self.settings.supported_devices:
+            raise ValueError(f"不支持的性能预测设备: {device}")
+        return value
+
+    def _normalize_request(
+        self,
+        dataset_size: Any,
+        epochs: Any,
+        batch_size: Any,
+        model_size: str | Path | None,
+        device: Any,
+        input_size: Any,
+    ) -> dict[str, Any]:
+        return {
+            "dataset_size": self._positive_int(dataset_size, "dataset_size"),
+            "epochs": self._positive_int(epochs, "epochs"),
+            "batch_size": self._positive_int(batch_size, "batch_size"),
+            "model_size": self.resolve_model_profile(
+                model_size,
+                allow_default=self._artifact_path(model_size) is not None,
+            ),
+            "device": self.resolve_device(device),
+            "input_size": self._positive_int(
+                self.settings.reference_input_size
+                if input_size is None
+                else input_size,
+                "input_size",
+            ),
+        }
 
     def predict_training_time(
-        self, dataset_size: int, epochs: int, batch_size: int, model_size: str = "yolov8n", device: str = "cuda"
-    ) -> Dict[str, Any]:
-        """
-        预测训练时间
+        self,
+        dataset_size: int,
+        epochs: int,
+        batch_size: int,
+        model_size: str | Path | None = None,
+        device: Any = None,
+        input_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Predict duration and expose the exact evidence used."""
 
-        Args:
-            dataset_size: 数据集大小（图像数）
-            epochs: 训练轮数
-            batch_size: 批次大小
-            model_size: 模型大小 ('yolov8n', 'yolov8s', 'yolov8m', 'yolov8l', 'yolov8x')
-            device: 设备类型
+        request = self._normalize_request(
+            dataset_size,
+            epochs,
+            batch_size,
+            model_size,
+            device,
+            input_size,
+        )
+        return self._training_estimator.predict(request)
 
-        Returns:
-            预测结果字典
-        """
-        # 基于历史数据估算
-        # 简化实现：使用经验公式
-        base_time_per_epoch = {"yolov8n": 60, "yolov8s": 90, "yolov8m": 150, "yolov8l": 240, "yolov8x": 360}  # 秒
+    def begin_training_run(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Predict a run and retain its normalized context for completion."""
 
-        base_time = base_time_per_epoch.get(model_size, 120)
-
-        # 根据数据集大小和批次大小调整
-        iterations_per_epoch = dataset_size / batch_size
-        time_per_epoch = base_time * (iterations_per_epoch / 100)  # 假设100次迭代为基准
-
-        # 设备调整
-        if device == "cpu":
-            time_per_epoch *= 5  # CPU通常慢5倍
-
-        total_time = time_per_epoch * epochs
-
-        # 转换为更友好的格式
-        hours = total_time / 3600
-        minutes = (total_time % 3600) / 60
-
-        return {
-            "total_seconds": total_time,
-            "total_hours": hours,
-            "total_minutes": minutes,
-            "time_per_epoch": time_per_epoch,
-            "estimated_completion": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + total_time)),
-            "confidence": "medium",  # 预测置信度
+        prediction = self.predict_training_time(*args, **kwargs)
+        self._active_training_request = {
+            key: prediction[key]
+            for key in (
+                "dataset_size",
+                "epochs",
+                "batch_size",
+                "model_size",
+                "device",
+                "input_size",
+            )
         }
+        self._last_training_request = dict(self._active_training_request)
+        return prediction
 
-    def predict_model_size(self, model_size: str = "yolov8n", input_size: int = 640) -> Dict[str, Any]:
-        """
-        预测模型大小
+    def restart_training_run(self, **overrides: Any) -> dict[str, Any]:
+        """Start another run from the most recently configured dataset context."""
 
-        Args:
-            model_size: 模型大小
-            input_size: 输入图像尺寸
+        base_request = (
+            self._active_training_request or self._last_training_request
+        )
+        if base_request is None:
+            raise RuntimeError("没有可复用的性能预测训练上下文")
+        request = dict(base_request)
+        request.update(
+            {
+                key: value
+                for key, value in overrides.items()
+                if value is not None
+            }
+        )
+        return self.begin_training_run(**request)
 
-        Returns:
-            模型大小预测
-        """
-        # 经验值（MB）
-        base_sizes = {"yolov8n": 6.2, "yolov8s": 21.5, "yolov8m": 49.7, "yolov8l": 83.7, "yolov8x": 136.7}
+    def record_training_run(
+        self,
+        *,
+        dataset_size: int,
+        epochs: int,
+        batch_size: int,
+        model_size: str | Path | None,
+        device: Any,
+        input_size: int | None,
+        total_seconds: float,
+    ) -> TrainingRunRecord:
+        request = self._normalize_request(
+            dataset_size,
+            epochs,
+            batch_size,
+            model_size,
+            device,
+            input_size,
+        )
+        if isinstance(total_seconds, bool):
+            raise ValueError("total_seconds 必须是正有限数值")
+        normalized_seconds = float(total_seconds)
+        if not math.isfinite(normalized_seconds) or normalized_seconds <= 0.0:
+            raise ValueError("total_seconds 必须是正有限数值")
+        record = TrainingRunRecord(
+            timestamp=self._clock(),
+            total_seconds=normalized_seconds,
+            **request,
+        )
+        self._history.append(record)
+        self.history_data = self._history.as_dicts()
+        return record
 
-        base_size = base_sizes.get(model_size, 20.0)
-
-        # 输入尺寸影响（简化）
-        size_factor = (input_size / 640) ** 2
-
-        predicted_size = base_size * size_factor
-
-        return {
-            "size_mb": predicted_size,
-            "size_gb": predicted_size / 1024,
-            "base_size": base_size,
-            "model_size": model_size,
+    def complete_training_run(
+        self,
+        total_seconds: float,
+        *,
+        batch_size: int | None = None,
+        epochs: int | None = None,
+        input_size: int | None = None,
+        device: Any = None,
+    ) -> TrainingRunRecord:
+        if self._active_training_request is None:
+            raise RuntimeError("没有待完成的性能预测训练上下文")
+        request = dict(self._active_training_request)
+        overrides = {
+            "batch_size": batch_size,
+            "epochs": epochs,
             "input_size": input_size,
+            "device": device,
         }
+        request.update(
+            {
+                key: value
+                for key, value in overrides.items()
+                if value is not None
+            }
+        )
+        record = self.record_training_run(
+            total_seconds=total_seconds,
+            **request,
+        )
+        self._active_training_request = None
+        return record
+
+    def predict_model_size(
+        self,
+        model_size: str | Path | None = None,
+        input_size: int | None = None,
+    ) -> dict[str, Any]:
+        """Return real artifact size when available, otherwise profile evidence."""
+
+        normalized_input = self._positive_int(
+            self.settings.reference_input_size
+            if input_size is None
+            else input_size,
+            "input_size",
+        )
+        artifact = self._artifact_path(model_size)
+        profile_name = self.resolve_model_profile(
+            model_size,
+            allow_default=artifact is not None,
+        )
+        return self._resource_estimator.predict_model_size(
+            profile_name,
+            normalized_input,
+            artifact,
+        )
 
     def predict_inference_speed(
-        self, model_size: str = "yolov8n", device: str = "cuda", input_size: int = 640, batch_size: int = 1
-    ) -> Dict[str, Any]:
-        """
-        预测推理速度
-
-        Args:
-            model_size: 模型大小
-            device: 设备类型
-            input_size: 输入图像尺寸
-            batch_size: 批次大小
-
-        Returns:
-            推理速度预测
-        """
-        # 基准FPS（单张图像，640x640）
-        base_fps = {
-            "yolov8n": {"cuda": 200, "cpu": 15},
-            "yolov8s": {"cuda": 150, "cpu": 10},
-            "yolov8m": {"cuda": 100, "cpu": 6},
-            "yolov8l": {"cuda": 70, "cpu": 4},
-            "yolov8x": {"cuda": 50, "cpu": 3},
-        }
-
-        model_fps = base_fps.get(model_size, {"cuda": 100, "cpu": 10})
-        base_fps_value = model_fps.get(device, model_fps["cuda"])
-
-        # 输入尺寸影响
-        size_factor = (640 / input_size) ** 2
-
-        # 批次大小影响（批量处理通常更高效）
-        batch_factor = 1.0 + (batch_size - 1) * 0.3  # 批量处理效率提升
-
-        predicted_fps = base_fps_value * size_factor * batch_factor
-        predicted_latency = 1000 / predicted_fps if predicted_fps > 0 else 0  # 毫秒
-
-        return {
-            "fps": predicted_fps,
-            "latency_ms": predicted_latency,
-            "throughput_images_per_second": predicted_fps * batch_size,
-            "device": device,
-            "model_size": model_size,
-            "input_size": input_size,
-            "batch_size": batch_size,
-        }
+        self,
+        model_size: str | Path | None = None,
+        device: Any = None,
+        input_size: int | None = None,
+        batch_size: int = 1,
+    ) -> dict[str, Any]:
+        profile_name = self.resolve_model_profile(model_size)
+        normalized_device = self.resolve_device(device)
+        normalized_input = self._positive_int(
+            self.settings.reference_input_size
+            if input_size is None
+            else input_size,
+            "input_size",
+        )
+        normalized_batch = self._positive_int(batch_size, "batch_size")
+        return self._resource_estimator.predict_inference_speed(
+            profile_name,
+            normalized_device,
+            normalized_input,
+            normalized_batch,
+        )
 
     def predict_resource_requirements(
-        self, dataset_size: int, epochs: int, batch_size: int, model_size: str = "yolov8n", device: str = "cuda"
-    ) -> Dict[str, Any]:
-        """
-        预测资源需求
+        self,
+        dataset_size: int,
+        epochs: int,
+        batch_size: int,
+        model_size: str | Path | None = None,
+        device: Any = None,
+        input_size: int | None = None,
+    ) -> dict[str, Any]:
+        request = self._normalize_request(
+            dataset_size,
+            epochs,
+            batch_size,
+            model_size,
+            device,
+            input_size,
+        )
+        model_size_result = self.predict_model_size(
+            model_size,
+            request["input_size"],
+        )
+        training_prediction = self._training_estimator.predict(request)
+        return self._resource_estimator.predict_requirements(
+            request,
+            model_size_result,
+            training_prediction,
+        )
 
-        Args:
-            dataset_size: 数据集大小
-            epochs: 训练轮数
-            batch_size: 批次大小
-            model_size: 模型大小
-            device: 设备类型
+    def _recommend_gpu(self, memory_gb: float, device: str = "cuda") -> str:
+        return self._resource_estimator.recommend_gpu(memory_gb, device)
 
-        Returns:
-            资源需求预测
-        """
-        # GPU内存需求（GB）
-        gpu_memory = {"yolov8n": 2.0, "yolov8s": 4.0, "yolov8m": 6.0, "yolov8l": 8.0, "yolov8x": 12.0}
-
-        base_memory = gpu_memory.get(model_size, 4.0)
-
-        # 批次大小影响
-        memory_with_batch = base_memory * (1 + batch_size / 16)  # 假设batch_size=16为基准
-
-        # 磁盘空间（检查点、日志等）
-        model_size_mb = self.predict_model_size(model_size)["size_mb"]
-        checkpoint_space = model_size_mb * epochs / 10  # 假设每10个epoch保存一次
-        log_space = 0.1  # 日志空间（GB）
-        total_disk = (checkpoint_space + log_space) / 1024  # GB
-
-        return {
-            "gpu_memory_gb": memory_with_batch,
-            "cpu_memory_gb": memory_with_batch * 2,  # CPU通常需要更多内存
-            "disk_space_gb": total_disk,
-            "recommended_gpu": self._recommend_gpu(memory_with_batch),
-            "estimated_cost": self._estimate_cost(dataset_size, epochs, device),
-        }
-
-    def _recommend_gpu(self, memory_gb: float) -> str:
-        """推荐GPU"""
-        if memory_gb <= 4:
-            return "GTX 1660 / RTX 3050"
-        elif memory_gb <= 6:
-            return "RTX 3060 / RTX 4060"
-        elif memory_gb <= 8:
-            return "RTX 3070 / RTX 4070"
-        elif memory_gb <= 12:
-            return "RTX 3080 / RTX 4080"
-        else:
-            return "RTX 3090 / RTX 4090 / A100"
-
-    def _estimate_cost(self, dataset_size: int, epochs: int, device: str) -> Dict[str, Any]:
-        """估算成本"""
-        # 简化实现，实际应该基于云服务价格
-        if device == "cuda":
-            # 假设GPU使用成本
-            hours = self.predict_training_time(dataset_size, epochs, 16)["total_hours"]
-            cost_per_hour = 0.5  # 假设每小时0.5美元
-            total_cost = hours * cost_per_hour
-        else:
-            total_cost = 0  # CPU训练通常免费（本地）
-            hours = 0
-
-        return {"estimated_hours": hours, "estimated_cost_usd": total_cost, "currency": "USD"}
+    def _estimate_cost(
+        self,
+        dataset_size: int,
+        epochs: int,
+        device: Any,
+        batch_size: int | None = None,
+        model_size: str | Path | None = None,
+        input_size: int | None = None,
+    ) -> dict[str, Any]:
+        prediction = self.predict_training_time(
+            dataset_size,
+            epochs,
+            self.settings.reference_batch_size
+            if batch_size is None
+            else batch_size,
+            model_size,
+            device,
+            input_size,
+        )
+        return self._resource_estimator.estimate_cost(prediction)
 
     def get_comprehensive_prediction(
         self,
         dataset_size: int,
         epochs: int,
         batch_size: int,
-        model_size: str = "yolov8n",
-        device: str = "cuda",
-        input_size: int = 640,
-    ) -> Dict[str, Any]:
-        """
-        获取综合预测
-
-        Args:
-            dataset_size: 数据集大小
-            epochs: 训练轮数
-            batch_size: 批次大小
-            model_size: 模型大小
-            device: 设备类型
-            input_size: 输入图像尺寸
-
-        Returns:
-            综合预测结果
-        """
+        model_size: str | Path | None = None,
+        device: Any = None,
+        input_size: int | None = None,
+    ) -> dict[str, Any]:
+        profile_name = self.resolve_model_profile(
+            model_size,
+            allow_default=self._artifact_path(model_size) is not None,
+        )
+        normalized_device = self.resolve_device(device)
         return {
-            "training_time": self.predict_training_time(dataset_size, epochs, batch_size, model_size, device),
-            "model_size": self.predict_model_size(model_size, input_size),
-            "inference_speed": self.predict_inference_speed(model_size, device, input_size, batch_size),
-            "resource_requirements": self.predict_resource_requirements(
-                dataset_size, epochs, batch_size, model_size, device
+            "training_time": self.predict_training_time(
+                dataset_size,
+                epochs,
+                batch_size,
+                model_size,
+                normalized_device,
+                input_size,
             ),
-            "recommendations": self._generate_recommendations(dataset_size, epochs, batch_size, model_size, device),
+            "model_size": self.predict_model_size(model_size, input_size),
+            "inference_speed": self.predict_inference_speed(
+                profile_name,
+                normalized_device,
+                input_size,
+                batch_size,
+            ),
+            "resource_requirements": self.predict_resource_requirements(
+                dataset_size,
+                epochs,
+                batch_size,
+                model_size,
+                normalized_device,
+                input_size,
+            ),
+            "recommendations": self._generate_recommendations(
+                dataset_size,
+                batch_size,
+                profile_name,
+                normalized_device,
+            ),
         }
 
     def _generate_recommendations(
-        self, dataset_size: int, epochs: int, batch_size: int, model_size: str, device: str
-    ) -> List[str]:
-        """生成建议"""
+        self,
+        dataset_size: int,
+        batch_size: int,
+        model_size: str,
+        device: str,
+    ) -> list[str]:
         recommendations = []
-
-        # 批次大小建议
-        if batch_size < 8:
-            recommendations.append("建议增加批次大小以提高训练效率")
-        elif batch_size > 64:
-            recommendations.append("批次大小较大，注意GPU内存限制")
-
-        # 设备建议
-        if device == "cpu" and dataset_size > 1000:
-            recommendations.append("数据集较大，建议使用GPU加速训练")
-
-        # 模型大小建议
-        if dataset_size < 500 and model_size in ["yolov8l", "yolov8x"]:
-            recommendations.append("数据集较小，建议使用较小的模型（yolov8n/s）以避免过拟合")
-
+        if batch_size < self.settings.small_batch_threshold:
+            recommendations.append("建议在显存允许时增加批次大小并重新实测")
+        elif batch_size > self.settings.large_batch_threshold:
+            recommendations.append("批次较大，请用峰值显存实测确认余量")
+        if (
+            device == "cpu"
+            and dataset_size > self.settings.cpu_dataset_threshold
+        ):
+            recommendations.append("数据集规模已超过 CPU 建议阈值，可评估 GPU 训练")
+        if (
+            dataset_size < self.settings.small_dataset_threshold
+            and model_size in self.settings.large_model_profiles
+        ):
+            recommendations.append("小数据集使用大模型时应加强验证与过拟合监控")
         return recommendations
+
+    def get_statistics(self) -> dict[str, Any]:
+        return {
+            **self._history.statistics(),
+            "active_training_request": (
+                dict(self._active_training_request)
+                if self._active_training_request is not None
+                else None
+            ),
+            "last_training_request": (
+                dict(self._last_training_request)
+                if self._last_training_request is not None
+                else None
+            ),
+        }
+
+
+__all__ = ["ModelPerformancePredictor"]

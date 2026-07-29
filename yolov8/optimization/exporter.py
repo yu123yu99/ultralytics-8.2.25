@@ -15,9 +15,21 @@ from typing import Any, Optional
 
 import torch
 
+from yolov8.deployment.tensorrt_cache import (
+    build_tensorrt_runtime_fingerprint,
+    load_tensorrt_cache_settings,
+)
+from yolov8.deployment.tensorrt_validation import (
+    load_tensorrt_validation_settings,
+    validate_tensorrt_engine,
+)
 from yolov8.utils.openvino_availability import (
     build_openvino_unavailable_hint,
     is_openvino_available,
+)
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+    retry_filesystem_access_error,
 )
 
 from .base import BaseOptimizer, get_config_value, load_yolo_model
@@ -30,6 +42,7 @@ from .precision_artifact import (
 MIN_TENSORRT_EXPORT_MAJOR = 8
 MAX_TENSORRT_EXPORT_MAJOR_EXCLUSIVE = 11
 _EXPORT_ENVIRONMENT_LOCK = RLock()
+_SECURE_DELIVERY_LOCK = RLock()
 
 
 @contextmanager
@@ -67,7 +80,17 @@ class ModelExporter(BaseOptimizer):
             if model_instance is not None
             else load_yolo_model(model_path, logger, yolo_class)
         )
+        self._filesystem_retry_settings = load_filesystem_retry_settings(
+            self.config
+        )
         self._total_exports = 0
+
+    def _persistence_retry_settings(self):
+        settings = getattr(self, "_filesystem_retry_settings", None)
+        if settings is None:
+            settings = load_filesystem_retry_settings(getattr(self, "config", None))
+            self._filesystem_retry_settings = settings
+        return settings
 
     def optimize(self, format: str = "onnx", **kwargs) -> str:
         """
@@ -214,6 +237,7 @@ class ModelExporter(BaseOptimizer):
             )
         if int8 is None:
             int8 = get_config_value(self.config, "optimization.tensorrt_int8", False)
+        cache_settings = load_tensorrt_cache_settings(self.config)
 
         self.logger.info(
             f"导出为TensorRT引擎 (图像尺寸: {imgsz}, FP16: {fp16}, 工作空间: {workspace}GB)..."
@@ -234,6 +258,7 @@ class ModelExporter(BaseOptimizer):
                 "imgsz": imgsz,
                 "half": fp16,
                 "workspace": workspace,
+                "device": cache_settings.device_index,
             }
             if int8:
                 export_kwargs["int8"] = True
@@ -246,8 +271,33 @@ class ModelExporter(BaseOptimizer):
                 Path(self.model_path).with_suffix(".engine"),
                 "TensorRT",
             )
+            validation = validate_tensorrt_engine(
+                engine_path,
+                load_tensorrt_validation_settings(self.config),
+            )
+            self.logger.info(
+                "TensorRT engine validation succeeded: %s input(s), %s output(s), runtime %s",
+                validation.input_count,
+                validation.output_count,
+                validation.runtime_version,
+            )
+            runtime_fingerprint = build_tensorrt_runtime_fingerprint(self.config)
             precision = "int8" if int8 else ("fp16" if fp16 else "fp32")
-            final_path = self._secure_delivery(str(engine_path), "tensorrt", precision)
+            final_path = self._secure_delivery(
+                str(engine_path),
+                "tensorrt",
+                precision,
+                artifact_metadata={
+                    "runtime_fingerprint": runtime_fingerprint.to_dict(),
+                    "runtime_fingerprint_key": runtime_fingerprint.cache_key,
+                    "engine_contract": {
+                        "inputs": validation.input_count,
+                        "outputs": validation.output_count,
+                        "dynamic_inputs": validation.dynamic_input_count,
+                        "serialized_size_bytes": validation.serialized_size_bytes,
+                    },
+                },
+            )
         except Exception as exc:
             raise RuntimeError(f"TensorRT 导出失败: {exc}") from exc
 
@@ -368,7 +418,30 @@ class ModelExporter(BaseOptimizer):
         self._total_exports += 1
         return str(torchscript_path)
 
-    def _secure_delivery(self, file_path: str, format_name: str, precision: str) -> str:
+    def _secure_delivery(
+        self,
+        file_path: str,
+        format_name: str,
+        precision: str,
+        *,
+        artifact_metadata: Optional[dict[str, Any]] = None,
+    ) -> str:
+        with _SECURE_DELIVERY_LOCK:
+            return self._secure_delivery_locked(
+                file_path,
+                format_name,
+                precision,
+                artifact_metadata=artifact_metadata,
+            )
+
+    def _secure_delivery_locked(
+        self,
+        file_path: str,
+        format_name: str,
+        precision: str,
+        *,
+        artifact_metadata: Optional[dict[str, Any]] = None,
+    ) -> str:
         """Hash-lock an artifact and update its inventory transactionally."""
         import hashlib
         import json
@@ -393,6 +466,7 @@ class ModelExporter(BaseOptimizer):
         inventory_path = source_path.parent / "inventory.json"
         temp_inventory_path: Path | None = None
         renamed = False
+        retry_settings = self._persistence_retry_settings()
         try:
             inventory = {}
             if inventory_path.exists():
@@ -401,12 +475,15 @@ class ModelExporter(BaseOptimizer):
                 if not isinstance(inventory, dict):
                     raise ValueError(f"交付清单格式无效: {inventory_path}")
 
-            inventory[new_name] = {
+            inventory_entry = {
                 "format": format_name,
                 "precision": precision_tag,
                 "sha256": file_hash,
                 "timestamp": datetime.now().astimezone().isoformat(),
             }
+            if artifact_metadata:
+                inventory_entry["artifact_metadata"] = artifact_metadata
+            inventory[new_name] = inventory_entry
 
             with tempfile.NamedTemporaryFile(
                 "w",
@@ -423,16 +500,25 @@ class ModelExporter(BaseOptimizer):
                 temp_inventory_path = Path(temp_file.name)
 
             if source_path != new_path:
-                os.replace(source_path, new_path)
+                retry_filesystem_access_error(
+                    lambda: os.replace(source_path, new_path),
+                    retry_settings,
+                )
                 renamed = True
-            os.replace(temp_inventory_path, inventory_path)
+            retry_filesystem_access_error(
+                lambda: os.replace(temp_inventory_path, inventory_path),
+                retry_settings,
+            )
             temp_inventory_path = None
 
             return str(new_path)
         except Exception as exc:
             if renamed and new_path.exists() and not source_path.exists():
                 try:
-                    os.replace(new_path, source_path)
+                    retry_filesystem_access_error(
+                        lambda: os.replace(new_path, source_path),
+                        retry_settings,
+                    )
                 except OSError:
                     self.logger.exception("交付清单失败后无法回滚模型文件")
             self.logger.warning(f"原子化锁定失败: {exc}")
@@ -440,7 +526,17 @@ class ModelExporter(BaseOptimizer):
             return str(existing_path)
         finally:
             if temp_inventory_path is not None:
-                temp_inventory_path.unlink(missing_ok=True)
+                try:
+                    retry_filesystem_access_error(
+                        lambda: temp_inventory_path.unlink(missing_ok=True),
+                        retry_settings,
+                    )
+                except OSError:
+                    self.logger.warning(
+                        "Failed to remove secure-delivery inventory temporary file %s",
+                        temp_inventory_path,
+                        exc_info=True,
+                    )
 
     def get_statistics(self) -> dict:
         """获取导出器统计信息"""

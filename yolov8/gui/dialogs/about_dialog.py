@@ -7,7 +7,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
-from yolov8.config.config_utils import GUIConfigManager
+from yolov8.version import __version__
 
 
 class AboutDialog(QDialog):
@@ -46,7 +46,4 @@ class AboutDialog(QDialog):
 
     @staticmethod
     def _resolve_display_version() -> str:
-        try:
-            return str(GUIConfigManager().get("version", "8.4.19"))
-        except Exception:
-            return "8.4.19"
+        return __version__

@@ -9,7 +9,7 @@ pytest:
     - --tb=short
   junit_xml: runs/simulation_acceptance/junit.xml
   timeout_seconds: 1800
-  minimum_tests: 32
+  minimum_tests: 34
   maximum_skipped: 0
 
 environment:
@@ -17,12 +17,14 @@ environment:
   YOLO_RUN_REAL_EXPORT_SMOKE: "1"
   YOLO_RUN_PACKAGE_SCRIPT_SMOKE: "1"
   YOLO_RUN_OPENVINO_EXPORT_SMOKE: "1"
+  YOLO_RUN_TENSORRT_EXPORT_SMOKE: "1"
   YOLO_RUN_GUI_DEPLOY_THREAD_SMOKE: "1"
   YOLOV8_RUN_REAL_MODEL_TESTS: "1"
   YOLOV8_RUN_MULTICAM_GUI_SMOKE: "1"
   YOLOV8_RUN_MULTISTREAM_RTSP_SOAK: "1"
   YOLOV8_RUN_REAL_PLUGIN_TESTS: "1"
   YOLOV8_RUN_REAL_TRAINING_TESTS: "1"
+  YOLOV8_RUN_REAL_PPYOLOE_TESTS: "1"
   YOLOV8_RUN_RESOURCE_SOAK_TESTS: "1"
   YOLOV8_RESOURCE_SOAK_SECONDS: "10"
   YOLOV8_RESOURCE_SOAK_SAMPLE_INTERVAL_SEC: "1"
@@ -36,13 +38,12 @@ environment:
 suites:
   - id: export_deploy
     description: 真实 ONNX/OpenVINO 导出、部署包启动校验与界面部署线程。
-    minimum_tests: 15
+    minimum_tests: 16
     targets:
       - tests/integration/test_real_export_deploy_smoke.py
-    deselect:
-      - tests/integration/test_real_export_deploy_smoke.py::test_unified_deployer_exports_real_tensorrt_and_packages_artifact
     requires:
-      modules: [onnx, onnxruntime, openvino]
+      modules: [onnx, onnxruntime, openvino, tensorrt]
+      capabilities: [cuda]
       paths:
         - yolov8/weights/yolov8n.pt
         - data/samples/bus.jpg
@@ -159,13 +160,19 @@ suites:
         - ecosystem_runtimes/ppyoloe/ppdet/__init__.py
         - ecosystem_runtimes/ppyoloe/ext_op.py
 
-retained_gaps:
-  - id: tensorrt_export
-    category: external_runtime
-    reason: TensorRT 导出需要另行适配的 TensorRT 运行时与驱动组合。
+  - id: ppyoloe_end_to_end
+    description: PP-YOLOE 官方权重验证、单轮训练、训练后验证、ONNX 导出与 ONNX Runtime 推理。
+    minimum_tests: 1
     targets:
-      - tests/integration/test_real_export_deploy_smoke.py::test_unified_deployer_exports_real_tensorrt_and_packages_artifact
+      - tests/integration/test_real_ppyoloe_end_to_end.py
+    requires:
+      modules: [paddle, paddle2onnx, onnx, onnxruntime]
+      paths:
+        - ecosystem_runtimes/ppyoloe/ppdet/__init__.py
+        - ecosystem_runtimes/ppyoloe/ext_op.py
+        - yolov8/weights/ppyoloe_smoke/ppyoloe_plus_crn_t_auxhead_320_300e_coco.pdparams
 
+retained_gaps:
   - id: physical_camera
     category: physical_hardware
     reason: 文件或 RTSP 样例无法证明传感器采集、摄像头驱动、曝光与线缆稳定性。

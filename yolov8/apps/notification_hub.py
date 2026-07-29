@@ -39,13 +39,20 @@ import smtplib
 import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
-import urllib.request
+
+from yolov8.apps.notification_dispatcher import (
+    NotificationDispatcher,
+    NotificationDispatchTask,
+    NotificationRuntimeConfig,
+)
+from yolov8.utils.common.http_utils import build_http_request, open_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +76,7 @@ class NotificationDeliveryResults(dict[str, Optional[bool]]):
     def __init__(self) -> None:
         super().__init__()
         self.channel_latency_ms: Dict[str, float] = {}
+        self.error = ""
 
 # ── 默认消息模板 ─────────────────────────────────────────────────────────────
 _DEFAULT_TEMPLATE = (
@@ -79,6 +87,11 @@ _DEFAULT_TEMPLATE = (
     "─────────────────\n"
     "系统：YOLO 工业视觉中台"
 )
+
+
+class _TemplateValues(dict[str, str]):
+    def __missing__(self, _key: str) -> str:
+        return "-"
 
 
 # ── 模板渲染 ──────────────────────────────────────────────────────────────────
@@ -92,7 +105,7 @@ def _render(template: str, **kwargs) -> str:
     }
     defaults.update({k: str(v) for k, v in kwargs.items()})
     try:
-        return template.format(**defaults)
+        return template.format_map(_TemplateValues(defaults))
     except Exception:
         return template
 
@@ -105,14 +118,25 @@ class _Throttle:
         self._last: Dict[str, float] = {}
         self._lock = threading.Lock()
 
-    def allow(self, rule_id: str, cooldown_min: float) -> bool:
-        now = time.time()
+    def reserve(
+        self,
+        rule_id: str,
+        cooldown_min: float,
+        *,
+        force: bool = False,
+    ) -> float | None:
+        now = time.monotonic()
         with self._lock:
             last = self._last.get(rule_id, 0.0)
-            if now - last < cooldown_min * 60:
-                return False
+            if not force and now - last < cooldown_min * 60:
+                return None
             self._last[rule_id] = now
-            return True
+            return now
+
+    def rollback(self, rule_id: str, reservation: float) -> None:
+        with self._lock:
+            if self._last.get(rule_id) == reservation:
+                self._last.pop(rule_id, None)
 
     def reset(self, rule_id: str) -> None:
         """重置指定规则的节流状态（用于测试发送）。"""
@@ -152,13 +176,28 @@ class NotificationHub:
             if cls._instance is None:
                 cls._instance = cls(cfg)
             elif cfg is not None:
-                cls._instance._cfg = cfg
+                cls._instance.reconfigure(cfg)
             return cls._instance
 
+    @classmethod
+    def existing_instance(cls) -> Optional["NotificationHub"]:
+        with cls._class_lock:
+            return cls._instance
+
+    @classmethod
+    def shutdown_instance(cls) -> bool:
+        """Drain and release the singleton without creating one during shutdown."""
+        with cls._class_lock:
+            instance = cls._instance
+        return True if instance is None else instance.close()
+
     def __init__(self, cfg: Any = None) -> None:
-        self._cfg      = cfg
+        self._cfg = cfg
         self._throttle = _Throttle()
-        self._send_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._runtime_config = NotificationRuntimeConfig.from_getter(self._c)
+        self._dispatcher = NotificationDispatcher(self._runtime_config)
+        self._closed = False
 
     # ------------------------------------------------------------------
     # 配置读取
@@ -170,8 +209,8 @@ class NotificationHub:
             try:
                 from yolov8.utils.config import get_config
                 cfg = get_config()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to load notification configuration: %s", exc)
         if cfg is None:
             return default
 
@@ -211,18 +250,15 @@ class NotificationHub:
 
     @property
     def timeout_sec(self) -> float:
-        try:
-            return max(float(self._c("notification.timeout_sec", 10.0)), 0.001)
-        except (TypeError, ValueError, OverflowError):
-            return 10.0
+        return self._runtime_config.timeout_sec
 
     @property
     def cooldown_min(self) -> float:
-        return float(self._c("notification.cooldown_min", 5.0))
+        return self._runtime_config.cooldown_min
 
     @property
     def template(self) -> str:
-        return str(self._c("notification.template", _DEFAULT_TEMPLATE))
+        return str(self._c("notification.template", _DEFAULT_TEMPLATE) or _DEFAULT_TEMPLATE)
 
     # 企业微信
     @property
@@ -260,11 +296,7 @@ class NotificationHub:
 
     @property
     def smtp_port(self) -> int:
-        try:
-            port = int(self._c("notification.smtp.port", 465))
-        except (TypeError, ValueError, OverflowError):
-            return 465
-        return port if 1 <= port <= 65535 else 465
+        return self._runtime_config.smtp_port
 
     @property
     def smtp_user(self) -> str:
@@ -277,6 +309,18 @@ class NotificationHub:
     @property
     def smtp_to(self) -> str:
         return str(self._c("notification.smtp.to", ""))
+
+    @property
+    def smtp_recipients(self) -> List[str]:
+        normalized = self.smtp_to.replace(";", ",")
+        return [value.strip() for value in normalized.split(",") if value.strip()]
+
+    @property
+    def smtp_subject(self) -> str:
+        return str(
+            self._c("notification.smtp.subject", "【工业AI】安全报警通知")
+            or "【工业AI】安全报警通知"
+        )
 
     @property
     def smtp_security(self) -> str:
@@ -294,13 +338,7 @@ class NotificationHub:
 
     @property
     def smtp_timeout_sec(self) -> float:
-        try:
-            return max(
-                float(self._c("notification.smtp.timeout_sec", 15.0)),
-                0.001,
-            )
-        except (TypeError, ValueError, OverflowError):
-            return 15.0
+        return self._runtime_config.smtp_timeout_sec
 
     def _smtp_tls_context(self) -> ssl.SSLContext:
         context = ssl.create_default_context()
@@ -322,7 +360,7 @@ class NotificationHub:
                 else bool(
                     self.smtp_host
                     and self.smtp_user
-                    and self.smtp_to
+                    and self.smtp_recipients
                     and (self.smtp_pass or not self.smtp_auth_enabled)
                 )
             ),
@@ -331,6 +369,52 @@ class NotificationHub:
     def has_ready_channel(self) -> bool:
         """Whether at least one enabled channel has complete configuration."""
         return any(value is True for value in self.channel_readiness().values())
+
+    def reconfigure(self, cfg: Any) -> None:
+        """Apply new channel settings when no accepted delivery is in flight."""
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("NotificationHub is closed")
+            pending = self._dispatcher.snapshot()["pending_tasks"]
+            if pending and cfg is not self._cfg:
+                raise RuntimeError(
+                    "NotificationHub cannot change configuration while deliveries are pending"
+                )
+            previous_cfg = self._cfg
+            self._cfg = cfg
+            try:
+                runtime = NotificationRuntimeConfig.from_getter(self._c)
+            except Exception:
+                self._cfg = previous_cfg
+                raise
+            if (
+                runtime.dispatcher_signature
+                != self._runtime_config.dispatcher_signature
+            ):
+                if not self._dispatcher.close():
+                    self._cfg = previous_cfg
+                    raise RuntimeError("NotificationHub workers did not stop for reconfiguration")
+                self._dispatcher = NotificationDispatcher(runtime)
+            self._runtime_config = runtime
+
+    def get_delivery_stats(self) -> Dict[str, Any]:
+        stats = self._dispatcher.snapshot()
+        stats["closed"] = self._closed
+        return stats
+
+    @property
+    def pending_task_count(self) -> int:
+        return int(self._dispatcher.snapshot()["pending_tasks"])
+
+    def close(self) -> bool:
+        with self._state_lock:
+            self._closed = True
+        stopped = self._dispatcher.close()
+        if stopped:
+            with type(self)._class_lock:
+                if type(self)._instance is self:
+                    type(self)._instance = None
+        return stopped
 
     # ------------------------------------------------------------------
     # 公共接口
@@ -367,28 +451,40 @@ class NotificationHub:
         ):
             logger.warning("[NotificationHub] 没有配置完整的可用通知通道")
             return False
-        effective_throttle_key = throttle_key or rule_id
-        if not force and not self._throttle.allow(
+        with self._state_lock:
+            if self._closed:
+                logger.warning("[NotificationHub] 已关闭，拒绝通知任务")
+                return False
+        effective_throttle_key = str(throttle_key or rule_id or "").strip()
+        reservation = self._throttle.reserve(
             effective_throttle_key,
             self.cooldown_min,
-        ):
+            force=force,
+        )
+        if reservation is None:
             logger.debug(
                 "[NotificationHub] 节流键 %s 冷却中，本次跳过",
                 effective_throttle_key,
             )
             return False
-        if force:
-            self._throttle.reset(effective_throttle_key)
-            self._throttle.allow(effective_throttle_key, self.cooldown_min)
         msg = _render(self.template, **kwargs)
-        t = threading.Thread(
-            target=self._send_with_callback,
-            args=(msg, selected_channels, on_complete),
-            daemon=True,
-            name="NotifSend",
+        task = NotificationDispatchTask(
+            run=lambda: self._send_with_callback(
+                msg,
+                selected_channels,
+                on_complete,
+            ),
+            fail=lambda error: self._complete_unexpected_failure(
+                selected_channels,
+                on_complete,
+                error,
+            ),
         )
-        t.start()
-        return True
+        accepted = self._dispatcher.submit(task)
+        if not accepted:
+            self._throttle.rollback(effective_throttle_key, reservation)
+            logger.error("[NotificationHub] 通知任务队列已满或正在关闭")
+        return accepted
 
     def test_send(self) -> Dict[str, Optional[bool]]:
         """
@@ -427,14 +523,46 @@ class NotificationHub:
         msg: str,
         channels: tuple[str, ...],
         on_complete: Callable[[Dict[str, Optional[bool]]], None] | None,
-    ) -> None:
-        results = self._send_all(msg, channels)
+    ) -> bool:
+        try:
+            results = self._send_all(msg, channels)
+        except Exception as exc:
+            results = self._failure_results(channels, str(exc))
         if on_complete is None:
-            return
+            return self._results_succeeded(results)
         try:
             on_complete(results)
         except Exception as exc:
             logger.error("[NotificationHub] 发送结果回调异常: %s", exc, exc_info=True)
+        return self._results_succeeded(results)
+
+    def _complete_unexpected_failure(
+        self,
+        channels: tuple[str, ...],
+        on_complete: Callable[[Dict[str, Optional[bool]]], None] | None,
+        error: str,
+    ) -> None:
+        if on_complete is None:
+            return
+        try:
+            on_complete(self._failure_results(channels, error))
+        except Exception as exc:
+            logger.error("[NotificationHub] 失败结果回调异常: %s", exc, exc_info=True)
+
+    @staticmethod
+    def _failure_results(
+        channels: Iterable[str],
+        error: str,
+    ) -> NotificationDeliveryResults:
+        results = NotificationDeliveryResults()
+        results.update({channel: False for channel in channels})
+        results.error = str(error or "notification worker failure")
+        return results
+
+    @staticmethod
+    def _results_succeeded(results: Dict[str, Optional[bool]]) -> bool:
+        values = [value for value in results.values() if value is not None]
+        return bool(values) and all(value is True for value in values)
 
     def _send_all(
         self,
@@ -444,25 +572,58 @@ class NotificationHub:
         selected = set(channels or _CHANNEL_NAMES)
         results = NotificationDeliveryResults()
 
-        def send_channel(name: str, enabled: bool, sender) -> None:
-            if name not in selected:
-                return
-            if not enabled:
-                results[name] = None
-                return
+        def send_channel(name: str, sender):
             started_at = time.perf_counter()
             try:
-                results[name] = sender(msg)
-            finally:
-                results.channel_latency_ms[name] = round(
-                    max((time.perf_counter() - started_at) * 1000.0, 0.0),
-                    1,
+                succeeded = bool(sender(msg))
+                error = "" if succeeded else f"{name}: delivery rejected or failed"
+            except Exception as exc:
+                succeeded = False
+                error = f"{name}: {exc}"
+                logger.error(
+                    "[NotificationHub] %s sender raised unexpectedly: %s",
+                    name,
+                    exc,
+                    exc_info=True,
                 )
+            latency_ms = round(
+                max((time.perf_counter() - started_at) * 1000.0, 0.0),
+                1,
+            )
+            return name, succeeded, latency_ms, error
 
-        with self._send_lock:
-            send_channel("wxwork", self.wxwork_enabled, self._send_wxwork)
-            send_channel("dingtalk", self.dingtalk_enabled, self._send_dingtalk)
-            send_channel("smtp", self.smtp_enabled, self._send_smtp)
+        specifications = (
+            ("wxwork", self.wxwork_enabled, self._send_wxwork),
+            ("dingtalk", self.dingtalk_enabled, self._send_dingtalk),
+            ("smtp", self.smtp_enabled, self._send_smtp),
+        )
+        active = []
+        for name, enabled, sender in specifications:
+            if name not in selected:
+                continue
+            if not enabled:
+                results[name] = None
+                continue
+            active.append((name, sender))
+
+        if len(active) == 1:
+            outcomes = [send_channel(*active[0])]
+        elif active:
+            with ThreadPoolExecutor(
+                max_workers=len(active),
+                thread_name_prefix="NotificationChannel",
+            ) as executor:
+                outcomes = list(executor.map(lambda item: send_channel(*item), active))
+        else:
+            outcomes = []
+
+        errors = []
+        for name, succeeded, latency_ms, error in outcomes:
+            results[name] = succeeded
+            results.channel_latency_ms[name] = latency_ms
+            if error:
+                errors.append(error)
+        results.error = "; ".join(errors)
         return results
 
     def _send_wxwork(self, msg: str) -> bool:
@@ -475,11 +636,11 @@ class NotificationHub:
             payload = json.dumps(
                 {"msgtype": "text", "text": {"content": msg}}
             ).encode("utf-8")
-            req = urllib.request.Request(
+            req = build_http_request(
                 url, data=payload,
                 headers={"Content-Type": "application/json; charset=utf-8"},
             )
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with open_http_url(req, timeout=self.timeout_sec) as resp:
                 body = json.loads(resp.read().decode())
             ok = body.get("errcode", -1) == 0
             if ok:
@@ -503,11 +664,11 @@ class NotificationHub:
                 {"msgtype": "text", "text": {"content": msg}, "at": at},
                 ensure_ascii=False,
             ).encode("utf-8")
-            req = urllib.request.Request(
+            req = build_http_request(
                 url, data=payload,
                 headers={"Content-Type": "application/json; charset=utf-8"},
             )
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with open_http_url(req, timeout=self.timeout_sec) as resp:
                 body = json.loads(resp.read().decode())
             ok = body.get("errcode", -1) == 0
             if ok:
@@ -524,7 +685,7 @@ class NotificationHub:
         if not (
             self.smtp_host
             and self.smtp_user
-            and self.smtp_to
+            and self.smtp_recipients
             and (self.smtp_pass or not self.smtp_auth_enabled)
         ):
             logger.warning("[NotificationHub] SMTP 配置不完整，跳过邮件发送")
@@ -532,8 +693,8 @@ class NotificationHub:
         try:
             mail = MIMEMultipart()
             mail["From"]    = self.smtp_user
-            mail["To"]      = self.smtp_to
-            mail["Subject"] = "【工业AI】安全报警通知"
+            mail["To"]      = ", ".join(self.smtp_recipients)
+            mail["Subject"] = self.smtp_subject
             mail.attach(MIMEText(msg, "plain", "utf-8"))
             # 可选：附图
             if image_path and Path(image_path).exists():
@@ -564,7 +725,7 @@ class NotificationHub:
                     s.starttls(context=self._smtp_tls_context())
                 if self.smtp_auth_enabled:
                     s.login(self.smtp_user, self.smtp_pass)
-                s.sendmail(self.smtp_user, [self.smtp_to], mail.as_string())
+                s.sendmail(self.smtp_user, self.smtp_recipients, mail.as_string())
             logger.info("[NotificationHub] 邮件发送成功")
             return True
         except Exception as exc:

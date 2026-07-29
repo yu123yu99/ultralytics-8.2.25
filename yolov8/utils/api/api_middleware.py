@@ -5,11 +5,10 @@ API中间件模块
 提供认证、限流、日志等中间件功能
 """
 
-import time
 import logging
-from typing import Optional, Dict, List, Any, Callable, Awaitable
+import hashlib
+from typing import Optional, Dict, Any, Callable
 from functools import wraps
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -21,8 +20,8 @@ except ImportError:
     FASTAPI_AVAILABLE = False
 
 from yolov8.utils.common.standardized_logger import get_logger
-from yolov8.utils.api.api_auth import APIAuthenticator, AuthMethod, create_api_authenticator
-from yolov8.utils.common.rate_limiter import RateLimiter, create_rate_limiter
+from yolov8.utils.api.api_auth import AuthMethod, create_api_authenticator
+from yolov8.utils.common.rate_limiter import create_rate_limiter
 
 
 class APIMiddleware:
@@ -35,6 +34,7 @@ class APIMiddleware:
         auth_method: AuthMethod = AuthMethod.API_KEY,
         max_requests: int = 100,
         time_window: float = 60.0,
+        rate_limit_max_clients: int = 10000,
         logger=None,
     ):
         """
@@ -54,14 +54,19 @@ class APIMiddleware:
 
         # 初始化认证器
         if auth_enabled:
-            self.authenticator = create_api_authenticator(auth_method=auth_method, logger=self.logger)
+            self.authenticator = create_api_authenticator(
+                auth_method=auth_method, logger=self.logger
+            )
         else:
             self.authenticator = None
 
         # 初始化限流器
         if rate_limit_enabled:
             self.rate_limiter = create_rate_limiter(
-                max_requests=max_requests, time_window=time_window, logger=self.logger
+                max_requests=max_requests,
+                time_window=time_window,
+                logger=self.logger,
+                max_identifiers=rate_limit_max_clients,
             )
         else:
             self.rate_limiter = None
@@ -79,18 +84,21 @@ class APIMiddleware:
         # 优先使用API Key
         api_key = request.headers.get("X-API-Key")
         if api_key:
-            return f"api_key_{api_key[:8]}"
+            digest = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+            return f"api_key_{digest}"
 
         # 使用JWT token
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
-            return f"jwt_{token[:8]}"
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+            return f"jwt_{digest}"
 
         # 使用Session ID
         session_id = request.headers.get("X-Session-ID")
         if session_id:
-            return f"session_{session_id[:8]}"
+            digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+            return f"session_{digest}"
 
         # 使用IP地址
         client_host = request.client.host if request.client else "unknown"
@@ -135,7 +143,14 @@ class APIMiddleware:
         # 如果没有认证信息，检查是否允许匿名访问
         # 对于健康检查等公开端点，允许匿名访问
         # ✅ 性能优化：使用set替代list
-        if request.url.path in {"/", "/health", "/healthz", "/docs", "/openapi.json", "/redoc"}:
+        if request.url.path in {
+            "/",
+            "/health",
+            "/healthz",
+            "/docs",
+            "/openapi.json",
+            "/redoc",
+        }:
             return {"user_id": "anonymous", "permissions": ["read"]}
 
         return None
@@ -155,7 +170,9 @@ class APIMiddleware:
 
         return self.rate_limiter.is_allowed(identifier)
 
-    def check_permission(self, auth_info: Dict[str, Any], required_permission: str) -> bool:
+    def check_permission(
+        self, auth_info: Dict[str, Any], required_permission: str
+    ) -> bool:
         """
         检查权限
 
@@ -195,7 +212,10 @@ class APIMiddleware:
         if auth_info is None:
             return JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                content={"error": "Unauthorized", "message": "认证失败，请提供有效的API Key、JWT Token或Session ID"},
+                content={
+                    "error": "Unauthorized",
+                    "message": "认证失败，请提供有效的API Key、JWT Token或Session ID",
+                },
             )
 
         # 将认证信息添加到请求状态中
@@ -206,7 +226,10 @@ class APIMiddleware:
         if not self.check_rate_limit(identifier):
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={"error": "Too Many Requests", "message": "请求过于频繁，请稍后再试"},
+                content={
+                    "error": "Too Many Requests",
+                    "message": "请求过于频繁，请稍后再试",
+                },
             )
 
         # 继续处理请求
@@ -215,7 +238,9 @@ class APIMiddleware:
         # 添加认证统计到响应头
         if self.authenticator:
             stats = self.authenticator.get_statistics()
-            response.headers["X-Auth-Attempts"] = str(stats.get("total_auth_attempts", 0))
+            response.headers["X-Auth-Attempts"] = str(
+                stats.get("total_auth_attempts", 0)
+            )
 
         return response
 
@@ -241,24 +266,30 @@ class APIMiddleware:
                         break
 
                 if not request:
-                    for key, value in kwargs.items():
+                    for value in kwargs.values():
                         if isinstance(value, Request):
                             request = value
                             break
 
                 if not request:
-                    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="无法获取请求对象")
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="无法获取请求对象",
+                    )
 
                 # 检查认证
                 auth_info = getattr(request.state, "auth_info", None)
                 if not auth_info:
-                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="需要认证")
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED, detail="需要认证"
+                    )
 
                 # 检查权限
                 if required_permission:
                     if not self.check_permission(auth_info, required_permission):
                         raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN, detail=f"权限不足，需要权限: {required_permission}"
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"权限不足，需要权限: {required_permission}",
                         )
 
                 return await func(*args, **kwargs)
@@ -269,7 +300,10 @@ class APIMiddleware:
 
     def get_statistics(self) -> Dict[str, Any]:
         """获取统计信息"""
-        stats = {"auth_enabled": self.auth_enabled, "rate_limit_enabled": self.rate_limit_enabled}
+        stats = {
+            "auth_enabled": self.auth_enabled,
+            "rate_limit_enabled": self.rate_limit_enabled,
+        }
 
         if self.authenticator:
             stats["auth"] = self.authenticator.get_statistics()
@@ -286,6 +320,7 @@ def create_api_middleware(
     auth_method: AuthMethod = AuthMethod.API_KEY,
     max_requests: int = 100,
     time_window: float = 60.0,
+    rate_limit_max_clients: int = 10000,
     logger: Optional[logging.Logger] = None,
 ) -> APIMiddleware:
     """
@@ -308,5 +343,6 @@ def create_api_middleware(
         auth_method=auth_method,
         max_requests=max_requests,
         time_window=time_window,
+        rate_limit_max_clients=rate_limit_max_clients,
         logger=logger,
     )

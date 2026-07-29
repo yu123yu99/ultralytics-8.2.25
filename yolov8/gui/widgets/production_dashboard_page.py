@@ -10,7 +10,6 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QTextEdit,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.gui_defaults import get_gui_float_default, get_gui_int_default
 from yolov8.gui.widgets.toast_notification import ToastNotification
+from yolov8.gui.widgets.responsive_layout import ResponsiveFlowLayout
 from yolov8.gui.widgets.yolo_support_panel import (
     create_yolo_support_panel,
     populate_yolo_support_panel,
@@ -97,7 +97,6 @@ class ProductionDashboardPage(QWidget):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(12)
 
-        header = QHBoxLayout()
         title_box = QVBoxLayout()
         title = QLabel("生产驾驶舱总览")
         title.setObjectName("PageTitle")
@@ -105,38 +104,40 @@ class ProductionDashboardPage(QWidget):
         subtitle = QLabel("集中查看摄像头、模型发布、告警工单、验证指标、数据质量、排程任务和稳定性巡检。")
         subtitle.setObjectName("MutedText")
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        root.addLayout(title_box)
+
+        actions = ResponsiveFlowLayout(horizontal_spacing=8, vertical_spacing=8)
 
         refresh_btn = QPushButton("刷新总览")
         refresh_btn.setObjectName("BtnPrimary")
         refresh_btn.clicked.connect(self._refresh)
-        header.addWidget(refresh_btn)
+        actions.addWidget(refresh_btn)
 
         stability_btn = QPushButton("执行稳定性巡检")
         stability_btn.setObjectName("BtnSecondary")
         stability_btn.clicked.connect(self._on_run_stability)
-        header.addWidget(stability_btn)
+        actions.addWidget(stability_btn)
 
         camera_health_btn = QPushButton("摄像头健康降级")
         camera_health_btn.setObjectName("BtnSecondary")
         camera_health_btn.clicked.connect(self._on_camera_health_degrade)
-        header.addWidget(camera_health_btn)
+        actions.addWidget(camera_health_btn)
 
         camera_history_btn = QPushButton("摄像头健康历史")
         camera_history_btn.setObjectName("BtnSecondary")
         camera_history_btn.clicked.connect(self._on_open_camera_health_history)
-        header.addWidget(camera_history_btn)
+        actions.addWidget(camera_history_btn)
 
         report_btn = QPushButton("生成稳定性日报")
         report_btn.setObjectName("BtnSecondary")
         report_btn.clicked.connect(self._on_generate_stability_report)
-        header.addWidget(report_btn)
+        actions.addWidget(report_btn)
 
         audit_btn = QPushButton("导出生产审计")
         audit_btn.setObjectName("BtnSecondary")
         audit_btn.clicked.connect(self._on_export_audit_report)
-        header.addWidget(audit_btn)
-        root.addLayout(header)
+        actions.addWidget(audit_btn)
+        root.addLayout(actions)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -364,8 +365,8 @@ class ProductionDashboardPage(QWidget):
                     if hasattr(widget, "nav_bar"):
                         widget.nav_bar.set_page("multi_site_ops_center")
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to navigate to camera health history: %s", exc)
         self._set_status("摄像头健康历史中心已刷新")
         ToastNotification.show_message("摄像头健康历史中心已打开", level="OK")
 
@@ -398,8 +399,8 @@ class ProductionDashboardPage(QWidget):
     def feed_stats(self, stats: dict, cam_id: int = 0) -> None:
         try:
             self._latest_fps = float(stats.get("fps", self._latest_fps) or self._latest_fps)
-        except Exception:
-            pass
+        except (TypeError, ValueError) as exc:
+            logger.debug("Ignoring invalid production FPS value: %s", exc)
         camera_id = str(cam_id)
         bucket = self._camera_stats.setdefault(camera_id, {})
         bucket.update(

@@ -20,10 +20,10 @@ import json
 import logging
 import shutil
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import ClassVar, List, Optional, Dict
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ class HardExampleReviewer:
         reviewer.commit_to_dataset("/data/train_extra")
     """
 
-    _IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    _IMG_EXTS: ClassVar[set[str]] = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
     def __init__(self, scan_dir: str) -> None:
         self._dir  = Path(scan_dir)

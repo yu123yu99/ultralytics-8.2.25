@@ -51,6 +51,49 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
+_VERTICALLY_SCROLLABLE_PAGE_IDS = frozenset(
+    {
+        "dataset",
+        "flywheel",
+        "hard_review",
+        "incremental",
+        "model_release_linkage",
+        "train",
+        "vlm",
+    }
+)
+
+_HOME_RUNTIME_STATES = {
+    "Running": (
+        "LoadingStatePanel",
+        "LoadingStateBadge",
+        "LIVE",
+        "推理中 · 实时画面已连接",
+        "检测结果、统计和日志正在同步更新。",
+    ),
+    "Reconnecting": (
+        "LoadingStatePanel",
+        "LoadingStateBadge",
+        "RETRY",
+        "正在重连 · 推理流暂时中断",
+        "系统正在自动恢复视频源，请稍候。",
+    ),
+    "Error": (
+        "ErrorStatePanel",
+        "ErrorStateBadge",
+        "ERROR",
+        "推理异常 · 当前任务需要处理",
+        "请查看底部状态和运行日志获取详细原因。",
+    ),
+    "Stopped": (
+        "EmptyStatePanel",
+        "EmptyStateBadge",
+        "READY",
+        "待机 · 当前没有活动推理流",
+        "实时画面、统计和日志将在任务启动后同步更新。",
+    ),
+}
+
 # 下列页面模块延迟加载，它们将在 switch_page 时按需 import
 
 
@@ -90,10 +133,12 @@ class LayoutManager:
         self._dashboard_settings = DashboardLayoutSettings.from_config(self._config)
         self._stacked = QStackedWidget(container)
         self._pages: dict[str, QWidget] = {}
+        self._page_hosts: dict[str, QWidget] = {}
         self._pending_page_contexts: dict[str, dict[str, Any]] = {}
         self._page_aliases = self._build_page_aliases()
         # 延迟工厂表： page_id -> Callable[[], QWidget]
         self._lazy_registry: dict[str, Callable[[], QWidget]] = {}
+        self._lazy_constructor_kwargs: dict[str, dict[str, Any]] = {}
         self._page_anim = None  # 页面切换淡入动画句柄（防止 resume 警告）
 
         # Dashboard 页面（启动必需，立即初始化）
@@ -107,6 +152,15 @@ class LayoutManager:
         )
         dashboard_layout.addWidget(self.quick_action_panel)
         self.home_empty_state = self._create_home_empty_state(self._dashboard_page)
+        self._home_status_badge = self.home_empty_state.findChild(
+            QLabel, "EmptyStateBadge"
+        )
+        self._home_status_title = self.home_empty_state.findChild(
+            QLabel, "HomeEmptyStateTitle"
+        )
+        self._home_status_detail = self.home_empty_state.findChild(
+            QLabel, "HomeEmptyStateDetail"
+        )
         dashboard_layout.addWidget(self.home_empty_state)
 
         self._grid_scroll = _DashboardScrollArea(self._dashboard_page)
@@ -171,6 +225,21 @@ class LayoutManager:
         text_layout.addWidget(detail)
         layout.addLayout(text_layout, 1)
         return panel
+
+    def set_home_runtime_status(self, status: str) -> None:
+        """Keep the dashboard status summary aligned with the inference thread."""
+        state = _HOME_RUNTIME_STATES.get(status, _HOME_RUNTIME_STATES["Stopped"])
+        panel_name, badge_name, badge_text, title_text, detail_text = state
+
+        self.home_empty_state.setObjectName(panel_name)
+        self._home_status_badge.setObjectName(badge_name)
+        self._home_status_badge.setText(badge_text)
+        self._home_status_title.setText(title_text)
+        self._home_status_detail.setText(detail_text)
+
+        for widget in (self.home_empty_state, self._home_status_badge):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
     @staticmethod
     def _build_page_aliases() -> dict[str, tuple[str, dict[str, Any]]]:
@@ -250,11 +319,29 @@ class LayoutManager:
     def _register_lazy_pages(self) -> None:
         """注册所有功能页面的延迟工厂函数（页面仅在首次访问时初始化）。"""
 
-        def r(page_id: str, module: str, cls: str) -> None:
+        def r(
+            page_id: str,
+            module: str,
+            cls: str,
+            *,
+            constructor_kwargs: dict[str, Any] | None = None,
+        ) -> None:
             """helper: 用 importlib 注册延迟加载工厂。"""
-            self._lazy_registry[page_id] = lambda m=module, c=cls: getattr(
-                importlib.import_module(m), c
-            )()
+            self._lazy_constructor_kwargs[page_id] = dict(
+                constructor_kwargs or {}
+            )
+
+            def factory(
+                m=module,
+                c=cls,
+                registered_page_id=page_id,
+            ) -> QWidget:
+                page_kwargs = dict(
+                    self._lazy_constructor_kwargs.get(registered_page_id, {})
+                )
+                return getattr(importlib.import_module(m), c)(**page_kwargs)
+
+            self._lazy_registry[page_id] = factory
 
         r("train", "yolov8.gui.widgets.train_page", "TrainPage")
         r(
@@ -346,6 +433,7 @@ class LayoutManager:
             "project_health",
             "yolov8.gui.widgets.project_health_page",
             "ProjectHealthPage",
+            constructor_kwargs={"defer_initial_health": True},
         )
 
     # ------------------------------------------------------------------
@@ -354,7 +442,10 @@ class LayoutManager:
 
     def _create_widgets(self) -> None:
         self.video_card = VideoCard("实时推理画面")
-        self.video_card.setMinimumSize(420, 320)
+        self.video_card.setMinimumSize(
+            self._dashboard_settings.video_card_min_width_px,
+            self._dashboard_settings.video_card_min_height_px,
+        )
         self.stats_card = StatsCard()
         self.chart_card = ChartCard("训练进度")
         self.hardware_card = HardwareCard()
@@ -503,7 +594,30 @@ class LayoutManager:
         if name not in self._pages:
             apply_accessibility_basics(page)
             self._pages[name] = page
-            self._stacked.addWidget(page)
+            host = self._build_page_host(name, page)
+            self._page_hosts[name] = host
+            self._stacked.addWidget(host)
+
+    @staticmethod
+    def _build_page_host(name: str, page: QWidget) -> QWidget:
+        if name not in _VERTICALLY_SCROLLABLE_PAGE_IDS:
+            return page
+
+        scroll = QScrollArea()
+        scroll.setObjectName("TopLevelPageScrollArea")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        page.setProperty("topLevelPage", True)
+        minimum_readable_height = max(
+            page.minimumSizeHint().height(),
+            page.sizeHint().height(),
+        )
+        if minimum_readable_height > 0:
+            page.setMinimumHeight(minimum_readable_height)
+        scroll.setWidget(page)
+        return scroll
 
     def _get_page(self, page_id: str) -> QWidget | None:
         """按需实例化延迟页面并缓存。"""
@@ -530,6 +644,19 @@ class LayoutManager:
     def get_page(self, page_id: str) -> QWidget | None:
         """公开的按需页面访问入口，供主窗口连接跨页面实时数据流。"""
         return self._get_page(page_id)
+
+    def get_loaded_page(self, page_id: str) -> QWidget | None:
+        """Return an already-created page without triggering lazy construction."""
+        return self._pages.get(page_id)
+
+    def prime_lazy_page(self, page_id: str, **constructor_kwargs: Any) -> bool:
+        """Update constructor inputs for a page that has not been created yet."""
+        if page_id in self._pages or page_id not in self._lazy_registry:
+            return False
+        self._lazy_constructor_kwargs.setdefault(page_id, {}).update(
+            constructor_kwargs
+        )
+        return True
 
     def get_loaded_center_tab(self, center_page_id: str, tab_id: str) -> QWidget | None:
         """Return a tab page that has already been loaded inside a center page."""
@@ -563,7 +690,7 @@ class LayoutManager:
             self.queue_page_context(page_id, alias_context)
         page = self._get_page(page_id) or self._pages.get(page_id)
         if page is not None:
-            self._stacked.setCurrentWidget(page)
+            self._stacked.setCurrentWidget(self._page_hosts.get(page_id, page))
             self._dispatch_page_context(page_id, page)
             self._animate_page_entry(page)
 
@@ -611,6 +738,7 @@ class LayoutManager:
           active=True  → 视频区占满第一行，下半行（chart/log/model_info）隐藏
           active=False → 恢复正常四列两行比例
         """
+        self.set_home_runtime_status("Running" if active else "Stopped")
         if active == self._inference_mode_active:
             return
         self._inference_mode_active = active
@@ -724,40 +852,3 @@ class LayoutManager:
     @property
     def multi_site_effect_compare_page(self):
         return self._get_page("multi_site_effect_compare")
-
-    # ------------------------------------------------------------------
-    # 工具
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _make_placeholder(page_id: str) -> QWidget:
-        from PySide6.QtWidgets import QVBoxLayout, QLabel
-        from PySide6.QtCore import Qt
-
-        w = QWidget()
-        w.setObjectName("DialogPagePlaceholder")
-        layout = QVBoxLayout(w)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(12)
-
-        icon_lbl = QLabel("i")
-        icon_lbl.setObjectName("DialogPagePlaceholderIcon")
-        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_lbl.setFixedSize(36, 36)
-        layout.addWidget(icon_lbl)
-
-        # 主标题
-        _name_map = {"market": "模型市场"}
-        page_name = _name_map.get(page_id, page_id.upper())
-        title = QLabel(page_name)
-        title.setObjectName("DialogPagePlaceholderTitle")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(title)
-
-        # 副标题
-        hint = QLabel("该功能通过对话框打开，不在此页面永久展示")
-        hint.setObjectName("DialogPagePlaceholderDetail")
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        return w

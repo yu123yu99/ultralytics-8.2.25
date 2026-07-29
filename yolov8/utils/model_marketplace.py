@@ -6,12 +6,13 @@
 """
 
 import json
-import hashlib
 import logging
 from typing import Dict, List, Optional, Any
 from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from yolov8.utils.common.hashing import hash_text
 
 
 @dataclass
@@ -118,7 +119,7 @@ class ModelMarketplace:
     def _generate_model_id(self, model_path: str) -> str:
         """生成模型ID"""
         content = f"{model_path}_{datetime.now().isoformat()}"
-        return hashlib.md5(content.encode()).hexdigest()[:16]
+        return hash_text(content)[:16]
 
     def _load_metadata(self):
         """加载元数据"""

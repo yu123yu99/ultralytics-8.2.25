@@ -14,36 +14,44 @@ yolov8/gui/widgets/roi_canvas.py — ROI 可视化绘画控件
 信号：
   roi_updated(dict)  — 每次修改发出，包含 polygon/tripwire/mask_zones 三个键
 """
+
 from __future__ import annotations
 
 import logging
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore  import Qt, Signal, QPoint, QPointF, QRectF
-from PySide6.QtGui   import (
-    QPainter, QPen, QBrush, QColor, QPolygonF, QPixmap, QCursor, QFont
+from PySide6.QtCore import Qt, Signal, QPointF
+from PySide6.QtGui import (
+    QPainter,
+    QPen,
+    QBrush,
+    QColor,
+    QPolygonF,
+    QPixmap,
+    QFont,
 )
 from PySide6.QtWidgets import QWidget, QSizePolicy
 
 logger = logging.getLogger(__name__)
 
 # ── 颜色常量 ─────────────────────────────────────────────────────────────────
-_C_POLYGON  = QColor(255,  60,  60, 200)   # 红：围栏
-_C_TRIPWIRE = QColor(255, 200,   0, 220)   # 黄：绊线
-_C_MASK     = QColor(120, 120, 120, 130)   # 灰半透明：屏蔽区
-_C_ANCHOR   = QColor(255, 255, 255, 220)   # 锚点白色
-_C_PREVIEW  = QColor(100, 200, 255, 160)   # 预览线淡蓝
+_C_POLYGON = QColor(255, 60, 60, 200)  # 红：围栏
+_C_TRIPWIRE = QColor(255, 200, 0, 220)  # 黄：绊线
+_C_MASK = QColor(120, 120, 120, 130)  # 灰半透明：屏蔽区
+_C_ANCHOR = QColor(255, 255, 255, 220)  # 锚点白色
+_C_PREVIEW = QColor(100, 200, 255, 160)  # 预览线淡蓝
 
-DrawMode = str   # "polygon" | "tripwire" | "mask" | "select"
+DrawMode = str  # "polygon" | "tripwire" | "mask" | "select"
 
-Point2f = Tuple[float, float]   # 归一化坐标 (x, y) ∈ [0,1]
+Point2f = Tuple[float, float]  # 归一化坐标 (x, y) ∈ [0,1]
 
 
 class _Shape:
     """内部图形对象。"""
+
     def __init__(self, mode: DrawMode, points: List[Point2f]) -> None:
-        self.mode   = mode
-        self.points = points   # 归一化坐标列表
+        self.mode = mode
+        self.points = points  # 归一化坐标列表
 
 
 class ROICanvas(QWidget):
@@ -65,7 +73,7 @@ class ROICanvas(QWidget):
         # }
     """
 
-    roi_updated = Signal(dict)   # 每次修改时发出
+    roi_updated = Signal(dict)  # 每次修改时发出
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -75,12 +83,12 @@ class ROICanvas(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self._bg: Optional[QPixmap]  = None
-        self._mode: DrawMode         = "polygon"
-        self._shapes: List[_Shape]   = []
-        self._cur_points: List[QPointF] = []   # 当前正在绘制的点序列（像素）
+        self._bg: Optional[QPixmap] = None
+        self._mode: DrawMode = "polygon"
+        self._shapes: List[_Shape] = []
+        self._cur_points: List[QPointF] = []  # 当前正在绘制的点序列（像素）
         self._mouse_pos: Optional[QPointF] = None
-        self._selected: Optional[int] = None   # 选中图形的索引
+        self._selected: Optional[int] = None  # 选中图形的索引
 
     # ------------------------------------------------------------------
     # 公开 API
@@ -95,7 +103,11 @@ class ROICanvas(QWidget):
         """切换绘制模式：polygon / tripwire / mask / select。"""
         self._mode = mode
         self._cur_points.clear()
-        cursor = Qt.CursorShape.CrossCursor if mode != "select" else Qt.CursorShape.ArrowCursor
+        cursor = (
+            Qt.CursorShape.CrossCursor
+            if mode != "select"
+            else Qt.CursorShape.ArrowCursor
+        )
         self.setCursor(cursor)
         self.update()
 
@@ -128,9 +140,9 @@ class ROICanvas(QWidget):
 
     def get_roi_data(self) -> dict:
         """返回 AlertCondition 格式字典。"""
-        polys: list  = []
-        wire:  list  = []
-        masks: list  = []
+        polys: list = []
+        wire: list = []
+        masks: list = []
 
         for s in self._shapes:
             if s.mode == "polygon":
@@ -142,8 +154,8 @@ class ROICanvas(QWidget):
 
         return {
             "roi_polygon": polys[0] if len(polys) == 1 else (polys or None),
-            "tripwire":    wire or None,
-            "mask_zones":  masks or None,
+            "tripwire": wire or None,
+            "mask_zones": masks or None,
         }
 
     # ------------------------------------------------------------------
@@ -203,20 +215,23 @@ class ROICanvas(QWidget):
                 Qt.TransformationMode.SmoothTransformation,
             )
             # 居中绘制
-            ox = (self.width()  - scaled.width())  // 2
+            ox = (self.width() - scaled.width()) // 2
             oy = (self.height() - scaled.height()) // 2
             painter.drawPixmap(ox, oy, scaled)
             self._img_rect = (ox, oy, scaled.width(), scaled.height())
         else:
             painter.fillRect(self.rect(), QColor(20, 25, 40))
             painter.setPen(QColor(60, 80, 100))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
-                             "\u2190 \u70b9\u51fb '\u6293\u53d6\u5f53\u524d\u5e27' \u83b7\u53d6\u80cc\u666f\u56fe\u50cf")
+            painter.drawText(
+                self.rect(),
+                Qt.AlignmentFlag.AlignCenter,
+                "\u2190 \u70b9\u51fb '\u6293\u53d6\u5f53\u524d\u5e27' \u83b7\u53d6\u80cc\u666f\u56fe\u50cf",
+            )
             self._img_rect = (0, 0, self.width(), self.height())
 
         # ── 已完成图形 ────────────────────────────────────────
         for idx, shape in enumerate(self._shapes):
-            selected = (idx == self._selected)
+            selected = idx == self._selected
             self._draw_shape(painter, shape, selected)
 
         # ── 当前正在绘制 ──────────────────────────────────────
@@ -224,19 +239,20 @@ class ROICanvas(QWidget):
             self._draw_preview(painter)
 
         # ── 模式标签 ──────────────────────────────────────────
-        labels = {"polygon": "📍 多边形围栏  [双击完成 / 右键取消]",
-                  "tripwire": "📏 绊线  [点第二点完成 / 右键取消]",
-                  "mask":    "🚫 盲区  [双击完成 / 右键取消]",
-                  "select":  "🖱 选择  [Del 删除选中]"}
+        labels = {
+            "polygon": "📍 多边形围栏  [双击完成 / 右键取消]",
+            "tripwire": "📏 绊线  [点第二点完成 / 右键取消]",
+            "mask": "🚫 盲区  [双击完成 / 右键取消]",
+            "select": "🖱 选择  [Del 删除选中]",
+        }
         lbl = labels.get(self._mode, "")
         painter.setPen(QColor(200, 200, 200, 200))
         painter.setFont(QFont("Arial", 10))
         painter.drawText(8, 20, lbl)
         painter.end()
 
-    def _draw_shape(self, painter: QPainter, shape: _Shape,
-                    selected: bool) -> None:
-        color  = self._shape_color(shape.mode)
+    def _draw_shape(self, painter: QPainter, shape: _Shape, selected: bool) -> None:
+        color = self._shape_color(shape.mode)
         pts_px = [self._n2px(p) for p in shape.points]
 
         if shape.mode in ("polygon", "mask"):
@@ -246,8 +262,11 @@ class ROICanvas(QWidget):
             fill = QColor(color)
             fill.setAlpha(60 if shape.mode == "mask" else 40)
             painter.setBrush(QBrush(fill))
-            pen = QPen(color, 2 if not selected else 3,
-                       Qt.PenStyle.SolidLine if not selected else Qt.PenStyle.DashLine)
+            pen = QPen(
+                color,
+                2 if not selected else 3,
+                Qt.PenStyle.SolidLine if not selected else Qt.PenStyle.DashLine,
+            )
             painter.setPen(pen)
             painter.drawPolygon(poly)
         elif shape.mode == "tripwire" and len(pts_px) >= 2:
@@ -301,6 +320,7 @@ class ROICanvas(QWidget):
     def _try_select(self, pos: QPointF) -> None:
         """在 select 模式下，点击选中最近的图形。"""
         from yolov8.core.roi_geometry import point_in_polygon
+
         norm = self._px2n(pos)
         nx, ny = norm
 
@@ -334,9 +354,9 @@ class ROICanvas(QWidget):
     @staticmethod
     def _shape_color(mode: DrawMode) -> QColor:
         return {
-            "polygon":  _C_POLYGON,
+            "polygon": _C_POLYGON,
             "tripwire": _C_TRIPWIRE,
-            "mask":     _C_MASK,
+            "mask": _C_MASK,
         }.get(mode, _C_POLYGON)
 
     def _emit(self) -> None:
@@ -345,13 +365,16 @@ class ROICanvas(QWidget):
 
 # ── 工具函数 ─────────────────────────────────────────────────────────────────
 
+
 def _point_to_segment_dist(
     p: Tuple[float, float],
     a: Tuple[float, float],
     b: Tuple[float, float],
 ) -> float:
     """点到线段的最短距离（归一化空间）。"""
-    ax, ay = a; bx, by = b; px, py = p
+    ax, ay = a
+    bx, by = b
+    px, py = p
     dx, dy = bx - ax, by - ay
     if dx == 0 and dy == 0:
         return ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5

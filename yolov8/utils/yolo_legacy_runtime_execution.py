@@ -6,10 +6,14 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import re
-import subprocess
 import sys
 from typing import Any, Callable
 
+from yolov8.utils.common.streaming_subprocess import (
+    StreamingSubprocessSettings,
+    run_streaming_subprocess,
+)
+from yolov8.utils.config import get_config_manager
 from yolov8.utils.yolo_legacy_runtime_commands import (
     _legacy_run_name,
     build_legacy_train_command,
@@ -48,37 +52,23 @@ def _run_streaming_subprocess(
     existing_path = env.get("PYTHONPATH", "").strip()
     env["PYTHONPATH"] = cwd if not existing_path else f"{cwd}{os.pathsep}{existing_path}"
     env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    process = subprocess.Popen(
+    result = run_streaming_subprocess(
         command,
         cwd=cwd,
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
+        settings=StreamingSubprocessSettings.from_config(
+            get_config_manager()
+        ),
+        on_line=on_line,
+        stop_check=stop_check,
+        cancelled_message="训练/验证已被用户中止",
     )
-    captured: list[str] = []
-    try:
-        assert process.stdout is not None
-        for raw_line in process.stdout:
-            if stop_check is not None and stop_check():
-                process.terminate()
-                raise RuntimeError("训练/验证已被用户中止")
-            line = raw_line.rstrip("\n")
-            captured.append(line)
-            if on_line is not None:
-                on_line(line)
-        return_code = process.wait()
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-    output = "\n".join(captured)
-    if return_code != 0:
-        raise RuntimeError(output or f"legacy runtime 进程退出码异常：{return_code}")
-    return output
+    if result.returncode != 0:
+        raise RuntimeError(
+            result.output
+            or f"legacy runtime 进程退出码异常：{result.returncode}"
+        )
+    return result.output
 
 
 def run_legacy_training(

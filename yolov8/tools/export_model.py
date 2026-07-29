@@ -5,7 +5,6 @@
 支持将 .pt 模型导出为 ONNX, TensorRT, OpenVINO 等格式，并自动存放到 deployed_models 目录。
 """
 
-import os
 import sys
 import argparse
 from pathlib import Path
@@ -55,7 +54,7 @@ def run_export(
     deploy_dir = Path("yolov8/deployed_models")
     deploy_dir.mkdir(parents=True, exist_ok=True)
     
-    logger.info(f"=" * 60)
+    logger.info("=" * 60)
     logger.info(f"开始导出模型: {input_path.name} -> 格式: {format}")
     logger.info(f"配置参数: imgsz={imgsz}, half={half}, dynamic={dynamic}, opset={opset}")
     
@@ -98,7 +97,7 @@ def run_export(
                     final_dst.unlink()
             
             shutil.move(str(src_path), str(final_dst))
-            logger.info(f"✅ 导出成功!")
+            logger.info("✅ 导出成功!")
             logger.info(f"部署模型保存至: {final_dst}")
         else:
             logger.error(f"意外错误：模型已导出但找不到物理文件 {src_path}")
@@ -108,7 +107,7 @@ def run_export(
         import traceback
         logger.debug(traceback.format_exc())
 
-    logger.info(f"=" * 60)
+    logger.info("=" * 60)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="YOLOv8 模型导出与部署优化工具")

@@ -124,3 +124,57 @@ def test_stream_check_command_runs_local_rtsp_self_test(monkeypatch, capsys):
     assert captured["config"].mediamtx_bin == "D:/tools/mediamtx.exe"
     assert captured["config"].port == 18570
     assert captured["config"].soak_sec == 0.5
+
+
+def test_stream_check_command_rejects_explicit_zero_timeout(monkeypatch, capsys):
+    monkeypatch.setattr(stream_check_module, "get_config", lambda _path: _Config())
+
+    exit_code = StreamCheckCommand().execute(
+        argparse.Namespace(
+            config="config.yaml",
+            source=["0"],
+            timeout=0,
+            min_frames=1,
+            fps=15.0,
+            soak_sec=0.0,
+            json=True,
+            self_test_rtsp=False,
+            mediamtx_bin="",
+            ffmpeg_bin="",
+            fixture_image="",
+            fixture_port=None,
+            work_dir="",
+        )
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert "timeout_sec" in payload["error"]
+
+
+def test_stream_check_command_rejects_soak_longer_than_timeout(
+    monkeypatch,
+    capsys,
+):
+    monkeypatch.setattr(stream_check_module, "get_config", lambda _path: _Config())
+
+    exit_code = StreamCheckCommand().execute(
+        argparse.Namespace(
+            config="config.yaml",
+            source=["0"],
+            timeout=1.0,
+            min_frames=1,
+            fps=15.0,
+            soak_sec=2.0,
+            json=False,
+            self_test_rtsp=False,
+            mediamtx_bin="",
+            ffmpeg_bin="",
+            fixture_image="",
+            fixture_port=None,
+            work_dir="",
+        )
+    )
+
+    assert exit_code == 1
+    assert "soak_sec" in capsys.readouterr().out
