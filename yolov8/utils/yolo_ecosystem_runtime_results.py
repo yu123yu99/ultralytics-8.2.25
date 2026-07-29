@@ -13,6 +13,7 @@ class EcosystemRuntimeInfo:
     train_entry: str = ""
     val_entry: str = ""
     export_python: str = ""
+    python_executable: str = ""
     available: bool = False
     missing_reason: str = ""
     discovery_notes: list[str] = field(default_factory=list)

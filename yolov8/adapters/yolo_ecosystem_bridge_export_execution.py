@@ -9,6 +9,7 @@ import sys
 from typing import Callable
 
 from yolov8.utils.yolo_ecosystem_runtime import EcosystemRuntimeInfo
+from yolov8.utils.yolo_ecosystem_runtime_python import runtime_python_executable
 from yolov8.adapters.yolo_ecosystem_bridge_results import EcosystemExportResult
 
 
@@ -160,7 +161,7 @@ def execute_ecosystem_export(
             "    main()",
         ]
         script_path.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
-        command = [sys.executable, str(script_path)]
+        command = [runtime_python_executable(runtime), str(script_path)]
         stdout = stream_runner(
             command,
             cwd=runtime.root_dir,

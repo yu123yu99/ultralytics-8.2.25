@@ -30,9 +30,14 @@ from yolov8.utils.yolo_ecosystem_runtime_constants import (
     _PPYOLOE_MODULE_CHECKS,
     _PPYOLOE_REQUIREMENT_PACKAGES,
     _REPO_URL_MAP,
+    _RUNTIME_PYTHON_CONFIG_KEY_MAP,
+    _RUNTIME_PYTHON_ENV_KEY_MAP,
+    _RUNTIME_PYTHON_PROBE_TIMEOUT_CONFIG_KEY_MAP,
+    _RUNTIME_PYTHON_PROBE_TIMEOUT_ENV_KEY_MAP,
     _SCRIPT_CANDIDATES,
     _YOLONAS_PYTHON_ENTRIES,
 )
+from yolov8.utils.yolo_ecosystem_runtime_python import probe_python_module
 from yolov8.utils.yolo_ecosystem_runtime_results import EcosystemRuntimeInfo, EcosystemRuntimeInstallResult
 from yolov8.utils.yolo_ecosystem_runtime_patches import (
     _patch_darknet_no_gpu_project_for_headless_build,
@@ -86,6 +91,39 @@ def _configured_export_python(
         return ""
     path = resolve_configured_path(candidate, config=config, project_root=project_root)
     return str(path.resolve()) if path.exists() else candidate
+
+
+def _configured_runtime_python(
+    family: str,
+    config=None,
+    project_root: str | Path | None = None,
+) -> str:
+    key = _RUNTIME_PYTHON_CONFIG_KEY_MAP.get(family, "")
+    env_key = _RUNTIME_PYTHON_ENV_KEY_MAP.get(family, "")
+    cfg_value = _config_get(config, key, "").strip() if key else ""
+    env_value = os.environ.get(env_key, "").strip() if env_key else ""
+    candidate = cfg_value or env_value
+    if not candidate:
+        return ""
+    path = resolve_configured_path(candidate, config=config, project_root=project_root)
+    return str(path.resolve()) if path.exists() else candidate
+
+
+def _configured_runtime_python_probe_timeout(
+    family: str,
+    config=None,
+) -> float | None:
+    key = _RUNTIME_PYTHON_PROBE_TIMEOUT_CONFIG_KEY_MAP.get(family, "")
+    env_key = _RUNTIME_PYTHON_PROBE_TIMEOUT_ENV_KEY_MAP.get(family, "")
+    cfg_value = _config_get(config, key, "").strip() if key else ""
+    env_value = os.environ.get(env_key, "").strip() if env_key else ""
+    raw_value = cfg_value or env_value
+    if not raw_value:
+        return None
+    timeout_sec = float(raw_value)
+    if timeout_sec <= 0:
+        raise ValueError(f"{key or env_key} 必须大于 0。")
+    return timeout_sec
 
 
 def _candidate_roots(
@@ -274,25 +312,40 @@ def discover_ecosystem_runtime(
 
     display_name = _DISPLAY_NAME_MAP[family]
     export_python = _configured_export_python(family, config=config, project_root=project_root)
-    if family == "yolo_nas" and find_spec("super_gradients") is not None:
-        preferred_root = next(
-            (
-                root
-                for root in _candidate_roots(family, config=config, project_root=project_root)
-                if root.exists() and root.is_dir()
-            ),
-            Path.cwd(),
-        )
-        return EcosystemRuntimeInfo(
-            family=family,
-            display_name=display_name,
-            root_dir=str(preferred_root.resolve()),
-            train_entry=_YOLONAS_PYTHON_ENTRIES["train"],
-            val_entry=_YOLONAS_PYTHON_ENTRIES["val"],
-            export_python=export_python,
-            available=True,
-            discovery_notes=["检测到 super-gradients Python 包，可作为 YOLO-NAS 生态入口。"],
-        )
+    runtime_python = _configured_runtime_python(family, config=config, project_root=project_root)
+    runtime_python_issue = ""
+    if family == "yolo_nas":
+        python_executable = runtime_python or sys.executable
+        if runtime_python:
+            package_available, runtime_python_issue = probe_python_module(
+                python_executable,
+                "super_gradients",
+                timeout_sec=_configured_runtime_python_probe_timeout(family, config=config),
+            )
+        else:
+            package_available = find_spec("super_gradients") is not None
+        if package_available:
+            preferred_root = next(
+                (
+                    root
+                    for root in _candidate_roots(family, config=config, project_root=project_root)
+                    if root.exists() and root.is_dir()
+                ),
+                Path.cwd(),
+            )
+            return EcosystemRuntimeInfo(
+                family=family,
+                display_name=display_name,
+                root_dir=str(preferred_root.resolve()),
+                train_entry=_YOLONAS_PYTHON_ENTRIES["train"],
+                val_entry=_YOLONAS_PYTHON_ENTRIES["val"],
+                export_python=export_python,
+                python_executable=python_executable,
+                available=True,
+                discovery_notes=[
+                    f"检测到 super-gradients Python 包，可作为 YOLO-NAS 生态入口：{python_executable}"
+                ],
+            )
 
     for root in _candidate_roots(family, config=config, project_root=project_root):
         if not root.exists() or not root.is_dir():
@@ -365,6 +418,8 @@ def discover_ecosystem_runtime(
         hint_parts.append(f"设置项已配置：{cfg_hint}")
     if env_hint:
         hint_parts.append(f"环境变量 {_ENV_KEY_MAP[family]}={env_hint}")
+    if runtime_python_issue:
+        hint_parts.append(runtime_python_issue)
     extra_hint = "；".join(hint_parts)
     message = f"未找到 {display_name} runtime。" "请在设置页填写对应官方源码目录，后续才能接入该生态模型。"
     if extra_hint:
@@ -373,6 +428,7 @@ def discover_ecosystem_runtime(
         family=family,
         display_name=display_name,
         export_python=export_python,
+        python_executable=runtime_python,
         missing_reason=message,
     )
 
@@ -421,10 +477,19 @@ def install_ecosystem_runtime(
             on_step(message)
 
     if family == "yolo_nas":
-        if find_spec("super_gradients") is None:
+        runtime_python = _configured_runtime_python(family, config=config, project_root=project_root) or sys.executable
+        if runtime_python == sys.executable:
+            package_available = find_spec("super_gradients") is not None
+        else:
+            package_available, _probe_note = probe_python_module(
+                runtime_python,
+                "super_gradients",
+                timeout_sec=_configured_runtime_python_probe_timeout(family, config=config),
+            )
+        if not package_available:
             _record("未检测到 super-gradients，开始克隆官方仓库。")
         else:
-            _record("已检测到 super-gradients Python 包，直接复用。")
+            _record(f"已在 {runtime_python} 检测到 super-gradients Python 包，直接复用。")
 
     git_bin = shutil.which("git")
     if not git_bin and not target.exists():
@@ -470,7 +535,7 @@ def install_ecosystem_runtime(
             )
 
     if family == "yolo_nas":
-        pip_command = [sys.executable, "-m", "pip", "install", "-e", str(target)]
+        pip_command = [runtime_python, "-m", "pip", "install", "-e", str(target)]
         _record("开始安装 YOLO-NAS(super-gradients) 可编辑运行时。")
         _run_capture_command(pip_command, cwd=target, on_step=on_step)
         importlib.invalidate_caches()
@@ -489,7 +554,7 @@ def install_ecosystem_runtime(
             _record("开始安装 requirements.txt 依赖。")
             _run_capture_command(pip_command, cwd=target, on_step=on_step)
         elif family == "yolo_nas":
-            pip_command = [sys.executable, "-m", "pip", "install", "-e", str(target)]
+            pip_command = [runtime_python, "-m", "pip", "install", "-e", str(target)]
             _record("开始安装 super-gradients 本地可编辑包。")
             _run_capture_command(pip_command, cwd=target, on_step=on_step)
             importlib.invalidate_caches()

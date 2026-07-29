@@ -719,6 +719,8 @@ ecosystem_runtime:
     root: ecosystem_runtimes/yolor
   yolo_nas:
     root: ecosystem_runtimes/yolo_nas
+    python_executable: ''
+    probe_timeout_sec: 30.0
   ppyoloe:
     root: ecosystem_runtimes/ppyoloe
     export_python: ''
