@@ -12,6 +12,31 @@
 
 当前没有待发布条目。
 
+## [1.0.1-rc.1] - 2026-07-30
+
+面向 Windows Core 与 GPU 加速交付的候选版本；正式 `1.0.1` 标签需在干净 Windows 主机验收通过后创建。
+
+### Changed
+
+- Core 发布包仅保留 PyTorch CUDA 推理链路，GPU 加速包同时提供 PyTorch、ONNX Runtime CUDA 与 TensorRT。
+- 将 YOLO-NAS / SuperGradients 迁移到独立 Python 环境，通过统一配置键或 `YOLONAS_PYTHON` 环境变量接入。
+- GUI 打包配置显式收集 CUDA Runtime、cuBLAS 与 cuDNN 二进制依赖。
+
+### Fixed
+
+- 消除主环境中 `onnxruntime` 与 `onnxruntime-gpu` 的双安装冲突，只保留 GPU 运行时。
+- 增加 ONNX Runtime DLL 目录初始化与实际 CUDA 推理诊断。
+- 重建与 TensorRT 10.13 兼容的 FP16 engine，并增加运行时指纹与诊断验证。
+- 修复依赖医生对分发包名、导入模块名和可选生态运行时的映射。
+- 修复版本递增脚本未同步更新 `__version_info__` 的问题。
+
+### Verification
+
+- 主环境与独立 YOLO-NAS 环境的 `pip check` 均通过。
+- ONNX Runtime CUDA、TensorRT、PyTorch CUDA 与 YOLO-NAS CUDA 实际推理均通过。
+- Core 与 GPU 加速 GUI 包的离屏启动、运行时诊断和归档完整性检查均通过。
+- 干净 Windows 主机验收仍待完成。
+
 ## [1.0.0] - 2026-07-29
 
 首个经过完整项目审查、功能完善、UI 验收、真实后端验证和隔离安装验证的稳定交付版本。
