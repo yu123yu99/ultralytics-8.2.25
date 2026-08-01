@@ -31,7 +31,24 @@ def _install_model(monkeypatch, model) -> None:
         "get_model",
         lambda _path, **_kwargs: wrapper,
     )
-    monkeypatch.setattr(profiler_module, "YOLO", object())
+
+
+def test_hardware_profiler_unwraps_runtime_and_yolo_layers(monkeypatch) -> None:
+    raw_model = _ThresholdModel(maximum_batch=1, attempts=[])
+    yolo_wrapper = SimpleNamespace(model=raw_model)
+    runtime = SimpleNamespace(model=yolo_wrapper)
+    monkeypatch.setattr(
+        model_manager_module.model_manager,
+        "get_model",
+        lambda _path, **_kwargs: runtime,
+    )
+    profiler = profiler_module.HardwareProfiler("model.pt", device="cpu")
+
+    loaded_runtime, loaded_raw_model = profiler._load_model(torch.device("cpu"))
+
+    assert loaded_runtime is runtime
+    assert loaded_raw_model is raw_model
+    assert loaded_raw_model.training is False
 
 
 def test_hardware_profiler_growth_advances_from_one_and_binary_searches_limit(
@@ -98,7 +115,6 @@ def test_hardware_profiler_latency_uses_only_valid_samples(monkeypatch) -> None:
         "get_model",
         lambda _path, **_kwargs: PredictionModel(),
     )
-    monkeypatch.setattr(profiler_module, "YOLO", object())
     profiler = profiler_module.HardwareProfiler("model.pt", device="cpu")
 
     result = profiler.profile_latency_breakdown(
@@ -129,7 +145,6 @@ def test_hardware_profiler_rejects_empty_latency_samples(monkeypatch) -> None:
         "get_model",
         lambda _path, **_kwargs: EmptyPredictionModel(),
     )
-    monkeypatch.setattr(profiler_module, "YOLO", object())
     profiler = profiler_module.HardwareProfiler("model.pt", device="cpu")
 
     with pytest.raises(RuntimeError, match="未采集到有效的延迟样本"):
@@ -141,7 +156,6 @@ def test_hardware_profiler_rejects_empty_latency_samples(monkeypatch) -> None:
 
 
 def test_hardware_profiler_honors_cancellation_before_loading(monkeypatch) -> None:
-    monkeypatch.setattr(profiler_module, "YOLO", object())
     monkeypatch.setattr(
         model_manager_module.model_manager,
         "get_model",
@@ -169,7 +183,6 @@ def test_hardware_profiler_rejects_invalid_batch_search_parameters(
     max_limit,
     growth_factor,
 ) -> None:
-    monkeypatch.setattr(profiler_module, "YOLO", object())
     profiler = profiler_module.HardwareProfiler("model.pt", device="cpu")
 
     with pytest.raises(ValueError):

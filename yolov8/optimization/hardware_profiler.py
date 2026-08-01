@@ -12,11 +12,6 @@ from typing import Any
 import numpy as np
 import torch
 
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
-
 logger = logging.getLogger(__name__)
 
 CancelCheck = Callable[[], bool]
@@ -30,8 +25,6 @@ class HardwareProfiler:
     """Profile one model on a validated CPU or CUDA device."""
 
     def __init__(self, model_path: str, device: str = "auto") -> None:
-        if YOLO is None:
-            raise ImportError("Ultralytics package is required.")
         if not str(model_path).strip():
             raise ValueError("模型路径不能为空")
 
@@ -95,6 +88,11 @@ class HardwareProfiler:
 
         model = model_manager.get_model(self.model_path, device=str(device))
         raw_model = getattr(model, "model", None)
+        nested_model = getattr(raw_model, "model", None)
+        if nested_model is not None and callable(
+            getattr(nested_model, "parameters", None)
+        ):
+            raw_model = nested_model
         if raw_model is None:
             raise RuntimeError("当前模型未提供可用于批量压测的底层网络")
         raw_model.to(device)
