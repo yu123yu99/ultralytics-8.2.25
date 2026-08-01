@@ -12,6 +12,8 @@ from typing import Sequence
 
 import click
 
+from yolov8.utils.common.runtime_stdio import configure_utf8_standard_streams
+
 VERSION = "8.4.19"
 
 # Keep legacy `yolov8.cli` module entrypoints while allowing imports from
@@ -19,6 +21,14 @@ VERSION = "8.4.19"
 __path__ = [str(Path(__file__).with_suffix(""))]
 
 _COMMAND_SPECS = {
+    "backend-drill": (
+        "yolov8.commands.backend_drill",
+        "BackendDrillCommand",
+    ),
+    "benchmark-backends": (
+        "yolov8.commands.benchmark_backends",
+        "BenchmarkBackendsCommand",
+    ),
     "doctor": ("yolov8.commands.doctor", "DoctorCommand"),
     "train": ("yolov8.commands.train", "TrainCommand"),
     "predict": ("yolov8.commands.predict", "PredictCommand"),
@@ -96,6 +106,7 @@ def _format_command_help(command: str) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """argparse 风格的 CLI 主入口。"""
+    configure_utf8_standard_streams()
     argv = list(argv if argv is not None else sys.argv[1:])
     parser = _build_parser()
 
@@ -139,6 +150,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 @click.pass_context
 def cli(ctx: click.Context, show_help: bool, command: str | None, rest: tuple[str, ...]) -> None:
     """Ultralytics YOLOv8 命令行入口。"""
+    configure_utf8_standard_streams()
     if command is not None and (show_help or any(arg in {"-h", "--help"} for arg in rest)):
         click.echo(_format_command_help(command), nl=False)
         return

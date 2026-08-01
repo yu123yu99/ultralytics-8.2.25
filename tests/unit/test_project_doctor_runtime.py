@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 from packaging.requirements import Requirement
 import pytest
@@ -32,6 +33,161 @@ class _Config:
                 return default
             value = value[part]
         return value
+
+
+def test_doctor_recognizes_allowed_experimental_backend(monkeypatch) -> None:
+    candidate = SimpleNamespace(
+        backend="tensorrt",
+        admission="experimental",
+        acceptance="passed",
+        device="cuda:0",
+        artifact=Path("model.engine"),
+    )
+    policy = SimpleNamespace(
+        settings=SimpleNamespace(enabled=True),
+        inspect=lambda: (
+            SimpleNamespace(
+                status="ready_experimental",
+                candidate=candidate,
+                detail="ready",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        doctor_module.ProductionBackendPolicy,
+        "from_config",
+        lambda _config: policy,
+    )
+    checks: list[tuple[str, str, str]] = []
+
+    doctor_module._append_backend_policy_checks(
+        lambda *values: checks.append(values),
+        object(),
+    )
+
+    assert checks[0] == (
+        "backend_policy",
+        "warn",
+        "生产和应急后端不可用，将使用已允许的实验后端",
+    )
+
+
+def test_doctor_accepts_ready_emergency_standby_when_production_is_ready(
+    monkeypatch,
+) -> None:
+    production = SimpleNamespace(
+        backend="pytorch",
+        admission="production",
+        acceptance="passed",
+        device="cuda:0",
+        artifact=Path("model.pt"),
+    )
+    emergency = SimpleNamespace(
+        backend="openvino",
+        admission="emergency",
+        acceptance="failed",
+        device="cpu",
+        artifact=Path("model_openvino"),
+    )
+    policy = SimpleNamespace(
+        settings=SimpleNamespace(enabled=True),
+        inspect=lambda: (
+            SimpleNamespace(
+                status="ready",
+                candidate=production,
+                detail="ready",
+            ),
+            SimpleNamespace(
+                status="ready_emergency",
+                candidate=emergency,
+                detail="ready standby",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        doctor_module.ProductionBackendPolicy,
+        "from_config",
+        lambda _config: policy,
+    )
+    checks: list[tuple[str, str, str]] = []
+
+    doctor_module._append_backend_policy_checks(
+        lambda *values: checks.append(values),
+        object(),
+    )
+
+    emergency_check = next(
+        check for check in checks if check[0] == "backend_policy:1:openvino"
+    )
+    assert checks[0][0:2] == ("backend_policy", "pass")
+    assert emergency_check[1] == "pass"
+
+
+def test_doctor_maps_backend_degradation_drill_into_checks(monkeypatch) -> None:
+    report = SimpleNamespace(
+        passed=True,
+        production_candidate={"backend": "pytorch", "device": "cuda:0"},
+        emergency_candidate={"backend": "openvino", "device": "cpu"},
+        events=({}, {}, {}),
+        notifications=({}, {}, {}),
+        checks=(
+            SimpleNamespace(
+                name="cooldown_deduplication",
+                passed=True,
+                detail="冷却窗口内没有重复告警",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        doctor_module,
+        "run_backend_degradation_drill",
+        lambda _config: report,
+    )
+    checks: list[tuple[str, str, str]] = []
+
+    doctor_module._append_backend_degradation_drill_checks(
+        lambda *values: checks.append(values),
+        object(),
+    )
+
+    assert checks == [
+        (
+            "backend_degradation_drill",
+            "pass",
+            "pytorch/cuda:0 -> openvino/cpu; 内部事件=3; 内存通知=3; "
+            "未加载模型、未联网、未发送外部通知",
+        ),
+        (
+            "backend_degradation_drill:cooldown_deduplication",
+            "pass",
+            "冷却窗口内没有重复告警",
+        ),
+    ]
+
+
+def test_doctor_backend_degradation_gate_fails_closed(monkeypatch) -> None:
+    def fail_drill(_config):
+        raise RuntimeError("invalid drill configuration")
+
+    monkeypatch.setattr(
+        doctor_module,
+        "run_backend_degradation_drill",
+        fail_drill,
+    )
+    checks: list[tuple[str, str, str]] = []
+
+    doctor_module._append_backend_degradation_drill_checks(
+        lambda *values: checks.append(values),
+        object(),
+    )
+
+    assert checks == [
+        (
+            "backend_degradation_drill",
+            "fail",
+            "本地后端降级演练无法完成: invalid drill configuration",
+        )
+    ]
 
 
 def test_python_runtime_uses_distribution_contract(monkeypatch) -> None:
@@ -147,15 +303,21 @@ def test_doctor_rejects_invalid_or_non_mapping_yaml(tmp_path, payload: str) -> N
 
 
 def test_doctor_dependencies_only_returns_failure_and_valid_json(monkeypatch, capsys) -> None:
+    dependency_options = {}
     monkeypatch.setattr(
         doctor_module,
         "_append_python_check",
         lambda add: add("python", "pass", "ok"),
     )
+
+    def append_dependencies(add, **options):
+        dependency_options.update(options)
+        add("dependency:core:demo", "fail", "missing")
+
     monkeypatch.setattr(
         doctor_module,
         "_append_dependency_checks",
-        lambda add, **_kwargs: add("dependency:core:demo", "fail", "missing"),
+        append_dependencies,
     )
     command = object.__new__(doctor_module.DoctorCommand)
 
@@ -173,6 +335,84 @@ def test_doctor_dependencies_only_returns_failure_and_valid_json(monkeypatch, ca
     assert exit_code == 1
     assert payload["config_file"] is None
     assert payload["summary"] == {"passed": 1, "warned": 0, "failed": 1}
+    assert dependency_options == {
+        "include_gui": True,
+        "include_optional_runtimes": True,
+        "config_path": "config.yaml",
+    }
+
+
+def test_doctor_core_only_skips_gui_and_optional_runtimes(monkeypatch, capsys) -> None:
+    dependency_options = {}
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_python_check",
+        lambda add: add("python", "pass", "ok"),
+    )
+
+    def append_dependencies(add, **options):
+        dependency_options.update(options)
+        add("dependency:core:demo", "pass", "ok")
+
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_dependency_checks",
+        append_dependencies,
+    )
+    command = object.__new__(doctor_module.DoctorCommand)
+
+    exit_code = command.execute(
+        argparse.Namespace(
+            config="custom.yaml",
+            json=True,
+            strict=False,
+            core_only=True,
+            dependencies_only=True,
+        )
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 0
+    assert payload["summary"] == {"passed": 2, "warned": 0, "failed": 0}
+    assert dependency_options == {
+        "include_gui": False,
+        "include_optional_runtimes": False,
+        "config_path": "custom.yaml",
+    }
+
+
+def test_doctor_optional_runtime_warning_only_fails_in_strict_mode(capsys) -> None:
+    checks = [
+        {
+            "name": "capability:edge:tensorrt",
+            "status": "warn",
+            "detail": "optional backend unavailable",
+        }
+    ]
+
+    assert (
+        doctor_module._render_result(
+            checks,
+            as_json=True,
+            strict=False,
+            config_file=None,
+        )
+        == 0
+    )
+    default_payload = json.loads(capsys.readouterr().out)
+    assert default_payload["summary"]["warned"] == 1
+
+    assert (
+        doctor_module._render_result(
+            checks,
+            as_json=True,
+            strict=True,
+            config_file=None,
+        )
+        == 1
+    )
+    strict_payload = json.loads(capsys.readouterr().out)
+    assert strict_payload["summary"]["warned"] == 1
 
 
 def test_doctor_marks_malformed_user_config_as_failure(tmp_path, monkeypatch, capsys) -> None:
@@ -187,6 +427,13 @@ def test_doctor_marks_malformed_user_config_as_failure(tmp_path, monkeypatch, ca
     monkeypatch.setattr(doctor_module, "_append_python_check", lambda add: add("python", "pass", "ok"))
     monkeypatch.setattr(doctor_module, "_append_dependency_checks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(doctor_module, "_append_path_checks", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_backend_degradation_drill_checks",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("non-strict doctor must not run the drill")
+        ),
+    )
     monkeypatch.setattr(doctor_module, "get_config", lambda _path: cfg)
     monkeypatch.setattr(
         doctor_module,
@@ -210,6 +457,101 @@ def test_doctor_marks_malformed_user_config_as_failure(tmp_path, monkeypatch, ca
     assert exit_code == 1
     assert any(
         check["name"] == "config_syntax" and check["status"] == "fail"
+        for check in payload["checks"]
+    )
+
+
+def test_doctor_strict_runs_backend_degradation_gate(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    config_file = tmp_path / "config.yaml"
+    defaults_file = tmp_path / "defaults.yaml"
+    model_file = tmp_path / "weights.pt"
+    data_file = tmp_path / "data.yaml"
+    config_file.write_text("version: 1\n", encoding="utf-8")
+    defaults_file.write_text("version: 1\n", encoding="utf-8")
+    model_file.write_bytes(b"weights")
+    data_file.write_text("path: .\n", encoding="utf-8")
+    cfg = _Config(
+        config_file,
+        defaults_file,
+        values={"training": {"data_config": str(data_file)}},
+    )
+    gate_calls = []
+
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_python_check",
+        lambda add: add("python", "pass", "ok"),
+    )
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_dependency_checks",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_artifact_contract_checks",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_backend_policy_checks",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_path_checks",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(doctor_module, "get_config", lambda _path: cfg)
+    monkeypatch.setattr(
+        doctor_module,
+        "get_env_manager",
+        lambda: SimpleNamespace(
+            check_gpu=lambda: {"available": True, "device_name": "test GPU"}
+        ),
+    )
+    monkeypatch.setattr(
+        doctor_module,
+        "get_inference_model_path",
+        lambda _cfg: str(model_file),
+    )
+
+    def append_gate(add_check, config):
+        gate_calls.append(config)
+        add_check(
+            "backend_degradation_drill",
+            "fail",
+            "simulated gate failure",
+        )
+
+    monkeypatch.setattr(
+        doctor_module,
+        "_append_backend_degradation_drill_checks",
+        append_gate,
+    )
+    command = object.__new__(doctor_module.DoctorCommand)
+
+    exit_code = command.execute(
+        argparse.Namespace(
+            config=str(config_file),
+            json=True,
+            strict=True,
+            core_only=True,
+            dependencies_only=False,
+            artifact=[],
+        )
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 1
+    assert gate_calls == [cfg]
+    assert any(
+        check["name"] == "backend_degradation_drill"
+        and check["status"] == "fail"
         for check in payload["checks"]
     )
 

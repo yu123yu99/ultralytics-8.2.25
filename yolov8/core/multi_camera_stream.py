@@ -78,6 +78,7 @@ class CameraStream:
         self.last_frame: np.ndarray | None = None
         self.last_results: Any = None
         self.last_timestamp = 0.0
+        self.stream_session_id = ""
         self._capture_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._rtsp_registered = False
@@ -216,6 +217,7 @@ class CameraStream:
         self.frame_count = 0
         self._last_read_frame_count = 0
         self._last_source_frame_token = None
+        self.stream_session_id = ""
 
         if self.rtsp_manager is not None:
             channel_id = str(self.camera_id)
@@ -463,6 +465,7 @@ class CameraStream:
                 if token == self._last_source_frame_token:
                     return False, None
                 self._last_source_frame_token = token
+                self.stream_session_id = token[0]
                 self.frame_count = source_frame_id
                 self.last_timestamp = timestamp
                 return True, np.array(frame, copy=True)

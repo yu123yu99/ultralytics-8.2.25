@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 from dataclasses import dataclass
+from ipaddress import ip_address
 from os import environ
 from pathlib import Path
 
@@ -41,6 +42,7 @@ class LocalRTSPFixtureConfig:
     process_stop_timeout_sec: float = 5.0
     fixture_frame_count: int = 120
     keyframe_interval: int = 8
+    bind_host: str = "127.0.0.1"
 
 
 def resolve_ffmpeg_binary(explicit_path: str = "") -> str:
@@ -115,8 +117,9 @@ class LocalRTSPFixture:
     def stream_url(self, index: int) -> str:
         self._validate_index(index)
         suffix = "" if self.config.stream_count == 1 else f"_{index}"
+        host = _format_url_host(self.config.bind_host)
         return (
-            f"rtsp://127.0.0.1:{int(self.config.port)}/"
+            f"rtsp://{host}:{int(self.config.port)}/"
             f"{self.config.path_prefix}{suffix}"
         )
 
@@ -137,7 +140,11 @@ class LocalRTSPFixture:
                     "logLevel: warn",
                     "rtsp: true",
                     "rtspTransports: [tcp]",
-                    f"rtspAddress: :{int(self.config.port)}",
+                    (
+                        "rtspAddress: "
+                        f"{_format_bind_host(self.config.bind_host)}:"
+                        f"{int(self.config.port)}"
+                    ),
                     "rtmp: false",
                     "hls: false",
                     "webrtc: false",
@@ -277,6 +284,14 @@ class LocalRTSPFixture:
             )
         if self.config.stream_count < 1:
             raise LocalRTSPFixtureError("stream_count must be at least 1")
+        try:
+            bind_address = ip_address(str(self.config.bind_host).strip())
+        except ValueError as exc:
+            raise LocalRTSPFixtureError(
+                "bind_host must be a literal loopback IP address"
+            ) from exc
+        if not bind_address.is_loopback:
+            raise LocalRTSPFixtureError("bind_host must be a loopback IP address")
         if not 1 <= int(self.config.port) <= 65535:
             raise LocalRTSPFixtureError("port must be between 1 and 65535")
         if float(self.config.server_ready_timeout_sec) <= 0:
@@ -306,7 +321,7 @@ class LocalRTSPFixture:
                 )
             try:
                 with socket.create_connection(
-                    ("127.0.0.1", int(self.config.port)),
+                    (str(self.config.bind_host), int(self.config.port)),
                     timeout=0.25,
                 ):
                     return
@@ -346,6 +361,15 @@ def run_local_rtsp_self_test(config: LocalRTSPFixtureConfig) -> StreamValidation
 
 def _rtsp_describe_ready(url: str, *, timeout_sec: float) -> bool:
     return rtsp_describe_status(url, timeout_sec=timeout_sec) == 200
+
+
+def _format_url_host(host: str) -> str:
+    normalized = str(host).strip()
+    return f"[{normalized}]" if ":" in normalized else normalized
+
+
+def _format_bind_host(host: str) -> str:
+    return _format_url_host(host)
 
 
 def _create_fixture_video(source_image: Path, work_dir: Path, config: LocalRTSPFixtureConfig) -> Path:

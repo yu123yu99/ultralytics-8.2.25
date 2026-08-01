@@ -114,6 +114,16 @@ def _read_serialized_engine(path: Path) -> tuple[bytes, dict[str, Any]]:
     return serialized_engine, metadata
 
 
+def read_tensorrt_engine_metadata(engine_path: str | Path) -> dict[str, Any]:
+    """Read embedded Ultralytics metadata without loading the TensorRT runtime."""
+
+    path = Path(engine_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"TensorRT engine does not exist: {path}")
+    _serialized_engine, metadata = _read_serialized_engine(path)
+    return metadata
+
+
 def _collect_tensor_contracts(engine: Any, trt: Any) -> tuple[TensorRTTensorContract, ...]:
     contracts: list[TensorRTTensorContract] = []
     if hasattr(engine, "num_io_tensors") and hasattr(engine, "get_tensor_name"):
@@ -232,5 +242,6 @@ __all__ = [
     "TensorRTTensorContract",
     "TensorRTValidationSettings",
     "load_tensorrt_validation_settings",
+    "read_tensorrt_engine_metadata",
     "validate_tensorrt_engine",
 ]

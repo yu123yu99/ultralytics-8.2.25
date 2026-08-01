@@ -13,6 +13,10 @@ from typing import Any, Callable, Sequence
 import yaml
 
 from yolov8.commands.base import BaseCommand
+from yolov8.core.inference.backend_policy import ProductionBackendPolicy
+from yolov8.simulation.backend_degradation_drill import (
+    run_backend_degradation_drill,
+)
 from yolov8.utils.common.path import PathHelper
 from yolov8.utils.common.runtime_paths import (
     is_source_checkout,
@@ -22,6 +26,17 @@ from yolov8.utils.config import get_config, get_env_manager
 from yolov8.utils.config_migration import ALIAS_TO_CANONICAL
 from yolov8.utils.inference_config import get_inference_model_path
 from yolov8.utils.system.dependency_requirements import inspect_requirement, load_requirements
+from yolov8.utils.system.model_artifact_contract import (
+    DETECTION_TASK,
+    compare_artifact_contract,
+    compare_artifact_contracts,
+    inspect_model_artifact,
+    summarize_artifact_contract,
+)
+from yolov8.utils.system.optional_runtime_capabilities import (
+    inspect_optional_runtime,
+    load_optional_runtime_capabilities,
+)
 from yolov8.utils.system.runtime_contract import (
     distribution_requirements,
     find_project_root,
@@ -85,6 +100,8 @@ def _append_dependency_checks(
     add_check: CheckAppender,
     *,
     include_gui: bool,
+    include_optional_runtimes: bool = True,
+    config_path: str = "config.yaml",
 ) -> None:
     if not is_source_checkout():
         requirements = distribution_requirements(include_gui=include_gui)
@@ -101,7 +118,9 @@ def _append_dependency_checks(
             requirements,
             role="distribution",
         )
-        _append_optional_module_checks(add_check)
+        if include_optional_runtimes:
+            _append_optional_module_checks(add_check)
+            _append_optional_runtime_checks(add_check, config_path=config_path)
         return
 
     manifests = requirement_manifests(find_project_root(), include_gui=include_gui)
@@ -124,7 +143,9 @@ def _append_dependency_checks(
         )
         _append_requirement_statuses(add_check, requirements, role=role)
 
-    _append_optional_module_checks(add_check)
+    if include_optional_runtimes:
+        _append_optional_module_checks(add_check)
+        _append_optional_runtime_checks(add_check, config_path=config_path)
 
 
 def _append_requirement_statuses(
@@ -153,6 +174,53 @@ def _append_optional_module_checks(add_check: CheckAppender) -> None:
         level = "pass" if available else "warn"
         detail = f"{label} 已安装" if available else f"{label} 未安装，对应可选服务不可用"
         add_check(f"dependency:optional:{label}", level, detail)
+
+
+def _append_optional_runtime_checks(
+    add_check: CheckAppender,
+    *,
+    config_path: str,
+) -> None:
+    try:
+        config = get_config(config_path)
+        capabilities = load_optional_runtime_capabilities(config, group="edge")
+    except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+        add_check(
+            "capability_manifest:edge",
+            "warn",
+            f"无法解析 edge 可选运行时配置: {exc}",
+        )
+        return
+
+    if not capabilities:
+        add_check(
+            "capability_manifest:edge",
+            "warn",
+            "未配置 edge 可选运行时",
+        )
+        return
+
+    add_check(
+        "capability_manifest:edge",
+        "pass",
+        f"已解析 {len(capabilities)} 个 edge 可选运行时",
+    )
+    for capability in capabilities:
+        status = inspect_optional_runtime(capability)
+        check_name = f"capability:edge:{capability.import_name}"
+        if status.is_ready:
+            add_check(
+                check_name,
+                "pass",
+                f"{capability.import_name} {status.installed_version} 满足 "
+                f"{capability.requirement}",
+            )
+        else:
+            add_check(
+                check_name,
+                "warn",
+                f"{capability.requirement}: {status.issue}；对应可选后端不可用",
+            )
 
 
 def _lazy_runtime_directory_status(
@@ -264,15 +332,193 @@ def _render_result(
     return 1 if summary["failed"] or (strict and summary["warned"]) else 0
 
 
+def _append_artifact_contract_checks(
+    add_check: CheckAppender,
+    artifact_paths: Sequence[Path],
+    *,
+    expected_input_size: Any = None,
+) -> None:
+    """Inspect configured artifacts without loading or modifying model weights."""
+
+    contracts = []
+    seen_paths: set[Path] = set()
+    for path in artifact_paths:
+        resolved_path = path.expanduser().resolve()
+        if resolved_path in seen_paths:
+            continue
+        seen_paths.add(resolved_path)
+        try:
+            contract = inspect_model_artifact(resolved_path)
+        except Exception as exc:
+            add_check(
+                f"artifact_contract:{resolved_path.name}",
+                "warn",
+                f"无法读取模型产物契约: {resolved_path}: {exc}",
+            )
+            continue
+
+        contracts.append(contract)
+        comparison = compare_artifact_contract(
+            contract,
+            expected_task=DETECTION_TASK,
+            expected_input_size=expected_input_size,
+        )
+        detail = summarize_artifact_contract(contract)
+        if comparison.issues:
+            detail = f"{detail}; " + "; ".join(comparison.issues)
+        add_check(
+            f"artifact_contract:{contract.backend}:{resolved_path.name}",
+            "pass" if comparison.compatible else "warn",
+            detail,
+        )
+
+    if len(contracts) < 2:
+        return
+    comparison = compare_artifact_contracts(contracts)
+    add_check(
+        "artifact_contract:cross_backend",
+        "pass" if comparison.compatible else "warn",
+        (
+            f"{len(contracts)} 个模型产物契约一致"
+            if comparison.compatible
+            else "; ".join(comparison.issues)
+        ),
+    )
+
+
+def _append_backend_policy_checks(
+    add_check: CheckAppender,
+    config: Any,
+) -> None:
+    """Inspect automatic backend readiness without loading model weights."""
+
+    try:
+        policy = ProductionBackendPolicy.from_config(config)
+    except Exception as exc:
+        add_check(
+            "backend_policy",
+            "fail",
+            f"推理后端策略配置无效: {exc}",
+        )
+        return
+    if not policy.settings.enabled:
+        add_check("backend_policy", "pass", "自动推理后端策略未启用")
+        return
+
+    reports = policy.inspect()
+    ready_production = any(item.status == "ready" for item in reports)
+    ready_emergency = any(item.status == "ready_emergency" for item in reports)
+    ready_experimental = any(
+        item.status == "ready_experimental" for item in reports
+    )
+    if ready_production:
+        add_check("backend_policy", "pass", "至少一个生产推理后端已就绪")
+    elif ready_emergency:
+        add_check(
+            "backend_policy",
+            "warn",
+            "生产后端不可用，将使用应急后端",
+        )
+    elif ready_experimental:
+        add_check(
+            "backend_policy",
+            "warn",
+            "生产和应急后端不可用，将使用已允许的实验后端",
+        )
+    else:
+        add_check("backend_policy", "fail", "没有可用的自动推理后端")
+
+    for index, report in enumerate(reports):
+        candidate = report.candidate
+        name = f"backend_policy:{index}:{candidate.backend}"
+        if report.status == "ready":
+            status = "pass"
+        elif report.status == "ready_emergency" and ready_production:
+            status = "pass"
+        elif report.status == "disabled":
+            status = "pass"
+        elif (
+            report.status == "blocked"
+            and candidate.admission == "experimental"
+        ):
+            status = "pass"
+        else:
+            status = "warn"
+        add_check(
+            name,
+            status,
+            (
+                f"{report.status}; admission={candidate.admission}; "
+                f"acceptance={candidate.acceptance}; device={candidate.device}; "
+                f"artifact={candidate.artifact}; {report.detail}"
+            ),
+        )
+
+
+def _append_backend_degradation_drill_checks(
+    add_check: CheckAppender,
+    config: Any,
+) -> None:
+    """Run the hardware-free degradation drill as a release gate."""
+
+    try:
+        report = run_backend_degradation_drill(config)
+        production = report.production_candidate
+        emergency = report.emergency_candidate
+        event_count = len(report.events)
+        notification_count = len(report.notifications)
+    except Exception as exc:
+        add_check(
+            "backend_degradation_drill",
+            "fail",
+            f"本地后端降级演练无法完成: {exc}",
+        )
+        return
+
+    add_check(
+        "backend_degradation_drill",
+        "pass" if report.passed else "fail",
+        (
+            f"{production.get('backend', 'unknown')}"
+            f"/{production.get('device', 'unknown')} -> "
+            f"{emergency.get('backend', 'unknown')}"
+            f"/{emergency.get('device', 'unknown')}; "
+            f"内部事件={event_count}; 内存通知={notification_count}; "
+            "未加载模型、未联网、未发送外部通知"
+        ),
+    )
+    for check in report.checks:
+        add_check(
+            f"backend_degradation_drill:{check.name}",
+            "pass" if check.passed else "fail",
+            check.detail,
+        )
+
+
 class DoctorCommand(BaseCommand):
     """检查配置、模型、依赖和运行环境是否就绪。"""
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--config", default="config.yaml", help="指定要检查的配置文件")
         parser.add_argument("--json", action="store_true", help="以 JSON 输出检查结果")
-        parser.add_argument("--strict", action="store_true", help="将 warning 也视为失败")
-        parser.add_argument("--core-only", action="store_true", help="仅检查核心依赖，不检查 PySide GUI 依赖")
+        parser.add_argument(
+            "--strict",
+            action="store_true",
+            help="将 warning 视为失败，并执行无模型加载的后端降级演练",
+        )
+        parser.add_argument(
+            "--core-only",
+            action="store_true",
+            help="仅检查核心依赖，不检查 PySide GUI、可选服务与 edge 后端",
+        )
         parser.add_argument("--dependencies-only", action="store_true", help="仅检查 Python 与依赖契约")
+        parser.add_argument(
+            "--artifact",
+            action="append",
+            default=[],
+            metavar="PATH",
+            help="附加一个相关模型产物进行跨后端契约比较；可重复指定",
+        )
 
     def execute(self, args: argparse.Namespace) -> int:
         checks: list[dict[str, str]] = []
@@ -280,14 +526,21 @@ class DoctorCommand(BaseCommand):
         def add_check(name: str, status: str, detail: str) -> None:
             checks.append({"name": name, "status": status, "detail": detail})
 
+        core_only = bool(getattr(args, "core_only", False))
+        strict = bool(getattr(args, "strict", False))
         _append_python_check(add_check)
-        _append_dependency_checks(add_check, include_gui=not bool(getattr(args, "core_only", False)))
+        _append_dependency_checks(
+            add_check,
+            include_gui=not core_only,
+            include_optional_runtimes=not core_only,
+            config_path=str(args.config),
+        )
 
         if bool(getattr(args, "dependencies_only", False)):
             return _render_result(
                 checks,
                 as_json=bool(args.json),
-                strict=bool(args.strict),
+                strict=strict,
                 config_file=None,
                 defaults_file=None,
             )
@@ -337,10 +590,26 @@ class DoctorCommand(BaseCommand):
 
         model_path_str = get_inference_model_path(cfg)
         resolved_model_path = _resolve_path(model_path_str, config_dir)
-        if resolved_model_path and resolved_model_path.is_file():
+        if resolved_model_path and resolved_model_path.exists():
             add_check("model_path", "pass", f"推理模型存在: {resolved_model_path}")
         else:
             add_check("model_path", "fail", f"推理模型不存在: {resolved_model_path or model_path_str}")
+
+        artifact_paths = []
+        if resolved_model_path and resolved_model_path.exists():
+            artifact_paths.append(resolved_model_path)
+        for raw_path in getattr(args, "artifact", []) or []:
+            resolved_artifact = _resolve_path(str(raw_path), config_dir)
+            if resolved_artifact is not None:
+                artifact_paths.append(resolved_artifact)
+        _append_artifact_contract_checks(
+            add_check,
+            artifact_paths,
+            expected_input_size=cfg.get("prediction.imgsz", None),
+        )
+        _append_backend_policy_checks(add_check, cfg)
+        if strict:
+            _append_backend_degradation_drill_checks(add_check, cfg)
 
         data_path_str = (
             cfg.get("data.dataset_path", None)
@@ -379,7 +648,7 @@ class DoctorCommand(BaseCommand):
         return _render_result(
             checks,
             as_json=bool(args.json),
-            strict=bool(args.strict),
+            strict=strict,
             config_file=config_file,
             defaults_file=defaults_path,
         )

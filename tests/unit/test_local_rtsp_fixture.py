@@ -43,6 +43,44 @@ def test_resolve_mediamtx_binary_uses_environment(monkeypatch, tmp_path):
     assert resolve_mediamtx_binary() == str(mediamtx)
 
 
+def test_local_rtsp_fixture_uses_explicit_loopback_bind_address(tmp_path):
+    fixture = LocalRTSPFixture(
+        LocalRTSPFixtureConfig(
+            mediamtx_bin=str(tmp_path / "mediamtx.exe"),
+            bind_host="127.0.0.1",
+            port=28554,
+        )
+    )
+
+    assert fixture.stream_url(0) == (
+        "rtsp://127.0.0.1:28554/codex_rtsp_self_test"
+    )
+    assert fixture_module._format_bind_host("127.0.0.1") == "127.0.0.1"
+
+
+def test_local_rtsp_fixture_rejects_non_loopback_bind_address(tmp_path):
+    mediamtx = tmp_path / "mediamtx.exe"
+    ffmpeg = tmp_path / "ffmpeg.exe"
+    source = tmp_path / "source.jpg"
+    mediamtx.write_bytes(b"stub")
+    ffmpeg.write_bytes(b"stub")
+    source.write_bytes(b"stub")
+    fixture = LocalRTSPFixture(
+        LocalRTSPFixtureConfig(
+            mediamtx_bin=str(mediamtx),
+            ffmpeg_bin=str(ffmpeg),
+            source_image=str(source),
+            bind_host="0.0.0.0",
+        )
+    )
+
+    with pytest.raises(
+        fixture_module.LocalRTSPFixtureError,
+        match="loopback",
+    ):
+        fixture._validate_config()
+
+
 class _FakeRTSPSocket:
     def __init__(self, response: bytes):
         self.response = response

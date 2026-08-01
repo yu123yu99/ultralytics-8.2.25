@@ -153,9 +153,9 @@ def test_injected_engine_loads_model_when_needed_and_validates_protocol() -> Non
         model = None
 
         def __init__(self) -> None:
-            self.loaded: list[str] = []
+            self.loaded: list[str | None] = []
 
-        def load_model(self, path: str) -> None:
+        def load_model(self, path: str | None) -> None:
             self.loaded.append(path)
             self.model = object()
 
@@ -166,6 +166,16 @@ def test_injected_engine_loads_model_when_needed_and_validates_protocol() -> Non
     detector = make_detector(engine=engine)
     assert engine.loaded == ["model.pt"]
     assert detector.model is engine.model
+
+    default_engine = LazyEngine()
+    default_detector = MultiCameraDetector(
+        None,
+        ["0"],
+        inference_engine=default_engine,
+        settings=settings(),
+    )
+    assert default_engine.loaded == [None]
+    assert default_detector.model is default_engine.model
 
     with pytest.raises(TypeError, match=r"predict_raw\(\)"):
         make_detector(engine=object())
@@ -180,6 +190,45 @@ def test_injected_engine_loads_model_when_needed_and_validates_protocol() -> Non
         make_detector(engine=MissingLoader())
 
 
+def test_backend_policy_reload_updates_shared_runtime_status() -> None:
+    class ReloadableEngine(FakeEngine):
+        active_backend = "pytorch"
+        active_backend_device = "cuda:0"
+        active_model_path = "production.pt"
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.load_count = 0
+
+        def load_model(self) -> None:
+            self.load_count += 1
+            self.model = object()
+            self.active_backend = "openvino"
+            self.active_backend_device = "cpu"
+            self.active_model_path = "emergency.xml"
+
+    engine = ReloadableEngine()
+    detector = make_detector(engine=engine)
+
+    status = detector.reload_backend_policy()
+
+    assert engine.load_count == 1
+    assert detector.model is engine.model
+    assert detector.model_path == "emergency.xml"
+    assert status["backend"] == "openvino"
+    assert status["device"] == "cpu"
+
+
+def test_backend_policy_reload_rejects_closed_or_unsupported_runtime() -> None:
+    detector = make_detector()
+    with pytest.raises(RuntimeError, match="does not support"):
+        detector.reload_backend_policy()
+
+    detector._closed = True
+    with pytest.raises(RuntimeError, match="closed"):
+        detector.reload_backend_policy()
+
+
 def test_default_engine_is_owned_loaded_and_released_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -189,11 +238,11 @@ def test_default_engine_is_owned_loaded_and_released_once(
         def __init__(self, config: Any) -> None:
             self.config = config
             self.model = None
-            self.loaded: list[str] = []
+            self.loaded: list[str | None] = []
             self.release_count = 0
             instances.append(self)
 
-        def load_model(self, path: str) -> None:
+        def load_model(self, path: str | None) -> None:
             self.loaded.append(path)
             self.model = object()
 
@@ -205,13 +254,13 @@ def test_default_engine_is_owned_loaded_and_released_once(
 
     monkeypatch.setattr(inference_engine_module, "InferenceEngine", OwnedEngine)
     detector = MultiCameraDetector(
-        "model.pt",
+        None,
         ["0"],
         config_manager={"engine": "config"},
         settings=settings(),
     )
 
-    assert instances[0].loaded == ["model.pt"]
+    assert instances[0].loaded == [None]
     assert detector.close()
     assert detector.close()
     assert instances[0].release_count == 1
@@ -247,7 +296,7 @@ def test_close_retries_cleanup_without_double_releasing_runtime(
     assert detector.engine.release_count == 1
 
 
-def test_engine_failure_releases_partial_runtime_and_falls_back_to_yolo(
+def test_engine_failure_releases_partial_runtime_and_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     partial: list[Any] = []
@@ -261,36 +310,24 @@ def test_engine_failure_releases_partial_runtime_and_falls_back_to_yolo(
         def release(self) -> None:
             self.released = True
 
-    class FallbackModel:
-        def __init__(self) -> None:
-            self.closed = 0
-
-        def predict(self, source: Any, **_kwargs: Any) -> list[Any]:
-            return [FakeResult() for _ in source]
-
-        def close(self) -> None:
-            self.closed += 1
-
-    fallback = FallbackModel()
     monkeypatch.setattr(inference_engine_module, "InferenceEngine", InvalidEngine)
-    monkeypatch.setattr("ultralytics.YOLO", lambda _path: fallback)
 
-    detector = MultiCameraDetector(
-        "model.pt",
-        ["0"],
-        config_manager={},
-        settings=settings(),
-    )
+    with pytest.raises(
+        RuntimeError,
+        match="inference engine initialization failed",
+    ):
+        MultiCameraDetector(
+            None,
+            ["0"],
+            config_manager={},
+            settings=settings(),
+        )
 
     assert partial[0].released
-    assert detector.engine is None
-    assert detector.model is fallback
-    assert detector.close()
-    assert fallback.closed == 1
 
 
 @pytest.mark.parametrize("failure_mode", ["constructor", "no-release", "bad-release"])
-def test_engine_failure_variants_reach_a_valid_fallback(
+def test_engine_failure_variants_fail_closed(
     failure_mode: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -312,44 +349,18 @@ def test_engine_failure_variants_reach_a_valid_fallback(
         "bad-release": BrokenRelease,
     }
 
-    class Fallback:
-        def predict(self, source: Any, **_kwargs: Any) -> list[Any]:
-            return [FakeResult() for _ in source]
-
     monkeypatch.setattr(
         inference_engine_module,
         "InferenceEngine",
         candidates[failure_mode],
     )
-    monkeypatch.setattr("ultralytics.YOLO", lambda _path: Fallback())
 
-    detector = MultiCameraDetector(
-        "model.pt",
-        ["0"],
-        config_manager={},
-        settings=settings(),
-    )
-    assert detector.engine is None
-    assert detector.close()
-
-
-def test_fallback_model_must_implement_predict(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class ConstructorFailure:
-        def __init__(self, _config: Any) -> None:
-            raise RuntimeError("constructor failed")
-
-    monkeypatch.setattr(
-        inference_engine_module,
-        "InferenceEngine",
-        ConstructorFailure,
-    )
-    monkeypatch.setattr("ultralytics.YOLO", lambda _path: object())
-
-    with pytest.raises(TypeError, match=r"provide predict\(\)"):
+    with pytest.raises(
+        RuntimeError,
+        match="inference engine initialization failed",
+    ):
         MultiCameraDetector(
-            "model.pt",
+            None,
             ["0"],
             config_manager={},
             settings=settings(),
@@ -383,34 +394,6 @@ def test_close_retries_runtime_release_failure(
     assert not detector.close()
     assert detector.close()
     assert detector.engine.release_count == 2
-
-
-def test_owned_runtime_without_close_hook_can_still_close(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class ConstructorFailure:
-        def __init__(self, _config: Any) -> None:
-            raise RuntimeError("constructor failed")
-
-    class Model:
-        def predict(self, source: Any, **_kwargs: Any) -> list[Any]:
-            return [FakeResult() for _ in source]
-
-    monkeypatch.setattr(
-        inference_engine_module,
-        "InferenceEngine",
-        ConstructorFailure,
-    )
-    monkeypatch.setattr("ultralytics.YOLO", lambda _path: Model())
-    detector = MultiCameraDetector(
-        "model.pt",
-        ["0"],
-        config_manager={},
-        settings=settings(),
-    )
-
-    assert detector.close()
-    assert detector._runtime_released
 
 
 def test_callback_contract_start_idempotence_and_closed_state() -> None:
@@ -687,7 +670,22 @@ def test_stream_read_failure_is_isolated_from_other_cameras() -> None:
     results = detector.detect_all()
 
     assert set(results) == {1}
+    assert results[1]["stream_session_id"] == ""
     assert detector.stats["error_count"] == 1
+
+
+def test_detect_all_exposes_rtsp_stream_session_id() -> None:
+    detector = make_detector(configured=settings(sync_mode=False))
+    activate(detector)
+    frame = np.zeros((2, 2, 3), dtype=np.uint8)
+    detector.camera_streams[0].frame_count = 7
+    detector.camera_streams[0].stream_session_id = "session-7"
+    detector.camera_streams[0].read_frame = lambda: (True, frame)
+
+    result = detector.detect_all()[0]
+
+    assert result["frame_count"] == 7
+    assert result["stream_session_id"] == "session-7"
 
 
 @pytest.mark.parametrize(
