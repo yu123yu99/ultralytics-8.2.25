@@ -12,10 +12,11 @@ import pytest
 import psutil
 import yaml
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("YOLO_RUN_REAL_EXPORT_SMOKE") != "1",
-    reason="set YOLO_RUN_REAL_EXPORT_SMOKE=1 to run real model export/deploy smoke",
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.real_export,
+]
 
 
 def _local_smoke_model(project_root: Path) -> Path:

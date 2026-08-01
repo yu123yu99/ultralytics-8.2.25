@@ -62,6 +62,7 @@ class TestUnifiedYOLO:
 class TestModelContext:
     """测试ModelContext上下文管理器"""
     
+    @pytest.mark.external_network
     def test_model_context_cleanup(self):
         """测试模型上下文自动清理"""
         from yolov8.utils.resource_context import ModelContext

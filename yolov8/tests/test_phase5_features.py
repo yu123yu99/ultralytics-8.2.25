@@ -10,6 +10,8 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 # 添加项目路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -113,6 +115,7 @@ def test_dataset_quality_checker():
         return False
 
 
+@pytest.mark.real_export
 def test_batch_export():
     """测试批量导出功能"""
     print("\n" + "=" * 60)
