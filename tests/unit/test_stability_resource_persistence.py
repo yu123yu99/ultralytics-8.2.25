@@ -97,7 +97,7 @@ def test_stability_sample_reader_accepts_legacy_and_future_fields(tmp_path) -> N
 
 
 def test_stability_period_report_aggregates_gpu_pressure_and_cleanup(tmp_path, monkeypatch) -> None:
-    now = datetime.now().replace(microsecond=0)
+    now = datetime(2026, 7, 18, 12, 0, 0)
     snapshots = iter(
         [
             _resource(),

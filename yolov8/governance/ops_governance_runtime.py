@@ -6,12 +6,12 @@ import math
 import time
 from dataclasses import asdict, fields
 from datetime import datetime, timedelta
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-import yolov8.utils.ops_feature_hub as _hub
 from yolov8.utils.ops_feature_hub_compat_common import _to_bool
-from yolov8.utils.ops_feature_hub import (
+from yolov8.utils.ops_feature_hub_records import (
     AlertTicketRecord,
     CameraHealthPeriodReport,
     CameraInferencePolicy,
@@ -28,6 +28,16 @@ from yolov8.utils.runtime_resource_snapshot import (
     collect_runtime_resource_snapshot,
     format_gpu_summary,
 )
+
+
+class _LazyFeatureHub:
+    """Resolve the compatibility facade only after this module is initialized."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(import_module("yolov8.utils.ops_feature_hub"), name)
+
+
+_hub = _LazyFeatureHub()
 
 __all__ = [
     "record_stability_sample",

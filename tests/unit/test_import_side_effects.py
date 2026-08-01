@@ -58,3 +58,12 @@ def test_compute_router_import_defers_hardware_discovery():
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_ops_governance_runtime_supports_cold_import():
+    result = _run_isolated_import(
+        "from yolov8.governance import ops_governance_runtime as runtime; "
+        "assert callable(runtime.generate_stability_period_report)"
+    )
+
+    assert result.returncode == 0, result.stderr
