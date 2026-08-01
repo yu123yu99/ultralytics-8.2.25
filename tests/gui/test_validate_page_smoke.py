@@ -220,8 +220,6 @@ def test_hard_export_reports_partial_result_without_false_success(
     qtbot, monkeypatch, tmp_path
 ):
     del qtbot
-    import ultralytics
-
     images = tmp_path / "images"
     labels = tmp_path / "labels"
     images.mkdir()
@@ -240,11 +238,21 @@ def test_hard_export_reports_partial_result_without_false_success(
     ]
 
     class _Model:
+        def __init__(self):
+            self.loaded = []
+            self.released = False
+
+        def load(self, path, *, device=None):
+            self.loaded.append((path, device))
+
         @staticmethod
         def predict(*, source, **_kwargs):
             if Path(source).name == "bad.jpg":
                 raise RuntimeError("decode failed")
             return [SimpleNamespace(boxes=None, orig_shape=(100, 100))]
+
+        def release(self):
+            self.released = True
 
     monkeypatch.setattr(
         validate_helpers_module,
@@ -259,7 +267,7 @@ def test_hard_export_reports_partial_result_without_false_success(
         "resolve_validation_device",
         lambda *_args: "cpu",
     )
-    monkeypatch.setattr(ultralytics, "YOLO", lambda _path: _Model())
+    runtime = _Model()
 
     output_dir = tmp_path / "output"
     partial: list[tuple[str, int, int, str]] = []
@@ -272,6 +280,7 @@ def test_hard_export_reports_partial_result_without_false_success(
         iou_threshold=0.5,
         conf_threshold=0.25,
         max_export=0,
+        runtime_factory=lambda _config: runtime,
     )
     thread.partial_result.connect(
         lambda output, count, failed, report: partial.append(
@@ -295,6 +304,8 @@ def test_hard_export_reports_partial_result_without_false_success(
     assert report["failures"][0]["image"].endswith("bad.jpg")
     assert (output_dir / "images" / "good.jpg").read_bytes() == b"good"
     assert (output_dir / "labels" / "good.txt").is_file()
+    assert runtime.loaded == [("demo.pt", "cpu")]
+    assert runtime.released is True
 
 
 def test_validate_thread_uses_validation_config(monkeypatch):
