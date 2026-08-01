@@ -1128,6 +1128,7 @@ experiments:
     mvtec:
       repo_id: Voxel51/mvtec-ad
       source_cache_dir: cache/mvtec_ad
+      download_workers: 8
       source_split: test
       classes:
       - scratch
@@ -1135,16 +1136,34 @@ experiments:
       - bent
       - damaged_case
       - color
-      class_map: {}
+      class_map:
+        scratch: scratch
+        scratch_head: scratch
+        scratch_neck: scratch
+        crack: crack
+        split_teeth: crack
+        broken_teeth: crack
+        bent: bent
+        bent_lead: bent
+        bent_wire: bent
+        damaged_case: damaged_case
+        broken: damaged_case
+        broken_large: damaged_case
+        broken_small: damaged_case
+        defective: damaged_case
+        color: color
+        gray_stroke: color
+        faulty_imprint: color
+        print: color
       condition_tags:
       - real_mvtec
       - mask_to_bbox
       - controlled_lighting
       - public_dataset
       split_counts:
-        train: 4
-        val: 1
-        test: 1
+        train: 40
+        val: 10
+        test: 10
     smoke:
       dataset_name: industrial_defect_mvtec_smoke
       data_config: datasets/industrial_defect_mvtec_smoke/data.yaml

@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import yaml
+
 from yolov8.commands.experiment import ExperimentCommand
 from yolov8.experiments.industrial_service import IndustrialExperimentService, _configured_eval_kwargs
 
@@ -33,6 +35,11 @@ experiments:
     assert (dataset_dir / "labels/test").is_dir()
     assert (dataset_dir / "data.yaml").is_file()
     assert (dataset_dir / "manifest.yaml").is_file()
+    data_payload = yaml.safe_load(
+        (dataset_dir / "data.yaml").read_text(encoding="utf-8")
+    )
+    assert "path" not in data_payload
+    assert data_payload["nc"] == 2
 
 
 def test_experiment_validate_empty_dataset_reports_without_crashing(tmp_path: Path):
@@ -235,3 +242,75 @@ def test_industrial_eval_kwargs_resolves_auto_validation_device(monkeypatch):
     assert kwargs["device"] == "0"
     assert kwargs["imgsz"] == 320
     assert kwargs["batch"] == 8
+
+
+def test_industrial_evaluation_uses_configured_split_and_manifest_version(
+    tmp_path: Path,
+    monkeypatch,
+):
+    dataset_dir = tmp_path / "datasets" / "industrial_defect_v1"
+    dataset_dir.mkdir(parents=True)
+    data_yaml = dataset_dir / "data.yaml"
+    data_yaml.write_text(
+        "train: images/train\nval: images/val\ntest: images/test\n"
+        "nc: 1\nnames: {0: scratch}\n",
+        encoding="utf-8",
+    )
+    (dataset_dir / "manifest.yaml").write_text(
+        "dataset_name: industrial_defect_v1\n"
+        "dataset_version: v_formal_001\n"
+        "classes: [scratch]\n"
+        "condition_tags: [normal]\n"
+        "batches: []\n"
+        "samples: []\n",
+        encoding="utf-8",
+    )
+    values = {
+        "experiments.industrial_defect.dataset_root": str(tmp_path / "datasets"),
+        "experiments.industrial_defect.reports_dir": str(tmp_path / "reports"),
+        "experiments.industrial_defect.manifest_filename": "manifest.yaml",
+        "experiments.industrial_defect.default_classes": ["scratch"],
+        "experiments.industrial_defect.condition_tags": ["normal"],
+        "experiments.industrial_defect.default_condition": "normal",
+        "experiments.industrial_defect.evaluation_split": "test",
+        "experiments.industrial_defect.iou_threshold": 0.5,
+        "experiments.industrial_defect.random_seed": 42,
+        "experiments.industrial_defect.dataset_versions_dir": str(
+            tmp_path / "versions"
+        ),
+    }
+
+    class _Config:
+        config_path = tmp_path / "config.yaml"
+        data = {}
+
+        def get(self, key, default=None):
+            return values.get(key, default)
+
+    captured = {}
+
+    class _FakeEvaluator:
+        def __init__(self, config):
+            captured["config"] = config
+
+        def evaluate_model(self, **kwargs):
+            captured["kwargs"] = kwargs
+            return {
+                "metrics": {"mAP50": 0.5},
+                "speed": {"inference": 4.0},
+            }
+
+    monkeypatch.setattr("yolov8.core.evaluator.ModelEvaluator", _FakeEvaluator)
+    monkeypatch.setattr(
+        "yolov8.utils.config_snapshot.ConfigSnapshotManager.save_snapshot",
+        lambda self, **kwargs: "snapshot.yaml",
+    )
+
+    record = IndustrialExperimentService(_Config()).evaluate_run(
+        run_name="formal",
+        model_path="best.pt",
+        data_config=str(data_yaml),
+    )
+
+    assert captured["kwargs"]["split"] == "test"
+    assert record.dataset_version == "v_formal_001"

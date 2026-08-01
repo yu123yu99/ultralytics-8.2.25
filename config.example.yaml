@@ -463,6 +463,7 @@ experiments:
     mvtec:
       repo_id: Voxel51/mvtec-ad
       source_cache_dir: cache/mvtec_ad
+      download_workers: 8
       source_split: test
       classes:
       - scratch
