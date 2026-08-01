@@ -183,4 +183,28 @@ class RawInferenceRuntime:
             return
 
 
-__all__ = ["RawInferenceRuntime"]
+def load_raw_inference_runtime(
+    model_path: str | None,
+    config: Any = None,
+    *,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+) -> RawInferenceRuntime:
+    """Create and load a raw runtime with transactional failure cleanup."""
+
+    runtime = runtime_factory(config)
+    try:
+        runtime.load(model_path)
+    except Exception:
+        try:
+            runtime.release()
+        except Exception as cleanup_exc:
+            logger.warning(
+                "Raw inference runtime cleanup after load failure failed: %s",
+                cleanup_exc,
+                exc_info=True,
+            )
+        raise
+    return runtime
+
+
+__all__ = ["RawInferenceRuntime", "load_raw_inference_runtime"]

@@ -831,9 +831,32 @@ def test_offline_ab_test_loads_each_model_once_and_uses_config_thresholds(tmp_pa
     first, second = _model_files(tmp_path)
     image = tmp_path / "image.jpg"
     image.write_bytes(b"image")
+
+    class _ManualClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def __call__(self) -> float:
+            return self.value
+
+        def advance(self, seconds: float) -> None:
+            self.value += seconds
+
+    clock = _ManualClock()
+
+    class _ClockedModel(_FakeModel):
+        def __init__(self, confidences: list[float], duration: float) -> None:
+            super().__init__(confidences)
+            self.duration = duration
+
+        def predict(self, *args, **kwargs):
+            result = super().predict(*args, **kwargs)
+            clock.advance(self.duration)
+            return result
+
     models = {
-        first.name: _FakeModel([0.7], delay=0.03),
-        second.name: _FakeModel([0.8], delay=0.001),
+        first.name: _ClockedModel([0.7], duration=0.03),
+        second.name: _ClockedModel([0.8], duration=0.001),
     }
     load_calls = []
 
@@ -844,6 +867,7 @@ def test_offline_ab_test_loads_each_model_once_and_uses_config_thresholds(tmp_pa
     service = ModelABTesting(
         config_manager=_Config(tmp_path / "reports"),
         model_loader=loader,
+        monotonic=clock,
     )
     result = service.run_ab_test(str(first), str(second), [str(image)])
 
@@ -852,6 +876,8 @@ def test_offline_ab_test_loads_each_model_once_and_uses_config_thresholds(tmp_pa
     assert load_calls == [first.name, second.name]
     assert result.metrics["model_a"]["successful_requests"] == 1
     assert result.metrics["model_b"]["successful_requests"] == 1
+    assert result.metrics["model_a"]["avg_inference_time"] == pytest.approx(0.03)
+    assert result.metrics["model_b"]["avg_inference_time"] == pytest.approx(0.001)
     assert all(model.closed for model in models.values())
     assert service.tester.report_paths[result.test_id].is_file()
 

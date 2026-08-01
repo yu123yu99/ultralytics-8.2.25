@@ -14,6 +14,10 @@ from typing import Any, Callable
 
 import numpy as np
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.config import get_config_manager
 from yolov8.utils.inference_config import build_inference_params
 from yolov8.utils.model.advanced_ensemble_config import (
@@ -34,10 +38,16 @@ from yolov8.utils.model.advanced_ensemble_types import (
 )
 
 
-def _default_model_loader(model_path: str) -> Any:
-    from ultralytics import YOLO
-
-    return YOLO(model_path)
+def _default_model_loader(
+    model_path: str,
+    config: Any = None,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+) -> RawInferenceRuntime:
+    return load_raw_inference_runtime(
+        model_path,
+        config,
+        runtime_factory=runtime_factory,
+    )
 
 
 def _to_numpy(value: Any) -> np.ndarray:
@@ -86,6 +96,7 @@ class AdvancedEnsemble:
         *,
         config_manager: Any | None = None,
         model_loader: Callable[[str], Any] | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
         weights: EnsembleWeights | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         timer: Callable[[], float] = time.perf_counter,
@@ -99,7 +110,13 @@ class AdvancedEnsemble:
         if selected_method not in SUPPORTED_FUSION_METHODS:
             raise ValueError(f"Unsupported advanced ensemble method: {selected_method}")
         self.fusion_method = selected_method
-        self._model_loader = model_loader or _default_model_loader
+        self._model_loader = model_loader or (
+            lambda path: _default_model_loader(
+                path,
+                self._config_manager,
+                runtime_factory,
+            )
+        )
         self._monotonic = monotonic
         self._timer = timer
 

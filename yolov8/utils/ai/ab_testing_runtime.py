@@ -11,6 +11,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.ai.ab_testing_config import (
     ABTestingSettings,
     SUPPORTED_SUCCESS_METRICS,
@@ -36,10 +40,16 @@ from yolov8.utils.ai.ab_testing_types import (
 from yolov8.utils.common.filesystem_retry import load_filesystem_retry_settings
 from yolov8.utils.config import get_config_manager
 
-def _default_model_loader(model_path: str) -> Any:
-    from ultralytics import YOLO
-
-    return YOLO(model_path)
+def _default_model_loader(
+    model_path: str,
+    config: Any = None,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+) -> RawInferenceRuntime:
+    return load_raw_inference_runtime(
+        model_path,
+        config,
+        runtime_factory=runtime_factory,
+    )
 
 
 class ModelABTester:
@@ -51,6 +61,7 @@ class ModelABTester:
         *,
         config_manager: Any | None = None,
         model_loader: Callable[[str], Any] | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
         switch_callback: Callable[[str, ModelVariant], None] | None = None,
         random_generator: random.Random | None = None,
         monotonic: Callable[[], float] = time.monotonic,
@@ -63,7 +74,13 @@ class ModelABTester:
         self._filesystem_retry_settings = load_filesystem_retry_settings(
             self._config_manager
         )
-        self._model_loader = model_loader or _default_model_loader
+        self._model_loader = model_loader or (
+            lambda path: _default_model_loader(
+                path,
+                self._config_manager,
+                runtime_factory,
+            )
+        )
         self._switch_callback = switch_callback
         self._rng = random_generator or random.Random(  # noqa: S311 - traffic allocation
             self.settings.random_seed
