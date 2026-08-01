@@ -13,6 +13,7 @@ from yolov8.adapters.yolo_ecosystem_bridge_results import _BridgePredictFrameRes
 from yolov8.adapters.yolo_ecosystem_bridge_common import (
     _IMAGE_SUFFIXES,
     _darknet_entry_supports_gpu,
+    _ecosystem_project_dir,
     _normalize_device,
     _resolve_darknet_cfg,
     _resolve_paddle_visible_devices,
@@ -68,7 +69,7 @@ def _write_ppyoloe_predict_config_file(
 
 
 def _ecosystem_predict_project_dir() -> str:
-    return str(Path("runs") / "predict")
+    return _ecosystem_project_dir("predict")
 
 
 def _collect_prediction_images(source: Any) -> list[str]:

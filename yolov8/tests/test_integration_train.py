@@ -10,6 +10,12 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.real_training,
+]
+
 # 添加项目路径
 project_root = Path(__file__).resolve().parents[2]
 if str(project_root) not in sys.path:

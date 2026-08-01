@@ -98,6 +98,7 @@ class ModelEvaluator:
         save_json: bool = False,
         save_hybrid: bool = False,
         plots: bool = True,
+        split: str = "val",
     ) -> Dict[str, Any]:
         """
         评估模型性能
@@ -114,6 +115,7 @@ class ModelEvaluator:
             save_json: 是否保存JSON格式结果
             save_hybrid: 是否保存混合格式结果
             plots: 是否生成图表
+            split: 评估数据划分（train、val 或 test）
 
         Returns:
             评估结果字典
@@ -152,6 +154,9 @@ class ModelEvaluator:
             return {}
 
         device = resolve_validation_device(device)
+        split = str(split or "").strip().lower()
+        if split not in {"train", "val", "test"}:
+            raise ValueError("评估数据划分必须是 train、val 或 test")
         if workers is None:
             workers = int(self.config.get("validation.workers", default=0))
         if workers < 0:
@@ -160,7 +165,7 @@ class ModelEvaluator:
         self.logger.info(f"数据集配置: {data_config}")
         self.logger.info(
             f"评估参数: imgsz={imgsz}, batch={batch}, workers={workers}, "
-            f"device={device}, conf={conf_threshold}, iou={iou_threshold}"
+            f"device={device}, conf={conf_threshold}, iou={iou_threshold}, split={split}"
         )
 
         import time
@@ -170,6 +175,9 @@ class ModelEvaluator:
         family = infer_model_family(model_path)
         task_type = infer_model_task_type(model_path)
         if family in EXTERNAL_YOLO_FAMILIES:
+            if split != "val":
+                self.logger.error("外部生态验证桥接当前仅支持 val 数据划分")
+                return {}
             runtime = discover_ecosystem_runtime(family, config=self.config)
             if not runtime.can_val:
                 self.logger.error(f"外部生态运行时暂不支持验证：{runtime.describe()}")
@@ -215,6 +223,7 @@ class ModelEvaluator:
                 "display_metrics": extracted_metrics.get("display_metrics", []),
                 "primary_metric_label": "mAP50",
                 "primary_metric_value": primary_metric_value_from_metrics(extracted_metrics),
+                "split": split,
                 "metrics": _build_metric_payload(extracted_metrics),
                 "speed": {"preprocess": 0.0, "inference": 0.0, "postprocess": 0.0},
             }
@@ -239,6 +248,7 @@ class ModelEvaluator:
                 "save_json": save_json,
                 "plots": plots,
                 "verbose": True,
+                "split": split,
             }
             if save_hybrid:
                 validation_kwargs["save_hybrid"] = True
@@ -257,6 +267,7 @@ class ModelEvaluator:
         results = {
             "model_path": model_path,
             "data_config": data_config,
+            "split": split,
             "metrics": {
                 "mAP50": float(metrics.box.map50) if hasattr(metrics, "box") and hasattr(metrics.box, "map50") else 0.0,
                 "mAP50-95": float(metrics.box.map) if hasattr(metrics, "box") and hasattr(metrics.box, "map") else 0.0,
@@ -358,7 +369,12 @@ class ModelEvaluator:
             snapshot_manager.save_snapshot(
                 operation_type="eval",
                 config=self.config._config if hasattr(self.config, "_config") else {},
-                cli_args={"model_path": model_path, "imgsz": imgsz, "batch": batch},
+                cli_args={
+                    "model_path": model_path,
+                    "imgsz": imgsz,
+                    "batch": batch,
+                    "split": split,
+                },
                 additional_info={"data_config": data_config, "metrics": results["metrics"]},
             )
             self.logger.debug("评估配置快照已保存")

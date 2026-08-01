@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from hashlib import sha256
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import yaml
@@ -15,9 +18,14 @@ from yolov8.experiments.industrial_manifest import (
     ManifestBatch,
     ManifestSample,
 )
+from yolov8.utils.common.atomic_directory import AtomicDirectoryPublisher
+from yolov8.utils.common.filesystem_retry import (
+    load_filesystem_retry_settings,
+)
 
 
 YOLO_SPLITS = ("train", "val", "test")
+YOLO_COORDINATE_PRECISION = 6
 
 
 @dataclass(slots=True)
@@ -30,6 +38,7 @@ class MvtecImportSettings:
     condition_tags: list[str]
     split_counts: dict[str, int]
     random_seed: int
+    download_workers: int
     manifest_filename: str = "manifest.yaml"
     source_cache_dir: Path | None = None
     class_map: dict[str, str] = field(default_factory=dict)
@@ -113,12 +122,33 @@ def _bbox_from_mask(mask_path: Path, image_size: tuple[int, int]) -> tuple[float
     )
 
 
-def _write_data_yaml(path: Path, dataset_dir: Path, classes: list[str]) -> None:
+def _format_yolo_bbox(
+    class_index: int,
+    bbox: tuple[float, float, float, float],
+) -> str:
+    """Quantize a YOLO box without rounding an edge outside the image."""
+
+    scale = 10**YOLO_COORDINATE_PRECISION
+    center_x, center_y, width, height = (
+        min(scale, max(0, round(value * scale)))
+        for value in bbox
+    )
+    width = min(width, 2 * center_x, 2 * (scale - center_x))
+    height = min(height, 2 * center_y, 2 * (scale - center_y))
+    values = (center_x, center_y, width, height)
+    coordinates = " ".join(
+        f"{value / scale:.{YOLO_COORDINATE_PRECISION}f}"
+        for value in values
+    )
+    return f"{class_index} {coordinates}"
+
+
+def _write_data_yaml(path: Path, classes: list[str]) -> None:
     payload = {
-        "path": str(dataset_dir.resolve()).replace("\\", "/"),
         "train": "images/train",
         "val": "images/val",
         "test": "images/test",
+        "nc": len(classes),
         "names": {index: name for index, name in enumerate(classes)},
     }
     path.write_text(yaml.safe_dump(payload, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -127,76 +157,116 @@ def _write_data_yaml(path: Path, dataset_dir: Path, classes: list[str]) -> None:
 class MvtecImporter:
     """Convert selected MVTec AD defect-mask samples into a YOLO detection dataset."""
 
-    def __init__(self, settings: MvtecImportSettings):
+    def __init__(
+        self,
+        settings: MvtecImportSettings,
+        *,
+        directory_publisher: AtomicDirectoryPublisher | None = None,
+    ):
         self.settings = settings
+        self._directory_publisher = (
+            directory_publisher
+            if directory_publisher is not None
+            else AtomicDirectoryPublisher(load_filesystem_retry_settings())
+        )
 
     def run(self) -> MvtecImportResult:
         self._validate_settings()
-        dataset_dir = self.settings.output_dir
-        self._ensure_dataset_dirs(dataset_dir)
         samples = self._load_samples()
         selected = self._select_samples(samples)
+        source_files = self._prefetch_source_files(selected)
+        dataset_dir = self.settings.output_dir.expanduser().resolve()
         split_counts = {split: 0 for split in YOLO_SPLITS}
         class_counts = {class_name: 0 for class_name in self.settings.classes}
         manifest_samples: list[ManifestSample] = []
 
-        for item in selected:
-            image_source = self._source_file(str(item.source.get("filepath", "") or ""))
-            mask_source = self._source_file(_mask_path(item.source))
-            image_target = dataset_dir / "images" / item.target_split / item.target_name
-            label_target = dataset_dir / "labels" / item.target_split / f"{Path(item.target_name).stem}.txt"
-            image_target.parent.mkdir(parents=True, exist_ok=True)
-            label_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(image_source, image_target)
-            with Image.open(image_source) as image:
-                bbox = _bbox_from_mask(mask_source, image.size)
-            label_target.write_text(
-                f"{item.class_index} {bbox[0]:.6f} {bbox[1]:.6f} {bbox[2]:.6f} {bbox[3]:.6f}\n",
-                encoding="utf-8",
-            )
-            split_counts[item.target_split] += 1
-            class_counts[item.class_name] += 1
-            manifest_samples.append(
-                ManifestSample(
-                    image=f"images/{item.target_split}/{item.target_name}",
-                    conditions=list(self.settings.condition_tags),
-                    batch_id=f"mvtec_{item.target_split}",
-                    sample_type=_label_from_field(item.source, "category"),
-                    notes=(
-                        f"source={self.settings.repo_id}; source_image={item.source.get('filepath')}; "
-                        f"source_mask={_mask_path(item.source)}; original_defect={_label_from_field(item.source, 'defect')}"
-                    ),
+        with self._directory_publisher.stage(dataset_dir) as staging_dir:
+            self._ensure_dataset_dirs(staging_dir)
+            for item in selected:
+                image_source = source_files[
+                    str(item.source.get("filepath", "") or "")
+                ]
+                mask_source = source_files[_mask_path(item.source)]
+                image_target = (
+                    staging_dir
+                    / "images"
+                    / item.target_split
+                    / item.target_name
                 )
-            )
+                label_target = (
+                    staging_dir
+                    / "labels"
+                    / item.target_split
+                    / f"{Path(item.target_name).stem}.txt"
+                )
+                image_target.parent.mkdir(parents=True, exist_ok=True)
+                label_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(image_source, image_target)
+                with Image.open(image_source) as image:
+                    bbox = _bbox_from_mask(mask_source, image.size)
+                label_target.write_text(
+                    f"{_format_yolo_bbox(item.class_index, bbox)}\n",
+                    encoding="utf-8",
+                )
+                split_counts[item.target_split] += 1
+                class_counts[item.class_name] += 1
+                manifest_samples.append(
+                    ManifestSample(
+                        image=(
+                            f"images/{item.target_split}/{item.target_name}"
+                        ),
+                        conditions=list(self.settings.condition_tags),
+                        batch_id=f"mvtec_{item.target_split}",
+                        sample_type=_label_from_field(
+                            item.source,
+                            "category",
+                        ),
+                        notes=(
+                            f"source={self.settings.repo_id}; "
+                            f"source_image={item.source.get('filepath')}; "
+                            f"source_mask={_mask_path(item.source)}; "
+                            "original_defect="
+                            f"{_label_from_field(item.source, 'defect')}"
+                        ),
+                    )
+                )
+
+            _write_data_yaml(staging_dir / "data.yaml", self.settings.classes)
+            IndustrialManifest(
+                dataset_name=self.settings.dataset_name,
+                dataset_version="",
+                random_seed=self.settings.random_seed,
+                classes=list(self.settings.classes),
+                condition_tags=list(self.settings.condition_tags),
+                batches=[
+                    ManifestBatch(
+                        batch_id=f"mvtec_{split}",
+                        capture_date="public_release",
+                        camera_model=(
+                            "MVTec AD public benchmark imaging setup"
+                        ),
+                        resolution="source-dependent",
+                        light_type=(
+                            "controlled industrial inspection lighting"
+                        ),
+                        light_angle="dataset-defined",
+                        sample_type="mixed MVTec AD objects",
+                        defect_classes=list(self.settings.classes),
+                        conditions=list(self.settings.condition_tags),
+                        image_dir=f"images/{split}",
+                        label_dir=f"labels/{split}",
+                        notes=(
+                            "MVTec AD anomalous images converted from pixel "
+                            "masks to YOLO bounding boxes."
+                        ),
+                    )
+                    for split in YOLO_SPLITS
+                ],
+                samples=manifest_samples,
+            ).save(staging_dir / self.settings.manifest_filename)
 
         data_yaml = dataset_dir / "data.yaml"
-        _write_data_yaml(data_yaml, dataset_dir, self.settings.classes)
         manifest_path = dataset_dir / self.settings.manifest_filename
-        IndustrialManifest(
-            dataset_name=self.settings.dataset_name,
-            dataset_version="",
-            random_seed=self.settings.random_seed,
-            classes=list(self.settings.classes),
-            condition_tags=list(self.settings.condition_tags),
-            batches=[
-                ManifestBatch(
-                    batch_id=f"mvtec_{split}",
-                    capture_date="public_release",
-                    camera_model="MVTec AD public benchmark imaging setup",
-                    resolution="source-dependent",
-                    light_type="controlled industrial inspection lighting",
-                    light_angle="dataset-defined",
-                    sample_type="mixed MVTec AD objects",
-                    defect_classes=list(self.settings.classes),
-                    conditions=list(self.settings.condition_tags),
-                    image_dir=f"images/{split}",
-                    label_dir=f"labels/{split}",
-                    notes="MVTec AD anomalous images converted from pixel masks to YOLO bounding boxes.",
-                )
-                for split in YOLO_SPLITS
-            ],
-            samples=manifest_samples,
-        ).save(manifest_path)
         return MvtecImportResult(
             dataset_dir=str(dataset_dir.resolve()),
             data_yaml=str(data_yaml.resolve()),
@@ -216,6 +286,8 @@ class MvtecImporter:
         for split in YOLO_SPLITS:
             if int(self.settings.split_counts.get(split, 0) or 0) < 0:
                 raise ValueError(f"split count must not be negative: {split}")
+        if int(self.settings.download_workers) < 1:
+            raise ValueError("download_workers must be at least 1")
 
     def _ensure_dataset_dirs(self, dataset_dir: Path) -> None:
         for split in YOLO_SPLITS:
@@ -227,6 +299,33 @@ class MvtecImporter:
         payload = yaml.safe_load(samples_file.read_text(encoding="utf-8")) or {}
         samples = payload.get("samples", []) if isinstance(payload, dict) else []
         return [sample for sample in samples if isinstance(sample, dict)]
+
+    def _prefetch_source_files(
+        self,
+        selected: list[_SelectedSample],
+    ) -> dict[str, Path]:
+        relative_paths = sorted(
+            {
+                relative_path
+                for item in selected
+                for relative_path in (
+                    str(item.source.get("filepath", "") or ""),
+                    _mask_path(item.source),
+                )
+            }
+        )
+        workers = min(int(self.settings.download_workers), len(relative_paths))
+        if workers <= 1:
+            return {
+                relative_path: self._source_file(relative_path)
+                for relative_path in relative_paths
+            }
+        with ThreadPoolExecutor(
+            max_workers=workers,
+            thread_name_prefix="mvtec-download",
+        ) as executor:
+            resolved = executor.map(self._source_file, relative_paths)
+            return dict(zip(relative_paths, resolved))
 
     def _select_samples(self, samples: list[dict[str, Any]]) -> list[_SelectedSample]:
         selected: list[_SelectedSample] = []
@@ -244,34 +343,90 @@ class MvtecImporter:
             grouped[class_name].append(sample)
 
         required_per_class = sum(int(self.settings.split_counts.get(split, 0) or 0) for split in YOLO_SPLITS)
+        split_schedule = self._split_schedule()
         for class_name in self.settings.classes:
-            candidates = sorted(grouped[class_name], key=lambda item: str(item.get("filepath", "") or ""))
+            candidates = self._stratified_candidates(
+                grouped[class_name],
+                class_name,
+            )
             if len(candidates) < required_per_class:
                 raise ValueError(
                     f"not enough MVTec samples for class '{class_name}': "
                     f"required {required_per_class}, found {len(candidates)}"
                 )
-            offset = 0
-            for split in YOLO_SPLITS:
-                count = int(self.settings.split_counts.get(split, 0) or 0)
-                for local_sample in candidates[offset : offset + count]:
-                    target_name = _target_name(
-                        class_name,
-                        _label_from_field(local_sample, "category"),
-                        len([item for item in selected if item.class_name == class_name]),
-                        str(local_sample.get("filepath", "") or ""),
+            for class_sample_index, (local_sample, split) in enumerate(
+                zip(candidates[:required_per_class], split_schedule)
+            ):
+                target_name = _target_name(
+                    class_name,
+                    _label_from_field(local_sample, "category"),
+                    class_sample_index,
+                    str(local_sample.get("filepath", "") or ""),
+                )
+                selected.append(
+                    _SelectedSample(
+                        source=local_sample,
+                        class_name=class_name,
+                        class_index=class_to_index[class_name],
+                        target_split=split,
+                        target_name=target_name,
                     )
-                    selected.append(
-                        _SelectedSample(
-                            source=local_sample,
-                            class_name=class_name,
-                            class_index=class_to_index[class_name],
-                            target_split=split,
-                            target_name=target_name,
-                        )
-                    )
-                offset += count
+                )
         return selected
+
+    def _split_schedule(self) -> list[str]:
+        remaining = {
+            split: int(self.settings.split_counts.get(split, 0) or 0)
+            for split in YOLO_SPLITS
+        }
+        schedule: list[str] = []
+        while any(remaining.values()):
+            for split in YOLO_SPLITS:
+                if remaining[split] > 0:
+                    schedule.append(split)
+                    remaining[split] -= 1
+        return schedule
+
+    def _stratified_candidates(
+        self,
+        candidates: list[dict[str, Any]],
+        class_name: str,
+    ) -> list[dict[str, Any]]:
+        seed_material = (
+            f"{self.settings.random_seed}:{class_name}".encode("utf-8")
+        )
+        stable_seed = int.from_bytes(
+            sha256(seed_material).digest()[:8],
+            byteorder="big",
+        )
+        randomizer = Random(stable_seed)
+        strata: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for candidate in candidates:
+            key = (
+                _label_from_field(candidate, "defect"),
+                _label_from_field(candidate, "category"),
+            )
+            strata.setdefault(key, []).append(candidate)
+
+        stratum_keys = sorted(strata)
+        randomizer.shuffle(stratum_keys)
+        for key in stratum_keys:
+            strata[key].sort(
+                key=lambda item: str(item.get("filepath", "") or "")
+            )
+            randomizer.shuffle(strata[key])
+
+        ordered: list[dict[str, Any]] = []
+        while stratum_keys:
+            remaining_keys: list[tuple[str, str]] = []
+            for key in stratum_keys:
+                values = strata[key]
+                if values:
+                    ordered.append(values.pop())
+                if values:
+                    remaining_keys.append(key)
+            stratum_keys = remaining_keys
+        return ordered
 
     def _source_file(self, relative_path: str) -> Path:
         if not relative_path.strip():

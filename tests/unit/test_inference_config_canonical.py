@@ -92,6 +92,26 @@ def test_inference_helpers_expose_single_default_model_path():
     assert get_inference_model_path({}) == DEFAULT_MODEL_PATH
 
 
+def test_inference_paths_resolve_against_config_directory(tmp_path):
+    config_file = tmp_path / "runtime" / "config.yaml"
+    model_file = config_file.parent / "models" / "detector.pt"
+    model_file.parent.mkdir(parents=True)
+    config_file.write_text("prediction: {}\n", encoding="utf-8")
+    model_file.write_bytes(b"model")
+    cfg = _Config(
+        {
+            "prediction.model_path": "models/detector.pt",
+            "prediction.output_dir": "runs/predict",
+        }
+    )
+    cfg._config_file = config_file
+
+    assert get_inference_model_path(cfg) == str(model_file.resolve())
+    assert get_inference_output_dir(cfg) == str(
+        (config_file.parent / "runs" / "predict").resolve()
+    )
+
+
 def test_installed_inference_resolves_packaged_default_model(tmp_path, monkeypatch):
     from yolov8.utils.common import runtime_paths
 

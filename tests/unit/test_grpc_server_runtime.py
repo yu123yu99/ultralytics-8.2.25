@@ -131,6 +131,59 @@ def test_predict_formats_detections_and_defaults_missing_metadata(monkeypatch, i
     }
 
 
+def test_predict_exposes_degraded_backend_status(monkeypatch, image_bytes):
+    model = _FakeModel()
+    model.backend_status = {
+        "backend": "openvino",
+        "admission": "emergency",
+        "acceptance": "failed",
+        "degraded": True,
+    }
+    servicer, _ = _make_servicer(monkeypatch, model=model)
+
+    response = servicer.Predict(
+        SimpleNamespace(image_data=image_bytes),
+        _Context(),
+    )
+
+    assert response["backend_status"] == model.backend_status
+
+    batch_response = servicer.PredictBatch(
+        SimpleNamespace(images=[image_bytes]),
+        _Context(),
+    )
+    stream_response = list(
+        servicer.StreamPredict(
+            iter(
+                [
+                    SimpleNamespace(
+                        image_data=image_bytes,
+                        frame_id="frame-1",
+                    )
+                ]
+            ),
+            _Context(),
+        )
+    )[0]
+
+    assert batch_response["backend_status"] == model.backend_status
+    assert stream_response["backend_status"] == model.backend_status
+
+    model.backend_status = {
+        "backend": "pytorch",
+        "admission": "production",
+        "acceptance": "passed",
+        "degraded": False,
+        "recovery": {"state": "recovered", "attempt_count": 2},
+    }
+    recovered_response = servicer.Predict(
+        SimpleNamespace(image_data=image_bytes),
+        _Context(),
+    )
+
+    assert recovered_response["backend_status"] == model.backend_status
+
+
 @pytest.mark.parametrize(
     ("payload", "overrides"),
     [

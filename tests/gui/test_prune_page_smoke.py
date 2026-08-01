@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from yolov8.gui.widgets import gui_defaults as gui_defaults_module
 from yolov8.gui.widgets import prune_page as prune_page_module
 
@@ -42,10 +40,10 @@ def test_prune_page_uses_extracted_helpers_and_sections(qtbot, monkeypatch):
     assert page._btn_run.text() == "开始剪枝"
 
 
-def test_prune_page_result_populates_metrics(qtbot, monkeypatch):
+def test_prune_page_result_populates_metrics(qtbot, monkeypatch, tmp_path):
     page = prune_page_module.PrunePage()
     qtbot.addWidget(page)
-    output = Path("tests/pytest_tmp/prune_page/model-pruned.pt")
+    output = tmp_path / "model-pruned.pt"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"artifact")
 

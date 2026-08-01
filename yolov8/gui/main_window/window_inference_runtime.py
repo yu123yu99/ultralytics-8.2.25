@@ -296,6 +296,38 @@ class WindowInferenceRuntimeMixin:
         if callable(failed_connect):
             failed_connect(self._on_runtime_model_reload_failed)
 
+        backend_signal = getattr(thread, "backend_status_changed", None)
+        backend_connect = getattr(backend_signal, "connect", None)
+        if callable(backend_connect):
+            backend_connect(self._on_runtime_backend_status_changed)
+
+    def _on_runtime_backend_status_changed(self, status: dict) -> None:
+        if not isinstance(status, dict):
+            return
+        backend = str(status.get("backend") or "unknown")
+        if status.get("degraded"):
+            acceptance = str(status.get("acceptance") or "unknown")
+            message = (
+                f"推理已降级到应急后端 {backend} "
+                f"(验收状态: {acceptance})"
+            )
+            level = "WARN"
+            toast_name = "warning"
+        else:
+            recovery = status.get("recovery")
+            if not isinstance(recovery, dict) or recovery.get("state") != "recovered":
+                return
+            message = f"推理已自动恢复到正式后端 {backend}"
+            level = "INFO"
+            toast_name = "success"
+        WindowInferenceRuntimeMixin._append_runtime_log(self, message, level)
+        WindowInferenceRuntimeMixin._show_optional_runtime_toast(
+            self,
+            message,
+            level,
+            toast_name,
+        )
+
     def _on_start_requested(self, source: int | str) -> None:
         """创建并启动 VideoThread，同时重置导出缓冲和报警。"""
         if self._video_thread and self._video_thread.isRunning():
@@ -582,6 +614,7 @@ class WindowInferenceRuntimeMixin:
             "detections_ready",
             "model_reload_succeeded",
             "model_reload_failed",
+            "backend_status_changed",
             "finished",
         ):
             signal = getattr(thread, signal_name, None)

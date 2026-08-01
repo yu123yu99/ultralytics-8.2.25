@@ -35,10 +35,18 @@ class HealthResponse(BaseModel):
     status: str
     timestamp: str
     cached_models: List[str] = Field(default_factory=list)
+    backend_statuses: List[Dict[str, Any]] = Field(default_factory=list)
+    inference_degraded: bool = False
     auth_enabled: bool
     rate_limit_enabled: bool
     gpu_available: bool
     vram_free_gb: float
+
+
+class InferenceBackendMetricsResponse(ApiSuccessResponse):
+    timestamp: str
+    summary: Dict[str, Any]
+    engines: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class ModelArtifactInfo(BaseModel):

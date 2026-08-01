@@ -121,6 +121,7 @@ class _ActiveThread(QThread):
         self.labeled_dir = labeled_dir
 
     def run(self):
+        sampler = None
         try:
             if self.isInterruptionRequested():
                 return
@@ -151,6 +152,10 @@ class _ActiveThread(QThread):
         except Exception as e:
             if not self.isInterruptionRequested():
                 self.error_occurred.emit(str(e))
+        finally:
+            close = getattr(sampler, "close", None)
+            if callable(close):
+                close()
 
 
 class _HeatmapThread(QThread):

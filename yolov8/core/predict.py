@@ -22,24 +22,16 @@ from typing import Any, List, Optional
 from yolov8.utils.common.error_management import handle_model_errors
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.config_validator import load_config
-from yolov8.utils.resource_manager import get_resource_manager
+from yolov8.core.raw_inference_runtime import RawInferenceRuntime
 
 # 基础模块导入（轻量级）
 from yolov8.utils.common_init import init_common_modules
-from yolov8.utils.common.file import validate_model_path, ensure_file_exists
+from yolov8.utils.common.file import ensure_file_exists
 from yolov8.utils.data.image_extensions import iter_image_files
 from yolov8.utils.prediction_cache import create_prediction_cache
 from yolov8.utils.input_validator import create_input_validator
-from yolov8.utils.inference_config import (
-    build_inference_params,
-    get_inference_model_path,
-)
+from yolov8.utils.inference_config import build_inference_params
 from yolov8.utils.performance_optimizer import lru_cache_with_ttl
-from yolov8.utils.yolo_family_adapter import (
-    infer_model_family,
-    is_external_yolo_family,
-    load_yolo_family_model,
-)
 from yolov8.core.batch_optimizer_helper import init_batch_optimizer
 
 # 拆分子模块
@@ -54,7 +46,6 @@ logger = get_logger(__name__)
 
 # ✅ 延迟初始化：避免导入期副作用
 config = None
-resource_manager = None
 path_helper = None
 _init_lock = threading.Lock()
 
@@ -109,17 +100,6 @@ def _get_config():
 
 
 # ✅ 性能优化：添加缓存装饰器
-@lru_cache_with_ttl(maxsize=1, ttl=3600)  # 缓存1小时
-def _get_resource_manager():
-    """延迟获取资源管理器（带缓存，线程安全）"""
-    global resource_manager
-    if resource_manager is None:
-        with _init_lock:
-            if resource_manager is None:
-                resource_manager = get_resource_manager()
-    return resource_manager
-
-
 def _get_path_helper():
     """延迟获取路径管理器（线程安全）"""
     global path_helper
@@ -142,11 +122,8 @@ def _get_path_helper():
 get_path_helper = _get_path_helper
 get_config = _get_config
 
-# 暴露 YOLO 为顶层符号，使 patch('yolov8.core.predict.YOLO') 可以工作
-try:
-    from ultralytics import YOLO  # type: ignore[assignment]
-except ImportError:
-    YOLO = None  # type: ignore[assignment]
+# 兼容旧测试/扩展的 patch 目标；生产加载不再直接使用该符号。
+YOLO = None
 
 # 暴露 torch 为顶层符号，使 patch('yolov8.core.predict.torch') 可以工作
 try:
@@ -157,6 +134,30 @@ except ImportError:
 
 @handle_model_errors
 def main(
+    source: Optional[str] = None,
+    model: Optional[str] = None,
+    conf: Optional[float] = None,
+    iou: Optional[float] = None,
+    export_format: Optional[str] = None,
+) -> None:
+    """Run legacy prediction with deterministic unified-runtime cleanup."""
+
+    runtime = RawInferenceRuntime(_get_config())
+    try:
+        return _run_prediction(
+            runtime,
+            source=source,
+            model=model,
+            conf=conf,
+            iou=iou,
+            export_format=export_format,
+        )
+    finally:
+        runtime.release()
+
+
+def _run_prediction(
+    runtime: RawInferenceRuntime,
     source: Optional[str] = None,
     model: Optional[str] = None,
     conf: Optional[float] = None,
@@ -225,116 +226,23 @@ def main(
     logger.info("开始YOLOv8图像预测")
     logger.info("=" * 50)
 
-    # ✅ 统一可选依赖处理：使用公共YOLO加载函数（带重试机制）
-    from yolov8.utils.model_loader import load_yolo_module_with_retry
-
-    # ✅ 优化: 延迟导入YOLO（避免模块加载延迟）
-    yolo_module, YOLO = load_yolo_module_with_retry(logger=logger)
-
-    if yolo_module is None or YOLO is None:
-        logger.error("无法导入ultralytics模块，请安装: pip install ultralytics")
-        sys.exit(1)
-
-    # 加载训练好的模型
     path_helper = _get_path_helper()
     if path_helper is None:
         logger.error("路径管理器未初始化")
         sys.exit(1)
 
-    # 如果调用方提供了模型路径，则优先生效，否则回退到配置/路径助手
-    model_path = (
-        str(model)
-        if model is not None
-        else str(
-            get_inference_model_path(config, str(path_helper.get_model_path("predict")))
-        )
+    explicit_model_path = str(model) if model is not None else None
+    runtime.load(explicit_model_path)
+    loaded_model = runtime
+    model_path = runtime.active_model_path
+    if not model_path:
+        raise RuntimeError("统一推理运行时未返回有效模型路径")
+    logger.info(
+        "模型加载完成: path=%s, backend=%s, device=%s",
+        model_path,
+        runtime.active_backend or "unknown",
+        runtime.active_device or "configured",
     )
-    logger.info(f"正在加载模型: {model_path}")
-
-    # ✅ 呆瓜式操作：模型不存在时自动下载（见model_loader.py）
-    # validate_model_path会检查模型是否存在，如果不存在model_loader会自动下载
-    try:
-        validate_model_path(model_path)
-    except FileNotFoundError:
-        # 模型不存在，尝试自动下载
-        logger.info("模型文件不存在，尝试自动下载...")
-        try:
-            from yolov8.utils.model_loader import ModelLoader
-
-            loader = ModelLoader(config)
-            # 这会触发自动下载
-            loader.load_for_inference(model_path)
-            logger.info("✓ 模型已自动下载")
-        except Exception as e:
-            logger.error(f"自动下载模型失败: {e}")
-            raise
-
-    # ✅ 新增：检查TensorRT后端配置
-    backend = config.get("prediction.backend", default="auto")
-
-    # ✅ AutoML 硬件自适应性能优化推荐 (RTX 4060 设备适配)
-    # 通过延迟加载的 AutoTuner 寻找最优加速后端，杜绝硬编码
-    try:
-        prediction_params = build_inference_params(config, conf=conf, iou=iou)
-        device = prediction_params["device"]
-    except Exception:
-        device = "cpu"
-
-    if config.get("prediction.auto_batch", False) and "cuda" in str(device):
-        try:
-            from yolov8.utils.auto_tuner import AutoTuner
-
-            tuner = AutoTuner()
-            recommended = tuner.profiler.recommend_config(
-                model_size=config.get("model.name", "n"), task="predict"
-            )
-            recommended_backend = recommended["prediction"]["backend"]
-            recommended_precision = recommended["prediction"]["tensorrt"]["precision"]
-            logger.info(
-                f"[AutoML Profiler] 硬件自适应推荐后端: {recommended_backend}, 精度: {recommended_precision}"
-            )
-            if backend == "auto":
-                backend = recommended_backend
-        except Exception as e:
-            logger.warning(f"AutoML 硬件性能分析失败: {e}")
-
-    model_family = infer_model_family(model_path)
-    use_external_predict_bridge = is_external_yolo_family(model_family)
-    if use_external_predict_bridge:
-        backend = "auto"
-        loaded_model, external_profile = load_yolo_family_model(model_path)
-        logger.info(
-            f"外部生态推理桥已接管: {external_profile.version}（{external_profile.task_label}）"
-        )
-    else:
-        use_tensorrt = backend == "tensorrt" or (
-            backend == "auto" and model_path.endswith(".engine")
-        )
-
-        if use_tensorrt:
-            try:
-                from yolov8.core.tensorrt_support import TensorRTPredictor
-
-                logger.info("🚀 使用TensorRT加速推理")
-
-                # TensorRT使用不同的加载方式
-                # 这里创建一个包装器来统一接口
-                class TensorRTWrapper:
-                    def __init__(self, engine_path):
-                        self.predictor = TensorRTPredictor(engine_path)
-
-                    def predict(self, *args, **kwargs):
-                        return self.predictor.predict(*args, **kwargs)
-
-                loaded_model = TensorRTWrapper(model_path)
-                logger.info("TensorRT模型加载完成")
-            except ImportError:
-                logger.warning("⚠️ TensorRT模块未找到，降级到PyTorch")
-                loaded_model: YOLO = YOLO(model_path)
-                logger.info("模型加载完成（PyTorch）")
-        else:
-            loaded_model: YOLO = YOLO(model_path)
-            logger.info("模型加载完成（PyTorch）")
 
     # 设置图像路径
     path_helper = _get_path_helper()
@@ -355,7 +263,11 @@ def main(
     prediction_params = build_inference_params(config, conf=conf, iou=iou)
     conf = float(prediction_params["conf"])
     iou = float(prediction_params["iou"])
-    device = prediction_params["device"]
+    device = (
+        runtime.active_device
+        if model is None and runtime.active_device
+        else prediction_params["device"]
+    )
     imgsz = int(prediction_params["imgsz"])  # ✅ 修复：定义 imgsz 用于缓存键
 
     logger.info(f"预测参数: conf={conf}, iou={iou}, save={save}, device={device}")
@@ -869,6 +781,8 @@ def async_predict(
         - 如果该模块不可用，将抛出 RuntimeError 并在日志中给出提示
     """
     logger.info(f"开始异步预测 {len(image_paths)} 张图像")
+    if not image_paths:
+        return []
 
     try:
         from yolov8.utils.parallel_inference import ParallelInference
@@ -877,17 +791,6 @@ def async_predict(
             "异步预测所需模块 yolov8.utils.parallel_inference 不可用，请检查是否已安装相关依赖"
         )
         raise RuntimeError("并行推理模块不可用，无法执行 async_predict") from exc
-
-    if model_path is None:
-        path_helper = _get_path_helper()
-        if path_helper is None:
-            logger.error("路径管理器未初始化")
-            raise RuntimeError("路径管理器未初始化")
-        model_path = str(
-            get_inference_model_path(
-                _get_config(), str(path_helper.get_model_path("predict"))
-            )
-        )
 
     if max_workers is None:
         import os
@@ -900,6 +803,7 @@ def async_predict(
         num_workers=max_workers,
         use_multiprocessing=False,  # 使用多线程而不是多进程
         logger=logger,
+        config=_get_config(),
     )
 
     try:

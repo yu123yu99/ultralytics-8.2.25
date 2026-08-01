@@ -26,16 +26,21 @@ class ModelABTesting:
         *,
         config_manager: Any | None = None,
         model_loader: Callable[[str], Any] | None = None,
+        monotonic: Callable[[], float] | None = None,
     ) -> None:
         self.logger = logger or logging.getLogger(__name__)
         self.test_data = list(test_data or [])
         self._config = (
             config_manager if config_manager is not None else get_config_manager()
         )
+        tester_options = {}
+        if monotonic is not None:
+            tester_options["monotonic"] = monotonic
         self.tester = ModelABTester(
             logger=self.logger,
             config_manager=self._config,
             model_loader=model_loader,
+            **tester_options,
         )
         self._current_test_id: str | None = None
         self._run_lock = threading.Lock()

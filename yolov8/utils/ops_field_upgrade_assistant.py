@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from yolov8.utils.common.file import atomic_write
 from yolov8.utils.model_artifacts import resolve_project_path
@@ -142,7 +143,9 @@ def run_field_upgrade_assistant(
     resolved_report_dir = resolved_report_dir.resolve()
     resolved_report_dir.mkdir(parents=True, exist_ok=True)
     now_text = _now_text()
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    timestamp = (
+        f"{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{uuid4().hex[:12]}"
+    )
     report_path = resolved_report_dir / f"upgrade_assistant_{timestamp}.md"
     lines = [
         "# 现场部署升级助手报告",

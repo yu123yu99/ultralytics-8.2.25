@@ -9,6 +9,10 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from yolov8.utils.training_dataset_guard import (
+    enforce_training_dataset_guard,
+)
+
 try:
     from ultralytics import YOLO
 except Exception:  # pragma: no cover - depends on optional runtime dependency
@@ -144,9 +148,16 @@ def train(
     model_path: str | Path | None = None,
     task: str | None = None,
     verbose: bool | None = None,
+    config_manager: Any = None,
     **kwargs,
 ):
     """Load a model and run training through the Ultralytics API."""
+    if config_manager is None:
+        from yolov8.utils.config import get_config_manager
+
+        config_manager = get_config_manager()
+    epochs = kwargs.get("epochs")
+    enforce_training_dataset_guard(data, epochs, config_manager)
     loaded_model = load_model(model=model, model_path=model_path, task=task, verbose=verbose)
     return loaded_model.train(data=data, **kwargs)
 
@@ -210,6 +221,19 @@ class UnifiedYOLO:
             kwargs["batch"] = batch_size
         results = self.model.predict(list(sources), **kwargs)
         return _format_prediction_batch(results)
+
+    def train(self, *, data: str, **kwargs: Any) -> Any:
+        """Run guarded training through the loaded compatibility model."""
+
+        config_manager = self.config
+        if config_manager is None:
+            from yolov8.utils.config import get_config_manager
+
+            config_manager = get_config_manager()
+        epochs = kwargs.get("epochs")
+        enforce_training_dataset_guard(data, epochs, config_manager)
+        self._ensure_loaded()
+        return self.model.train(data=data, **kwargs)
 
     def export(self, *args, **kwargs):
         self._ensure_loaded()

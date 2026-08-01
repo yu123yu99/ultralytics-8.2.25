@@ -76,7 +76,10 @@ class ModelServicer:
         config_manager: Any = None,
     ):
         cfg = config_manager or get_config_manager()
-        resolved_model_path = model_path or get_inference_model_path(
+        explicit_model_path = (
+            str(model_path).strip() if model_path is not None else ""
+        ) or None
+        resolved_model_path = explicit_model_path or get_inference_model_path(
             cfg,
             default=_configured_value(cfg, "model.path"),
         )
@@ -107,6 +110,8 @@ class ModelServicer:
                 "model_path, max_batch_size, max_receive_message_bytes, max_image_pixels"
             )
 
+        self._config_manager = cfg
+        self._explicit_model_path = explicit_model_path
         self.model_path = Path(str(resolved_model_path))
         self.device = _resolve_grpc_device(device, cfg)
         self.max_batch_size = _validated_int(
@@ -128,18 +133,48 @@ class ModelServicer:
         self._closed = False
 
         self.model = self._load_model()
-        self.model.eval()
-        self.model.to(self.device)
+        selected_model_path = getattr(self.model, "model_path", None)
+        selected_backend = getattr(self.model, "backend", None)
+        selected_device = getattr(self.model, "device", None)
+        backend_status = self.backend_status
+        if selected_model_path:
+            self.model_path = Path(str(selected_model_path))
+        if selected_device:
+            self.device = str(selected_device)
 
         logger.info("gRPC model service initialized")
         logger.info("  model: %s", self.model_path)
+        logger.info("  backend: %s", selected_backend or "explicit")
         logger.info("  device: %s", self.device)
         logger.info("  max batch size: %s", self.max_batch_size)
+        if backend_status.get("degraded"):
+            logger.warning(
+                "gRPC inference is running in degraded mode: "
+                "backend=%s, admission=%s, acceptance=%s",
+                backend_status.get("backend", "unknown"),
+                backend_status.get("admission", "unknown"),
+                backend_status.get("acceptance", "unknown"),
+            )
 
     def _load_model(self):
-        from yolov8.core.unified_yolo import UnifiedYOLO
+        from yolov8.api.grpc_inference_model import GrpcInferenceModel
 
-        return UnifiedYOLO(str(self.model_path))
+        return GrpcInferenceModel(
+            self._config_manager,
+            model_path=self._explicit_model_path,
+            device=self.device,
+        )
+
+    @property
+    def backend_status(self) -> dict[str, Any]:
+        raw_status = getattr(self.model, "backend_status", None)
+        return dict(raw_status) if isinstance(raw_status, Mapping) else {}
+
+    def _backend_response_metadata(self) -> dict[str, Any]:
+        backend_status = self.backend_status
+        if not backend_status:
+            return {}
+        return {"backend_status": backend_status}
 
     def Predict(self, request, context):
         try:
@@ -153,11 +188,13 @@ class ModelServicer:
                 self._ensure_open()
                 results = self.model.predict(image)
             self._validate_prediction_result(results)
-            return {
+            response = {
                 "success": True,
                 "detections": self._format_detections(results),
                 "inference_time": results.get("inference_time", 0),
             }
+            response.update(self._backend_response_metadata())
+            return response
         except Exception as exc:
             logger.exception("gRPC inference failed: %s", exc)
             return self._rpc_error(context, grpc.StatusCode.INTERNAL, "inference failed")
@@ -184,10 +221,12 @@ class ModelServicer:
                 raise RuntimeError("model returned an invalid batch result")
             for result in results:
                 self._validate_prediction_result(result)
-            return {
+            response = {
                 "success": True,
                 "results": [self._format_detections(result) for result in results],
             }
+            response.update(self._backend_response_metadata())
+            return response
         except Exception as exc:
             logger.exception("gRPC batch inference failed: %s", exc)
             return self._rpc_error(context, grpc.StatusCode.INTERNAL, "batch inference failed")
@@ -215,12 +254,14 @@ class ModelServicer:
                     self._ensure_open()
                     results = self.model.predict(image)
                 self._validate_prediction_result(results)
-                yield {
+                response = {
                     "success": True,
                     "frame_id": frame_id,
                     "detections": self._format_detections(results),
                     "inference_time": results.get("inference_time", 0),
                 }
+                response.update(self._backend_response_metadata())
+                yield response
             except Exception as exc:
                 logger.exception("gRPC stream inference failed for frame %r: %s", frame_id, exc)
                 yield {
@@ -367,7 +408,7 @@ def serve(
             ),
         )
         servicer = ModelServicer(
-            server_config.model_path,
+            model_path,
             device=server_config.device,
             max_batch_size=server_config.max_batch_size,
             max_image_bytes=server_config.max_receive_message_bytes,

@@ -57,6 +57,7 @@ from yolov8.version import __version__
 # 将依赖性导入放到 FASTAPI_AVAILABLE 分支里，保证“仅导入模块”不会直接崩溃。
 if FASTAPI_AVAILABLE:
     from yolov8.api.auth_routes import register_auth_routes
+    from yolov8.api.backend_metrics_routes import register_backend_metrics_routes
     from yolov8.api.error_handlers import register_error_handlers
     from yolov8.utils.api.api_middleware import create_api_middleware
     from yolov8.utils.api.api_auth import AuthMethod
@@ -138,6 +139,7 @@ class DetectionResponse(BaseModel):
     detections: List[Dict[str, Any]]
     processing_time: float
     model_path: str
+    backend_status: Dict[str, Any] = Field(default_factory=dict)
     image_size: tuple
 
 
@@ -365,6 +367,7 @@ def create_app(
     # 注册路由到这个独立的 app 实例上
     register_error_handlers(local_app, local_route_deps)
     register_health_routes(local_app, local_route_deps)
+    register_backend_metrics_routes(local_app, local_route_deps)
     register_model_routes(local_app, local_route_deps)
     register_detection_routes(local_app, local_route_deps)
     register_ops_routes(local_app, local_route_deps)
@@ -497,10 +500,17 @@ def reload_model_weights(model_path: Optional[str] = None) -> bool:
     return False
 
 
-def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = False):
+def run_api_server(
+    host: str = "127.0.0.1",
+    port: int | None = None,
+    reload: bool = False,
+):
     """
     运行API服务器
     """
+    from yolov8.utils.system.runtime_defaults import resolve_api_port
+
+    port = resolve_api_port(None) if port is None else port
     if not FASTAPI_AVAILABLE:
         logger.error("FastAPI未安装，无法启动API服务器")
         logger.error("安装命令: pip install fastapi uvicorn python-multipart")
@@ -532,8 +542,10 @@ def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = Fal
 
 def start_server(cfg=None):
     """Backward-compatible API startup entry used by main.py."""
+    from yolov8.utils.system.runtime_defaults import config_get, resolve_api_port
+
     host = "127.0.0.1"
-    port = 8000
+    port = resolve_api_port(cfg)
     reload = False
 
     if cfg is not None:
@@ -541,9 +553,8 @@ def start_server(cfg=None):
             create_app(cfg, register_global=True)
         else:
             _refresh_api_runtime(cfg)
-        host = cfg.get("api.host", host)
-        port = int(cfg.get("api.port", port))
-        reload = bool(cfg.get("api.reload", reload))
+        host = config_get(cfg, "api.host", host)
+        reload = bool(config_get(cfg, "api.reload", reload))
 
     auxiliary_services = None
     if cfg is not None:
@@ -721,6 +732,8 @@ def init_api() -> bool:
 if __name__ == "__main__":
     if init_api():
         host = config.get("api.host", "127.0.0.1")
-        port = int(config.get("api.port", 8000))
+        from yolov8.utils.system.runtime_defaults import resolve_api_port
+
+        port = resolve_api_port(config)
         reload = bool(config.get("api.reload", False))
         run_api_server(host=host, port=port, reload=reload)

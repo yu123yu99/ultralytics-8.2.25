@@ -22,6 +22,9 @@ from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.security import security_layer
 from yolov8.utils.cluster_security_manager import cluster_security_manager
 from yolov8.utils.system.config_schema import ClusterConfig
+from yolov8.core.inference.backend_runtime_status import (
+    build_backend_runtime_status,
+)
 
 logger = get_logger(__name__)
 
@@ -132,10 +135,10 @@ def _recvall(sock: socket.socket, n: int) -> Optional[bytes]:
 class TaskSpec:
     task_id:    str
     source:     str   # 视频流 URL / 文件路径 / "camera:0"
-    model_path: str
+    model_path: Optional[str] = None
     conf:       float = 0.5
     imgsz:      int   = 640
-    device:     str   = "cpu"
+    device:     Optional[str] = None
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -155,14 +158,27 @@ class ClusterWorkerServer:
         bind_host: Optional[str] = None,
         task_port: Optional[int] = None,
         config: Any = None,
+        engine_factory: Optional[Callable[[Any], Any]] = None,
+        cv2_module: Any = None,
     ):
         self._on_task_start = on_task_start
         self._on_task_stop  = on_task_stop
         self._stop  = threading.Event()
         self._current_task: Optional[str] = None
         self._task_thread: Optional[threading.Thread] = None
+        self._config = config
+        if self._config is None:
+            try:
+                self._config = get_config_manager()
+            except Exception as exc:
+                logger.warning(
+                    "[Worker] 无法加载统一配置: %s",
+                    exc,
+                )
+        self._engine_factory = engine_factory
+        self._cv2 = cv2_module
         self._bind_host, self._task_port = load_cluster_task_network_config(
-            config,
+            self._config,
             bind_host=bind_host,
             task_port=task_port,
         )
@@ -256,36 +272,64 @@ class ClusterWorkerServer:
 
     def _run_inference(self, spec: TaskSpec, conn: socket.socket):
         """执行推理并将检测结果持续回传给主机"""
+        engine = None
+        cap = None
         try:
-            from ultralytics import YOLO
-            import cv2
-            model = YOLO(spec.model_path)
+            cv2 = self._get_cv2()
+            engine = self._create_inference_engine()
+            model_path = (
+                str(spec.model_path).strip()
+                if spec.model_path is not None
+                else None
+            )
+            runtime_device = (
+                str(spec.device).strip()
+                if spec.device not in (None, "", "auto")
+                else None
+            )
+            engine.load_model(
+                model_path or None,
+                runtime_device=runtime_device,
+            )
             cap = cv2.VideoCapture(
                 int(spec.source.split(":")[-1]) if spec.source.startswith("camera:") else spec.source
             )
+            if cap is None or not cap.isOpened():
+                raise RuntimeError(f"无法打开集群推理视频源: {spec.source}")
             frame_count = 0
             while self._current_task == spec.task_id:
                 ret, frame = cap.read()
                 if not ret:
                     break
-                results = model(frame, conf=spec.conf, imgsz=spec.imgsz,
-                                device=spec.device, verbose=False)
-                r = results[0]
+                prediction_kwargs = {
+                    "conf": spec.conf,
+                    "imgsz": spec.imgsz,
+                    "verbose": False,
+                }
+                if runtime_device is not None:
+                    prediction_kwargs["device"] = runtime_device
+                result = engine.predict(frame, **prediction_kwargs)
+                detections = list(
+                    getattr(result, "detections", []) or []
+                )
                 frame_count += 1
                 payload = {
                     "type": "result",
                     "task_id": spec.task_id,
                     "frame": frame_count,
-                    "num_detections": len(r.boxes) if r.boxes else 0,
-                    "classes": [r.names[int(c)] for c in r.boxes.cls.tolist()] if r.boxes else [],
+                    "num_detections": len(detections),
+                    "classes": [
+                        str(detection.class_name)
+                        for detection in detections
+                    ],
                     "fps_hint": cap.get(cv2.CAP_PROP_FPS),
+                    "backend_status": build_backend_runtime_status(engine),
                 }
                 try:
                     _send_msg(conn, payload, sign=True)
                 except Exception as exc:
                     logger.debug("[Worker] result stream closed: %s", exc, exc_info=True)
                     break
-            cap.release()
         except Exception as e:
             logger.error(f"[Worker] 推理异常: {e}")
             try:
@@ -293,9 +337,39 @@ class ClusterWorkerServer:
             except Exception as exc:
                 logger.debug("[Worker] failed to send inference error payload: %s", exc, exc_info=True)
         finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception as exc:
+                    logger.warning(
+                        "[Worker] 视频源释放失败: %s",
+                        exc,
+                    )
+            if engine is not None:
+                try:
+                    engine.release()
+                except Exception as exc:
+                    logger.warning(
+                        "[Worker] 推理引擎释放失败: %s",
+                        exc,
+                    )
             self._current_task = None
             if self._on_task_stop:
                 self._on_task_stop()
+
+    def _create_inference_engine(self):
+        if self._engine_factory is not None:
+            return self._engine_factory(self._config)
+        from yolov8.core.inference.inference_engine import InferenceEngine
+
+        return InferenceEngine(self._config)
+
+    def _get_cv2(self):
+        if self._cv2 is None:
+            import cv2
+
+            self._cv2 = cv2
+        return self._cv2
 
 
 # ─────────────────────────────────────────────────────────────────

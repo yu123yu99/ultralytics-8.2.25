@@ -196,7 +196,7 @@ def test_serve_uses_config_without_printing(monkeypatch):
     assert fake_server.started is True
     assert fake_server.waited is True
     assert constructed["servicer"] == {
-        "model_path": "weights/grpc.pt",
+        "model_path": None,
         "device": "cpu",
         "max_batch_size": 5,
         "max_image_bytes": 16 * 1024 * 1024,

@@ -769,6 +769,97 @@ def test_semantic_snapshot_retries_transient_replace_permission_error(
     assert Path(version.snapshot_path).is_dir()
 
 
+def test_semantic_snapshot_uses_verified_copy_after_persistent_replace_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yolov8.data import dataset_version_store as store_module
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+
+    images, labels = _semantic_source(tmp_path)
+    manager = DatasetVersionManager(
+        datasets_dir=str(tmp_path),
+        versions_dir=str(tmp_path / "versions"),
+        cfg=_archive_cfg(
+            tmp_path,
+            filesystem_retry_attempts=2,
+            filesystem_retry_delay_seconds=0,
+        ),
+    )
+    real_replace = store_module.os.replace
+    attempts = 0
+
+    def persistent_replace(source: object, destination: object) -> None:
+        nonlocal attempts
+        if ".snapshot_" in Path(source).name:
+            attempts += 1
+            raise PermissionError("simulated persistent directory access denial")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(store_module.os, "replace", persistent_replace)
+
+    version = manager.create_version(
+        "baseline",
+        images_dir=str(images),
+        labels_dir=str(labels),
+    )
+    snapshot_path = Path(version.snapshot_path)
+
+    assert attempts == 2
+    assert snapshot_path.is_dir()
+    assert manager.store.verify_snapshot(snapshot_path) is True
+    assert not list(snapshot_path.parent.glob(".*.snapshot_*"))
+
+
+def test_semantic_snapshot_copy_fallback_preserves_competing_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yolov8.data import dataset_version_store as store_module
+    from yolov8.data.dataset_versioning import DatasetVersionManager
+
+    manager = DatasetVersionManager(
+        datasets_dir=str(tmp_path),
+        versions_dir=str(tmp_path / "versions"),
+        cfg=_archive_cfg(
+            tmp_path,
+            filesystem_retry_attempts=1,
+            filesystem_retry_delay_seconds=0,
+        ),
+    )
+    store = manager.store
+    store.snapshot_root.mkdir(parents=True, exist_ok=True)
+    staging = store.snapshot_root / ".version.snapshot_staging"
+    staging.mkdir()
+    final_path = store.snapshot_root / "version"
+
+    monkeypatch.setattr(
+        store,
+        "_replace",
+        lambda *_args: (_ for _ in ()).throw(
+            PermissionError("simulated persistent access denial")
+        ),
+    )
+    original_mkdir = store_module.Path.mkdir
+
+    def competing_mkdir(path: Path, *args, **kwargs) -> None:
+        if path == final_path:
+            original_mkdir(path, *args, **kwargs)
+            (path / "foreign-owner.txt").write_text(
+                "committed by another process",
+                encoding="utf-8",
+            )
+            raise FileExistsError(str(path))
+        original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.Path, "mkdir", competing_mkdir)
+
+    with pytest.raises(FileExistsError, match="Snapshot already exists"):
+        store._commit_snapshot_directory(staging, final_path, None)
+
+    assert (final_path / "foreign-owner.txt").read_text(
+        encoding="utf-8"
+    ) == "committed by another process"
+
+
 def test_semantic_snapshot_copy_failure_does_not_register_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

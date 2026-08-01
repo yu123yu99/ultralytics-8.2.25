@@ -170,6 +170,8 @@ def generate_gradcam(
     """Generate a true Grad-CAM map from a YOLO PyTorch model."""
     torch_model = getattr(yolo_model, "model", None)
     if not isinstance(torch_model, nn.Module):
+        torch_model = getattr(torch_model, "model", None)
+    if not isinstance(torch_model, nn.Module):
         raise TypeError("The loaded model does not expose a PyTorch nn.Module")
     torch_model = torch_model.to(device)
     torch_model.eval()

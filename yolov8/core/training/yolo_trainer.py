@@ -22,6 +22,10 @@ from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.dataset_registry import resolve_active_dataset_config
 from yolov8.utils.model_loader import load_yolo_module_with_retry
 from yolov8.utils.path import get_path_helper
+from yolov8.utils.training_dataset_guard import (
+    TrainingDatasetGuardSettings,
+    enforce_training_dataset_guard,
+)
 
 
 class YOLOTrainer(AbstractTrainer):
@@ -96,8 +100,22 @@ class YOLOTrainer(AbstractTrainer):
             default=get_config_value(cfg, "model.export_dir", default=None),
         )
         if project_dir:
-            return str(project_dir)
-        return str(self.path_helper.get_train_output_dir())
+            return self._normalize_project_dir(project_dir)
+        return self._normalize_project_dir(
+            self.path_helper.get_train_output_dir()
+        )
+
+    def _normalize_project_dir(self, project_dir: Any) -> str:
+        project_path = Path(str(project_dir)).expanduser()
+        if project_path.is_absolute():
+            return str(project_path.resolve())
+
+        base_dir = getattr(
+            self.path_helper,
+            "project_root",
+            getattr(self.path_helper, "base_dir", Path.cwd()),
+        )
+        return str((Path(base_dir) / project_path).resolve())
 
     def setup(self, config: Any = None) -> None:
         cfg = config or self.config
@@ -158,12 +176,35 @@ class YOLOTrainer(AbstractTrainer):
     def run(self) -> Any:
         return self.train()
 
+    def _guard_training_request(self, overrides: dict[str, Any]) -> None:
+        if not TrainingDatasetGuardSettings.from_config(self.config).enabled:
+            return
+
+        data_config = overrides.get("data")
+        if data_config is None:
+            data_config = self.train_params.get("data")
+        if data_config is None:
+            data_config = self._resolve_data_config(self.config)
+
+        epochs = overrides.get("epochs")
+        if epochs is None:
+            epochs = self.train_params.get("epochs")
+        guard_result = enforce_training_dataset_guard(
+            data_config,
+            epochs,
+            self.config,
+        )
+        if guard_result.applicable:
+            self.logger.info(guard_result.summary)
+
     def train(self, **kwargs: Any) -> Any:
+        self._guard_training_request(kwargs)
         if self.model is None:
             self.setup()
         params = self.train_params.copy()
         params.update(kwargs)
-
+        if params.get("project"):
+            params["project"] = self._normalize_project_dir(params["project"])
         if self.performance_predictor is not None:
             try:
                 self.performance_predictor.restart_training_run(

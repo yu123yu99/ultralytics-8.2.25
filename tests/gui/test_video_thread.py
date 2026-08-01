@@ -231,6 +231,179 @@ def test_video_thread_records_pending_model_reload(video_thread):
     assert video_thread.pending_model_path == "yolov8/weights/runtime_best.pt"
 
 
+def test_video_thread_uses_injected_engine_factory(qtbot, monkeypatch):
+    del qtbot
+    created_with = []
+
+    class Engine:
+        model = object()
+        active_model_path = "selected.pt"
+        active_backend = "pytorch"
+        active_backend_device = "cpu"
+
+        def load_model(self):
+            return None
+
+    engine = Engine()
+    thread = VideoThread(
+        engine_factory=lambda received: created_with.append(received) or engine
+    )
+    config = thread._config
+    monkeypatch.setattr(thread, "_update_backend_status", lambda *_args: None)
+
+    thread.load_model()
+
+    assert created_with == [config]
+    assert thread._engine is engine
+    assert thread.active_model_path == "selected.pt"
+
+
+def test_video_thread_applies_pending_backend_policy_reload(video_thread, monkeypatch):
+    class ActiveEngine:
+        def __init__(self):
+            self.model = object()
+            self.released = False
+
+        def release(self):
+            self.released = True
+
+    class CandidateEngine:
+        def __init__(self):
+            self.model = object()
+            self.active_model_path = "production.pt"
+            self.active_backend_device = "cpu"
+            self.load_calls = []
+
+        def load_model(self):
+            self.load_calls.append(None)
+            self.active_model_path = "emergency_openvino"
+
+    active_engine = ActiveEngine()
+    candidate_engine = CandidateEngine()
+    emitted = []
+    video_thread._engine = active_engine
+    video_thread._model = active_engine.model
+    video_thread._active_model_path = "production.pt"
+    video_thread._engine_factory = lambda _config: candidate_engine
+    monkeypatch.setattr(
+        video_thread,
+        "_update_backend_status",
+        lambda *_args: setattr(
+            video_thread,
+            "_backend_status",
+            {
+                "backend": "openvino",
+                "device": "cpu",
+                "model_path": candidate_engine.active_model_path,
+                "admission": "emergency",
+                "acceptance": "passed",
+                "degraded": True,
+            },
+        ),
+    )
+    video_thread.backend_policy_reload_succeeded.connect(emitted.append)
+
+    video_thread.request_backend_policy_reload()
+    assert video_thread.backend_policy_reload_pending is True
+    video_thread._apply_pending_backend_policy_reload()
+
+    assert candidate_engine.load_calls == [None]
+    assert video_thread.backend_policy_reload_pending is False
+    assert video_thread._engine is candidate_engine
+    assert video_thread.active_model_path == "emergency_openvino"
+    assert active_engine.released is True
+    assert emitted[0]["backend"] == "openvino"
+    assert emitted[0]["reload_elapsed_ms"] >= 0.0
+
+
+def test_video_thread_failed_policy_reload_preserves_active_engine(video_thread):
+    class ActiveEngine:
+        def __init__(self):
+            self.model = object()
+            self.released = False
+
+        def release(self):
+            self.released = True
+
+    class CandidateEngine:
+        def __init__(self):
+            self.released = False
+
+        def load_model(self):
+            raise RuntimeError("policy reload boom")
+
+        def release(self):
+            self.released = True
+
+    active_engine = ActiveEngine()
+    candidate_engine = CandidateEngine()
+    previous_status = {
+        "backend": "openvino",
+        "device": "cpu",
+        "model_path": "emergency_openvino",
+        "admission": "emergency",
+        "acceptance": "failed",
+        "degraded": True,
+    }
+    failures = []
+    video_thread._engine = active_engine
+    video_thread._model = active_engine.model
+    video_thread._active_model_path = "emergency_openvino"
+    video_thread._backend_status = previous_status
+    video_thread._engine_factory = lambda _config: candidate_engine
+    video_thread.backend_policy_reload_failed.connect(failures.append)
+
+    video_thread.request_backend_policy_reload()
+    video_thread._apply_pending_backend_policy_reload()
+
+    assert failures == ["policy reload boom"]
+    assert video_thread.backend_policy_reload_pending is False
+    assert video_thread._engine is active_engine
+    assert video_thread._model is active_engine.model
+    assert video_thread.active_model_path == "emergency_openvino"
+    assert video_thread.backend_status == previous_status
+    assert active_engine.released is False
+    assert candidate_engine.released is True
+
+
+def test_video_thread_runtime_integrations_can_be_disabled(video_thread):
+    video_thread.set_runtime_integrations_enabled(False)
+
+    assert video_thread._runtime_integrations_enabled is False
+
+
+def test_video_thread_reads_source_packet_metadata(video_thread):
+    frame = np.zeros((2, 3, 3), dtype=np.uint8)
+
+    class Manager:
+        def get_frame_packet(self, channel_id, copy):
+            assert (channel_id, copy) == ("camera", True)
+            return frame, "session", 7, 12.5
+
+    packet = video_thread._read_stream_packet(Manager(), "camera")
+
+    assert packet[0] is frame
+    assert packet[1:] == ("session", 7, 12.5)
+
+
+def test_video_thread_falls_back_for_invalid_packet_reader(video_thread):
+    frame = np.ones((2, 3, 3), dtype=np.uint8)
+
+    class Manager:
+        def get_frame_packet(self, _channel_id, copy):
+            assert copy is True
+            return object()
+
+        def get_frame(self, _channel_id, copy):
+            assert copy is True
+            return frame
+
+    packet = video_thread._read_stream_packet(Manager(), "camera")
+
+    assert packet[0] is frame
+    assert packet[1:] == ("", 0, 0.0)
+
+
 def test_video_thread_applies_pending_model_reload(video_thread):
     class _Engine:
         def __init__(self):

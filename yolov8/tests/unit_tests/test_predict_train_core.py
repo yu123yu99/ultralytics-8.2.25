@@ -134,19 +134,17 @@ class TestPredictCoreLogic:
         predict_file = Path(__file__).parents[3] / "yolov8" / "core" / "predict.py"
         content = predict_file.read_text(encoding="utf-8")
 
-        # 验证使用了loaded_model而不是覆盖model参数
-        assert (
-            "loaded_model: YOLO = YOLO(model_path)" in content
-            or "loaded_model = YOLO(model_path)" in content
-        )
+        # 验证模型参数不会被运行时对象覆盖，且生产加载已统一。
+        assert "loaded_model = runtime" in content
+        assert "runtime.load(explicit_model_path)" in content
+        assert "YOLO(model_path)" not in content
 
         # 验证预测调用使用loaded_model
         assert "loaded_model.predict(" in content
 
-    @patch("yolov8.core.predict.YOLO")
     @patch("yolov8.core.predict.get_config")
     @patch("yolov8.core.predict.get_path_helper")
-    def test_predict_function_signature(self, mock_path_helper, mock_config, mock_yolo):
+    def test_predict_function_signature(self, mock_path_helper, mock_config):
         """测试predict主函数的签名"""
         # 这里只测试函数可以被导入和调用签名
         # 不执行实际的预测逻辑

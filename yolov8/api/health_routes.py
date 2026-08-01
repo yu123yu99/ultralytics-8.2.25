@@ -38,6 +38,29 @@ def _safe_cached_models(deps) -> list[str]:
     return [str(item) for item in cached if str(item).strip()]
 
 
+def _safe_backend_statuses(deps) -> list[dict]:
+    try:
+        runtime = getattr(deps, "runtime", None)
+        statuses = (
+            runtime.cached_backend_statuses()
+            if runtime is not None
+            else []
+        )
+    except Exception as exc:
+        _log_debug(
+            deps,
+            "Backend status unavailable during health check: %s",
+            exc,
+        )
+        return []
+    if isinstance(statuses, (str, bytes)) or not isinstance(
+        statuses,
+        (list, tuple),
+    ):
+        return []
+    return [dict(item) for item in statuses if isinstance(item, dict)]
+
+
 def _safe_bool_attr(obj, attr_name: str) -> bool:
     try:
         return bool(getattr(obj, attr_name, False)) if obj is not None else False
@@ -54,6 +77,7 @@ def register_health_routes(app, deps) -> None:
             "status": "running",
             "endpoints": {
                 "health": "/health",
+                "backend_metrics": "/api/v1/inference/backend/metrics",
                 "models": "/api/v1/models",
                 "detect_image": "/api/v1/detect/image",
                 "detect_video": "/api/v1/detect/video",
@@ -75,10 +99,16 @@ def register_health_routes(app, deps) -> None:
             _log_debug(deps, "GPU 信息获取失败（非致命）: %s", exc)
 
         api_middleware = _safe_api_middleware(deps)
+        backend_statuses = _safe_backend_statuses(deps)
+        inference_degraded = any(
+            bool(item.get("degraded")) for item in backend_statuses
+        )
         return {
-            "status": "healthy",
+            "status": "degraded" if inference_degraded else "healthy",
             "timestamp": datetime.now().isoformat(),
             "cached_models": _safe_cached_models(deps),
+            "backend_statuses": backend_statuses,
+            "inference_degraded": inference_degraded,
             "auth_enabled": _safe_bool_attr(api_middleware, "auth_enabled"),
             "rate_limit_enabled": _safe_bool_attr(
                 api_middleware,

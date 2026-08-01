@@ -11,16 +11,19 @@ from yolov8.utils import model_manager as manager_module
 def test_shared_video_model_cache_serializes_load_and_inference(monkeypatch):
     created = []
 
-    class FakeModel:
-        def to(self, _device):
-            return self
+    class FakeRuntime:
+        def load(self, model_path, *, device=None):
+            created.append((model_path, device))
+            time.sleep(0.02)
 
-    def create_model(model_path):
-        created.append(model_path)
-        time.sleep(0.02)
-        return FakeModel()
+        def close(self):
+            return None
 
-    monkeypatch.setattr(manager_module, "YOLO", create_model)
+    monkeypatch.setattr(
+        manager_module.model_manager,
+        "_runtime_factory",
+        lambda _config: FakeRuntime(),
+    )
     monkeypatch.setattr(manager_module.model_manager, "_pool", OrderedDict())
     monkeypatch.setattr(manager_module.model_manager, "_max_models", 2)
     monkeypatch.setattr(manager_module.model_manager, "_clear_vram", lambda: None)
@@ -43,7 +46,7 @@ def test_shared_video_model_cache_serializes_load_and_inference(monkeypatch):
         thread.join(timeout=1.0)
 
     assert all(not thread.is_alive() for thread in threads)
-    assert created == ["shared.pt"]
+    assert created == [("shared.pt", "cuda:0")]
     assert first.model is second.model
     assert first._inference_lock is second._inference_lock
 

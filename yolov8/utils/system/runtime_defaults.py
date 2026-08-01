@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from urllib.parse import urlparse
 
-from yolov8.utils.system.config_schema import WatchdogConfig
+from yolov8.utils.system.config_schema import ApiConfig, WatchdogConfig
 
 
 _MISSING = object()
 logger = logging.getLogger(__name__)
+_API_HEALTH_LOOPBACK_HOST = "127.0.0.1"
 
 
 def config_get(config: Any, key: str, default: Any = None) -> Any:
@@ -72,21 +72,31 @@ def _int_value(value: Any, default: int) -> int:
         return default
 
 
-def resolve_watchdog_health_url(config: Any) -> str:
-    defaults = WatchdogConfig()
-    configured = _non_empty_text(config_get(config, "watchdog.health_url"))
-    if configured:
-        return configured
+def resolve_api_port(config: Any) -> int:
+    """Resolve the canonical API port from the unified API configuration."""
+    default_port = ApiConfig().port
+    configured_port = config_get(config, "api.port")
+    port = (
+        default_port
+        if isinstance(configured_port, bool)
+        else _int_value(configured_port, default_port)
+    )
+    return port if 1 <= port <= 65535 else default_port
 
-    fallback = urlparse(defaults.health_url)
-    default_host = fallback.hostname or "127.0.0.1"
-    default_port = fallback.port or 8000
 
-    host = _non_empty_text(config_get(config, "api.host")) or default_host
-    port = _int_value(config_get(config, "api.port"), default_port)
+def resolve_api_health_url(config: Any) -> str:
+    """Build the API health URL from the canonical API host and port."""
+    host = _non_empty_text(config_get(config, "api.host")) or ApiConfig().host
     if host in {"0.0.0.0", "::"}:  # noqa: S104 - convert bind wildcard to loopback
-        host = default_host
-    return f"http://{host}:{port}/health"
+        host = _API_HEALTH_LOOPBACK_HOST
+    elif ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{resolve_api_port(config)}/health"
+
+
+def resolve_watchdog_health_url(config: Any) -> str:
+    configured = _non_empty_text(config_get(config, "watchdog.health_url"))
+    return configured or resolve_api_health_url(config)
 
 
 def resolve_watchdog_timeout_sec(config: Any) -> float:

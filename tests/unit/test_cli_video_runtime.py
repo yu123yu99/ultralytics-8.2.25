@@ -152,7 +152,7 @@ class _Engine:
         self.released = False
         self.predict_calls = 0
 
-    def load(self, model_path: str) -> None:
+    def load(self, model_path: str | None = None) -> None:
         self.loaded_path = model_path
 
     def predict(self, _frame):
@@ -247,10 +247,33 @@ def test_open_source_with_zero_frames_is_failure_and_releases_engine(tmp_path):
     with pytest.raises(VideoSourceError, match="no readable frames"):
         runner.run(VideoRunOptions(source=source))
 
-    assert engine.loaded_path == "weights/fake.pt"
+    assert engine.loaded_path is None
     assert engine.predict_calls == 0
     assert engine.released is True
     assert capture.released is True
+
+
+def test_video_runtime_preserves_explicit_model_override(tmp_path):
+    source = tmp_path / "empty.mp4"
+    source.touch()
+    capture = _Capture(opened=True)
+    engine = _Engine()
+    runner = VideoInferenceRunner(
+        _Config(),
+        cv2_module=_CV2(capture),
+        engine_factory=lambda _config: engine,
+    )
+
+    with pytest.raises(VideoSourceError, match="no readable frames"):
+        runner.run(
+            VideoRunOptions(
+                source=source,
+                model_path="weights/explicit.onnx",
+            )
+        )
+
+    assert engine.loaded_path == "weights/explicit.onnx"
+    assert engine.released is True
 
 
 def test_successful_run_writes_annotated_video_and_detected_frames(
@@ -316,6 +339,7 @@ def test_successful_run_writes_annotated_video_and_detected_frames(
             argparse.Namespace(
                 source="missing.mp4",
                 config="config.yaml",
+                model="weights/video-explicit.onnx",
                 save=False,
                 show=False,
                 save_frames=False,
@@ -325,7 +349,12 @@ def test_successful_run_writes_annotated_video_and_detected_frames(
         (
             webcam_command_module,
             WebcamCommand,
-            argparse.Namespace(device=9999, config="config.yaml", hide=True),
+            argparse.Namespace(
+                device=9999,
+                config="config.yaml",
+                model="weights/webcam-explicit.onnx",
+                hide=True,
+            ),
             "摄像头处理失败",
         ),
     ],
@@ -338,15 +367,19 @@ def test_commands_return_failure_when_runtime_rejects_source(
     args,
     expected,
 ):
+    seen_options = []
+
     class _FailingRunner:
         def __init__(self, _config) -> None:
             pass
 
-        def run(self, _options):
+        def run(self, options):
+            seen_options.append(options)
             raise VideoSourceError("source unavailable")
 
     monkeypatch.setattr(module, "get_config", lambda _path: _Config())
     monkeypatch.setattr(module, "VideoInferenceRunner", _FailingRunner)
 
     assert command().execute(args) == 1
+    assert seen_options[0].model_path == args.model
     assert expected in capsys.readouterr().out

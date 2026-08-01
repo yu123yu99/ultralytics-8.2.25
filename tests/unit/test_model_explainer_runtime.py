@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import builtins
 import logging
-import sys
 from pathlib import Path
 from types import SimpleNamespace
-from types import ModuleType
 
 import cv2
 import numpy as np
@@ -590,7 +587,7 @@ def test_atomic_write_rejects_encoder_failure(tmp_path, monkeypatch):
         runtime.atomic_write_image(tmp_path / "out.png", np.zeros((2, 2, 3), dtype=np.uint8))
 
 
-def test_explainer_validates_constructor_and_factory_failures(tmp_path, monkeypatch):
+def test_explainer_validates_constructor_and_factory_failures(tmp_path):
     with pytest.raises(ValueError, match="model_path"):
         ModelExplainer("", cfg=_config(tmp_path), model_factory=lambda _path: object())
     with pytest.raises(ValueError, match="target_layer"):
@@ -601,23 +598,76 @@ def test_explainer_validates_constructor_and_factory_failures(tmp_path, monkeypa
             cfg=_config(tmp_path),
             model_factory=lambda _path: (_ for _ in ()).throw(RuntimeError("load")),
         )
-    real_import = builtins.__import__
+    class FakeRuntime:
+        def __init__(self, _cfg) -> None:
+            self.loaded = []
+            self.released = False
 
-    def blocked_import(name, *args, **kwargs):
-        if name == "ultralytics":
-            raise ImportError("blocked")
-        return real_import(name, *args, **kwargs)
+        def load(self, path) -> None:
+            self.loaded.append(path)
 
-    with monkeypatch.context() as patcher:
-        patcher.setattr(builtins, "__import__", blocked_import)
-        with pytest.raises(ImportError, match="ultralytics"):
-            ModelExplainer._default_model_factory("model.pt")
-    sentinel = object()
-    fake_ultralytics = ModuleType("ultralytics")
-    fake_ultralytics.YOLO = lambda path: sentinel if path == "model.pt" else None
-    with monkeypatch.context() as patcher:
-        patcher.setitem(sys.modules, "ultralytics", fake_ultralytics)
-        assert ModelExplainer._default_model_factory("model.pt") is sentinel
+        def release(self) -> None:
+            self.released = True
+
+    runtime_instance = FakeRuntime(None)
+    loaded = ModelExplainer._default_model_factory(
+        "model.pt",
+        runtime_factory=lambda _cfg: runtime_instance,
+    )
+    assert loaded is runtime_instance
+    assert runtime_instance.loaded == ["model.pt"]
+
+    failing = FakeRuntime(None)
+    failing.load = lambda _path: (_ for _ in ()).throw(RuntimeError("load"))
+    with pytest.raises(RuntimeError, match="load"):
+        ModelExplainer._default_model_factory(
+            "model.pt",
+            runtime_factory=lambda _cfg: failing,
+        )
+    assert failing.released is True
+
+
+def test_explainer_default_runtime_uses_policy_and_closes(tmp_path):
+    config = _config(tmp_path)
+
+    class FakeRuntime:
+        def __init__(self, runtime_config):
+            self.config = runtime_config
+            self.active_model_path = "policy-model.engine"
+            self.loaded = []
+            self.predict_calls = []
+            self.closed = False
+
+        def load(self, path):
+            self.loaded.append(path)
+
+        def predict(self, image, **kwargs):
+            self.predict_calls.append((image, kwargs))
+            return [SimpleNamespace(boxes=_Boxes())]
+
+        def close(self):
+            self.closed = True
+
+        release = close
+
+    runtime_instance = FakeRuntime(config)
+    explainer = create_model_explainer(
+        None,
+        cfg=config,
+        runtime_factory=lambda runtime_config: (
+            runtime_instance
+            if runtime_config is config
+            else pytest.fail("unexpected runtime config")
+        ),
+    )
+
+    assert runtime_instance.loaded == [None]
+    assert explainer.model_path == "policy-model.engine"
+    explainer._predict_first(np.zeros((8, 8, 3), dtype=np.uint8))
+    assert "device" not in runtime_instance.predict_calls[0][1]
+
+    explainer.close()
+    assert runtime_instance.closed is True
 
 
 class _FalseyLogger(logging.Logger):

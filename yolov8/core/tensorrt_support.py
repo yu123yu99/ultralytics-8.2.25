@@ -3,7 +3,12 @@
 import logging
 import shutil
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Type
+from typing import Any, Callable, Dict, Optional, Tuple, Type
+
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -127,9 +132,15 @@ class TensorRTExporter:
 
 
 class TensorRTPredictor:
-    """TensorRT inference wrapper backed by Ultralytics YOLO."""
+    """TensorRT inference wrapper backed by the unified raw-result runtime."""
 
-    def __init__(self, engine_path: str, config_manager: Optional[Any] = None):
+    def __init__(
+        self,
+        engine_path: str,
+        config_manager: Optional[Any] = None,
+        *,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ):
         self.engine_path = Path(engine_path)
         if config_manager is None:
             from yolov8.utils.config_manager import ConfigManager
@@ -139,15 +150,18 @@ class TensorRTPredictor:
         self.engine = None
         self.context = None
         self.model = None
+        self._runtime_factory = runtime_factory
         self._load_engine()
 
     def _load_engine(self):
-        """Load TensorRT engine through Ultralytics YOLO."""
+        """Load a validated TensorRT engine through the unified runtime."""
         try:
-            from ultralytics import YOLO
-
             _validate_engine_for_runtime(self.engine_path, self.config)
-            self.model = YOLO(str(self.engine_path))
+            self.model = load_raw_inference_runtime(
+                str(self.engine_path),
+                self.config,
+                runtime_factory=self._runtime_factory,
+            )
             logger.info("TensorRT engine loaded: %s", self.engine_path)
         except Exception as exc:
             logger.error("Failed to load TensorRT engine: %s", exc, exc_info=True)
@@ -176,6 +190,23 @@ class TensorRTPredictor:
         except Exception as exc:
             logger.error("TensorRT inference failed: %s", exc, exc_info=True)
             return None
+
+    def close(self) -> None:
+        """Release the TensorRT inference runtime."""
+
+        model = self.model
+        self.model = None
+        close = getattr(model, "close", None) or getattr(model, "release", None)
+        if callable(close):
+            close()
+
+    release = close
+
+    def __enter__(self) -> "TensorRTPredictor":
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
 
 
 def auto_select_backend(model_path: str, config: Dict[str, Any]) -> str:

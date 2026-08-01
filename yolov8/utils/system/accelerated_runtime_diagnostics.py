@@ -12,6 +12,10 @@ from typing import Any
 
 import numpy as np
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.system.onnxruntime_runtime import (
     prepare_onnxruntime_cuda_dependencies,
 )
@@ -130,21 +134,28 @@ def _check_onnxruntime_cuda(
 
 def _check_tensorrt_inference(
     request: AcceleratedRuntimeDiagnosticRequest,
+    *,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
 ) -> dict[str, Any]:
     import tensorrt as trt
-    from ultralytics import YOLO
 
     frame = np.zeros(
         (request.tensorrt_input_size, request.tensorrt_input_size, 3),
         dtype=np.uint8,
     )
-    model = YOLO(str(request.tensorrt_engine))
-    results = model.predict(
-        frame,
-        device=request.device_index,
-        imgsz=request.tensorrt_input_size,
-        verbose=False,
+    runtime = load_raw_inference_runtime(
+        str(request.tensorrt_engine),
+        device=f"cuda:{request.device_index}",
+        runtime_factory=runtime_factory,
     )
+    try:
+        results = runtime.predict(
+            frame,
+            imgsz=request.tensorrt_input_size,
+            verbose=False,
+        )
+    finally:
+        runtime.release()
     return {
         "tensorrt_version": str(trt.__version__),
         "result_batches": len(results),

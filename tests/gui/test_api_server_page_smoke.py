@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from yolov8.gui.widgets import api_server_page as api_server_page_module
 from yolov8.gui.widgets.gui_defaults import get_gui_default, get_gui_int_default
+from yolov8.utils.system.runtime_defaults import resolve_api_port
 
 
 def test_api_server_page_uses_extracted_helpers_and_sections(qtbot):
@@ -24,9 +25,7 @@ def test_api_server_page_uses_extracted_helpers_and_sections(qtbot):
     assert page._health_timer.interval() == get_gui_int_default(
         "api_server.health_check_interval_ms"
     )
-    assert page._port_spin.value() == int(
-        page._config.get("api.port", get_gui_int_default("api_server.port"))
-    )
+    assert page._port_spin.value() == resolve_api_port(page._config)
 
 
 def test_api_server_page_started_and_stopped_update_status(qtbot, monkeypatch):

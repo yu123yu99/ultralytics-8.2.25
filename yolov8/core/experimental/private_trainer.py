@@ -10,7 +10,10 @@ from pathlib import Path
 from ultralytics import YOLO
 from yolov8.utils.common.event_bus import event_bus
 from yolov8.utils.common.standardized_logger import get_logger
-from typing import Optional
+from yolov8.utils.training_dataset_guard import (
+    enforce_training_dataset_guard,
+)
+from typing import Any, Optional
 
 logger = get_logger(__name__)
 
@@ -25,6 +28,7 @@ class PrivateTrainer:
         train_project: str = "runs/private_finetune",
         device: str = "auto",
         workers: int = 2,
+        config_manager: Any = None,
     ):
         self.base_model = base_model
         self.dataset_yaml = dataset_yaml
@@ -32,6 +36,11 @@ class PrivateTrainer:
         self.train_project = train_project
         self.device = device
         self.workers = workers
+        if config_manager is None:
+            from yolov8.utils.config import get_config_manager
+
+            config_manager = get_config_manager()
+        self._config_manager = config_manager
         self.is_training = False
         self._thread: Optional[threading.Thread] = None
 
@@ -39,6 +48,12 @@ class PrivateTrainer:
         """🔴 启动后台精调"""
         if self.is_training:
             return False
+
+        enforce_training_dataset_guard(
+            self.dataset_yaml,
+            epochs,
+            self._config_manager,
+        )
             
         self.is_training = True
         self._thread = threading.Thread(

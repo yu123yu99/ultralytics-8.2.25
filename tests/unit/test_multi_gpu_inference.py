@@ -168,7 +168,6 @@ def test_module_import_defensively_handles_missing_optional_runtimes(monkeypatch
     try:
         spec.loader.exec_module(module)
         assert module.TORCH_AVAILABLE is False
-        assert module.YOLO_AVAILABLE is False
     finally:
         sys.modules.pop(module_name, None)
 
@@ -582,29 +581,64 @@ def test_factory_context_manager_and_default_model_factory_contract(monkeypatch)
     manager, _models, _cuda = make_manager(
         monkeypatch,
         lambda _model, _kwargs: ["ok"],
-        gpu_count=1,
+        gpu_count=2,
     )
     manager.cleanup()
 
-    monkeypatch.setattr("yolov8.utils.multi_gpu_inference.YOLO_AVAILABLE", False)
-    with pytest.raises(ImportError, match="ultralytics"):
-        EnhancedMultiGPUInference._default_model_factory("missing.pt")
+    runtimes = []
 
-    fake_model = Mock()
-    fake_model.to.return_value = fake_model
-    monkeypatch.setattr("yolov8.utils.multi_gpu_inference.YOLO_AVAILABLE", True)
-    monkeypatch.setattr("yolov8.utils.multi_gpu_inference.YOLO", Mock(return_value=fake_model))
+    class FakeRuntime:
+        def __init__(self, config) -> None:
+            self.config = config
+            self.active_model_path = None
+            self.loaded_paths = []
+            self.loaded_devices = []
+            self.closed = False
+
+        def load(self, model_path, *, device=None) -> None:
+            self.loaded_paths.append(model_path)
+            self.loaded_devices.append(device)
+            self.active_model_path = model_path or "policy.pt"
+
+        def predict(self, **_kwargs):
+            return []
+
+        def release(self) -> None:
+            self.closed = True
+
+        close = release
+
+    def runtime_factory(config):
+        runtime = FakeRuntime(config)
+        runtimes.append(runtime)
+        return runtime
+
+    direct = EnhancedMultiGPUInference._default_model_factory(
+        None,
+        runtime_factory=runtime_factory,
+    )
+    assert direct.loaded_paths == [None]
+    direct.close()
+
     created = create_multi_gpu_inference(
-        "default.pt",
-        num_gpus=1,
+        None,
+        num_gpus=2,
         enable_failover=False,
         settings=settings(),
+        runtime_factory=runtime_factory,
     )
     with created as entered:
         assert entered is created
         assert created.get_statistics()["running"] is True
+        assert created.model_path == "policy.pt"
+        assert [runtime.loaded_devices for runtime in runtimes] == [
+            [None],
+            ["cuda:0"],
+            ["cuda:1"],
+        ]
     assert created.get_statistics()["running"] is False
     assert all(
         worker.thread is not None and not worker.thread.is_alive()
         for worker in created.gpu_workers.values()
     )
+    assert all(runtime.closed for runtime in runtimes)

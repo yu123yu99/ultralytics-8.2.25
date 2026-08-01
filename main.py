@@ -11,6 +11,7 @@ import logging
 import sys
 
 from yolov8.utils.config_manager import ConfigManager
+from yolov8.utils.common.runtime_stdio import configure_utf8_standard_streams
 from yolov8.utils.inference_config import (
     build_inference_params,
     get_inference_model_path,
@@ -86,6 +87,7 @@ def _print_legacy_mode_help(args):
 
 
 def main():
+    configure_utf8_standard_streams()
     cfg = ConfigManager("config.yaml")
 
     # app.mode 未在 config.yaml 中定义时返回 None（设计行为），

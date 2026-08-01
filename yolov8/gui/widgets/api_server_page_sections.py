@@ -20,8 +20,8 @@ from yolov8.gui.widgets.control_metrics import apply_action_button_metrics
 from yolov8.gui.widgets.gui_defaults import (
     get_gui_bool_default,
     get_gui_default,
-    get_gui_int_default,
 )
+from yolov8.utils.system.runtime_defaults import resolve_api_port
 
 
 def _mklbl(text: str) -> QLabel:
@@ -45,10 +45,8 @@ def _build_config_panel(self) -> QFrame:
 
     settings_row.addWidget(self._mklbl("REST 端口:"))
     self._port_spin = QSpinBox()
-    self._port_spin.setRange(1024, 65535)
-    self._port_spin.setValue(
-        int(self._config.get("api.port", get_gui_int_default("api_server.port")))
-    )
+    self._port_spin.setRange(1, 65535)
+    self._port_spin.setValue(resolve_api_port(self._config))
     self._port_spin.setFixedWidth(80)
     settings_row.addWidget(self._port_spin)
 

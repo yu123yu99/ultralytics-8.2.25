@@ -252,3 +252,66 @@ def test_validation_report_writes_all_sections_and_factory_returns_validator(
     assert "[FAIL] broken" in report
     assert "[WARNING] large" in report
     assert "[RECOMMENDATION] fix it" in report
+
+
+def test_validator_uses_runtime_and_releases_after_introspection(tmp_path):
+    model = _model_file(tmp_path)
+
+    class Parameter:
+        @staticmethod
+        def numel():
+            return 7
+
+    class TorchModel:
+        @staticmethod
+        def parameters():
+            return [Parameter()]
+
+    class Runtime:
+        def __init__(self):
+            self.model = SimpleNamespace(model=TorchModel())
+            self.loaded = []
+            self.closed = False
+
+        def load(self, path):
+            self.loaded.append(path)
+
+        def close(self):
+            self.closed = True
+
+    runtime = Runtime()
+    validator = DeploymentValidator(
+        runtime_factory=lambda _config: runtime,
+    )
+
+    result = validator.validate_for_deployment(str(model))
+
+    assert runtime.loaded == [str(model)]
+    assert runtime.closed is True
+    assert any(
+        check.name == "模型参数数量" and "7" in check.message
+        for check in result.checks
+    )
+
+
+def test_validator_releases_runtime_after_load_failure(tmp_path):
+    model = _model_file(tmp_path)
+
+    class Runtime:
+        def __init__(self):
+            self.released = False
+
+        def load(self, _path):
+            raise RuntimeError("injected load failure")
+
+        def release(self):
+            self.released = True
+
+    runtime = Runtime()
+    result = DeploymentValidator(
+        runtime_factory=lambda _config: runtime,
+    ).validate_for_deployment(str(model))
+
+    assert runtime.released is True
+    assert result.overall_status == "not_ready"
+    assert any("injected load failure" in issue for issue in result.critical_issues)

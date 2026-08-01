@@ -274,3 +274,91 @@ def test_runtime_registers_per_camera_clipper_without_duplicate_trigger(tmp_path
     assert resolver(1) is nvrs[1]
     assert all(nvr.triggers == [] for nvr in nvrs.values())
     runtime.close()
+
+
+def test_runtime_exposes_and_reloads_shared_backend_status(tmp_path) -> None:
+    manager = FakeManager()
+
+    class StatusDetector(FakeDetector):
+        def __init__(self):
+            super().__init__([])
+            self.backend_status = {
+                "backend": "openvino",
+                "device": "cpu",
+                "degraded": True,
+            }
+
+        def reload_backend_policy(self):
+            self.backend_status = {
+                "backend": "pytorch",
+                "device": "cuda:0",
+                "degraded": False,
+                "recovery": {"state": "recovered"},
+            }
+            return self.backend_status
+
+    detector = StatusDetector()
+    runtime = MultiCameraRuntime(
+        model_path=None,
+        camera_sources=["0"],
+        confidence=0.3,
+        config=FakeConfig(tmp_path),
+        enable_reid=False,
+        enable_nvr=False,
+        manager_factory=lambda _config: manager,
+        detector_factory=lambda **_kwargs: detector,
+        alert_factory=lambda _config: FakeAlertEngine(),
+    )
+
+    runtime.start()
+
+    assert runtime.get_backend_status()["degraded"] is True
+    assert runtime.reload_backend_policy()["backend"] == "pytorch"
+    assert runtime.get_backend_status()["recovery"]["state"] == "recovered"
+    runtime.close()
+
+
+def test_runtime_isolates_invalid_camera_result_from_other_channels(tmp_path) -> None:
+    frame = np.full((20, 20, 3), 10, dtype=np.uint8)
+
+    class InvalidResult(FakeResult):
+        def __init__(self, source_frame):
+            super().__init__(source_frame)
+            self.boxes[0].xyxy = np.array([[1.0, 2.0, 3.0]])
+
+    class Tracker:
+        def update(self, detections):
+            return [
+                {
+                    **detection,
+                    "track_id": index + 1,
+                }
+                for index, detection in enumerate(detections)
+            ]
+
+    detector = FakeDetector(
+        [
+            {
+                0: {"frame": frame, "result": FakeResult(frame)},
+                1: {"frame": frame, "result": InvalidResult(frame)},
+            }
+        ]
+    )
+    runtime = MultiCameraRuntime(
+        model_path=None,
+        camera_sources=["0", "1"],
+        confidence=0.3,
+        config=FakeConfig(tmp_path),
+        enable_reid=False,
+        enable_nvr=False,
+        manager_factory=lambda _config: FakeManager(),
+        detector_factory=lambda **_kwargs: detector,
+        alert_factory=lambda _config: FakeAlertEngine(),
+        tracker_factory=lambda **_kwargs: Tracker(),
+    )
+
+    runtime.start()
+    processed = runtime.process_once()
+
+    assert list(processed) == [0]
+    runtime.close()

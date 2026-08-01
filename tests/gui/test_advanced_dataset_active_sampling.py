@@ -49,6 +49,7 @@ def test_active_thread_routes_hybrid_to_native_sampler(
     qtbot,
 ) -> None:
     calls: list[dict[str, object]] = []
+    closed: list[bool] = []
     module = ModuleType("yolov8.data.active_sampler")
 
     class FakeSampler:
@@ -62,6 +63,9 @@ def test_active_thread_routes_hybrid_to_native_sampler(
                 "strategy": "hybrid",
                 "status": "ok",
             }
+
+        def close(self) -> None:
+            closed.append(True)
 
     module.ActiveSampler = FakeSampler
     monkeypatch.setitem(sys.modules, "yolov8.data.active_sampler", module)
@@ -81,6 +85,7 @@ def test_active_thread_routes_hybrid_to_native_sampler(
     assert calls[0]["labeled_images_dir"] == "labeled"
     assert calls[0]["budget"] == 3
     assert callable(calls[0]["should_cancel"])
+    assert closed == [True]
     assert results == [
         {
             "sampled_paths": ["candidates/a.jpg"],

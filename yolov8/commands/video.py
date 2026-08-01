@@ -20,6 +20,11 @@ class VideoCommand(BaseCommand):
         )
         parser.add_argument("--config", default="config.yaml", help="指定配置文件")
         parser.add_argument(
+            "--model",
+            default=None,
+            help="显式指定模型产物；省略时使用全局后端策略自动选择",
+        )
+        parser.add_argument(
             "--save",
             action="store_true",
             help="保存带检测标注的结果视频",
@@ -50,6 +55,7 @@ class VideoCommand(BaseCommand):
                     save_video=bool(args.save),
                     save_hit_frames=bool(args.save_frames),
                     window_title="Video Inference",
+                    model_path=getattr(args, "model", None),
                 )
             )
         except Exception as exc:

@@ -107,3 +107,40 @@ def test_write_diagnostic_report_publishes_json_atomically(tmp_path):
 
     assert json.loads(report_path.read_text(encoding="utf-8"))["passed"] is True
     assert not (report_path.parent / f".{report_path.name}.tmp").exists()
+
+
+def test_tensorrt_diagnostic_uses_runtime_device_and_releases(tmp_path):
+    request = _request(tmp_path)
+
+    class Runtime:
+        def __init__(self):
+            self.load_calls = []
+            self.predict_calls = []
+            self.released = False
+
+        def load(self, path, *, device=None):
+            self.load_calls.append((path, device))
+
+        def predict(self, source, **kwargs):
+            self.predict_calls.append((source.shape, kwargs))
+            return [type("Result", (), {"boxes": []})()]
+
+        def release(self):
+            self.released = True
+
+    runtime = Runtime()
+    result = diagnostics._check_tensorrt_inference(
+        request,
+        runtime_factory=lambda config: (
+            runtime if config is None else pytest.fail("unexpected config")
+        ),
+    )
+
+    assert runtime.load_calls == [
+        (str(request.tensorrt_engine), "cuda:0")
+    ]
+    assert runtime.predict_calls == [
+        ((640, 640, 3), {"imgsz": 640, "verbose": False})
+    ]
+    assert result["result_batches"] == 1
+    assert runtime.released is True

@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from yolov8.utils.common.process_utils import prepare_subprocess_command
+from yolov8.utils.common.path import get_path_helper
 from yolov8.utils.yolo_ecosystem_runtime import EcosystemRuntimeInfo
 
 
@@ -28,7 +29,10 @@ def _normalize_device(device: str) -> str:
 
 
 def _ecosystem_project_dir(kind: str) -> str:
-    return str(Path("runs") / ("train" if kind == "train" else "val"))
+    output_kind = str(kind).strip().lower()
+    if output_kind not in {"train", "val", "predict"}:
+        raise ValueError(f"Unsupported ecosystem output kind: {kind!r}")
+    return str(get_path_helper().get_output_root(create=False) / output_kind)
 
 
 def _ecosystem_run_name(weights: str | Path, suffix: str) -> str:

@@ -66,6 +66,7 @@ class MultiCamPage(QWidget):
         self._displays: list[QLabel] = []
         self._latest_frames: dict[int, QPixmap] = {}
         self._last_stats: dict = {}
+        self._backend_status: dict = {}
         self._muted_rules: dict[str, float] = {}
         self._last_run_failed = False
         self._build_ui()
@@ -200,6 +201,7 @@ class MultiCamPage(QWidget):
 
         self._rebuild_grid(count)
         self._latest_frames.clear()
+        self._backend_status = {}
         self._last_run_failed = False
 
         try:
@@ -208,16 +210,7 @@ class MultiCamPage(QWidget):
         except Exception as exc:
             logger.warning("MultiCamPage: failed to persist camera sources: %s", exc)
 
-        model_path = self._config.get_model_path()
-        try:
-            from yolov8.utils.common.path import get_path_helper
-
-            model_path = str(get_path_helper()._resolve_path(model_path, create=False))
-        except Exception as exc:
-            logger.warning(
-                "MultiCamPage: failed to resolve model path, using config raw value: %s",
-                exc,
-            )
+        model_path = None
 
         conf = self._conf_slider.value() / 100.0
         enable_reid = self._reid_chk.isChecked()
@@ -236,6 +229,9 @@ class MultiCamPage(QWidget):
         self._thread.reid_event.connect(self._on_reid_event)
         self._thread.alert_event.connect(self._on_alert_popup)
         self._thread.started_ready.connect(self._on_thread_started)
+        self._thread.backend_status_changed.connect(
+            self._on_backend_status_changed
+        )
         self._thread.error_occurred.connect(self._on_error)
         self._thread.finished.connect(self._on_finished)
         self._thread.finished.connect(self._cleanup_thread)
@@ -247,6 +243,8 @@ class MultiCamPage(QWidget):
         self._btn_run.style().polish(self._btn_run)
         self._set_controls_enabled(False)
         self._stat_lbl.setText(f"正在连接 0/{count} 路视频源...")
+        self._backend_lbl.setText("推理后端: 选择中")
+        self._backend_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
         self._nvr_lbl.setText("NVR: 正在初始化" if enable_nvr else "NVR: 已关闭")
 
     def _on_thread_started(self, state: dict) -> None:
@@ -259,6 +257,44 @@ class MultiCamPage(QWidget):
             "OK",
             "start",
         )
+
+    def _on_backend_status_changed(self, status: dict) -> None:
+        if not isinstance(status, dict):
+            return
+        previous_status = self._backend_status
+        self._backend_status = dict(status)
+        backend = str(status.get("backend") or "unknown")
+        device = str(status.get("device") or "unknown")
+        if status.get("degraded"):
+            acceptance = str(status.get("acceptance") or "unknown")
+            self._backend_lbl.setText(
+                f"推理后端: 应急 {backend}/{device}"
+            )
+            self._backend_lbl.setStyleSheet(
+                "color:#F59E0B; font-size:11px; font-weight:600;"
+            )
+            _show_multi_cam_toast(
+                f"多路推理已降级到应急后端 {backend} "
+                f"(验收状态: {acceptance})",
+                "WARN",
+                "start",
+            )
+            return
+
+        self._backend_lbl.setText(f"推理后端: {backend}/{device}")
+        self._backend_lbl.setStyleSheet(
+            "color:#10B981; font-size:11px; font-weight:600;"
+        )
+        recovery = status.get("recovery")
+        recovered = (
+            isinstance(recovery, dict) and recovery.get("state") == "recovered"
+        )
+        if previous_status.get("degraded") or recovered:
+            _show_multi_cam_toast(
+                f"多路推理已恢复到正式后端 {backend}",
+                "OK",
+                "info",
+            )
 
     def _on_frame(self, cam_id: int, frame: QImage | QPixmap) -> None:
         pixmap = frame if isinstance(frame, QPixmap) else QPixmap.fromImage(frame)
@@ -359,6 +395,9 @@ class MultiCamPage(QWidget):
             label.clear()
             label.setText("已停止")
         self._latest_frames.clear()
+        self._backend_status = {}
+        self._backend_lbl.setText("推理后端: 已停止")
+        self._backend_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
         self._nvr_lbl.setText("NVR: 待机")
         if not self._last_run_failed:
             _show_multi_cam_toast("多摄像头检测已停止", "INFO", "info")

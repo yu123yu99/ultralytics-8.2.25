@@ -17,7 +17,10 @@ from uuid import uuid4
 from yolov8.data.dataset_archive_config import DatasetArchiveSettings
 from yolov8.data.dataset_version_contracts import DatasetVersionCancelled
 from yolov8.utils.common.file import atomic_write
-from yolov8.utils.common.filesystem_retry import retry_filesystem_access_error
+from yolov8.utils.common.filesystem_retry import (
+    is_retryable_filesystem_access_error,
+    retry_filesystem_access_error,
+)
 from yolov8.utils.common.hashing import create_hasher
 from yolov8.utils.data.image_extensions import iter_image_files
 
@@ -51,6 +54,49 @@ class DatasetVersionStore:
             lambda: os.replace(source, destination),
             self._filesystem_retry_settings,
         )
+
+    def _commit_snapshot_directory(
+        self,
+        staging: Path,
+        final_path: Path,
+        should_cancel: Callable[[], bool] | None,
+    ) -> None:
+        try:
+            self._replace(staging, final_path)
+            return
+        except OSError as error:
+            if not is_retryable_filesystem_access_error(error):
+                raise
+            self.logger.warning(
+                "Atomic snapshot directory commit was blocked; "
+                "using verified copy fallback: %s",
+                error,
+            )
+
+        owns_final_path = False
+        try:
+            self._check_cancel(should_cancel)
+            try:
+                final_path.mkdir(parents=False, exist_ok=False)
+            except FileExistsError as exc:
+                raise FileExistsError(
+                    f"Snapshot already exists: {final_path}"
+                ) from exc
+            owns_final_path = True
+            shutil.copytree(staging, final_path, dirs_exist_ok=True)
+            self._check_cancel(should_cancel)
+            if not self.verify_snapshot(final_path, should_cancel):
+                raise ValueError("Copied snapshot does not contain an integrity manifest")
+        except Exception:
+            if owns_final_path:
+                shutil.rmtree(final_path, ignore_errors=True)
+            raise
+        shutil.rmtree(staging, ignore_errors=True)
+        if staging.exists():
+            self.logger.warning(
+                "Verified snapshot committed, but staging cleanup remains pending: %s",
+                staging,
+            )
 
     @staticmethod
     def _check_cancel(should_cancel: Callable[[], bool] | None) -> None:
@@ -230,7 +276,7 @@ class DatasetVersionStore:
             ):
                 raise OSError(f"Unable to write snapshot metadata: {metadata_path}")
             self._check_cancel(should_cancel)
-            self._replace(staging, final_path)
+            self._commit_snapshot_directory(staging, final_path, should_cancel)
             return final_path, manifest
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)

@@ -16,6 +16,7 @@ if str(tests_root) not in sys.path:
     sys.path.insert(0, str(tests_root))
 
 from runtime_isolation import apply_test_runtime_environment  # noqa: E402
+from runtime_safety import apply_runtime_safety_gates  # noqa: E402
 
 apply_test_runtime_environment()
 
@@ -52,6 +53,7 @@ def pytest_collection_modifyitems(session, config, items):
         return 1 if is_gui else 0
 
     items.sort(key=_sort_key)
+    apply_runtime_safety_gates(items)
 
 
 def pytest_configure(config):
@@ -88,20 +90,3 @@ def pytest_configure(config):
             click.testing.BytesIOCopy.close = lambda self: None
     except Exception:
         pass
-
-    if sys.platform != "win32":
-        return
-
-    try:
-        import pytestqt.plugin as pytestqt_plugin
-        from pytestqt.qt_compat import qt_api
-    except Exception:
-        return
-
-    def _safe_process_events():
-        app = qt_api.QtWidgets.QApplication.instance()
-        if app is None:
-            return
-        qt_api.QtCore.QCoreApplication.sendPostedEvents(None, 0)
-
-    pytestqt_plugin._process_events = _safe_process_events

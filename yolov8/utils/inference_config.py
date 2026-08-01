@@ -5,7 +5,9 @@
 from typing import Any, Dict, Optional
 
 from yolov8.utils.common.runtime_paths import (
+    CONFIG_PATH_ATTRS,
     is_source_checkout,
+    resolve_configured_path,
     resolve_runtime_path,
 )
 from yolov8.utils.config_migration import migrate_config_dict
@@ -56,6 +58,15 @@ def _first_config_value(cfg: Any, *keys: str, default: Any = None) -> Any:
     return default
 
 
+def _has_config_path(cfg: Any) -> bool:
+    """Return whether a config object exposes a concrete source path."""
+    for attr_name in CONFIG_PATH_ATTRS:
+        value = getattr(cfg, attr_name, None)
+        if value and not callable(value):
+            return True
+    return False
+
+
 def get_inference_model_path(cfg: Any, default: str = DEFAULT_MODEL_PATH) -> str:
     configured = str(
         _first_config_value(
@@ -73,6 +84,8 @@ def get_inference_model_path(cfg: Any, default: str = DEFAULT_MODEL_PATH) -> str
             default=default,
         )
     )
+    if _has_config_path(cfg):
+        return str(resolve_configured_path(configured, config=cfg))
     if is_source_checkout():
         return configured
 
@@ -81,12 +94,17 @@ def get_inference_model_path(cfg: Any, default: str = DEFAULT_MODEL_PATH) -> str
 
 
 def get_inference_output_dir(cfg: Any, default: str = "runs/predict") -> str:
-    return _first_config_value(
-        cfg,
-        "prediction.output_dir",
-        "paths.output",
-        default=default,
+    configured = str(
+        _first_config_value(
+            cfg,
+            "prediction.output_dir",
+            "paths.output",
+            default=default,
+        )
     )
+    if _has_config_path(cfg):
+        return str(resolve_configured_path(configured, config=cfg))
+    return configured
 
 
 def build_inference_params(

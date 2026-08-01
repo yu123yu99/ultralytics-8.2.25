@@ -15,7 +15,6 @@ from yolov8.gui.widgets.manual_annotation_tab_sections import (
     install_manual_annotation_tab_sections,
 )
 from yolov8.utils.config_manager import ConfigManager
-from yolov8.utils.inference_config import get_inference_model_path
 
 
 logger = logging.getLogger(__name__)
@@ -204,23 +203,22 @@ class ManualAnnotationTab(QWidget):
         img_name = self.image_files[self.current_idx]
         img_path = os.path.join(self.image_dir, img_name)
 
+        runtime = None
         try:
-            from ultralytics import YOLO
+            from yolov8.core.raw_inference_runtime import (
+                RawInferenceRuntime,
+                load_raw_inference_runtime,
+            )
+            from yolov8.utils.inference_config import build_inference_params
 
             cfg = ConfigManager()
-            model_path = get_inference_model_path(cfg)
-
-            if not os.path.exists(model_path):
-                QMessageBox.warning(
-                    self,
-                    "错误",
-                    f"配置的模型文件不存在:\n{model_path}",
-                )
-                return
-
-            model = YOLO(model_path)
-            conf = cfg.get("prediction.conf", 0.35)
-            results = model.predict(img_path, conf=conf, verbose=False)
+            runtime = load_raw_inference_runtime(
+                None,
+                cfg,
+                runtime_factory=RawInferenceRuntime,
+            )
+            conf = build_inference_params(cfg)["conf"]
+            results = runtime.predict(img_path, conf=conf, verbose=False)
 
             if not results:
                 QMessageBox.information(self, "提示", "未检测到目标")
@@ -230,7 +228,7 @@ class ManualAnnotationTab(QWidget):
             for box in results[0].boxes:
                 box_xywh = box.xywh[0].cpu().numpy()
                 class_id_model = int(box.cls[0].item())
-                class_name = model.names[class_id_model]
+                class_name = runtime.names[class_id_model]
 
                 if class_name not in self.classes:
                     self.classes.append(class_name)
@@ -259,6 +257,9 @@ class ManualAnnotationTab(QWidget):
                 "推理错误",
                 f"智能标注失败:\n{exc}",
             )
+        finally:
+            if runtime is not None:
+                runtime.release()
 
     def on_version_control(self):
         if not self.image_dir:

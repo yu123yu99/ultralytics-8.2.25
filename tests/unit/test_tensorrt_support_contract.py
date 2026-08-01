@@ -2,7 +2,7 @@ import sys
 from types import SimpleNamespace
 
 from yolov8.core import tensorrt_support as support_module
-from yolov8.core.tensorrt_support import TensorRTExporter
+from yolov8.core.tensorrt_support import TensorRTExporter, TensorRTPredictor
 from yolov8.optimization import exporter as model_exporter_module
 
 
@@ -110,3 +110,57 @@ def test_auto_backend_rejects_incompatible_engine_before_selection(tmp_path, mon
         lambda *_args: None,
     )
     assert support_module.auto_select_backend(str(model_path), config) == "tensorrt"
+
+
+def test_tensorrt_predictor_uses_runtime_and_releases_it(tmp_path, monkeypatch):
+    engine_path = tmp_path / "model.engine"
+    engine_path.write_bytes(b"engine")
+    config = {"prediction.device": "cpu"}
+
+    class Runtime:
+        def __init__(self):
+            self.load_calls = []
+            self.predict_calls = []
+            self.closed = False
+
+        def load(self, path):
+            self.load_calls.append(path)
+
+        def predict(self, source=None, **kwargs):
+            self.predict_calls.append((source, kwargs))
+            return ["result"]
+
+        def close(self):
+            self.closed = True
+
+        release = close
+
+    runtime = Runtime()
+    monkeypatch.setattr(
+        support_module,
+        "_validate_engine_for_runtime",
+        lambda *_args: None,
+    )
+    predictor = TensorRTPredictor(
+        str(engine_path),
+        config_manager=config,
+        runtime_factory=lambda runtime_config: (
+            runtime
+            if runtime_config is config
+            else raise_unexpected_runtime_config()
+        ),
+    )
+
+    assert predictor.predict("image.jpg", conf=0.3, iou=0.5) == ["result"]
+    assert runtime.load_calls == [str(engine_path)]
+    assert runtime.predict_calls == [
+        ("image.jpg", {"conf": 0.3, "iou": 0.5, "verbose": False})
+    ]
+
+    predictor.close()
+    assert runtime.closed is True
+    assert predictor.model is None
+
+
+def raise_unexpected_runtime_config():
+    raise AssertionError("unexpected runtime config")

@@ -12,6 +12,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.real_export,
+    pytest.mark.external_network,
+]
+
 # 添加项目根目录到路径
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 

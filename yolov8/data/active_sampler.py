@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
@@ -20,20 +19,36 @@ from yolov8.utils.ai.active_learning_evidence import (
     farthest_first_selection,
 )
 from yolov8.utils.data.image_extensions import iter_image_files
-from yolov8.utils.inference_config import get_inference_model_path
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 
 
 class ActiveSampler:
     """Select uncertain, diverse, or jointly valuable images with audit evidence."""
 
-    def __init__(self, images_dir: str, cfg: Any = None, model: Any = None):
+    def __init__(
+        self,
+        images_dir: str,
+        cfg: Any = None,
+        model: Any = None,
+        *,
+        model_path: str | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ):
         from yolov8.utils.config_manager import ConfigManager
 
         self.images_dir = Path(images_dir)
         self.cfg = cfg or ConfigManager()
         self.settings = ActiveLearningSettings.from_config(self.cfg)
         self.model = model
-        self.model_path = str(get_inference_model_path(self.cfg))
+        self.model_path = (
+            str(model_path).strip() if model_path is not None else None
+        )
+        self._requested_model_path = model_path
+        self._runtime_factory = runtime_factory
+        self._runtime: RawInferenceRuntime | None = None
         self.logger = logging.getLogger(self.__class__.__name__)
 
     @staticmethod
@@ -95,13 +110,46 @@ class ActiveSampler:
         if self.model is not None:
             return self.model
 
-        if not os.path.isfile(self.model_path):
-            raise FileNotFoundError(f"模型文件不存在: {self.model_path}")
-
-        from ultralytics import YOLO
-
-        self.model = YOLO(self.model_path)
+        try:
+            runtime = load_raw_inference_runtime(
+                self._requested_model_path,
+                self.cfg,
+                runtime_factory=self._runtime_factory,
+            )
+        except FileNotFoundError as exc:
+            missing_path = getattr(exc, "filename", None) or self.model_path
+            raise FileNotFoundError(
+                f"模型文件不存在: {missing_path}"
+            ) from exc
+        self._runtime = runtime
+        self.model = runtime
+        self.model_path = runtime.active_model_path
         return self.model
+
+    def _prediction_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "verbose": False,
+            "conf": self.settings.inference_conf,
+        }
+        if self._runtime is None or self._requested_model_path is not None:
+            kwargs["device"] = self.settings.inference_device
+        return kwargs
+
+    def close(self) -> None:
+        """Release an internally owned inference runtime."""
+
+        if self._runtime is not None:
+            self._runtime.release()
+            self._runtime = None
+            self.model = None
+
+    release = close
+
+    def __enter__(self) -> "ActiveSampler":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     def _score_uncertainty(
         self,
@@ -120,9 +168,7 @@ class ActiveSampler:
             try:
                 results = model.predict(
                     str(path),
-                    verbose=False,
-                    conf=self.settings.inference_conf,
-                    device=self.settings.inference_device,
+                    **self._prediction_kwargs(),
                 )
                 evidence = detection_evidence(
                     confidences_from_detection_results(results),

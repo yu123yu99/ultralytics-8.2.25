@@ -174,9 +174,10 @@ def test_data_flywheel_runs_full_stubbed_cycle_and_writes_reports(monkeypatch, t
     pseudo_module = ModuleType("yolov8.data.pseudo_labeler")
 
     class FakePseudoLabeler:
-        def __init__(self, model_path, device="auto") -> None:
+        def __init__(self, model_path, device="auto", cfg=None) -> None:
             self.model_path = model_path
             self.device = device
+            self.cfg = cfg
 
         def generate_yolo_labels(self, unlabeled_dir, output_labels_dir, **_kwargs) -> None:
             out = Path(output_labels_dir)

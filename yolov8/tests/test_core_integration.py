@@ -4,6 +4,8 @@ import os
 import shutil
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.getcwd())
 
 from yolov8.utils.common.path import init_path_helper
@@ -28,6 +30,7 @@ class TestCoreIntegration(unittest.TestCase):
         if cls.test_dir.exists():
             shutil.rmtree(cls.test_dir)
 
+    @pytest.mark.external_network
     def test_model_loading_and_inference(self):
         """Test proper loading of YOLOv8 model and basic inference flow"""
         try:

@@ -17,6 +17,9 @@ from yolov8.utils.common_init import init_common_modules
 
 # ✅ 统一可选依赖处理：使用safe_import
 from yolov8.utils.unified_error_handler import safe_import
+from yolov8.utils.training_dataset_guard import (
+    enforce_training_dataset_guard,
+)
 
 # ✅ 统一初始化通用模块
 config, logger, path_helper = init_common_modules()
@@ -358,6 +361,12 @@ class IncrementalTrainer:
                 raise ValueError("learning_rate must be a finite value greater than zero")
             if isinstance(freeze, bool) or not isinstance(freeze, int) or freeze < 0:
                 raise ValueError("freeze must be a non-negative integer")
+
+            enforce_training_dataset_guard(
+                new_data_config,
+                epochs,
+                self.config,
+            )
 
             self.logger.info("Starting incremental training")
             self.logger.info("Dataset configuration: %s", new_data_config)

@@ -33,6 +33,104 @@ class _Model:
     predictor = None
 
 
+class _PredictModel(_Model):
+    def __init__(self):
+        self.calls = []
+
+    def predict(self, source, **kwargs):
+        self.calls.append((source, kwargs))
+        return []
+
+
+def test_inference_engine_forwards_rectangular_preprocessing_override():
+    model = _PredictModel()
+    engine = InferenceEngine(
+        _Config(
+            {
+                "prediction.device": "cpu",
+                "inference.model_cache_enabled": False,
+                "inference.clear_cuda_cache_on_release": False,
+            }
+        )
+    )
+    engine._model = model
+
+    try:
+        engine._execute_predict_original("image.jpg", rect=False)
+    finally:
+        engine.release()
+
+    assert model.calls
+    assert model.calls[0][1]["rect"] is False
+
+
+@pytest.mark.parametrize(
+    ("model_path", "expected_preparations"),
+    [
+        ("model.ONNX", ["preflight", "prepare", "policy"]),
+        ("model.pt", ["preflight", "policy"]),
+    ],
+)
+def test_inference_engine_prepares_onnx_runtime_before_model_loading(
+    monkeypatch,
+    model_path,
+    expected_preparations,
+):
+    events = []
+    model = _Model()
+
+    monkeypatch.setattr(
+        engine_module,
+        "prepare_onnxruntime_cuda_dependencies",
+        lambda: events.append("prepare"),
+    )
+    monkeypatch.setattr(
+        engine_module,
+        "configure_ultralytics_runtime_policy",
+        lambda _config: events.append("policy"),
+    )
+    monkeypatch.setattr(
+        InferenceEngine,
+        "_preflight_model_artifact",
+        lambda _self, _path: events.append("preflight"),
+    )
+
+    def load_yolo_module(**_kwargs):
+        events.append("import")
+
+        def create_model(_path):
+            events.append("load")
+            return model
+
+        return object(), create_model
+
+    monkeypatch.setattr(
+        engine_module,
+        "load_yolo_module_with_retry",
+        load_yolo_module,
+    )
+    monkeypatch.setattr(
+        engine_module,
+        "run_on_inference_worker",
+        lambda func, *args, **_kwargs: func(*args),
+    )
+    engine = InferenceEngine(
+        _Config(
+            {
+                "prediction.device": "cpu",
+                "inference.model_cache_enabled": False,
+                "inference.clear_cuda_cache_on_release": False,
+            }
+        )
+    )
+
+    try:
+        engine.load_model(model_path)
+        assert events == [*expected_preparations, "import", "load"]
+    finally:
+        engine.release()
+
+
 def test_inference_engine_registry_does_not_keep_abandoned_instances_alive():
     engine = InferenceEngine(_Config())
     reference = weakref.ref(engine)

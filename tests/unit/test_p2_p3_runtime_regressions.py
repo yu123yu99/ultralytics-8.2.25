@@ -1,19 +1,31 @@
 import os
+from pathlib import Path
 import sys
 import tempfile
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 import yolov8.api.watchdog_daemon as watchdog_daemon
 from yolov8.apps.vlm_rule_engine import VLMRule, VLMRuleEngine
 from yolov8.data.data_flywheel import DataFlywheel, FlywheelReport
 from yolov8.vlm.llava_backend import LLaVABackend
 from yolov8.vlm.vlm_schema import VLMRequest
 from yolov8.commands.system import SystemCommand
+from yolov8.server.api import APIServer
 from yolov8.tools.system_profiler import SystemProfiler
+from yolov8.utils.system.config_schema import ApiConfig, WatchdogConfig
+from yolov8.utils.system.runtime_defaults import (
+    resolve_api_health_url,
+    resolve_api_port,
+    resolve_watchdog_health_url,
+)
 
 import argparse
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class DictCfg:
@@ -194,6 +206,61 @@ def test_system_command_diagnose_builds_health_url_from_api_config():
         assert cmd.execute(args) == 0
 
     assert seen_urls == ["http://192.168.0.10:9012/health"]
+
+
+def test_api_runtime_defaults_use_one_canonical_port():
+    config = DictCfg({"api.host": "0.0.0.0", "api.port": 9011})
+
+    assert resolve_api_port(config) == 9011
+    assert resolve_api_health_url(config) == "http://127.0.0.1:9011/health"
+    assert resolve_watchdog_health_url(config) == resolve_api_health_url(config)
+    assert ApiConfig().port == resolve_api_port({})
+    assert WatchdogConfig().health_url == ""
+
+
+@pytest.mark.parametrize("invalid_port", (False, True, 0, 65536, "invalid"))
+def test_api_runtime_defaults_reject_invalid_ports(invalid_port):
+    config = DictCfg({"api.port": invalid_port})
+
+    assert resolve_api_port(config) == ApiConfig().port
+
+
+def test_api_health_url_formats_ipv6_hosts():
+    config = DictCfg({"api.host": "::1", "api.port": 9011})
+
+    assert resolve_api_health_url(config) == "http://[::1]:9011/health"
+
+
+def test_legacy_api_server_uses_canonical_api_port(monkeypatch):
+    calls = []
+    server = APIServer(DictCfg({"api.host": "127.0.0.1", "api.port": 9014}))
+    monkeypatch.setattr(
+        "yolov8.api.server.run_api_server",
+        lambda **kwargs: calls.append(kwargs),
+    )
+
+    server.start(reload=False)
+
+    assert calls == [{"host": "127.0.0.1", "port": 9014, "reload": False}]
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    (
+        "config.yaml",
+        "yolov8/config.yaml",
+        "yolov8/config/default_config.yaml",
+    ),
+)
+def test_api_port_is_not_duplicated_in_gui_or_watchdog_config(relative_path):
+    payload = yaml.safe_load(
+        (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
+    )
+
+    assert "port" not in payload["gui"]["defaults"]["api_server"]
+    assert resolve_api_port(payload) == int(payload["api"]["port"])
+    assert not str(payload.get("watchdog", {}).get("health_url", "")).strip()
+    assert resolve_watchdog_health_url(payload) == resolve_api_health_url(payload)
 
 
 def test_system_profiler_diag_api_builds_health_url_from_api_config():

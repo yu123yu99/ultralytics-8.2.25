@@ -22,6 +22,11 @@ class WebcamCommand(BaseCommand):
         )
         parser.add_argument("--config", default="config.yaml", help="指定配置文件")
         parser.add_argument(
+            "--model",
+            default=None,
+            help="显式指定模型产物；省略时使用全局后端策略自动选择",
+        )
+        parser.add_argument(
             "--hide",
             action="store_true",
             help="禁用实时预览窗口，适合无图形桌面的运行环境",
@@ -44,6 +49,7 @@ class WebcamCommand(BaseCommand):
                     source=device_id,
                     show=not bool(args.hide),
                     window_title="Webcam Live Preview",
+                    model_path=getattr(args, "model", None),
                 )
             )
         except Exception as exc:

@@ -637,6 +637,22 @@ training:
   cache: disk
   cache_disk_min_ready_ratio: 0.95
   cache_disk_fallback_min_images: 5000
+  dataset_guard:
+    enabled: true
+    smoke_markers:
+    - smoke
+    industrial_markers:
+    - industrial_defect
+    max_smoke_epochs: 5
+    require_manifest: true
+    manifest_filename: manifest.yaml
+    minimum_total_images: 300
+    minimum_split_images:
+      train: 200
+      val: 50
+      test: 50
+    minimum_images_per_class: 60
+    maximum_label_errors: 0
   use_subprocess_windows: true
   max_workers: 4
   save: true
@@ -1068,8 +1084,8 @@ data:
     io_chunk_bytes: 1048576
     repository_lock_timeout_ms: 30000
     repository_lock_poll_ms: 50
-    filesystem_retry_attempts: 5
-    filesystem_retry_delay_seconds: 0.1
+    filesystem_retry_attempts: 20
+    filesystem_retry_delay_seconds: 0.5
     timestamp_format: '%Y%m%d_%H%M%S'
     created_at_format: '%Y-%m-%d %H:%M:%S'
     semantic_repository_subdir: versions
@@ -1112,6 +1128,7 @@ experiments:
     mvtec:
       repo_id: Voxel51/mvtec-ad
       source_cache_dir: cache/mvtec_ad
+      download_workers: 8
       source_split: test
       classes:
       - scratch
@@ -1119,16 +1136,34 @@ experiments:
       - bent
       - damaged_case
       - color
-      class_map: {}
+      class_map:
+        scratch: scratch
+        scratch_head: scratch
+        scratch_neck: scratch
+        crack: crack
+        split_teeth: crack
+        broken_teeth: crack
+        bent: bent
+        bent_lead: bent
+        bent_wire: bent
+        damaged_case: damaged_case
+        broken: damaged_case
+        broken_large: damaged_case
+        broken_small: damaged_case
+        defective: damaged_case
+        color: color
+        gray_stroke: color
+        faulty_imprint: color
+        print: color
       condition_tags:
       - real_mvtec
       - mask_to_bbox
       - controlled_lighting
       - public_dataset
       split_counts:
-        train: 4
-        val: 1
-        test: 1
+        train: 40
+        val: 10
+        test: 10
     smoke:
       dataset_name: industrial_defect_mvtec_smoke
       data_config: datasets/industrial_defect_mvtec_smoke/data.yaml
@@ -1383,7 +1418,6 @@ gui:
         grid_color: '#E5E7EB'
     api_server:
       host: 127.0.0.1
-      port: 8000
       grpc_enabled: false
       health_check_interval_ms: 5000
       health_timeout_sec: 2.0
@@ -1837,7 +1871,7 @@ asset_hub:
   - yolov8s.pt
 api:
   host: 0.0.0.0
-  port: 8088
+  port: 8000
   reload: false
   auth_enabled: true
   auth_method: api_key
@@ -2513,7 +2547,7 @@ auto_finetune:
 watchdog:
   enabled: false
   check_interval_sec: 10.0
-  health_url: http://127.0.0.1:8000/health
+  health_url: ''
   max_failures: 3
   timeout_sec: 5.0
   restart_command: ''

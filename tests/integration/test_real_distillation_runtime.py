@@ -2,12 +2,20 @@ import os
 from pathlib import Path
 import shutil
 
+import pytest
 import torch
 
 from yolov8.core.knowledge_distillation import (
     DistillationConfig,
     KnowledgeDistillationTrainer,
 )
+
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.real_training,
+]
 
 
 def test_real_cpu_distillation_trains_saves_and_reports_teacher_losses(tmp_path):

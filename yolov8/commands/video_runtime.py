@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from yolov8.core.stream_source_validator import classify_stream_source
-from yolov8.utils.inference_config import get_inference_model_path
 from yolov8.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -30,6 +29,7 @@ class VideoRunOptions:
     save_video: bool = False
     save_hit_frames: bool = False
     window_title: str = "Video Inference"
+    model_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,7 @@ class VideoInferenceRunner:
                 raise VideoSourceError(f"unable to open video source: {source}")
 
             engine = self._create_engine()
-            engine.load(get_inference_model_path(self._config))
+            engine.load(options.model_path)
 
             if options.save_video:
                 output_path = self._build_output_path(source, source_kind)

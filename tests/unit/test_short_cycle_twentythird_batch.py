@@ -89,6 +89,43 @@ def test_api_health_route_rejects_bad_cached_model_payload() -> None:
     assert response["rate_limit_enabled"] is True
 
 
+def test_api_health_route_reports_emergency_backend_as_degraded() -> None:
+    from yolov8.api.health_routes import register_health_routes
+
+    backend_status = {
+        "backend": "openvino",
+        "admission": "emergency",
+        "acceptance": "failed",
+        "degraded": True,
+    }
+    deps = SimpleNamespace(
+        logger=TestLogger(),
+        runtime=SimpleNamespace(
+            cached_model_paths=lambda: ["assets/model_openvino"],
+            cached_backend_statuses=lambda: [backend_status],
+        ),
+        get_api_middleware=lambda: None,
+    )
+    app = FakeRouteApp()
+    register_health_routes(app, deps)
+
+    response = asyncio.run(app.routes["/health"]())
+
+    assert response["status"] == "degraded"
+    assert response["inference_degraded"] is True
+    assert response["backend_statuses"] == [backend_status]
+
+    backend_status["backend"] = "pytorch"
+    backend_status["admission"] = "production"
+    backend_status["acceptance"] = "passed"
+    backend_status["degraded"] = False
+    backend_status["recovery"] = {"state": "recovered"}
+    recovered_response = asyncio.run(app.routes["/health"]())
+
+    assert recovered_response["status"] == "healthy"
+    assert recovered_response["inference_degraded"] is False
+
+
 def test_health_inspector_handles_bad_memory_and_model_service(
     monkeypatch,
 ) -> None:

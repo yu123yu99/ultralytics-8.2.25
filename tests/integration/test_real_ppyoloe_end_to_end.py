@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 
 import pytest
@@ -12,10 +11,12 @@ from yolov8.utils.yolo_ppyoloe_export_smoke import run_ppyoloe_export_smoke
 from yolov8.utils.yolo_ppyoloe_smoke import run_ppyoloe_runtime_smoke
 
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("YOLOV8_RUN_REAL_PPYOLOE_TESTS") != "1",
-    reason="set YOLOV8_RUN_REAL_PPYOLOE_TESTS=1 to run real PP-YOLOE acceptance",
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.real_training,
+    pytest.mark.real_export,
+]
 
 
 def _assert_metrics(metrics: dict[str, float]) -> None:

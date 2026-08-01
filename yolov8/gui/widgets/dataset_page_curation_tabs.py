@@ -340,7 +340,7 @@ def _build_autolabel_tab(self) -> QWidget:
     layout.setContentsMargins(10, 10, 10, 10)
 
     hint = QLabel(
-        "使用已训练好的 YOLOv8 模型为未标注图片自动生成 YOLO 格式标注文件。"
+        "使用生产后端策略自动选择模型，也可指定模型文件，为图片生成 YOLO 格式标注。"
     )
     hint.setWordWrap(True)
     hint.setObjectName("MutedText")
@@ -365,7 +365,7 @@ def _build_autolabel_tab(self) -> QWidget:
 
     mdl_row = QHBoxLayout()
     mdl_row.addWidget(self._lbl("模型文件:"))
-    self._al_mdl_lbl = QLabel("— 未选择 —")
+    self._al_mdl_lbl = QLabel("自动（生产后端策略）")
     self._al_mdl_lbl.setObjectName("MutedText")
     self._al_mdl_lbl.setSizePolicy(
         QSizePolicy.Policy.Expanding,
@@ -444,9 +444,9 @@ def _on_al_browse_img(self) -> None:
 def _on_al_browse_model(self) -> None:
     path, _ = QFileDialog.getOpenFileName(
         self,
-        "选择 .pt 模型文件",
+        "选择推理模型文件",
         "",
-        "PyTorch 模型 (*.pt)",
+        "推理模型 (*.pt *.onnx *.engine)",
     )
     if path:
         self._al_model_path = path
@@ -459,9 +459,9 @@ def _on_al_start(self) -> None:
         return
 
     img_dir = getattr(self, "_al_img_dir", "")
-    model_path = getattr(self, "_al_model_path", "")
-    if not img_dir or not model_path:
-        _show_dataset_curation_toast("请先选择图片目录和模型文件", "WARN")
+    model_path = getattr(self, "_al_model_path", None)
+    if not img_dir:
+        _show_dataset_curation_toast("请先选择图片目录", "WARN")
         return
 
     self._al_log.clear()

@@ -8,6 +8,7 @@ from typing import Any
 from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.widgets.lazy_tab_center_page import LazyTabCenterPage
 from yolov8.utils.ops_feature_hub import list_multi_site_registry_sites
+from yolov8.utils.system.runtime_defaults import resolve_api_port
 
 
 class SystemOpsCenterPage(LazyTabCenterPage):
@@ -45,7 +46,7 @@ class SystemOpsCenterPage(LazyTabCenterPage):
         try:
             config = GUIConfigManager()
             host = str(config.get("api.host", "0.0.0.0"))  # noqa: S104 - display fallback only
-            port = str(config.get("api.port", "8000"))
+            port = str(resolve_api_port(config))
             api_value = f"{host}:{port}"
         except Exception:
             api_value = "配置读取失败"

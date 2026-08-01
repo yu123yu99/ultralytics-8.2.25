@@ -142,6 +142,7 @@ def test_model_evaluator_resolves_auto_device_before_model_val(tmp_path, monkeyp
 
     assert captured["device"] == "0"
     assert captured["workers"] == 0
+    assert captured["split"] == "val"
     assert "save_hybrid" not in captured
     assert result["metrics"]["mAP50"] == 0.1
 
@@ -155,6 +156,17 @@ def test_model_evaluator_resolves_auto_device_before_model_val(tmp_path, monkeyp
     )
 
     assert captured["save_hybrid"] is True
+
+    captured.clear()
+    ModelEvaluator().evaluate_model(
+        model_path=str(model_path),
+        data_config=str(data_yaml),
+        device="auto",
+        split="test",
+        plots=False,
+    )
+
+    assert captured["split"] == "test"
 
 
 def test_model_evaluator_logs_readable_chinese_when_external_validation_fails(tmp_path, monkeypatch):

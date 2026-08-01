@@ -197,12 +197,12 @@ def settings_from_config(config: Any) -> IndustrialExperimentSettings:
     )
 
 
-def _dataset_yaml_payload(dataset_dir: Path, classes: list[str]) -> dict[str, Any]:
+def _dataset_yaml_payload(classes: list[str]) -> dict[str, Any]:
     return {
-        "path": str(dataset_dir.resolve()).replace("\\", "/"),
         "train": "images/train",
         "val": "images/val",
         "test": "images/test",
+        "nc": len(classes),
         "names": {index: name for index, name in enumerate(classes)},
     }
 
@@ -243,7 +243,7 @@ class IndustrialExperimentService:
         data_yaml = dataset_dir / "data.yaml"
         data_yaml.write_text(
             yaml.safe_dump(
-                _dataset_yaml_payload(dataset_dir, self.settings.default_classes),
+                _dataset_yaml_payload(self.settings.default_classes),
                 allow_unicode=True,
                 sort_keys=False,
             ),
@@ -340,6 +340,12 @@ class IndustrialExperimentService:
                 for key, value in dict(_config_get(self.config, f"{prefix}.class_map", {}) or {}).items()
             },
             source_split=str(_config_get(self.config, f"{prefix}.source_split", "") or ""),
+            download_workers=int(
+                _required_config(
+                    self.config,
+                    f"{prefix}.download_workers",
+                )
+            ),
         )
         return MvtecImporter(settings).run()
 
@@ -455,6 +461,7 @@ class IndustrialExperimentService:
         metrics_result = evaluator.evaluate_model(
             model_path=model_path,
             data_config=data_config,
+            split=self.settings.evaluation_split,
             **_configured_eval_kwargs(self.config),
         )
         metrics = dict(metrics_result.get("metrics", {}) or {})
@@ -462,6 +469,11 @@ class IndustrialExperimentService:
         inference_ms = float(speed.get("inference", 0.0) or 0.0)
         dataset_root = _dataset_root_from_yaml(data_config)
         manifest_path = dataset_root / self.settings.manifest_filename
+        dataset_version = (
+            load_manifest(manifest_path).dataset_version
+            if manifest_path.is_file()
+            else ""
+        )
         error_payload: dict[str, Any] = {}
         condition_payload: dict[str, dict[str, Any]] = {}
         if prediction_labels_dir:
@@ -483,8 +495,16 @@ class IndustrialExperimentService:
         snapshot = ConfigSnapshotManager().save_snapshot(
             operation_type="industrial_eval",
             config=getattr(self.config, "data", getattr(self.config, "config", {})),
-            cli_args={"run_name": run_name, "model_path": model_path, "data_config": data_config},
-            additional_info={"metrics": metrics, "prediction_labels_dir": prediction_labels_dir},
+            cli_args={
+                "run_name": run_name,
+                "model_path": model_path,
+                "data_config": data_config,
+                "evaluation_split": self.settings.evaluation_split,
+            },
+            additional_info={
+                "metrics": metrics,
+                "prediction_labels_dir": prediction_labels_dir,
+            },
         )
         record = ExperimentRecord(
             run_name=run_name,
@@ -493,6 +513,7 @@ class IndustrialExperimentService:
             metrics=metrics,
             error_summary=error_payload,
             condition_summary=condition_payload,
+            dataset_version=dataset_version,
             config_snapshot=snapshot,
             created_at=datetime.now().isoformat(),
         )

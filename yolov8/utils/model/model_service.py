@@ -12,8 +12,12 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.inference_config import build_inference_params
 from yolov8.utils.model.model_service_config import (
     ModelServiceConfig,
@@ -84,8 +88,14 @@ class ModelService:
                 return None
             return cls._instance
 
-    def __init__(self, cfg: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        cfg: Optional[Any] = None,
+        *,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ) -> None:
         self._cfg = cfg if cfg is not None else _global_cfg
+        self._runtime_factory = runtime_factory
         self._settings: ModelServiceConfig = resolve_model_service_config(self._cfg)
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
@@ -546,14 +556,12 @@ class ModelService:
         path = Path(model_path)
         if not path.is_file():
             raise FileNotFoundError(f"model file does not exist: {model_path}")
-        from ultralytics import YOLO
-
-        model = YOLO(str(path))
-        try:
-            model.to(self._device)
-        except Exception:
-            self._release_model(model)
-            raise
+        model = load_raw_inference_runtime(
+            str(path),
+            self._cfg,
+            device=self._device,
+            runtime_factory=self._runtime_factory,
+        )
         logger.debug("[ModelService] loaded weights %s", model_path)
         return model
 
@@ -582,12 +590,15 @@ class ModelService:
     def _release_model(model: Any) -> None:
         if model is None:
             return
-        targets = (model, getattr(model, "model", None))
-        visited: set[int] = set()
+        outer_close = getattr(model, "close", None)
+        targets = (
+            (model,)
+            if callable(outer_close)
+            else (getattr(model, "model", None),)
+        )
         for target in targets:
-            if target is None or id(target) in visited:
+            if target is None:
                 continue
-            visited.add(id(target))
             close = getattr(target, "close", None)
             if callable(close):
                 try:

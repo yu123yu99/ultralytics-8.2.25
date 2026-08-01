@@ -8,10 +8,15 @@ import logging
 import shutil
 import threading
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 
 from yolov8.config.config_utils import GUIConfigManager
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.core.hard_example_export import resolve_validation_image_samples
 from yolov8.core.val import build_validation_params
 from yolov8.utils.common.file import atomic_write
@@ -322,9 +327,12 @@ class _MisDetectExportThread(QThread):
         conf_threshold: float | None = None,
         max_export: int | None = None,
         parent=None,
+        *,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
         super().__init__(parent)
         self._config = GUIConfigManager()
+        self._runtime_factory = runtime_factory
         self._model_path = model_path
         self._data_config = data_config
         self._output_dir = output_dir
@@ -434,9 +442,9 @@ class _MisDetectExportThread(QThread):
         return False
 
     def run(self) -> None:
+        runtime = None
         try:
             import torch
-            from ultralytics import YOLO
 
             self.log_line.emit("解析 data.yaml ...")
             samples = resolve_validation_image_samples(self._data_config)
@@ -461,11 +469,17 @@ class _MisDetectExportThread(QThread):
                 raise RuntimeError(
                     "漏检导出要求模型返回 Ultralytics Results.boxes，当前模型需使用对应生态的专用难例导出桥。"
                 )
-            model = YOLO(self._model_path)
             device = resolve_validation_device(
                 _get_config_value(self._config, "validation.device", "prediction.device"),
                 torch,
             )
+            runtime = load_raw_inference_runtime(
+                self._model_path,
+                self._config,
+                device=device,
+                runtime_factory=self._runtime_factory,
+            )
+            model = runtime
 
             exported = 0
             total = len(samples)
@@ -554,6 +568,9 @@ class _MisDetectExportThread(QThread):
         except Exception as exc:
             logger.error("MisDetectExportThread 错误: %s", exc, exc_info=True)
             self.error_occurred.emit(str(exc))
+        finally:
+            if runtime is not None:
+                runtime.release()
 
 
 __all__ = ["_MisDetectExportThread", "_ValidateThread"]

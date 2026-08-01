@@ -14,11 +14,6 @@ from dataclasses import dataclass
 
 from yolov8.utils.data.image_extensions import iter_image_files
 
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
-
 
 @dataclass
 class FixResult:
@@ -55,14 +50,11 @@ class AnnotationAutoFixer:
         self.model_path = model_path
         self.backup = backup
 
-        # 加载模型（如果提供）
+        # 当前修复规则完全基于标签几何与类别约束。保留该属性兼容旧 API，
+        # 但不加载从未参与修复决策的模型，避免无谓占用推理资源。
         self.model = None
-        if model_path and YOLO is not None:
-            try:
-                self.model = YOLO(model_path)
-                self.logger.info(f"辅助模型已加载: {model_path}")
-            except Exception as e:
-                self.logger.warning(f"模型加载失败，将使用基础修复方法: {e}")
+        if model_path:
+            self.logger.debug("当前标注修复规则不需要加载辅助模型: %s", model_path)
 
         # 统计信息
         self._total_fixes = 0

@@ -11,6 +11,10 @@ from typing import Any, Callable, Optional
 import cv2
 import numpy as np
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.ai.model_explainer_config import ModelExplainerSettings
 from yolov8.utils.ai.model_explainer_runtime import (
     atomic_write_image,
@@ -29,7 +33,7 @@ from yolov8.utils.ai.model_explainer_runtime import (
     validate_target_class,
 )
 
-ModelFactory = Callable[[str], Any]
+ModelFactory = Callable[[str | None], Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,19 +52,23 @@ class ModelExplainer:
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None = None,
         logger: Optional[logging.Logger] = None,
         target_layer: Optional[str] = None,
         *,
         cfg: Any = None,
         model_factory: Optional[ModelFactory] = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
-        if not isinstance(model_path, (str, Path)) or not str(model_path).strip():
+        if model_path is not None and (
+            not isinstance(model_path, (str, Path)) or not str(model_path).strip()
+        ):
             raise ValueError("model_path must be a non-empty path or model identifier")
         if target_layer is not None and (not isinstance(target_layer, str) or not target_layer.strip()):
             raise ValueError("target_layer must be a non-empty string or None")
         self.logger = logger if logger is not None else logging.getLogger(__name__)
-        self.model_path = str(model_path)
+        self.model_path = str(model_path) if model_path is not None else None
+        self._policy_managed_runtime = model_factory is None and model_path is None
         self.target_layer = target_layer.strip() if target_layer is not None else None
         self.settings = ModelExplainerSettings.from_config(cfg)
         self._state_lock = threading.RLock()
@@ -74,12 +82,21 @@ class ModelExplainer:
         self._gradcam_fallbacks = 0
         self._attention_map_attempts = 0
         self._attention_maps_generated = 0
-        factory = model_factory if model_factory is not None else self._default_model_factory
+        factory = model_factory if model_factory is not None else (
+            lambda path: self._default_model_factory(
+                path,
+                cfg=cfg,
+                runtime_factory=runtime_factory,
+            )
+        )
         try:
             self.model = factory(self.model_path)
         except Exception:
             self.logger.exception("Failed to load model: %s", self.model_path)
             raise
+        active_model_path = getattr(self.model, "active_model_path", None)
+        if active_model_path:
+            self.model_path = str(active_model_path)
         self.logger.info("Model loaded for explanation: %s", self.model_path)
 
     def explain_model_decision(
@@ -276,13 +293,18 @@ class ModelExplainer:
                     return
                 self._closed = True
                 model = self.model
+                self.model = None
             closer = getattr(model, "close", None)
+            if not callable(closer):
+                closer = getattr(model, "release", None)
             if not callable(closer):
                 return
             try:
                 closer()
             except Exception:
                 self.logger.exception("Failed to close model explainer backend")
+
+    release = close
 
     def __enter__(self) -> "ModelExplainer":
         self._ensure_open()
@@ -292,14 +314,15 @@ class ModelExplainer:
         self.close()
 
     def _predict_first(self, image: np.ndarray) -> Any:
-        results = self.model.predict(
-            image,
-            conf=self.settings.confidence,
-            iou=self.settings.iou,
-            imgsz=self.settings.image_size,
-            device=self.settings.device,
-            verbose=False,
-        )
+        prediction_kwargs = {
+            "conf": self.settings.confidence,
+            "iou": self.settings.iou,
+            "imgsz": self.settings.image_size,
+            "verbose": False,
+        }
+        if not self._policy_managed_runtime:
+            prediction_kwargs["device"] = self.settings.device
+        results = self.model.predict(image, **prediction_kwargs)
         if isinstance(results, (str, bytes)) or not hasattr(results, "__len__") or len(results) == 0:
             raise RuntimeError("Model prediction returned no result objects")
         return results[0]
@@ -317,21 +340,27 @@ class ModelExplainer:
             raise RuntimeError("ModelExplainer is closed")
 
     @staticmethod
-    def _default_model_factory(model_path: str) -> Any:
-        try:
-            from ultralytics import YOLO
-        except ImportError as exc:
-            raise ImportError("ultralytics is required for model explanations") from exc
-        return YOLO(model_path)
+    def _default_model_factory(
+        model_path: str | None,
+        *,
+        cfg: Any = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ) -> RawInferenceRuntime:
+        return load_raw_inference_runtime(
+            model_path,
+            cfg,
+            runtime_factory=runtime_factory,
+        )
 
 
 def create_model_explainer(
-    model_path: str,
+    model_path: str | None = None,
     logger: Optional[logging.Logger] = None,
     target_layer: Optional[str] = None,
     *,
     cfg: Any = None,
     model_factory: Optional[ModelFactory] = None,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
 ) -> ModelExplainer:
     """Create a configured model explainer."""
     return ModelExplainer(
@@ -340,6 +369,7 @@ def create_model_explainer(
         target_layer,
         cfg=cfg,
         model_factory=model_factory,
+        runtime_factory=runtime_factory,
     )
 
 

@@ -89,3 +89,38 @@ def test_auto_label_worker_emits_cancelled_without_output(
     assert cancelled == ["自动标注已取消"]
     assert errors == []
     assert not (tmp_path / "auto_labels").exists()
+
+
+def test_auto_label_worker_propagates_policy_default_and_closes(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    images = tmp_path / "images"
+    images.mkdir()
+    state = SimpleNamespace(model_path="unset", closed=False)
+
+    class FakeLabeler:
+        def __init__(self, model_path, cfg=None) -> None:
+            state.model_path = model_path
+
+        def run_on_folder(self, *_args, **_kwargs):
+            return {
+                "success": True,
+                "status": "ok",
+                "processed_images": 0,
+                "labels_written": 0,
+                "detections_written": 0,
+                "output_dir": str(tmp_path / "auto_labels"),
+                "manifest_file": str(tmp_path / "auto_labels" / "manifest.json"),
+            }
+
+        def close(self) -> None:
+            state.closed = True
+
+    monkeypatch.setattr(auto_labeler_module, "AutoLabeler", FakeLabeler)
+    worker = _AutoLabelThread(str(images), None)
+
+    worker.run()
+
+    assert state.model_path is None
+    assert state.closed is True

@@ -269,6 +269,7 @@ def test_data_flywheel_records_native_hybrid_sampling_evidence(
     selected = candidates / "selected.jpg"
     selected.write_bytes(b"candidate")
     calls: list[dict[str, object]] = []
+    closed: list[bool] = []
     module = ModuleType("yolov8.data.active_sampler")
 
     class FakeActiveSampler:
@@ -295,6 +296,9 @@ def test_data_flywheel_records_native_hybrid_sampling_evidence(
                     }
                 ],
             }
+
+        def close(self) -> None:
+            closed.append(True)
 
     module.ActiveSampler = FakeActiveSampler
     monkeypatch.setitem(sys.modules, "yolov8.data.active_sampler", module)
@@ -324,6 +328,7 @@ def test_data_flywheel_records_native_hybrid_sampling_evidence(
             "conf_high": 0.6,
         }
     ]
+    assert closed == [True]
     assert report.sampling_status == "partial"
     assert report.sampling_evaluated == 1
     assert report.sampling_failed == 1
@@ -673,6 +678,7 @@ def test_flywheel_stages_commits_and_cleans_nested_duplicate_names(
     right.write_bytes(b"right")
 
     pseudo_module = ModuleType("yolov8.data.pseudo_labeler")
+    pseudo_closed: list[bool] = []
 
     class FakePseudoLabeler:
         def __init__(self, *_args, **_kwargs) -> None:
@@ -694,6 +700,9 @@ def test_flywheel_stages_commits_and_cleans_nested_duplicate_names(
                     "0 0.5 0.5 0.2 0.2\n",
                     encoding="utf-8",
                 )
+
+        def close(self) -> None:
+            pseudo_closed.append(True)
 
     pseudo_module.PseudoLabeler = FakePseudoLabeler
     monkeypatch.setitem(sys.modules, "yolov8.data.pseudo_labeler", pseudo_module)
@@ -735,6 +744,7 @@ def test_flywheel_stages_commits_and_cleans_nested_duplicate_names(
         flywheel._cleanup_staging_dirs()
 
     assert report.pseudo_labeled == 2
+    assert pseudo_closed == [True]
     assert report.passed_validation == 2
     assert (output / "images" / "left" / "same.jpg").read_bytes() == b"left"
     assert (output / "images" / "right" / "same.jpg").read_bytes() == b"right"

@@ -27,6 +27,7 @@ def test_canonical_trainer_uses_unified_training_mainline(monkeypatch):
             return SimpleNamespace(results_dict={"metrics/mAP50(B)": 0.5})
 
     path_helper = SimpleNamespace(
+        project_root=Path.cwd(),
         resolve_model_path=lambda model_path: Path("resolved") / model_path,
         get_model_dir=lambda: Path("weights"),
         get_dataset_config=lambda: Path("fallback_dataset.yaml"),
@@ -80,7 +81,9 @@ def test_canonical_trainer_uses_unified_training_mainline(monkeypatch):
     assert calls["train_kwargs"]["batch"] == 12
     assert calls["train_kwargs"]["lr0"] == 0.02
     assert calls["train_kwargs"]["resume"] is True
-    assert calls["train_kwargs"]["project"] == "runs/legacy-train"
+    assert calls["train_kwargs"]["project"] == str(
+        (Path.cwd() / "runs/legacy-train").resolve()
+    )
     assert calls["train_kwargs"]["name"] == "smoke-run"
     assert starts == [True]
     assert successes == [True]
@@ -99,3 +102,30 @@ def test_trainer_stop_forwards_to_model_stop_hook():
 
     assert trainer._is_stopped is True
     assert stop_calls == ["stop"]
+
+
+def test_trainer_normalizes_relative_project_override_after_parameter_merge(
+    monkeypatch,
+    tmp_path,
+):
+    module = importlib.import_module("yolov8.core.training.yolo_trainer")
+    calls = {}
+    trainer = module.YOLOTrainer(DummyConfig({}))
+    trainer.path_helper = SimpleNamespace(project_root=tmp_path)
+    trainer.model = SimpleNamespace(
+        train=lambda **kwargs: calls.setdefault("train_kwargs", kwargs)
+    )
+    trainer.train_params = {
+        "epochs": 1,
+        "project": str(tmp_path / "configured"),
+    }
+
+    monkeypatch.setattr(module, "record_training_start", lambda: None)
+    monkeypatch.setattr(module, "record_training_success", lambda: None)
+    monkeypatch.setattr(module, "update_training_stats", lambda *args: None)
+
+    trainer.train(project="runs/custom")
+
+    assert calls["train_kwargs"]["project"] == str(
+        (tmp_path / "runs/custom").resolve()
+    )

@@ -10,6 +10,10 @@ from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 
 from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
+from yolov8.utils.system.config_env import (
+    apply_env_overrides,
+    parse_env_override_value,
+)
 
 
 class PathsConfig(BaseModel):
@@ -391,12 +395,25 @@ class BlackboxConfig(BaseModel):
     model_config = {"extra": "allow", "validate_assignment": True}
 
 
+class ApiConfig(BaseModel):
+    """REST API 服务配置。"""
+
+    host: str = Field(default="0.0.0.0", description="API 绑定地址")
+    port: int = Field(default=8000, ge=1, le=65535, description="API 监听端口")
+    reload: bool = Field(default=False, description="是否启用热重载")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
 class WatchdogConfig(BaseModel):
     """系统级看门狗守护配置"""
 
     enabled: bool = Field(default=False, description="是否启用看门狗")
     check_interval_sec: float = Field(default=10.0, description="健康检查间隔秒数")
-    health_url: str = Field(default="http://127.0.0.1:8000/health", description="健康检查URL")
+    health_url: str = Field(
+        default="",
+        description="健康检查 URL；为空时根据 api.host/api.port 动态生成",
+    )
     max_failures: int = Field(default=3, description="最大允许连续失败次数")
     timeout_sec: float = Field(default=5.0, description="请求超时时间秒数")
     restart_command: str = Field(default="", description="自定义重启命令，为空时自动解析拉起")
@@ -444,6 +461,7 @@ class YOLOConfig(BaseModel):
     audit: AuditConfig = Field(default_factory=AuditConfig)
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
     blackbox: BlackboxConfig = Field(default_factory=BlackboxConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
     watchdog: WatchdogConfig = Field(default_factory=WatchdogConfig)
     online_calibration: OnlineCalibrationConfig = Field(default_factory=OnlineCalibrationConfig)
 
@@ -574,50 +592,10 @@ def validate_config(config_dict: dict) -> bool:
 
 
 def _parse_env_override_value(value: str) -> str | bool | int | float:
-    text = value.strip()
-    lowered = text.lower()
-    if lowered in {"true", "false"}:
-        return lowered == "true"
-    if text and text.lstrip("+-").isdigit():
-        return int(text)
-    if any(marker in lowered for marker in (".", "e")):
-        try:
-            return float(text)
-        except ValueError:
-            pass
-    return text
+    """Backward-compatible alias for the shared scalar parser."""
+    return parse_env_override_value(value)
 
 
 def _apply_env_overrides(config: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    应用环境变量覆盖
-
-    环境变量格式: YOLO_<SECTION>_<KEY>
-    例如: YOLO_TRAINING_EPOCHS=100
-
-    Args:
-        config: 原始配置字典
-
-    Returns:
-        应用环境变量后的配置
-    """
-    import os
-
-    for env_key, env_value in os.environ.items():
-        if not env_key.startswith("YOLO_"):
-            continue
-
-        # 解析环境变量
-        parts = env_key[5:].lower().split("_")
-        if len(parts) < 2:
-            continue
-
-        section = parts[0]
-        key = "_".join(parts[1:])
-
-        # 应用覆盖
-        section_config = config.get(section)
-        if isinstance(section_config, dict):
-            section_config[key] = _parse_env_override_value(env_value)
-
-    return config
+    """Backward-compatible alias for the shared override implementation."""
+    return apply_env_overrides(config)

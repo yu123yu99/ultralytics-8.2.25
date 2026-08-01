@@ -11,6 +11,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import pytest
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.slow,
+    pytest.mark.real_training,
+]
+
 # 添加项目根目录
 project_root = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(project_root))

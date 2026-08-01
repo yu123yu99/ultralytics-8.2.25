@@ -22,6 +22,7 @@ import yaml
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.slow,
+    pytest.mark.real_training,
     pytest.mark.skipif(
         os.environ.get("YOLOV8_RUN_REAL_TRAINING_TESTS") != "1",
         reason="set YOLOV8_RUN_REAL_TRAINING_TESTS=1 to run real training acceptance",

@@ -10,8 +10,12 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.deployment_validation_config import (
     load_deployment_preflight_config,
 )
@@ -67,6 +71,8 @@ class DeploymentValidator:
         self,
         logger: Optional[logging.Logger] = None,
         config_manager: Any = None,
+        *,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ):
         """
         初始化验证器
@@ -76,6 +82,7 @@ class DeploymentValidator:
         """
         self.logger = logger or logging.getLogger(__name__)
         self.config_manager = config_manager
+        self._runtime_factory = runtime_factory
 
     @staticmethod
     def _not_ready_result(model_path: Any, message: str) -> DeploymentValidationResult:
@@ -223,10 +230,13 @@ class DeploymentValidator:
             )
 
         # 4. 尝试加载模型
+        model = None
         try:
-            from ultralytics import YOLO
-
-            model = YOLO(str(model_file))
+            model = load_raw_inference_runtime(
+                str(model_file),
+                self.config_manager,
+                runtime_factory=self._runtime_factory,
+            )
             checks.append(
                 ValidationCheck(
                     name="模型可加载性",
@@ -246,7 +256,11 @@ class DeploymentValidator:
             )
         else:
             # 5. 检查模型结构。导出后端不一定公开 PyTorch parameters。
-            parameters = getattr(getattr(model, "model", None), "parameters", None)
+            model_impl = getattr(model, "model", None)
+            parameters = getattr(model_impl, "parameters", None)
+            if not callable(parameters):
+                model_impl = getattr(model_impl, "model", None)
+                parameters = getattr(model_impl, "parameters", None)
             if callable(parameters):
                 try:
                     num_params = sum(parameter.numel() for parameter in parameters())
@@ -268,6 +282,17 @@ class DeploymentValidator:
                             severity="low",
                         )
                     )
+        finally:
+            close = getattr(model, "close", None) or getattr(
+                model,
+                "release",
+                None,
+            )
+            if callable(close):
+                try:
+                    close()
+                except Exception as exc:
+                    self.logger.warning("模型验证运行时释放失败: %s", exc)
 
         normalized_platform = (
             target_platform.strip().lower()

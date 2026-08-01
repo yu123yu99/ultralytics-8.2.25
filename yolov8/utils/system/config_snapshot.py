@@ -31,13 +31,17 @@ except ImportError:
 class ConfigSnapshotManager:
     """配置快照管理器"""
 
-    def __init__(self, snapshots_dir: str = "runs/config_snapshots"):
+    def __init__(self, snapshots_dir: str | Path | None = None):
         """
         初始化快照管理器
 
         Args:
             snapshots_dir: 快照保存目录
         """
+        if snapshots_dir is None:
+            from yolov8.utils.common.path import get_path_helper
+
+            snapshots_dir = get_path_helper().get_output_root(create=False) / "config_snapshots"
         self.snapshots_dir = Path(snapshots_dir)
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
 

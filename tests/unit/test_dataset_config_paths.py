@@ -19,11 +19,33 @@ def _resolve_yaml_path(yaml_file: Path, value: object) -> Path:
 
 def _assert_yolo_dataset_config_is_usable(yaml_file: Path) -> None:
     payload = yaml.safe_load(yaml_file.read_text(encoding="utf-8"))
-    dataset_root = _resolve_yaml_path(yaml_file, payload["path"])
+    raw_root = payload.get("path")
+    dataset_root = (
+        _resolve_yaml_path(yaml_file, raw_root)
+        if raw_root
+        else yaml_file.parent.resolve()
+    )
     assert dataset_root.is_dir()
     assert (dataset_root / str(payload["train"])).is_dir()
     assert (dataset_root / str(payload["val"])).is_dir()
     assert int(payload["nc"]) == len(payload["names"])
+
+
+def test_dataset_config_without_path_uses_yaml_directory(tmp_path: Path) -> None:
+    dataset_root = tmp_path / "dataset"
+    (dataset_root / "images" / "train").mkdir(parents=True)
+    (dataset_root / "images" / "val").mkdir(parents=True)
+    yaml_file = dataset_root / "data.yaml"
+    yaml_file.write_text(
+        "train: images/train\n"
+        "val: images/val\n"
+        "nc: 1\n"
+        "names:\n"
+        "  0: defect\n",
+        encoding="utf-8",
+    )
+
+    _assert_yolo_dataset_config_is_usable(yaml_file)
 
 
 def test_project_config_dataset_yaml_paths_are_generic_or_usable() -> None:
