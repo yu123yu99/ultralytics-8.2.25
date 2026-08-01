@@ -186,6 +186,8 @@ cython_debug/
 *.pth
 *.onnx
 runs/
+/cache/
+/data/versions/
 # Local datasets are machine-specific. Keep dataset definitions in
 # yolov8/config/datasets/ or another tracked config directory instead.
 /datasets/
