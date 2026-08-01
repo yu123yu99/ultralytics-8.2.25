@@ -331,6 +331,7 @@ def test_patch_darknet_no_gpu_project_for_headless_build_removes_opencv(tmp_path
 def test_discover_yolo_nas_runtime_reuses_installed_python_package(tmp_path, monkeypatch):
     runtime_dir = tmp_path / "yolo_nas"
     runtime_dir.mkdir(parents=True)
+    monkeypatch.delenv("YOLONAS_PYTHON", raising=False)
 
     class _Config:
         def get(self, key: str, default=None):
