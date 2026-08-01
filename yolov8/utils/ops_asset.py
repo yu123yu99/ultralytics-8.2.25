@@ -6,6 +6,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from yolov8.utils.ops_feature_hub import (
@@ -165,7 +166,10 @@ def build_ops_asset_lifecycle_snapshot(
 ) -> list[_hub.OpsAssetLifecycleRecord]:
     root = _hub._get_project_root(project_root)
     records = _hub._build_ops_asset_lifecycle_records_core(project_root=root)
-    snapshot_id = f"ops_asset_snapshot_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+    snapshot_id = (
+        "ops_asset_snapshot_"
+        f"{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{uuid4().hex[:12]}"
+    )
     markdown_path = _hub._phase16_summary_path(root, "asset_lifecycle", snapshot_id, "md")
     json_path = _hub._phase16_summary_path(root, "asset_lifecycle", snapshot_id, "json")
     asset_types = sorted({item.asset_type for item in records})
@@ -266,7 +270,10 @@ def compare_ops_asset_lifecycle_snapshots(
                     "after_summary": current_record.summary,
                 }
             )
-    diff_id = f"ops_asset_diff_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+    diff_id = (
+        "ops_asset_diff_"
+        f"{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{uuid4().hex[:12]}"
+    )
     markdown_path = _hub._phase16_summary_path(root, "asset_lifecycle", diff_id, "md")
     json_path = _hub._phase16_summary_path(root, "asset_lifecycle", diff_id, "json")
     summary = f"新增 {len(added_items)} 项，变更 {len(changed_items)} 项，移除 {len(removed_items)} 项。"

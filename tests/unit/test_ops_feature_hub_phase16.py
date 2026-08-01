@@ -1,5 +1,7 @@
+from datetime import datetime
 from pathlib import Path
 
+from yolov8.utils import ops_asset as ops_asset_module
 from yolov8.utils.ops_feature_hub import (
     build_ops_asset_lifecycle_snapshot,
     compare_dataset_augmentation_preset,
@@ -21,6 +23,12 @@ from yolov8.utils.ops_feature_hub import (
     signoff_ops_report_receipt,
     sync_ops_report_receipts,
 )
+
+
+class _FrozenDatetime:
+    @classmethod
+    def now(cls):
+        return datetime(2026, 7, 30, 20, 5, 16, 453367)
 
 
 def test_dataset_augmentation_presets_and_investigations(tmp_path):
@@ -67,7 +75,8 @@ def test_dataset_augmentation_presets_and_investigations(tmp_path):
     assert Path(reviewed.markdown_path).is_file()
 
 
-def test_report_receipts_capacity_followups_and_asset_diff(tmp_path):
+def test_report_receipts_capacity_followups_and_asset_diff(tmp_path, monkeypatch):
+    monkeypatch.setattr(ops_asset_module, "datetime", _FrozenDatetime)
     run_ops_governance_inspection_once(project_root=tmp_path, deliver_to_inbox=False, reason="phase16 receipt")
     receipts = sync_ops_report_receipts(project_root=tmp_path)
     assert receipts

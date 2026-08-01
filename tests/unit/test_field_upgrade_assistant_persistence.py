@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from yolov8.utils import ops_field_upgrade_assistant as module
+
+
+class _FrozenDatetime:
+    @classmethod
+    def now(cls):
+        return datetime(2026, 7, 30, 20, 5, 16, 453367)
 
 
 def _prepare_package(root: Path, name: str = "formal") -> Path:
@@ -31,10 +38,11 @@ def test_latest_field_package_ignores_hidden_staging_directories(tmp_path):
     assert module._resolve_latest_field_delivery_package(tmp_path) == package
 
 
-def test_upgrade_reports_are_unique_and_atomically_published(tmp_path):
+def test_upgrade_reports_are_unique_and_atomically_published(tmp_path, monkeypatch):
     package = _prepare_package(tmp_path)
     current_model = tmp_path / "current.pt"
     current_model.write_bytes(b"current")
+    monkeypatch.setattr(module, "datetime", _FrozenDatetime)
 
     first = module.run_field_upgrade_assistant(
         package,
