@@ -624,36 +624,67 @@ def test_singleton_reuses_live_instance():
     assert second._oom_threshold_gb == pytest.approx(1.0)
 
 
-def test_default_loader_moves_model_to_resolved_device(monkeypatch, tmp_path):
-    service = ModelService(cfg=_config())
+def test_default_loader_forwards_resolved_device_to_runtime(tmp_path):
     model_path = tmp_path / "model.pt"
     model_path.write_bytes(b"fixture")
-    model = _FakeModel()
-    model.moved_to = None
-    model.to = lambda device: setattr(model, "moved_to", device)
-    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda path: model))
+
+    class Runtime:
+        def __init__(self):
+            self.load_calls = []
+            self.close_calls = 0
+
+        def load(self, path, *, device=None):
+            self.load_calls.append((path, device))
+
+        def close(self):
+            self.close_calls += 1
+
+    runtime = Runtime()
+    config = _config()
+    service = ModelService(
+        cfg=config,
+        runtime_factory=lambda runtime_config: (
+            runtime
+            if runtime_config is config
+            else pytest.fail("unexpected runtime config")
+        ),
+    )
 
     loaded = service._do_load(str(model_path))
 
-    assert loaded is model
-    assert model.moved_to == "cpu"
+    assert loaded is runtime
+    assert runtime.load_calls == [(str(model_path), "cpu")]
 
     with pytest.raises(FileNotFoundError):
         service._do_load(str(tmp_path / "missing.pt"))
 
 
-def test_default_loader_releases_partially_loaded_model_when_device_move_fails(monkeypatch, tmp_path):
-    service = ModelService(cfg=_config())
+def test_default_loader_releases_runtime_when_load_fails(tmp_path):
     model_path = tmp_path / "model.pt"
     model_path.write_bytes(b"fixture")
-    model = _FakeModel()
-    model.to = lambda device: (_ for _ in ()).throw(RuntimeError("move failed"))
-    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda path: model))
 
-    with pytest.raises(RuntimeError, match="move failed"):
+    class FailingRuntime:
+        def __init__(self):
+            self.close_calls = 0
+
+        def load(self, _path, *, device=None):
+            raise RuntimeError(f"load failed on {device}")
+
+        def close(self):
+            self.close_calls += 1
+
+        release = close
+
+    runtime = FailingRuntime()
+    service = ModelService(
+        cfg=_config(),
+        runtime_factory=lambda _config: runtime,
+    )
+
+    with pytest.raises(RuntimeError, match="load failed on cpu"):
         service._do_load(str(model_path))
 
-    assert model.close_calls == 1
+    assert runtime.close_calls == 1
 
 
 def test_cuda_helpers_and_auto_device_resolution(monkeypatch):
@@ -703,3 +734,28 @@ def test_release_model_contains_close_errors_and_avoids_duplicate_target():
     ModelService._release_model(model)
 
     assert model.calls == 1
+
+
+def test_release_model_delegates_resource_ownership_to_outer_runtime():
+    class InnerModel:
+        def __init__(self):
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+
+    class Runtime:
+        def __init__(self, inner):
+            self.model = inner
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+
+    inner = InnerModel()
+    runtime = Runtime(inner)
+
+    ModelService._release_model(runtime)
+
+    assert runtime.close_calls == 1
+    assert inner.close_calls == 0

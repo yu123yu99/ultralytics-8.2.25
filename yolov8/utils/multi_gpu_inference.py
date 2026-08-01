@@ -10,6 +10,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.multi_gpu_inference_config import (
     MultiGPUInferenceSettings,
@@ -25,14 +29,6 @@ try:
     TORCH_AVAILABLE = True
 except ImportError:
     TORCH_AVAILABLE = False
-
-try:
-    from ultralytics import YOLO
-
-    YOLO_AVAILABLE = True
-except ImportError:
-    YOLO_AVAILABLE = False
-
 
 def _positive_float(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -57,7 +53,7 @@ class EnhancedMultiGPUInference:
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None = None,
         num_gpus: int | None = None,
         load_balancing: str | None = None,
         logger: logging.Logger | None = None,
@@ -66,10 +62,13 @@ class EnhancedMultiGPUInference:
         *,
         config: Any = None,
         settings: MultiGPUInferenceSettings | None = None,
-        model_factory: Callable[[str], Any] | None = None,
+        model_factory: Callable[[str | None], Any] | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
         self.logger = logger or get_logger(__name__)
         self.settings = settings or load_multi_gpu_inference_settings(config)
+        self._config = config
+        self._requested_model_path = self._validate_model_path(model_path)
         self.model_path = self._validate_model_path(model_path)
         self.load_balancing = canonicalize_load_balancing(
             load_balancing or self.settings.load_balancing
@@ -86,7 +85,8 @@ class EnhancedMultiGPUInference:
             "health_check_interval",
         )
         self._validate_num_gpus(num_gpus)
-        self._model_factory = model_factory or self._default_model_factory
+        self._runtime_factory = runtime_factory
+        self._model_factory = model_factory
 
         self._state_lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -123,9 +123,11 @@ class EnhancedMultiGPUInference:
         )
 
     @staticmethod
-    def _validate_model_path(model_path: Any) -> str:
+    def _validate_model_path(model_path: Any) -> str | None:
+        if model_path is None:
+            return None
         if not isinstance(model_path, str) or not model_path.strip():
-            raise ValueError("model_path must be a non-empty string")
+            raise ValueError("model_path must be a non-empty string or None")
         return model_path.strip()
 
     @staticmethod
@@ -143,10 +145,25 @@ class EnhancedMultiGPUInference:
         return resolved
 
     @staticmethod
-    def _default_model_factory(model_path: str) -> Any:
-        if not YOLO_AVAILABLE:
-            raise ImportError("ultralytics未安装")
-        return YOLO(model_path)
+    def _default_model_factory(
+        model_path: str | None,
+        *,
+        config: Any = None,
+        device: str | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ) -> RawInferenceRuntime:
+        return load_raw_inference_runtime(
+            model_path,
+            config,
+            device=device,
+            runtime_factory=runtime_factory,
+        )
+
+    @staticmethod
+    def _close_model(model: Any) -> None:
+        close = getattr(model, "close", None) or getattr(model, "release", None)
+        if callable(close):
+            close()
 
     def _detect_gpus(self, num_gpus: int | None) -> list[int]:
         if not TORCH_AVAILABLE:
@@ -161,13 +178,37 @@ class EnhancedMultiGPUInference:
 
     def _initialize_workers(self) -> None:
         for gpu_id in self.available_gpus:
+            model = None
             try:
-                model = self._model_factory(self.model_path)
-                moved_model = model.to(f"cuda:{gpu_id}")
-                if moved_model is not None:
-                    model = moved_model
+                device = f"cuda:{gpu_id}"
+                model = (
+                    self._model_factory(self._requested_model_path)
+                    if self._model_factory is not None
+                    else self._default_model_factory(
+                        self._requested_model_path,
+                        config=self._config,
+                        device=device,
+                        runtime_factory=self._runtime_factory,
+                    )
+                )
+                move = getattr(model, "to", None)
+                if callable(move):
+                    moved_model = move(device)
+                    if moved_model is not None:
+                        model = moved_model
+                active_model_path = getattr(model, "active_model_path", None)
+                if self.model_path is None and active_model_path:
+                    self.model_path = str(active_model_path)
                 self.gpu_workers[gpu_id] = GPUWorker(gpu_id=gpu_id, model=model)
             except Exception as exc:
+                try:
+                    self._close_model(model)
+                except Exception:
+                    self.logger.debug(
+                        "释放初始化失败的 GPU %s 模型时出错",
+                        gpu_id,
+                        exc_info=True,
+                    )
                 self.logger.error("初始化GPU %s 失败: %s", gpu_id, exc)
 
     def _start_workers(self) -> None:
@@ -537,6 +578,14 @@ class EnhancedMultiGPUInference:
             worker.status = GPUStatus.OFFLINE
             worker.current_task = None
             if not worker_liveness[worker.gpu_id]:
+                try:
+                    self._close_model(worker.model)
+                except Exception:
+                    self.logger.warning(
+                        "释放 GPU %s 推理模型失败",
+                        worker.gpu_id,
+                        exc_info=True,
+                    )
                 worker.model = None
         self.logger.info("多GPU推理管理器已清理")
 
@@ -550,7 +599,7 @@ class EnhancedMultiGPUInference:
 
 
 def create_multi_gpu_inference(
-    model_path: str,
+    model_path: str | None = None,
     num_gpus: int | None = None,
     load_balancing: str | None = None,
     logger: logging.Logger | None = None,
@@ -559,7 +608,8 @@ def create_multi_gpu_inference(
     *,
     config: Any = None,
     settings: MultiGPUInferenceSettings | None = None,
-    model_factory: Callable[[str], Any] | None = None,
+    model_factory: Callable[[str | None], Any] | None = None,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
 ) -> EnhancedMultiGPUInference:
     return EnhancedMultiGPUInference(
         model_path=model_path,
@@ -571,6 +621,7 @@ def create_multi_gpu_inference(
         config=config,
         settings=settings,
         model_factory=model_factory,
+        runtime_factory=runtime_factory,
     )
 
 
