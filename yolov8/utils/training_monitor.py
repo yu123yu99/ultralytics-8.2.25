@@ -10,7 +10,7 @@
   `create_training_monitor(...)` 这一工厂函数，内部复用新的监控实现。
 """
 
-from typing import Optional
+from typing import Any, Optional
 import logging
 from pathlib import Path
 
@@ -59,10 +59,75 @@ def _ensure_logger(logger: Optional[logging.Logger] = None) -> logging.Logger:
     return fallback_logger
 
 
+class _TrainingMonitorAdapter:
+    """Expose a stable training lifecycle over optional dashboard backends."""
+
+    def __init__(
+        self,
+        backend: Any,
+        logger: logging.Logger,
+    ) -> None:
+        self.backend = backend
+        self.logger = logger
+        self.total_epochs: Optional[int] = None
+        self.current_epoch = 0
+        self.latest_metrics: dict[str, float] = {}
+        self.finished = False
+        self.success: Optional[bool] = None
+
+    def _call_backend(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
+        method = getattr(self.backend, method_name, None)
+        if not callable(method):
+            return None
+        try:
+            return method(*args, **kwargs)
+        except Exception as exc:
+            self.logger.debug(
+                "Training monitor backend %s failed: %s",
+                method_name,
+                exc,
+                exc_info=True,
+            )
+            return None
+
+    def start_training(self, total_epochs: int) -> None:
+        self.total_epochs = int(total_epochs)
+        self.finished = False
+        self.success = None
+        self._call_backend("start_training", self.total_epochs)
+
+    def update_epoch(self, epoch: int, metrics: Optional[dict[str, float]] = None) -> None:
+        self.current_epoch = int(epoch)
+        self.latest_metrics = dict(metrics or {})
+        if callable(getattr(self.backend, "update_epoch", None)):
+            self._call_backend(
+                "update_epoch",
+                self.current_epoch,
+                self.latest_metrics,
+            )
+            return
+        self._call_backend(
+            "update",
+            epoch=self.current_epoch,
+            metrics=self.latest_metrics,
+        )
+
+    def update(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call_backend("update", *args, **kwargs)
+
+    def finish_training(self, success: bool = True) -> None:
+        self.finished = True
+        self.success = bool(success)
+        self._call_backend("finish_training", success=self.success)
+
+    def save_metrics(self) -> Any:
+        return self._call_backend("save_metrics")
+
+
 def create_training_monitor(
     logger: Optional[logging.Logger] = None,
     save_dir: Optional[str] = None,
-) -> _DashboardTrainingMonitor:
+) -> _TrainingMonitorAdapter:
     """
     创建训练监控器实例。
 
@@ -91,7 +156,7 @@ def create_training_monitor(
     else:
         monitor = _DashboardTrainingMonitor(dashboard=None)
         logger.debug("TrainingMonitor: realtime_dashboard 不可用，已启用 no-op 兼容实现")
-    return monitor
+    return _TrainingMonitorAdapter(monitor, logger)
 
 
 __all__ = ["create_training_monitor"]
