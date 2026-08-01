@@ -8,6 +8,7 @@ import re
 import sys
 
 from yolov8.utils.yolo_ecosystem_runtime import EcosystemRuntimeInfo
+from yolov8.utils.yolo_ecosystem_runtime_python import runtime_python_executable
 from yolov8.adapters.yolo_ecosystem_bridge_common import (
     _collect_dataset_images,
     _darknet_entry_command,
@@ -248,7 +249,7 @@ def _write_yolo_nas_runner(
         "    main()",
     ]
     script_path.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
-    return [sys.executable, str(script_path)], variant
+    return [runtime_python_executable(runtime), str(script_path)], variant
 
 def _write_ppyoloe_config_file(
     runtime: EcosystemRuntimeInfo,

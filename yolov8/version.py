@@ -9,9 +9,9 @@ from typing import Optional
 from dataclasses import dataclass
 
 # === 版本号定义 ===
-__version__ = "1.0.0"
-__version_info__ = (1, 0, 0)
-__release_date__ = "2026-02-04"
+__version__ = "1.0.1-rc.1"
+__version_info__ = (1, 0, 1)
+__release_date__ = "2026-07-30"
 __codename__ = "Industrial"
 
 # 完整版本标识

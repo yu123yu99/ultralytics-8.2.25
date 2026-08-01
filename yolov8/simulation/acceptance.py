@@ -1,5 +1,12 @@
 """Public facade for hardware-free acceptance support."""
 
+from yolov8.simulation.backend_degradation_drill import (
+    BackendDegradationDrillCheck,
+    BackendDegradationDrillError,
+    BackendDegradationDrillReport,
+    BackendDegradationDrillRunner,
+    run_backend_degradation_drill,
+)
 from yolov8.simulation.capabilities import CapabilityInspector, ProbeResult, SuitePreflight
 from yolov8.simulation.executor import (
     AcceptanceExecutionResult,
@@ -31,6 +38,10 @@ __all__ = [
     "AcceptanceRunResult",
     "AcceptanceExecutionResult",
     "AcceptanceExecutionSettings",
+    "BackendDegradationDrillCheck",
+    "BackendDegradationDrillError",
+    "BackendDegradationDrillReport",
+    "BackendDegradationDrillRunner",
     "CapabilityInspector",
     "CancellableAcceptanceExecutor",
     "JUnitSummary",
@@ -47,5 +58,6 @@ __all__ = [
     "load_simulation_acceptance_profile",
     "parse_junit_summary",
     "resolve_simulation_profile_location",
+    "run_backend_degradation_drill",
     "terminate_process_tree",
 ]

@@ -4,6 +4,10 @@ from yolov8.simulation.acceptance import (
     AcceptanceExecutionResult,
     AcceptanceExecutionSettings,
     AcceptanceRunResult,
+    BackendDegradationDrillCheck,
+    BackendDegradationDrillError,
+    BackendDegradationDrillReport,
+    BackendDegradationDrillRunner,
     CapabilityInspector,
     CancellableAcceptanceExecutor,
     JUnitSummary,
@@ -13,6 +17,7 @@ from yolov8.simulation.acceptance import (
     SuitePreflight,
     load_simulation_acceptance_profile,
     parse_junit_summary,
+    run_backend_degradation_drill,
     terminate_process_tree,
 )
 
@@ -20,6 +25,10 @@ __all__ = [
     "AcceptanceExecutionResult",
     "AcceptanceExecutionSettings",
     "AcceptanceRunResult",
+    "BackendDegradationDrillCheck",
+    "BackendDegradationDrillError",
+    "BackendDegradationDrillReport",
+    "BackendDegradationDrillRunner",
     "CapabilityInspector",
     "CancellableAcceptanceExecutor",
     "JUnitSummary",
@@ -29,5 +38,6 @@ __all__ = [
     "SuitePreflight",
     "load_simulation_acceptance_profile",
     "parse_junit_summary",
+    "run_backend_degradation_drill",
     "terminate_process_tree",
 ]

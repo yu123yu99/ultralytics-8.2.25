@@ -198,6 +198,11 @@ class DepthModelExporter:
             raise FileNotFoundError(f"ONNX file not found: {onnx_path}")
 
         try:
+            from yolov8.utils.system.onnxruntime_runtime import (
+                prepare_onnxruntime_cuda_dependencies,
+            )
+
+            prepare_onnxruntime_cuda_dependencies()
             import onnxruntime as ort
         except ImportError as exc:
             raise RuntimeError(

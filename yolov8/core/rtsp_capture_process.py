@@ -23,6 +23,7 @@ class RTSPCaptureProcess:
         read_timeout_ms: int,
         capture_options: str,
         buffer_size: int,
+        loop_local_video: bool = False,
         **_unused,
     ) -> None:
         worker = Path(__file__).with_name("rtsp_capture_worker.py").resolve()
@@ -50,6 +51,8 @@ class RTSPCaptureProcess:
             self._command.append("--gpu-decode")
         if static_image:
             self._command.append("--static-image")
+        if loop_local_video:
+            self._command.append("--loop-local-video")
         self._process: subprocess.Popen | None = None
 
     @property

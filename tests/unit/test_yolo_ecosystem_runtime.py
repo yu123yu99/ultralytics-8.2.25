@@ -350,6 +350,46 @@ def test_discover_yolo_nas_runtime_reuses_installed_python_package(tmp_path, mon
     assert info.root_dir == str(runtime_dir.resolve())
     assert info.train_entry == "super_gradients.train_from_recipe"
     assert info.val_entry == "super_gradients.evaluate_checkpoint"
+    assert info.python_executable == ecosystem_runtime_module.sys.executable
+
+
+def test_discover_yolo_nas_runtime_uses_configured_python(tmp_path, monkeypatch):
+    runtime_dir = tmp_path / "yolo_nas"
+    runtime_dir.mkdir(parents=True)
+    python_executable = tmp_path / "yolonas_env" / "python.exe"
+    python_executable.parent.mkdir(parents=True)
+    python_executable.write_bytes(b"python")
+    observed = {}
+
+    class _Config:
+        def get(self, key: str, default=None):
+            values = {
+                "ecosystem_runtime.yolo_nas.root": str(runtime_dir),
+                "ecosystem_runtime.yolo_nas.python_executable": str(python_executable),
+                "ecosystem_runtime.yolo_nas.probe_timeout_sec": 12.0,
+            }
+            return values.get(key, default)
+
+    def fake_probe(executable, module_name, *, timeout_sec):
+        observed.update(
+            executable=executable,
+            module_name=module_name,
+            timeout_sec=timeout_sec,
+        )
+        return True, ""
+
+    monkeypatch.setattr(ecosystem_runtime_module, "probe_python_module", fake_probe)
+    monkeypatch.setattr(ecosystem_runtime_module, "find_spec", lambda _name: None)
+
+    info = discover_ecosystem_runtime("yolo_nas", config=_Config())
+
+    assert info.available is True
+    assert info.python_executable == str(python_executable.resolve())
+    assert observed == {
+        "executable": str(python_executable.resolve()),
+        "module_name": "super_gradients",
+        "timeout_sec": 12.0,
+    }
 
 
 def test_install_ppyoloe_runtime_attempts_python_dependencies(tmp_path, monkeypatch):
@@ -408,6 +448,9 @@ def test_install_ppyoloe_runtime_attempts_python_dependencies(tmp_path, monkeypa
 
 def test_install_yolo_nas_runtime_runs_editable_install_and_persists_config(tmp_path, monkeypatch):
     install_root = tmp_path / "ecosystem_runtimes" / "yolo_nas"
+    python_executable = tmp_path / "yolonas_env" / "python.exe"
+    python_executable.parent.mkdir(parents=True)
+    python_executable.write_bytes(b"python")
     command_log = []
     state = {"super_gradients_ready": False}
 
@@ -427,11 +470,21 @@ def test_install_yolo_nas_runtime_runs_editable_install_and_persists_config(tmp_
             return object()
         return None
 
+    def fake_probe(executable, module_name, *, timeout_sec):
+        assert executable == str(python_executable.resolve())
+        assert module_name == "super_gradients"
+        assert timeout_sec == 12.0
+        return state["super_gradients_ready"], ""
+
     monkeypatch.setattr(ecosystem_runtime_module.shutil, "which", lambda name: "git.exe")
     monkeypatch.setattr(ecosystem_runtime_module, "_run_capture_command", fake_run_capture)
     monkeypatch.setattr(ecosystem_runtime_module, "find_spec", fake_find_spec)
+    monkeypatch.setattr(ecosystem_runtime_module, "probe_python_module", fake_probe)
 
-    saved = {}
+    saved = {
+        "ecosystem_runtime.yolo_nas.python_executable": str(python_executable),
+        "ecosystem_runtime.yolo_nas.probe_timeout_sec": 12.0,
+    }
 
     class _Config:
         def get(self, key: str, default=None):
@@ -456,7 +509,7 @@ def test_install_yolo_nas_runtime_runs_editable_install_and_persists_config(tmp_
     assert saved["_saved"] is True
     assert any(command[:3] == ("git", "clone", "--depth") for command in command_log)
     assert any(
-        command[:4] == (ecosystem_runtime_module.sys.executable, "-m", "pip", "install") and "-e" in command
+        command[:4] == (str(python_executable.resolve()), "-m", "pip", "install") and "-e" in command
         for command in command_log
     )
 

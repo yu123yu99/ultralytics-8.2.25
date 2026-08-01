@@ -20,6 +20,18 @@ _EXPORT_PYTHON_ENV_KEY_MAP = {
 _EXPORT_PYTHON_CONFIG_KEY_MAP = {
     "ppyoloe": "ecosystem_runtime.ppyoloe.export_python",
 }
+_RUNTIME_PYTHON_ENV_KEY_MAP = {
+    "yolo_nas": "YOLONAS_PYTHON",
+}
+_RUNTIME_PYTHON_CONFIG_KEY_MAP = {
+    "yolo_nas": "ecosystem_runtime.yolo_nas.python_executable",
+}
+_RUNTIME_PYTHON_PROBE_TIMEOUT_ENV_KEY_MAP = {
+    "yolo_nas": "YOLONAS_PYTHON_PROBE_TIMEOUT_SEC",
+}
+_RUNTIME_PYTHON_PROBE_TIMEOUT_CONFIG_KEY_MAP = {
+    "yolo_nas": "ecosystem_runtime.yolo_nas.probe_timeout_sec",
+}
 _DISPLAY_NAME_MAP = {
     "yolov3": "YOLOv3/Darknet",
     "yolov4": "YOLOv4/Darknet",
@@ -120,6 +132,10 @@ __all__ = [
     "_PPYOLOE_MODULE_CHECKS",
     "_PPYOLOE_REQUIREMENT_PACKAGES",
     "_REPO_URL_MAP",
+    "_RUNTIME_PYTHON_CONFIG_KEY_MAP",
+    "_RUNTIME_PYTHON_ENV_KEY_MAP",
+    "_RUNTIME_PYTHON_PROBE_TIMEOUT_CONFIG_KEY_MAP",
+    "_RUNTIME_PYTHON_PROBE_TIMEOUT_ENV_KEY_MAP",
     "_SCRIPT_CANDIDATES",
     "_WINDOWS_SDK_INCLUDE_ROOTS_ENV",
     "_YOLONAS_PYTHON_ENTRIES",

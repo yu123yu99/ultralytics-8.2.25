@@ -266,6 +266,7 @@ class RTSPStreamManager:
         self.rtsp_reconnect_probe_enabled = True
         self.rtsp_reconnect_probe_timeout_sec = 0.25
         self.rtsp_reconnect_probe_retry_sec = 0.5
+        self.rtsp_loop_local_video = False
         self._worker_process_factory = RTSPCaptureProcess
 
         cm = self._cfg
@@ -323,6 +324,9 @@ class RTSPStreamManager:
                         )
                     ),
                     0.05,
+                )
+                self.rtsp_loop_local_video = bool(
+                    cm.get("inference.rtsp_loop_local_video", False)
                 )
             except Exception as exc:
                 logger.warning("Invalid RTSP runtime configuration; using defaults: %s", exc)
@@ -383,6 +387,7 @@ class RTSPStreamManager:
         channel_id = info.channel_id
         if info.is_running:
             return False
+        reconnecting_start = bool(info.is_reconnecting)
 
         source_valid, source_error = _validate_local_media_source(info.source)
         if not source_valid:
@@ -431,6 +436,10 @@ class RTSPStreamManager:
                 fps_target=info.fps_target,
                 gpu_decode=info.gpu_decode,
                 static_image=_is_static_image(info.source),
+                loop_local_video=(
+                    self.rtsp_loop_local_video
+                    and _is_local_video(info.source)
+                ),
                 open_timeout_ms=open_timeout,
                 read_timeout_ms=read_timeout,
                 capture_options=options,
@@ -439,7 +448,7 @@ class RTSPStreamManager:
         except Exception as exc:
             with info._lock:
                 info.is_running = False
-                info.is_reconnecting = False
+                info.is_reconnecting = reconnecting_start
                 info.error_msg = f"拉流子进程创建失败: {exc}"
             self._cleanup_stream_resources(info)
             logger.error("[RTSPMgr] 通道 %s 子进程创建失败: %s", channel_id, exc)
@@ -448,7 +457,10 @@ class RTSPStreamManager:
         with info._lock:
             info._process = process
             info.is_running = False
-            info.is_reconnecting = False
+            # Keep the reconnect state observable until process.start() has
+            # completed.  Consumers treat both flags being false as a final
+            # end-of-stream condition, so clearing this early creates a race.
+            info.is_reconnecting = reconnecting_start
             info.retry_in_sec = 0.0
             info.frame_count = 0
             info.last_frame_ts = 0.0
@@ -464,7 +476,7 @@ class RTSPStreamManager:
         except Exception as exc:
             with info._lock:
                 info.is_running = False
-                info.is_reconnecting = False
+                info.is_reconnecting = reconnecting_start
                 info.error_msg = f"拉流子进程启动失败: {exc}"
             self._cleanup_stream_resources(info)
             logger.error("[RTSPMgr] 通道 %s 子进程启动失败: %s", channel_id, exc)
@@ -473,6 +485,9 @@ class RTSPStreamManager:
         process_id = process.pid
         with info._lock:
             info.is_running = True
+            info.is_reconnecting = False
+            info._reconnect_time = 0.0
+            info.retry_in_sec = 0.0
 
         logger.info(
             "[RTSPMgr] 成功拉起子进程通道: %s | pid=%s",
@@ -795,10 +810,19 @@ class RTSPStreamManager:
             with info._lock:
                 if not info.is_reconnecting:
                     return False
-                info.is_reconnecting = False
                 info._reconnect_time = 0.0
                 info.retry_in_sec = 0.0
-            return self._start_stream(info)
+            started = self._start_stream(info)
+            if started:
+                return True
+            with info._lock:
+                if not info.is_reconnecting:
+                    return False
+                attempt = max(info._consecutive_reconnects, 1)
+                wait_sec = self._reconnect_delay(attempt)
+                info._reconnect_time = time.monotonic() + wait_sec
+                info.retry_in_sec = wait_sec
+            return False
         finally:
             info._lifecycle_lock.release()
 

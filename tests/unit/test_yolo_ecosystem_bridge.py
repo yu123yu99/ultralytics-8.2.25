@@ -155,7 +155,7 @@ def _ppyoloe_runtime(tmp_path):
     )
 
 
-def _yolo_nas_runtime(tmp_path):
+def _yolo_nas_runtime(tmp_path, python_executable=""):
     runtime_dir = tmp_path / "yolo_nas"
     runtime_dir.mkdir(parents=True)
     return EcosystemRuntimeInfo(
@@ -164,6 +164,7 @@ def _yolo_nas_runtime(tmp_path):
         root_dir=str(runtime_dir),
         train_entry="super_gradients.train_from_recipe",
         val_entry="super_gradients.evaluate_checkpoint",
+        python_executable=str(python_executable),
         available=True,
     )
 
@@ -413,6 +414,30 @@ def test_run_ecosystem_export_supports_ppyoloe_onnx(tmp_path, monkeypatch):
     assert "_OnnxExportWrapper" in runner_source
     assert "InputSpec([1, 2], 'float32', 'scale_factor')" in runner_source
     assert "InputSpec([1, 2], 'float32', 'im_shape')" not in runner_source
+
+
+def test_run_ecosystem_export_yolo_nas_uses_runtime_python(tmp_path, monkeypatch):
+    python_executable = tmp_path / "yolonas_env" / "python.exe"
+    runtime = _yolo_nas_runtime(tmp_path, python_executable=python_executable)
+    monkeypatch.setattr(
+        bridge_module,
+        "_run_streaming_subprocess",
+        lambda *args, **kwargs: "export ok",
+    )
+
+    result = run_ecosystem_export(
+        runtime,
+        weights="weights/yolo_nas_s_coco.pth",
+        export_format="onnx",
+        imgsz=640,
+        half=False,
+        device="cpu",
+        run_name="yolo_nas_export",
+        project_dir=str(tmp_path / "runs" / "export"),
+    )
+
+    assert result.command[0] == str(python_executable)
+    assert Path(result.command[1]).name == "yolo_nas_s_coco_onnx_export.py"
 
 
 def test_ecosystem_export_bridge_ready_enables_darknet_native_bundle(tmp_path):
@@ -803,7 +828,8 @@ def test_build_ecosystem_train_and_val_commands_for_ppyoloe(tmp_path):
 
 
 def test_build_ecosystem_train_and_val_commands_for_yolo_nas(tmp_path):
-    runtime = _yolo_nas_runtime(tmp_path)
+    python_executable = tmp_path / "yolonas_env" / "python.exe"
+    runtime = _yolo_nas_runtime(tmp_path, python_executable=python_executable)
     data_yaml = _yolox_dataset(tmp_path)
 
     train_command, train_save_dir = build_ecosystem_train_command(
@@ -827,8 +853,8 @@ def test_build_ecosystem_train_and_val_commands_for_yolo_nas(tmp_path):
         run_name="yolo_nas_val",
     )
 
-    assert train_command[0] == bridge_module.sys.executable
-    assert val_command[0] == bridge_module.sys.executable
+    assert train_command[0] == str(python_executable)
+    assert val_command[0] == str(python_executable)
     train_script = Path(train_command[1])
     val_script = Path(val_command[1])
     assert train_script.exists()
@@ -842,6 +868,28 @@ def test_build_ecosystem_train_and_val_commands_for_yolo_nas(tmp_path):
     assert "training_params['metric_to_watch'] = 'mAP@0.50:0.95'" in train_text
     assert "yolo_nas_train" in train_save_dir
     assert "yolo_nas_val" in val_save_dir
+
+
+def test_yolo_nas_predict_runner_uses_runtime_python(tmp_path):
+    python_executable = tmp_path / "yolonas_env" / "python.exe"
+    runtime = _yolo_nas_runtime(tmp_path, python_executable=python_executable)
+    image_path = tmp_path / "frame.jpg"
+    Image.new("RGB", (24, 24), color=(255, 255, 255)).save(image_path)
+
+    command, output_json = predict_module._write_yolo_nas_predict_runner(
+        runtime=runtime,
+        weights="weights/yolo_nas_s_coco.pth",
+        image_path=str(image_path),
+        conf=0.25,
+        iou=0.45,
+        device="cpu",
+        project_dir=str(tmp_path / "runs" / "predict"),
+        run_name="yolo_nas_predict",
+    )
+
+    assert command[0] == str(python_executable)
+    assert Path(command[1]).name == "frame_yolo_nas_predict.py"
+    assert Path(output_json).name == "frame.predictions.json"
 
 
 def test_run_ecosystem_validation_parses_yolor_metrics(tmp_path, monkeypatch):

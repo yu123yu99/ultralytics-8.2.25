@@ -190,3 +190,73 @@ def test_explicit_stop_wins_over_stale_reconnect_attempt(monkeypatch) -> None:
     info.is_reconnecting = False
     assert manager._start_reconnecting_stream(info) is False
     assert started == []
+
+
+def test_reconnect_state_remains_visible_until_new_process_is_running(
+    monkeypatch,
+) -> None:
+    manager = RTSPStreamManager(namespace="reconnect-state-transition")
+    info = manager.add_stream("camera", "rtsp://127.0.0.1:8554/live")
+    observed = []
+
+    def complete_start(stream) -> bool:
+        observed.append((stream.is_running, stream.is_reconnecting))
+        with stream._lock:
+            stream.is_running = True
+            stream.is_reconnecting = False
+        return True
+
+    monkeypatch.setattr(manager, "_start_stream", complete_start)
+    info.is_reconnecting = True
+
+    assert manager._start_reconnecting_stream(info) is True
+    assert observed == [(False, True)]
+    assert info.is_running is True
+    assert info.is_reconnecting is False
+
+
+def test_real_reconnect_start_has_no_false_false_status_gap(monkeypatch) -> None:
+    manager = RTSPStreamManager(namespace="reconnect-process-transition")
+    info = manager.add_stream("camera", "0")
+    observed = []
+
+    def fake_shared_memory(*, name, create=False, size=0):
+        del name
+        if not create:
+            raise FileNotFoundError
+        return _FakeSharedMemory(size)
+
+    def process_factory(**kwargs):
+        return _StartupRaceProcess(
+            on_start=lambda: observed.append(
+                (info.is_running, info.is_reconnecting)
+            ),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(shared_memory, "SharedMemory", fake_shared_memory)
+    monkeypatch.setattr(manager, "_worker_process_factory", process_factory)
+    monkeypatch.setattr(manager, "_ensure_monitor_running", lambda: None)
+    info.is_reconnecting = True
+
+    assert manager._start_reconnecting_stream(info) is True
+    assert observed == [(False, True)]
+    assert info.is_running is True
+    assert info.is_reconnecting is False
+    manager.stop_stream("camera")
+
+
+def test_failed_reconnect_start_is_rescheduled(monkeypatch) -> None:
+    manager = RTSPStreamManager(namespace="reconnect-retry")
+    manager.backoff_base_sec = 0.1
+    manager.backoff_max_sec = 0.1
+    manager.reconnect_jitter_ratio = 0.0
+    info = manager.add_stream("camera", "rtsp://127.0.0.1:8554/live")
+    info.is_reconnecting = True
+    info._consecutive_reconnects = 1
+    monkeypatch.setattr(manager, "_start_stream", lambda _stream: False)
+
+    assert manager._start_reconnecting_stream(info) is False
+    assert info.is_reconnecting is True
+    assert info.retry_in_sec == 0.1
+    assert info._reconnect_time > 0.0

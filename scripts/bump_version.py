@@ -70,23 +70,52 @@ def bump_version(bump_type: str, prerelease: Optional[str] = None) -> str:
 
 def update_version_file(new_version: str):
     """更新 version.py"""
+    match = re.fullmatch(
+        r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+        r"(?:-([a-zA-Z0-9.-]+))?",
+        new_version,
+    )
+    if not match:
+        raise ValueError(f"无效的版本号格式: {new_version}")
+
     content = VERSION_FILE.read_text(encoding="utf-8")
-    
+
     # 更新 __version__
-    content = re.sub(
+    content, version_count = re.subn(
         r'(__version__\s*=\s*["\'])[^"\']+(["\'])',
         rf'\g<1>{new_version}\g<2>',
-        content
+        content,
     )
-    
+
+    # 更新 __version_info__
+    version_info = tuple(int(match.group(index)) for index in range(1, 4))
+    content, version_info_count = re.subn(
+        r"(__version_info__\s*=\s*)\([^)]*\)",
+        rf"\g<1>{version_info}",
+        content,
+    )
+
     # 更新 __release_date__
     today = datetime.now().strftime("%Y-%m-%d")
-    content = re.sub(
+    content, release_date_count = re.subn(
         r'(__release_date__\s*=\s*["\'])[^"\']+(["\'])',
         rf'\g<1>{today}\g<2>',
-        content
+        content,
     )
-    
+
+    updated_fields = {
+        "__version__": version_count,
+        "__version_info__": version_info_count,
+        "__release_date__": release_date_count,
+    }
+    invalid_fields = [
+        name for name, replacement_count in updated_fields.items()
+        if replacement_count != 1
+    ]
+    if invalid_fields:
+        joined = ", ".join(invalid_fields)
+        raise ValueError(f"版本文件字段缺失或重复: {joined}")
+
     VERSION_FILE.write_text(content, encoding="utf-8")
     print(f"✓ 已更新 {VERSION_FILE.relative_to(PROJECT_ROOT)}")
 

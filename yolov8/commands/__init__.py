@@ -5,6 +5,14 @@ from __future__ import annotations
 from importlib import import_module
 
 _COMMAND_EXPORTS = {
+    "BackendDrillCommand": (
+        "yolov8.commands.backend_drill",
+        "BackendDrillCommand",
+    ),
+    "BenchmarkBackendsCommand": (
+        "yolov8.commands.benchmark_backends",
+        "BenchmarkBackendsCommand",
+    ),
     "BaseCommand": ("yolov8.commands.base", "BaseCommand"),
     "TrainCommand": ("yolov8.commands.train", "TrainCommand"),
     "PredictCommand": ("yolov8.commands.predict", "PredictCommand"),

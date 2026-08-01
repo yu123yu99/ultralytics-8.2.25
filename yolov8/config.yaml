@@ -315,6 +315,24 @@ optimization:
           onnx: onnxruntime
           openvino: openvino
           tensorrt: tensorrt
+  backend_acceptance:
+    reference_backend: pytorch
+    maximum_images: 200
+    image_selection_strategy: evenly_spaced
+    rectangular_inference: false
+    parity_confidence_margin: 0.02
+    strict_class_counts: true
+    minimum_match_ratio: 1.0
+    minimum_box_iou: 0.8
+    maximum_confidence_delta: 0.15
+    measure_gpu_memory: true
+    isolate_model_cache: true
+    clear_cuda_cache_between_backends: true
+    devices:
+      pytorch: cuda:0
+      onnx: cuda:0
+      openvino: cpu
+      tensorrt: cuda:0
   fp16_export_device: 0
   fp16: true
   quantization: fp16
@@ -1140,9 +1158,169 @@ inference:
   rtsp_reconnect_probe_enabled: true
   rtsp_reconnect_probe_timeout_sec: 0.25
   rtsp_reconnect_probe_retry_sec: 0.5
+  rtsp_loop_local_video: false
   model_cache_enabled: true
   model_cache_max_entries: 2
   clear_cuda_cache_on_release: true
+  backend_policy:
+    enabled: true
+    health_check_on_startup: true
+    enable_emergency_fallback: true
+    allow_experimental_automatic: false
+    real_drill:
+      image: data/samples/bus.jpg
+      emergency_backend: openvino
+      recovery_initial_delay_sec: 1.0
+      recovery_retry_interval_sec: 1.0
+      recovery_max_retry_interval_sec: 2.0
+      recovery_backoff_multiplier: 2.0
+      recovery_timeout_sec: 30.0
+      poll_interval_sec: 0.05
+      soak:
+        rounds: 3
+        warmup_requests: 2
+        requests_per_phase: 6
+        worker_count: 1
+        request_interval_sec: 0.02
+        phase_timeout_sec: 30.0
+        worker_join_timeout_sec: 10.0
+        maximum_request_failure_ratio: 0.0
+        maximum_p95_latency_ms: 2000.0
+        maximum_transition_latency_ms: 15000.0
+        minimum_detection_match_ratio: 1.0
+        maximum_rss_growth_mb: 384.0
+        maximum_gpu_memory_growth_mb: 256.0
+        gpu_device_index: 0
+        require_gpu_telemetry: true
+        gpu_telemetry_providers:
+          - torch
+          - paddle
+      video_soak:
+        source: data/samples/bus.mp4
+        rounds: 2
+        baseline_frames: 5
+        frames_per_phase: 5
+        startup_timeout_sec: 60.0
+        phase_timeout_sec: 30.0
+        stop_timeout_sec: 30.0
+        poll_interval_sec: 0.02
+        maximum_frame_gap_ms: 15000.0
+        maximum_source_frame_gap: 120
+        maximum_transition_latency_ms: 15000.0
+        maximum_rss_growth_mb: 384.0
+        maximum_gpu_memory_growth_mb: 256.0
+        maximum_handle_growth: 64
+        maximum_thread_growth: 16
+        maximum_steady_state_rss_growth_mb: 96.0
+        maximum_steady_state_gpu_memory_growth_mb: 64.0
+        maximum_steady_state_handle_growth: 8
+        maximum_steady_state_thread_growth: 4
+        gpu_device_index: 0
+        require_gpu_telemetry: true
+        gpu_telemetry_providers:
+          - torch
+          - paddle
+        loop_source: true
+        runtime_integrations_enabled: false
+      rtsp_soak:
+        source_image: data/samples/bus.jpg
+        work_root: tests/pytest_tmp
+        mediamtx_bin: ""
+        ffmpeg_bin: ""
+        bind_host: 127.0.0.1
+        port: 0
+        path_prefix: codex_backend_failover
+        rounds: 1
+        fixture_width: 320
+        fixture_height: 240
+        fixture_fps: 8.0
+        fixture_frame_count: 120
+        keyframe_interval: 8
+        server_ready_timeout_sec: 10.0
+        publisher_ready_sec: 0.5
+        publisher_ready_timeout_sec: 10.0
+        publisher_probe_timeout_sec: 0.5
+        publisher_probe_interval_sec: 0.1
+        process_stop_timeout_sec: 5.0
+        outage_duration_sec: 3.0
+        maximum_disconnect_detection_ms: 5000.0
+        maximum_reconnect_latency_ms: 15000.0
+        rtsp_open_timeout_ms: 2000
+        rtsp_read_timeout_ms: 2000
+        rtsp_buffer_size: 2
+        rtsp_backoff_base_sec: 0.25
+        rtsp_backoff_max_sec: 1.0
+        rtsp_reconnect_exp_base: 2.0
+        rtsp_reconnect_jitter_ratio: 0.0
+        rtsp_reconnect_check_interval_sec: 0.1
+        rtsp_disconnect_timeout_sec: 1.0
+        rtsp_process_stop_timeout_sec: 1.0
+        rtsp_startup_timeout_sec: 25.0
+        rtsp_reconnect_startup_timeout_sec: 25.0
+        rtsp_reconnect_probe_timeout_sec: 0.25
+        rtsp_reconnect_probe_retry_sec: 0.25
+      multistream_rtsp_soak:
+        stream_count: 4
+        target_stream_index: 0
+        outage_cycles: 3
+        baseline_results_per_stream: 3
+        degraded_results_per_stream: 3
+        post_reconnect_results_per_stream: 3
+        recovered_results_per_stream: 3
+        minimum_unaffected_results_during_outage: 3
+        stability_window_sec: 5.0
+        stability_timeout_sec: 60.0
+        maximum_stable_frame_age_sec: 1.0
+        phase_timeout_sec: 60.0
+        poll_interval_sec: 0.02
+        maximum_unaffected_result_gap_ms: 5000.0
+        maximum_batch_latency_ms: 15000.0
+
+    recovery:
+      enabled: true
+      initial_delay_sec: 30.0
+      retry_interval_sec: 60.0
+      max_retry_interval_sec: 300.0
+      backoff_multiplier: 2.0
+    observability:
+      enabled: true
+      notifications_enabled: true
+      degraded_alert_after_sec: 120.0
+      alert_cooldown_sec: 900.0
+      recovery_failure_threshold: 3
+      emit_recovery_notification: true
+      shutdown_timeout_sec: 1.0
+    candidates:
+      - backend: pytorch
+        artifact: yolov8/weights/yolov8n.pt
+        device: cuda:0
+        admission: production
+        acceptance: passed
+        enabled: true
+      - backend: onnx
+        artifact: yolov8/weights/yolov8n.onnx
+        device: cuda:0
+        admission: production
+        acceptance: passed
+        enabled: true
+      - backend: pytorch
+        artifact: yolov8/weights/yolov8n.pt
+        device: cpu
+        admission: production
+        acceptance: passed
+        enabled: true
+      - backend: openvino
+        artifact: assets/yolov8n_openvino_model
+        device: cpu
+        admission: emergency
+        acceptance: passed
+        enabled: true
+      - backend: tensorrt
+        artifact: yolov8/yolov8n_fp16_d4b2f538.engine
+        device: cuda:0
+        admission: experimental
+        acceptance: failed
+        enabled: false
   rtsp_open_timeout_ms: 5000
   rtsp_read_timeout_ms: 5000
   rtsp_capture_options: rtsp_transport;tcp

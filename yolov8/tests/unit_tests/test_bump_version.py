@@ -100,6 +100,7 @@ class TestFileUpdates(unittest.TestCase):
         """测试更新version.py"""
         mock_read.return_value = """
 __version__ = "1.0.0"
+__version_info__ = (1, 0, 0)
 __release_date__ = "2026-01-01"
 """
 
@@ -111,8 +112,33 @@ __release_date__ = "2026-01-01"
 
         # 验证版本号被更新
         self.assertIn('__version__ = "1.0.1"', written_content)
+        self.assertIn("__version_info__ = (1, 0, 1)", written_content)
         # 验证日期被更新
         self.assertIn("__release_date__", written_content)
+
+    @patch("pathlib.Path.write_text")
+    @patch("pathlib.Path.read_text")
+    def test_update_version_file_with_prerelease(self, mock_read, mock_write):
+        """预发布版本应保留字符串标识并同步三段版本元组。"""
+        mock_read.return_value = """
+__version__ = "1.0.0"
+__version_info__ = (1, 0, 0)
+__release_date__ = "2026-01-01"
+"""
+
+        bump_version.update_version_file("1.0.1-rc.1")
+
+        written_content = mock_write.call_args[0][0]
+        self.assertIn('__version__ = "1.0.1-rc.1"', written_content)
+        self.assertIn("__version_info__ = (1, 0, 1)", written_content)
+
+    @patch("pathlib.Path.write_text")
+    def test_update_version_file_rejects_invalid_version(self, mock_write):
+        """无效版本不得写入版本文件。"""
+        with self.assertRaises(ValueError):
+            bump_version.update_version_file("1.0")
+
+        mock_write.assert_not_called()
 
     @patch("pathlib.Path.write_text")
     @patch("pathlib.Path.read_text")

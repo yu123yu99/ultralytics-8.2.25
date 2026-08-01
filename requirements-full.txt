@@ -35,7 +35,10 @@ clip @ git+https://github.com/ultralytics/CLIP.git@a57ec09a1668b6a5905ff323d7347
 # ==================== 模型优化和部署 ====================
 # ONNX导出
 onnx==1.15.0
-onnxruntime>=1.15.0
+# Windows CUDA 11.8 / cuDNN 8：CPU 与 GPU 包不能同时安装，
+# 两者会写入同一个 onnxruntime Python 模块目录。
+onnxruntime-gpu==1.18.0; platform_system == "Windows"
+onnxruntime>=1.15.0; platform_system != "Windows"
 onnxsim>=0.4.0
 
 # TensorRT (需要 NVIDIA GPU；CUDA 11.x 环境)

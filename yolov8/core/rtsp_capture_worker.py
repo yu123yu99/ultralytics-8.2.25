@@ -111,7 +111,15 @@ def run_capture_worker(args: argparse.Namespace) -> int:
         while True:
             readable, frame = capture.read()
             if not readable or frame is None:
-                return 0 if frame_id else 4
+                if (
+                    args.loop_local_video
+                    and frame_id > 0
+                    and _is_local_video(args.source)
+                ):
+                    capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    readable, frame = capture.read()
+                if not readable or frame is None:
+                    return 0 if frame_id else 4
             if SHM_HEADER_SIZE + frame.nbytes > len(shm.buf):
                 return 5
             frame_id += 1
@@ -144,6 +152,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fps-target", type=float, required=True)
     parser.add_argument("--gpu-decode", action="store_true")
     parser.add_argument("--static-image", action="store_true")
+    parser.add_argument("--loop-local-video", action="store_true")
     parser.add_argument("--open-timeout-ms", type=int, required=True)
     parser.add_argument("--read-timeout-ms", type=int, required=True)
     parser.add_argument("--capture-options", default="")

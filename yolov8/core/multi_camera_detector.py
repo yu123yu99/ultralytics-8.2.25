@@ -48,7 +48,7 @@ class MultiCameraDetector:
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None,
         camera_sources: Sequence[str],
         conf_threshold: float | None = None,
         iou_threshold: float | None = None,
@@ -65,8 +65,12 @@ class MultiCameraDetector:
         self.config = get_config_manager() if config_manager is None else config_manager
         self.settings = settings or MultiCameraSettings.from_config(self.config)
 
-        normalized_model_path = str(model_path).strip()
-        if not normalized_model_path:
+        normalized_model_path = (
+            str(model_path).strip()
+            if model_path is not None
+            else None
+        )
+        if model_path is not None and not normalized_model_path:
             raise ValueError("model_path must not be empty")
         if isinstance(camera_sources, (str, bytes)) or not isinstance(
             camera_sources, Sequence
@@ -90,7 +94,7 @@ class MultiCameraDetector:
         if len(set(normalized_sources)) != len(normalized_sources):
             raise ValueError("camera sources must be unique")
 
-        self.model_path = normalized_model_path
+        self.model_path: str | None = normalized_model_path
         self.camera_sources = normalized_sources
         self.conf_threshold = _probability(
             self.settings.conf_threshold if conf_threshold is None else conf_threshold,
@@ -159,6 +163,10 @@ class MultiCameraDetector:
                     raise TypeError("inference_engine must provide load_model()")
                 loader(self.model_path)
             self.model = getattr(self.engine, "model", None)
+            self.model_path = (
+                getattr(self.engine, "active_model_path", None)
+                or self.model_path
+            )
             return
 
         candidate = None
@@ -172,6 +180,10 @@ class MultiCameraDetector:
                 raise TypeError("InferenceEngine must provide predict_raw()")
             self.engine = candidate
             self.model = candidate.model
+            self.model_path = (
+                getattr(candidate, "active_model_path", None)
+                or self.model_path
+            )
             return
         except Exception as engine_error:
             if candidate is not None:
@@ -185,18 +197,12 @@ class MultiCameraDetector:
                             exc_info=True,
                         )
             self.logger.warning(
-                "InferenceEngine initialization failed; falling back to YOLO: %s",
+                "InferenceEngine initialization failed: %s",
                 engine_error,
             )
-
-        from ultralytics import YOLO
-
-        self.model = YOLO(self.model_path)
-        if not callable(getattr(self.model, "predict", None)):
-            raise TypeError("YOLO model must provide predict()")
-        self.engine = None
-        self._owns_engine = False
-        self._owns_model = True
+            raise RuntimeError(
+                "multi-camera inference engine initialization failed"
+            ) from engine_error
 
     def set_detection_callback(
         self,
@@ -205,6 +211,37 @@ class MultiCameraDetector:
         if callback is not None and not callable(callback):
             raise TypeError("detection callback must be callable or null")
         self.detection_callback = callback
+
+    @property
+    def backend_status(self) -> dict[str, Any]:
+        """Return a stable snapshot of the shared inference backend."""
+
+        from yolov8.core.inference.backend_runtime_status import (
+            build_backend_runtime_status,
+        )
+
+        runtime = self.engine if self.engine is not None else self.model
+        return build_backend_runtime_status(runtime)
+
+    def reload_backend_policy(self) -> dict[str, Any]:
+        """Re-evaluate backend policy without racing an active batch inference."""
+
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("multi-camera detector is closed")
+        loader = getattr(self.engine, "load_model", None)
+        if not callable(loader):
+            raise RuntimeError(
+                "multi-camera inference engine does not support backend policy reload"
+            )
+        with self._inference_lock:
+            loader()
+            self.model = getattr(self.engine, "model", None)
+            self.model_path = (
+                getattr(self.engine, "active_model_path", None)
+                or self.model_path
+            )
+        return self.backend_status
 
     def _finish_startup(self) -> None:
         with self._state_lock:
@@ -463,6 +500,7 @@ class MultiCameraDetector:
                 "result": result,
                 "timestamp": time.monotonic(),
                 "frame_count": frame_count,
+                "stream_session_id": stream.stream_session_id,
                 "num_detections": count,
             }
 
@@ -568,7 +606,7 @@ class MultiCameraDetector:
 
 
 def create_multi_camera_detector(
-    model_path: str,
+    model_path: str | None,
     camera_sources: Sequence[str],
     conf_threshold: float | None = None,
     iou_threshold: float | None = None,
