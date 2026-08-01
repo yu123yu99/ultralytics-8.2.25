@@ -90,20 +90,3 @@ def pytest_configure(config):
             click.testing.BytesIOCopy.close = lambda self: None
     except Exception:
         pass
-
-    if sys.platform != "win32":
-        return
-
-    try:
-        import pytestqt.plugin as pytestqt_plugin
-        from pytestqt.qt_compat import qt_api
-    except Exception:
-        return
-
-    def _safe_process_events():
-        app = qt_api.QtWidgets.QApplication.instance()
-        if app is None:
-            return
-        qt_api.QtCore.QCoreApplication.sendPostedEvents(None, 0)
-
-    pytestqt_plugin._process_events = _safe_process_events
