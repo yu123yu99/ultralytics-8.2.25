@@ -9,15 +9,16 @@ import logging
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import torch
 
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ def model_cache_key(
 
 
 class ModelManager:
-    """Singleton LRU cache for heavyweight YOLO model objects."""
+    """Singleton LRU cache for heavyweight inference runtimes."""
 
     _instance: ModelManager | None = None
     _instance_lock = threading.Lock()
@@ -127,6 +128,9 @@ class ModelManager:
                 return
             self._pool: OrderedDict[ModelKey, Any] = OrderedDict()
             self._max_models = _configured_cache_limit()
+            self._runtime_factory: Callable[..., RawInferenceRuntime] = (
+                RawInferenceRuntime
+            )
             self._initialized = True
 
     def get_model(
@@ -135,9 +139,6 @@ class ModelManager:
         device: str | int | torch.device = "auto",
     ) -> Any:
         """Return a cached model for the normalized model/device pair."""
-        if YOLO is None:
-            raise ImportError("Ultralytics package not found.")
-
         source, _identity = _normalize_model_reference(model_path)
         key = model_cache_key(source, device)
         normalized_device = key[1]
@@ -159,44 +160,35 @@ class ModelManager:
                 normalized_device,
             )
             try:
-                model = YOLO(source)
+                model = load_raw_inference_runtime(
+                    source,
+                    device=(
+                        None if normalized_device == "auto" else normalized_device
+                    ),
+                    runtime_factory=self._runtime_factory,
+                )
             except Exception:
                 logger.exception(
-                    "[ModelManager] model construction failed: %s",
+                    "[ModelManager] model runtime load failed: %s",
                     source,
                 )
                 raise
 
-            accelerator_move = normalized_device not in {"auto", "cpu"}
-            if normalized_device == "cpu":
-                try:
-                    model.to(normalized_device)
-                except Exception:
-                    logger.exception(
-                        "[ModelManager] model device transfer failed: %s -> %s",
-                        source,
-                        normalized_device,
-                    )
-                    raise
-
             if len(self._pool) >= self._max_models:
                 self._evict_oldest_locked()
-
-            if accelerator_move:
-                try:
-                    model.to(normalized_device)
-                except Exception:
-                    logger.exception(
-                        "[ModelManager] model device transfer failed: %s -> %s",
-                        source,
-                        normalized_device,
-                    )
-                    self._clear_vram()
-                    raise
 
             self._pool[key] = model
             self._pool.move_to_end(key)
             return model
+
+    @staticmethod
+    def _close_model(model: Any) -> None:
+        close = getattr(model, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                logger.exception("[ModelManager] failed to close model runtime")
 
     def _evict_oldest_locked(self) -> None:
         old_key, old_model = self._pool.popitem(last=False)
@@ -205,6 +197,9 @@ class ModelManager:
             old_key[0],
             old_key[1],
         )
+        # Cache eviction only relinquishes the manager's reference.  Consumers
+        # such as video detectors retain the returned runtime and must not be
+        # invalidated merely because another model filled the cache.
         del old_model
         self._clear_vram()
 
@@ -212,7 +207,10 @@ class ModelManager:
         """Release all managed model references and reclaim accelerator caches."""
         with self._pool_lock:
             logger.info("[ModelManager] clearing shared model cache")
+            models = list(self._pool.values())
             self._pool.clear()
+            for model in models:
+                self._close_model(model)
             self._clear_vram()
 
     def _clear_vram(self) -> None:
