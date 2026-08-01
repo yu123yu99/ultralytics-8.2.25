@@ -84,6 +84,22 @@ def test_main_api_dispatches_to_start_server(monkeypatch):
     assert calls["api"] is cfg
 
 
+def test_main_initializes_utf8_standard_streams(monkeypatch):
+    cfg = DummyConfig({"app.mode": "api"})
+    calls = {}
+    module = _load_main_module(monkeypatch, cfg, calls)
+    monkeypatch.setattr(
+        module,
+        "configure_utf8_standard_streams",
+        lambda: calls.setdefault("stdio", True),
+    )
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+
+    module.main()
+
+    assert calls["stdio"] is True
+
+
 @pytest.mark.parametrize(
     ("argv", "expected_text"),
     [
