@@ -12,6 +12,10 @@ from typing import Any
 
 import numpy as np
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.confusion_diagnoser_config import load_confusion_diagnoser_settings
 from yolov8.utils.confusion_diagnoser_metrics import (
     DetectionSet,
@@ -21,7 +25,7 @@ from yolov8.utils.confusion_diagnoser_metrics import (
 )
 
 
-ModelLoader = Callable[[str], Any]
+ModelLoader = Callable[[str | None], Any]
 
 
 class ConfusionDiagnoser:
@@ -29,20 +33,32 @@ class ConfusionDiagnoser:
 
     def __init__(
         self,
-        model_fp32_path: str,
+        model_fp32_path: str | None = None,
         model_int8_path: str | None = None,
         *,
         cfg: Any = None,
         model_loader: ModelLoader | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
         self._settings = load_confusion_diagnoser_settings(cfg)
-        self._model_loader = model_loader if model_loader is not None else self._load_yolo_model
-        fp32_path = self._validate_model_path(model_fp32_path, "model_fp32_path")
+        self._model_loader = model_loader if model_loader is not None else (
+            lambda path: self._load_yolo_model(
+                path,
+                cfg=cfg,
+                runtime_factory=runtime_factory,
+            )
+        )
+        fp32_path = (
+            self._validate_model_path(model_fp32_path, "model_fp32_path")
+            if model_fp32_path is not None
+            else None
+        )
         int8_path = (
             self._validate_model_path(model_int8_path, "model_int8_path")
             if model_int8_path is not None
             else None
         )
+        self._policy_managed_base = model_loader is None and fp32_path is None
         self._lock = threading.RLock()
         self._inference_lock = threading.Lock()
         self._closed = False
@@ -76,10 +92,17 @@ class ConfusionDiagnoser:
             raise
 
     @staticmethod
-    def _load_yolo_model(path: str) -> Any:
-        from ultralytics import YOLO
-
-        return YOLO(path)
+    def _load_yolo_model(
+        path: str | None,
+        *,
+        cfg: Any = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ) -> RawInferenceRuntime:
+        return load_raw_inference_runtime(
+            path,
+            cfg,
+            runtime_factory=runtime_factory,
+        )
 
     @staticmethod
     def _validate_model_path(value: Any, name: str) -> str:
@@ -91,7 +114,7 @@ class ConfusionDiagnoser:
 
     @staticmethod
     def _close_model(model: Any) -> None:
-        close = getattr(model, "close", None)
+        close = getattr(model, "close", None) or getattr(model, "release", None)
         if callable(close):
             close()
 
@@ -110,13 +133,14 @@ class ConfusionDiagnoser:
             raise ValueError("inference source path must not be empty")
 
     def _predict(self, model: Any, source: Any) -> Any:
-        results = model(
-            source,
-            verbose=False,
-            conf=self._settings.confidence_threshold,
-            device=self._settings.device,
-            imgsz=self._settings.imgsz,
-        )
+        prediction_kwargs = {
+            "verbose": False,
+            "conf": self._settings.confidence_threshold,
+            "imgsz": self._settings.imgsz,
+        }
+        if not (self._policy_managed_base and model is self.model_fp32):
+            prediction_kwargs["device"] = self._settings.device
+        results = model(source, **prediction_kwargs)
         if isinstance(results, (str, bytes)) or not hasattr(results, "__len__"):
             raise TypeError("model inference must return a result sequence")
         if len(results) != 1:

@@ -428,7 +428,7 @@ def test_statistics_are_defensive_copies() -> None:
     assert len(diagnoser.get_statistics()["history"]) == 1
 
 
-def test_remaining_config_and_tensor_conversion_contracts(monkeypatch) -> None:
+def test_remaining_config_and_tensor_conversion_contracts() -> None:
     for key, value in (
         ("confusion_diagnoser.match_iou_threshold", True),
         ("confusion_diagnoser.match_iou_threshold", object()),
@@ -467,9 +467,68 @@ def test_remaining_config_and_tensor_conversion_contracts(monkeypatch) -> None:
     with pytest.raises(ValueError, match="shape"):
         coerce_detection_set({"boxes": [0, 0, 1], "classes": 0})
 
-    fake = object()
-    monkeypatch.setattr("ultralytics.YOLO", lambda path: (fake, path))
-    assert ConfusionDiagnoser._load_yolo_model("model.pt") == (fake, "model.pt")
+    class FakeRuntime:
+        def __init__(self, _cfg) -> None:
+            self.loaded = []
+            self.released = False
+
+        def load(self, path) -> None:
+            self.loaded.append(path)
+
+        def release(self) -> None:
+            self.released = True
+
+    runtime = FakeRuntime(None)
+    loaded = ConfusionDiagnoser._load_yolo_model(
+        "model.pt",
+        runtime_factory=lambda _cfg: runtime,
+    )
+    assert loaded is runtime
+    assert runtime.loaded == ["model.pt"]
+
+
+def test_default_base_runtime_uses_policy_and_closes() -> None:
+    config = FlatConfig(settings_values())
+
+    class FakeRuntime:
+        def __init__(self, runtime_config) -> None:
+            self.config = runtime_config
+            self.loaded = []
+            self.calls = []
+            self.closed = False
+
+        def load(self, path) -> None:
+            self.loaded.append(path)
+
+        def __call__(self, source, **kwargs):
+            self.calls.append((source, kwargs))
+            return [FakeResult([])]
+
+        def close(self) -> None:
+            self.closed = True
+
+        release = close
+
+    runtime = FakeRuntime(config)
+    diagnoser = ConfusionDiagnoser(
+        None,
+        cfg=config,
+        runtime_factory=lambda runtime_config: (
+            runtime
+            if runtime_config is config
+            else pytest.fail("unexpected runtime config")
+        ),
+    )
+
+    assert runtime.loaded == [None]
+    comparison, _result = diagnoser.compare_inference(
+        np.zeros((8, 8, 3), dtype=np.uint8)
+    )
+    assert comparison["status"] == "baseline_only"
+    assert "device" not in runtime.calls[0][1]
+
+    diagnoser.close()
+    assert runtime.closed is True
 
 
 def test_comparison_loader_none_and_non_sequence_prediction() -> None:

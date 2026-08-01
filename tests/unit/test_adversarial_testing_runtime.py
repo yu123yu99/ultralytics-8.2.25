@@ -193,6 +193,7 @@ class FakeWrapper:
     def __init__(self):
         self.model = TinyClassifier()
         self.predict_calls = []
+        self.closed = False
 
     def predict(self, **kwargs):
         self.predict_calls.append(kwargs)
@@ -200,6 +201,9 @@ class FakeWrapper:
         confidence = float(image.astype(np.float32).mean() / 255.0)
         class_id = 0 if confidence >= 0.7 else 1
         return [FakeResult(confidence, class_id)]
+
+    def close(self):
+        self.closed = True
 
 
 def test_full_robustness_flow_uses_same_in_memory_path_and_reports_failures(
@@ -276,6 +280,71 @@ def test_empty_directory_returns_no_evidence_without_loading_model(tmp_path):
     assert report.attempted_samples == 0
     assert report.robustness_score == 0.0
     assert load_calls == []
+
+
+def test_default_runtime_uses_backend_policy_and_releases_on_close():
+    config = FakeConfig()
+
+    class NestedModel:
+        def __init__(self):
+            self.model = TinyClassifier()
+
+    class FakeRuntime:
+        def __init__(self, runtime_config):
+            self.config = runtime_config
+            self.active_model_path = "policy-model.pt"
+            self.model = NestedModel()
+            self.loaded = []
+            self.closed = False
+
+        def load(self, path):
+            self.loaded.append(path)
+
+        def close(self):
+            self.closed = True
+
+        release = close
+
+    runtime = FakeRuntime(config)
+    tester = AdversarialTester(
+        None,
+        device="cpu",
+        config=config,
+        runtime_factory=lambda runtime_config: (
+            runtime
+            if runtime_config is config
+            else pytest.fail("unexpected runtime config")
+        ),
+    )
+
+    tester._load_model()
+
+    assert runtime.loaded == [None]
+    assert tester.model_path == "policy-model.pt"
+    assert tester.model is runtime
+
+    tester.close()
+    assert runtime.closed is True
+    assert tester.model is None
+
+
+def test_attack_engine_initialization_failure_releases_loaded_runtime():
+    wrapper = FakeWrapper()
+    tester = AdversarialTester(
+        "model.pt",
+        device="cpu",
+        config=FakeConfig(),
+        model_loader=lambda _path: wrapper,
+        attack_engine_factory=lambda *_args: (_ for _ in ()).throw(
+            RuntimeError("engine failed")
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="engine failed"):
+        tester._load_model()
+
+    assert wrapper.closed is True
+    assert tester.model is None
 
 
 def test_invalid_attack_epsilon_and_sample_count_fail_before_model_load(tmp_path):

@@ -14,6 +14,10 @@ import cv2
 import numpy as np
 import torch
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.ai.adversarial_attacks import (
     GradientAttackEngine,
     resolve_torch_device,
@@ -68,22 +72,25 @@ class AdversarialTester:
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None = None,
         logger: Optional[logging.Logger] = None,
         device: str | None = None,
         *,
         config: Any = None,
-        model_loader: Callable[[str], Any] | None = None,
+        model_loader: Callable[[str | None], Any] | None = None,
         attack_engine_factory: Callable[
             [torch.nn.Module, AdversarialSettings, torch.device],
             GradientAttackEngine,
         ]
         | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
-        if not isinstance(model_path, str) or not model_path.strip():
-            raise ValueError("model_path 必须是非空字符串")
+        if model_path is not None and (
+            not isinstance(model_path, str) or not model_path.strip()
+        ):
+            raise ValueError("model_path 必须是非空字符串或 None")
         self.logger = logger or logging.getLogger(__name__)
-        self.model_path = model_path.strip()
+        self.model_path = model_path.strip() if model_path is not None else None
         self._config = config if config is not None else get_config_manager()
         self.settings = AdversarialSettings.from_config(self._config)
         self.device = self.settings.device if device is None else str(device)
@@ -91,7 +98,11 @@ class AdversarialTester:
         self._model_loader = (
             model_loader
             if model_loader is not None
-            else self._default_model_loader
+            else lambda path: self._default_model_loader(
+                path,
+                config=self._config,
+                runtime_factory=runtime_factory,
+            )
         )
         self._attack_engine_factory = (
             attack_engine_factory
@@ -100,27 +111,49 @@ class AdversarialTester:
         )
         self.model: Any = None
         self._attack_engine: GradientAttackEngine | None = None
+        self._closed = False
         self._total_tests = 0
         self._successful_attacks = 0
         self._failed_tests = 0
 
     @staticmethod
-    def _default_model_loader(model_path: str) -> Any:
-        from ultralytics import YOLO
+    def _default_model_loader(
+        model_path: str | None,
+        *,
+        config: Any = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ) -> RawInferenceRuntime:
+        return load_raw_inference_runtime(
+            model_path,
+            config,
+            runtime_factory=runtime_factory,
+        )
 
-        return YOLO(model_path)
+    @staticmethod
+    def _close_model(model: Any) -> None:
+        close = getattr(model, "close", None) or getattr(model, "release", None)
+        if callable(close):
+            close()
 
     def _load_model(self) -> None:
+        if self._closed:
+            raise RuntimeError("AdversarialTester 已关闭")
         if self.model is not None:
             return
+        model = None
         try:
             model = self._model_loader(self.model_path)
             raw_model = getattr(model, "model", model)
+            if not isinstance(raw_model, torch.nn.Module):
+                raw_model = getattr(raw_model, "model", raw_model)
             if not isinstance(raw_model, torch.nn.Module):
                 raise TypeError(
                     "加载结果没有可微的 torch.nn.Module 模型"
                 )
             self.model = model
+            active_model_path = getattr(model, "active_model_path", None)
+            if active_model_path:
+                self.model_path = str(active_model_path)
             self._attack_engine = self._attack_engine_factory(
                 raw_model,
                 self.settings,
@@ -128,6 +161,13 @@ class AdversarialTester:
             )
             self.logger.info("模型已加载: %s", self.model_path)
         except Exception:
+            loaded_model = self.model if self.model is not None else model
+            self.model = None
+            self._attack_engine = None
+            try:
+                self._close_model(loaded_model)
+            except Exception:
+                self.logger.exception("释放失败的对抗测试模型时出错")
             self.logger.exception("加载对抗测试模型失败: %s", self.model_path)
             raise
 
@@ -619,13 +659,35 @@ class AdversarialTester:
             ),
         }
 
+    def close(self) -> None:
+        """Release the loaded inference runtime and gradient attack engine."""
+
+        if self._closed:
+            return
+        self._closed = True
+        model = self.model
+        self.model = None
+        self._attack_engine = None
+        self._close_model(model)
+
+    release = close
+
+    def __enter__(self) -> "AdversarialTester":
+        if self._closed:
+            raise RuntimeError("AdversarialTester 已关闭")
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
 
 def create_adversarial_tester(
-    model_path: str,
+    model_path: str | None = None,
     logger: Optional[logging.Logger] = None,
     device: str | None = None,
     *,
     config: Any = None,
+    runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
 ) -> AdversarialTester:
     """Create an adversarial tester using the unified runtime configuration."""
 
@@ -634,6 +696,7 @@ def create_adversarial_tester(
         logger,
         device,
         config=config,
+        runtime_factory=runtime_factory,
     )
 
 
