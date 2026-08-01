@@ -63,7 +63,7 @@ class MultiCameraRuntime:
     def __init__(
         self,
         *,
-        model_path: str,
+        model_path: str | None,
         camera_sources: Sequence[str],
         confidence: float,
         config: Any,
@@ -320,6 +320,29 @@ class MultiCameraRuntime:
             return 0
         stats = getattr(self.detector, "stats", {})
         return int(stats.get("error_count", 0))
+
+    def get_backend_status(self) -> dict[str, Any]:
+        """Return the shared inference backend state for all camera channels."""
+
+        if self.detector is None:
+            return {}
+        status = getattr(self.detector, "backend_status", {})
+        if callable(status):
+            status = status()
+        return dict(status) if isinstance(status, Mapping) else {}
+
+    def reload_backend_policy(self) -> dict[str, Any]:
+        """Re-evaluate the shared backend policy through the detector."""
+
+        if self.detector is None:
+            raise RuntimeError("multi-camera runtime has not been started")
+        reload_policy = getattr(self.detector, "reload_backend_policy", None)
+        if not callable(reload_policy):
+            raise RuntimeError(
+                "multi-camera detector does not support backend policy reload"
+            )
+        status = reload_policy()
+        return dict(status) if isinstance(status, Mapping) else self.get_backend_status()
 
     def close(self) -> None:
         if self._closed:

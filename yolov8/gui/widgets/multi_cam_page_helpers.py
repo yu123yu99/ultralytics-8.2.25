@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from typing import Any, Callable, Sequence
 
 import cv2
@@ -27,10 +28,11 @@ class _MultiCamThread(QThread):
     alert_event = Signal(dict)
     reid_event = Signal(int, int, str, int)
     error_occurred = Signal(str)
+    backend_status_changed = Signal(dict)
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None,
         camera_sources: Sequence[str] | int,
         conf: float,
         enable_reid: bool = True,
@@ -54,6 +56,11 @@ class _MultiCamThread(QThread):
         self._stop_event = threading.Event()
         self._show_frames = True
         self._runtime = None
+        self._backend_status: dict[str, Any] = {}
+
+    @property
+    def backend_status(self) -> dict[str, Any]:
+        return dict(self._backend_status)
 
     def set_show_frames(self, visible: bool) -> None:
         self._show_frames = bool(visible)
@@ -61,6 +68,47 @@ class _MultiCamThread(QThread):
     def stop(self) -> None:
         self._stop_event.set()
         self.requestInterruption()
+
+    def _update_backend_status(self, runtime: Any) -> None:
+        getter = getattr(runtime, "get_backend_status", None)
+        if not callable(getter):
+            return
+        try:
+            raw_status = getter()
+        except Exception as exc:
+            logger.debug("Failed to read multi-camera backend status: %s", exc)
+            return
+        if not isinstance(raw_status, Mapping):
+            return
+        status = dict(raw_status)
+        previous_status = self._backend_status
+        self._backend_status = status
+        if self._backend_status_transition_key(status) == (
+            self._backend_status_transition_key(previous_status)
+        ):
+            return
+        self.backend_status_changed.emit(dict(status))
+
+    @staticmethod
+    def _backend_status_transition_key(status: Mapping[str, Any]) -> tuple:
+        if not isinstance(status, Mapping):
+            return ()
+        recovery = status.get("recovery")
+        recovery_state = (
+            str(recovery.get("state") or "")
+            if isinstance(recovery, Mapping)
+            else ""
+        )
+        return (
+            str(status.get("backend") or ""),
+            str(status.get("device") or ""),
+            str(status.get("model_path") or ""),
+            str(status.get("admission") or ""),
+            str(status.get("acceptance") or ""),
+            bool(status.get("degraded", False)),
+            bool(status.get("policy_managed", False)),
+            recovery_state == "recovered",
+        )
 
     def run(self) -> None:
         if self._stop_event.is_set() or self.isInterruptionRequested():
@@ -81,6 +129,7 @@ class _MultiCamThread(QThread):
             if self._stop_event.is_set() or self.isInterruptionRequested():
                 return
             runtime.start()
+            self._update_backend_status(runtime)
             self._run_loop(runtime)
         except Exception as exc:
             logger.error("Multi-camera worker failed: %s", exc, exc_info=True)
@@ -112,6 +161,7 @@ class _MultiCamThread(QThread):
 
         while not self._stop_event.is_set() and not self.isInterruptionRequested():
             batch = runtime.process_once()
+            self._update_backend_status(runtime)
             now = time.monotonic()
             if batch:
                 ready_camera_ids.update(batch)

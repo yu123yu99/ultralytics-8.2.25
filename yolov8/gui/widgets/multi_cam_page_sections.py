@@ -164,12 +164,15 @@ def _build_stats_bar(self) -> QHBoxLayout:
     self._fps_lbl = QLabel("FPS: 0")
     self._det_lbl = QLabel("每秒检测数: 0")
     self._stat_lbl = QLabel("就绪")
+    self._backend_lbl = QLabel("推理后端: 待机")
     self._nvr_lbl = QLabel("NVR: 待机")
+    self._backend_lbl.setStyleSheet("color:#6B7280; font-size:11px;")
     self._nvr_lbl.setStyleSheet("color:#F59E0B; font-size:11px;")
 
     for label in (self._fps_lbl, self._det_lbl, self._stat_lbl):
         label.setStyleSheet("color:#6B7280; font-size:11px;")
         stats_row.addWidget(label)
+    stats_row.addWidget(self._backend_lbl)
     stats_row.addWidget(self._nvr_lbl)
     stats_row.addStretch()
 

@@ -389,6 +389,131 @@ def test_multicam_thread_stopped_before_run_does_not_create_runtime():
     assert created == []
 
 
+def test_multicam_thread_propagates_default_backend_policy_selection():
+    created = {}
+
+    class FakeRuntime:
+        def start(self):
+            raise RuntimeError("stop after construction")
+
+        def close(self):
+            return None
+
+    thread = multi_cam_page_module._MultiCamThread(
+        None,
+        ["0"],
+        0.25,
+        config=SimpleNamespace(
+            get=lambda key, default=None: {
+                "multi_camera.startup_timeout_sec": 0.001,
+                "multi_camera.startup_manager_grace_sec": 0.0,
+                "multi_camera.idle_wait_sec": 0.0,
+                "multi_camera.stats_interval_sec": 1.0,
+                "multi_camera.online_frame_age_sec": 1.0,
+            }.get(key, default)
+        ),
+        runtime_factory=lambda **kwargs: (
+            created.update(kwargs) or FakeRuntime()
+        ),
+    )
+
+    thread.run()
+
+    assert created["model_path"] is None
+
+
+def test_multicam_thread_emits_only_backend_state_transitions():
+    thread = multi_cam_page_module._MultiCamThread(
+        None,
+        ["0"],
+        0.25,
+        config=SimpleNamespace(get=lambda _key, default=None: default),
+    )
+    statuses = [
+        {
+            "backend": "openvino",
+            "device": "cpu",
+            "model_path": "assets/model_openvino",
+            "admission": "emergency",
+            "acceptance": "failed",
+            "degraded": True,
+            "policy_managed": True,
+            "recovery": {"state": "scheduled"},
+            "observability": {"degraded_duration_sec": 1.0},
+        },
+        {
+            "backend": "openvino",
+            "device": "cpu",
+            "model_path": "assets/model_openvino",
+            "admission": "emergency",
+            "acceptance": "failed",
+            "degraded": True,
+            "policy_managed": True,
+            "recovery": {"state": "scheduled"},
+            "observability": {"degraded_duration_sec": 2.0},
+        },
+        {
+            "backend": "pytorch",
+            "device": "cuda:0",
+            "model_path": "weights/model.pt",
+            "admission": "production",
+            "acceptance": "passed",
+            "degraded": False,
+            "policy_managed": True,
+            "recovery": {"state": "recovered"},
+            "observability": {"degraded_duration_sec": 0.0},
+        },
+    ]
+    runtime = SimpleNamespace(get_backend_status=lambda: statuses.pop(0))
+    emitted = []
+    thread.backend_status_changed.connect(emitted.append)
+
+    thread._update_backend_status(runtime)
+    thread._update_backend_status(runtime)
+    thread._update_backend_status(runtime)
+
+    assert [item["backend"] for item in emitted] == ["openvino", "pytorch"]
+    assert thread.backend_status["recovery"]["state"] == "recovered"
+
+
+def test_multi_cam_page_surfaces_backend_degradation_and_recovery(
+    multi_cam_page,
+    monkeypatch,
+):
+    notifications = []
+    monkeypatch.setattr(
+        multi_cam_page_module,
+        "_show_multi_cam_toast",
+        lambda message, level, duration_name: notifications.append(
+            (message, level, duration_name)
+        ),
+    )
+
+    multi_cam_page._on_backend_status_changed(
+        {
+            "backend": "openvino",
+            "device": "cpu",
+            "acceptance": "failed",
+            "degraded": True,
+        }
+    )
+
+    assert "openvino/cpu" in multi_cam_page._backend_lbl.text()
+    assert notifications[-1][1:] == ("WARN", "start")
+
+    multi_cam_page._on_backend_status_changed(
+        {
+            "backend": "pytorch",
+            "device": "cuda:0",
+            "degraded": False,
+            "recovery": {"state": "recovered"},
+        }
+    )
+
+    assert "pytorch/cuda:0" in multi_cam_page._backend_lbl.text()
+    assert notifications[-1][1:] == ("OK", "info")
+
+
 def test_stream_status_clears_stale_camera_frame(multi_cam_page):
     image = QImage(8, 8, QImage.Format.Format_RGB888)
     image.fill(0)
