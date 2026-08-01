@@ -53,14 +53,26 @@ def test_directory_prediction_uses_real_optimizer_without_losing_images(
     )
     model_calls: list[list[str]] = []
 
-    class FakeYOLO:
-        def __init__(self, model_path) -> None:
-            self.model_path = model_path
+    runtime_state = SimpleNamespace(released=False, load_calls=[])
+
+    class FakeRuntime:
+        active_model_path = str(tmp_path / "model.pt")
+        active_backend = "pytorch"
+        active_device = None
+
+        def __init__(self, _config) -> None:
+            pass
+
+        def load(self, model_path) -> None:
+            runtime_state.load_calls.append(model_path)
 
         def predict(self, sources, **_kwargs):
             batch = list(sources) if isinstance(sources, list) else [sources]
             model_calls.append(batch)
             return [SimpleNamespace(source=item, boxes=[]) for item in batch]
+
+        def release(self) -> None:
+            runtime_state.released = True
 
     path_helper = SimpleNamespace(
         get_predict_output_dir=lambda: tmp_path / "output",
@@ -70,8 +82,8 @@ def test_directory_prediction_uses_real_optimizer_without_losing_images(
     monkeypatch.setattr(predict, "config", config)
     monkeypatch.setattr(predict, "_get_config", lambda: config)
     monkeypatch.setattr(predict, "_get_path_helper", lambda: path_helper)
-    monkeypatch.setattr(predict, "validate_model_path", lambda _path: None)
     monkeypatch.setattr(predict, "ensure_file_exists", lambda *_args: None)
+    monkeypatch.setattr(predict, "RawInferenceRuntime", FakeRuntime)
     monkeypatch.setattr(
         predict,
         "build_inference_params",
@@ -82,8 +94,6 @@ def test_directory_prediction_uses_real_optimizer_without_losing_images(
             "imgsz": 640,
         },
     )
-    monkeypatch.setattr(predict, "infer_model_family", lambda _path: "yolov8")
-    monkeypatch.setattr(predict, "is_external_yolo_family", lambda _family: False)
     monkeypatch.setattr(
         predict,
         "_create_prediction_cache_from_config",
@@ -119,14 +129,6 @@ def test_directory_prediction_uses_real_optimizer_without_losing_images(
         },
     )
 
-    from yolov8.utils import model_loader
-
-    monkeypatch.setattr(
-        model_loader,
-        "load_yolo_module_with_retry",
-        lambda **_kwargs: (SimpleNamespace(), FakeYOLO),
-    )
-
     predict.main(source=str(image_dir), model=str(tmp_path / "model.pt"))
 
     expected = [
@@ -135,5 +137,7 @@ def test_directory_prediction_uses_real_optimizer_without_losing_images(
         str(image_dir / "c.jpg"),
     ]
     assert model_calls == [expected[:2], expected[2:]]
+    assert runtime_state.load_calls == [str(tmp_path / "model.pt")]
+    assert runtime_state.released is True
     assert ("successful_predictions", 1) in stat_updates
     assert ("total_images_processed", 3) in stat_updates
