@@ -1418,7 +1418,6 @@ gui:
         grid_color: '#E5E7EB'
     api_server:
       host: 127.0.0.1
-      port: 8000
       grpc_enabled: false
       health_check_interval_ms: 5000
       health_timeout_sec: 2.0
@@ -1872,7 +1871,7 @@ asset_hub:
   - yolov8s.pt
 api:
   host: 0.0.0.0
-  port: 8088
+  port: 8000
   reload: false
   auth_enabled: true
   auth_method: api_key
@@ -2548,7 +2547,7 @@ auto_finetune:
 watchdog:
   enabled: false
   check_interval_sec: 10.0
-  health_url: http://127.0.0.1:8000/health
+  health_url: ''
   max_failures: 3
   timeout_sec: 5.0
   restart_command: ''

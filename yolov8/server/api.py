@@ -5,6 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from yolov8.utils.system.config_schema import ApiConfig
+from yolov8.utils.system.runtime_defaults import config_get, resolve_api_port
+
 logger = logging.getLogger(__name__)
 
 
@@ -45,9 +48,13 @@ class APIServer:
 
         cfg = self.config or get_config_manager()
         run_api_server(
-            host=host or cfg.get("api.host", default=cfg.get("gui.defaults.api_server.host", default=None)),
-            port=int(port or cfg.get("api.port", default=cfg.get("gui.defaults.api_server.port", default=None))),
-            reload=bool(reload if reload is not None else cfg.get("api.reload", default=False)),
+            host=host or str(config_get(cfg, "api.host", ApiConfig().host)),
+            port=port if port is not None else resolve_api_port(cfg),
+            reload=bool(
+                reload
+                if reload is not None
+                else config_get(cfg, "api.reload", ApiConfig().reload)
+            ),
         )
 
     def stop(self) -> None:

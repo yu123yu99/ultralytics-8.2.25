@@ -1587,7 +1587,6 @@ gui:
       autolabel_conf_step: 0.05
     api_server:
       host: 127.0.0.1
-      port: 8000
       grpc_enabled: false
       health_check_interval_ms: 5000
       health_timeout_sec: 2.0

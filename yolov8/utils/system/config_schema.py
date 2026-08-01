@@ -395,12 +395,25 @@ class BlackboxConfig(BaseModel):
     model_config = {"extra": "allow", "validate_assignment": True}
 
 
+class ApiConfig(BaseModel):
+    """REST API 服务配置。"""
+
+    host: str = Field(default="0.0.0.0", description="API 绑定地址")
+    port: int = Field(default=8000, ge=1, le=65535, description="API 监听端口")
+    reload: bool = Field(default=False, description="是否启用热重载")
+
+    model_config = {"extra": "allow", "validate_assignment": True}
+
+
 class WatchdogConfig(BaseModel):
     """系统级看门狗守护配置"""
 
     enabled: bool = Field(default=False, description="是否启用看门狗")
     check_interval_sec: float = Field(default=10.0, description="健康检查间隔秒数")
-    health_url: str = Field(default="http://127.0.0.1:8000/health", description="健康检查URL")
+    health_url: str = Field(
+        default="",
+        description="健康检查 URL；为空时根据 api.host/api.port 动态生成",
+    )
     max_failures: int = Field(default=3, description="最大允许连续失败次数")
     timeout_sec: float = Field(default=5.0, description="请求超时时间秒数")
     restart_command: str = Field(default="", description="自定义重启命令，为空时自动解析拉起")
@@ -448,6 +461,7 @@ class YOLOConfig(BaseModel):
     audit: AuditConfig = Field(default_factory=AuditConfig)
     notification: NotificationConfig = Field(default_factory=NotificationConfig)
     blackbox: BlackboxConfig = Field(default_factory=BlackboxConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
     watchdog: WatchdogConfig = Field(default_factory=WatchdogConfig)
     online_calibration: OnlineCalibrationConfig = Field(default_factory=OnlineCalibrationConfig)
 

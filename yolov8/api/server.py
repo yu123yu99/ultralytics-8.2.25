@@ -497,10 +497,17 @@ def reload_model_weights(model_path: Optional[str] = None) -> bool:
     return False
 
 
-def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = False):
+def run_api_server(
+    host: str = "127.0.0.1",
+    port: int | None = None,
+    reload: bool = False,
+):
     """
     运行API服务器
     """
+    from yolov8.utils.system.runtime_defaults import resolve_api_port
+
+    port = resolve_api_port(None) if port is None else port
     if not FASTAPI_AVAILABLE:
         logger.error("FastAPI未安装，无法启动API服务器")
         logger.error("安装命令: pip install fastapi uvicorn python-multipart")
@@ -532,8 +539,10 @@ def run_api_server(host: str = "127.0.0.1", port: int = 8000, reload: bool = Fal
 
 def start_server(cfg=None):
     """Backward-compatible API startup entry used by main.py."""
+    from yolov8.utils.system.runtime_defaults import config_get, resolve_api_port
+
     host = "127.0.0.1"
-    port = 8000
+    port = resolve_api_port(cfg)
     reload = False
 
     if cfg is not None:
@@ -541,9 +550,8 @@ def start_server(cfg=None):
             create_app(cfg, register_global=True)
         else:
             _refresh_api_runtime(cfg)
-        host = cfg.get("api.host", host)
-        port = int(cfg.get("api.port", port))
-        reload = bool(cfg.get("api.reload", reload))
+        host = config_get(cfg, "api.host", host)
+        reload = bool(config_get(cfg, "api.reload", reload))
 
     auxiliary_services = None
     if cfg is not None:
@@ -721,6 +729,8 @@ def init_api() -> bool:
 if __name__ == "__main__":
     if init_api():
         host = config.get("api.host", "127.0.0.1")
-        port = int(config.get("api.port", 8000))
+        from yolov8.utils.system.runtime_defaults import resolve_api_port
+
+        port = resolve_api_port(config)
         reload = bool(config.get("api.reload", False))
         run_api_server(host=host, port=port, reload=reload)

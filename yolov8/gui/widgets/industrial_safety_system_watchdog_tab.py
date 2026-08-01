@@ -42,6 +42,10 @@ from yolov8.gui.widgets.responsive_layout import (
     ResponsiveFlowLayout,
     ResponsiveSplitter,
 )
+from yolov8.utils.system.runtime_defaults import (
+    resolve_api_health_url,
+    resolve_watchdog_health_url,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -98,7 +102,7 @@ class _SystemWatchdogTab(QWidget):
 
         self._wd_interval = _dspin(1.0, 300.0, 10.0, " 秒（检查周期）")
         self._wd_url = QLineEdit()
-        self._wd_url.setPlaceholderText("http://127.0.0.1:8000/health")
+        self._wd_url.setPlaceholderText("留空则跟随 api.host/api.port")
         _apply_input(self._wd_url)
 
         self._wd_max_failures = QSpinBox()
@@ -194,9 +198,7 @@ class _SystemWatchdogTab(QWidget):
             self._wd_interval.setValue(
                 float(cm.get("watchdog.check_interval_sec", 10.0))
             )
-            self._wd_url.setText(
-                str(cm.get("watchdog.health_url", "http://127.0.0.1:8000/health"))
-            )
+            self._wd_url.setText(resolve_watchdog_health_url(cm))
             self._wd_max_failures.setValue(int(cm.get("watchdog.max_failures", 3)))
             self._wd_timeout.setValue(float(cm.get("watchdog.timeout_sec", 5.0)))
             self._wd_restart_cmd.setText(str(cm.get("watchdog.restart_command", "")))
@@ -228,7 +230,11 @@ class _SystemWatchdogTab(QWidget):
             cm = get_config_manager()
             cm.set("watchdog.enabled", self._wd_enabled.isChecked())
             cm.set("watchdog.check_interval_sec", self._wd_interval.value())
-            cm.set("watchdog.health_url", self._wd_url.text())
+            health_url = self._wd_url.text().strip()
+            cm.set(
+                "watchdog.health_url",
+                "" if health_url == resolve_api_health_url(cm) else health_url,
+            )
             cm.set("watchdog.max_failures", self._wd_max_failures.value())
             cm.set("watchdog.timeout_sec", self._wd_timeout.value())
             cm.set("watchdog.restart_command", self._wd_restart_cmd.text())
