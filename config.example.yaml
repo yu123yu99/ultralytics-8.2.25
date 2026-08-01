@@ -1811,8 +1811,8 @@ data:
     io_chunk_bytes: 1048576
     repository_lock_timeout_ms: 30000
     repository_lock_poll_ms: 50
-    filesystem_retry_attempts: 5
-    filesystem_retry_delay_seconds: 0.1
+    filesystem_retry_attempts: 20
+    filesystem_retry_delay_seconds: 0.5
     timestamp_format: '%Y%m%d_%H%M%S'
     created_at_format: '%Y-%m-%d %H:%M:%S'
     semantic_repository_subdir: versions
