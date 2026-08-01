@@ -28,13 +28,17 @@ except ImportError:
 class EvalReportGenerator:
     """评估报告生成器"""
 
-    def __init__(self, eval_results_dir: str = "runs/eval_results"):
+    def __init__(self, eval_results_dir: str | Path | None = None):
         """
         初始化报告生成器
 
         Args:
             eval_results_dir: 评估结果目录
         """
+        if eval_results_dir is None:
+            from yolov8.utils.common.path import get_path_helper
+
+            eval_results_dir = get_path_helper().get_output_root(create=False) / "eval_results"
         self.eval_results_dir = Path(eval_results_dir)
         self.eval_results_dir.mkdir(parents=True, exist_ok=True)
 

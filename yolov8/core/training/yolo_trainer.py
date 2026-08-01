@@ -100,8 +100,22 @@ class YOLOTrainer(AbstractTrainer):
             default=get_config_value(cfg, "model.export_dir", default=None),
         )
         if project_dir:
-            return str(project_dir)
-        return str(self.path_helper.get_train_output_dir())
+            return self._normalize_project_dir(project_dir)
+        return self._normalize_project_dir(
+            self.path_helper.get_train_output_dir()
+        )
+
+    def _normalize_project_dir(self, project_dir: Any) -> str:
+        project_path = Path(str(project_dir)).expanduser()
+        if project_path.is_absolute():
+            return str(project_path.resolve())
+
+        base_dir = getattr(
+            self.path_helper,
+            "project_root",
+            getattr(self.path_helper, "base_dir", Path.cwd()),
+        )
+        return str((Path(base_dir) / project_path).resolve())
 
     def setup(self, config: Any = None) -> None:
         cfg = config or self.config
@@ -189,7 +203,8 @@ class YOLOTrainer(AbstractTrainer):
             self.setup()
         params = self.train_params.copy()
         params.update(kwargs)
-
+        if params.get("project"):
+            params["project"] = self._normalize_project_dir(params["project"])
         if self.performance_predictor is not None:
             try:
                 self.performance_predictor.restart_training_run(

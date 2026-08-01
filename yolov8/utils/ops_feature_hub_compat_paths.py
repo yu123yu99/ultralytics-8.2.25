@@ -106,7 +106,12 @@ __all__ = [
 
 
 def _ops_center_dir(project_root: str | Path | None = None) -> Path:
-    return _get_project_root(project_root) / "runs" / "ops_center"
+    if project_root is not None:
+        return _get_project_root(project_root) / "runs" / "ops_center"
+
+    from yolov8.utils.common.path import get_path_helper
+
+    return get_path_helper().get_output_root(create=False) / "ops_center"
 
 
 def _ops_inbox_path(project_root: str | Path | None = None) -> Path:
