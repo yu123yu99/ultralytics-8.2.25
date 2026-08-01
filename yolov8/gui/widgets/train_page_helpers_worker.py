@@ -14,6 +14,7 @@ from yolov8.gui.widgets.train_page_helpers_common import (
     sys,
     threading,
 )
+from yolov8.utils.training_dataset_guard import enforce_training_dataset_guard
 
 class _TrainWorker(QObject):
     """
@@ -78,6 +79,13 @@ class _TrainWorker(QObject):
                 data_config=data_cfg,
                 device=self._config.get("training.device", "auto"),
             )
+            guard_result = enforce_training_dataset_guard(
+                data_cfg,
+                train_params.get("epochs", 0),
+                self._config,
+            )
+            if guard_result.applicable:
+                self.log_line.emit(guard_result.summary, "INFO")
             epochs    = train_params["epochs"]
             batch     = train_params["batch"]
             device    = train_params["device"]

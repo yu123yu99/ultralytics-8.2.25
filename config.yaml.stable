@@ -171,6 +171,22 @@ training:
   workers: 8
   max_workers_windows: 2
   max_workers: 4
+  dataset_guard:
+    enabled: true
+    smoke_markers:
+    - smoke
+    industrial_markers:
+    - industrial_defect
+    max_smoke_epochs: 5
+    require_manifest: true
+    manifest_filename: manifest.yaml
+    minimum_total_images: 300
+    minimum_split_images:
+      train: 200
+      val: 50
+      test: 50
+    minimum_images_per_class: 60
+    maximum_label_errors: 0
   save_period: -1
   checkpoint:
     auto_resume_best: false

@@ -22,6 +22,10 @@ from yolov8.utils.common.standardized_logger import get_logger
 from yolov8.utils.dataset_registry import resolve_active_dataset_config
 from yolov8.utils.model_loader import load_yolo_module_with_retry
 from yolov8.utils.path import get_path_helper
+from yolov8.utils.training_dataset_guard import (
+    TrainingDatasetGuardSettings,
+    enforce_training_dataset_guard,
+)
 
 
 class YOLOTrainer(AbstractTrainer):
@@ -158,7 +162,29 @@ class YOLOTrainer(AbstractTrainer):
     def run(self) -> Any:
         return self.train()
 
+    def _guard_training_request(self, overrides: dict[str, Any]) -> None:
+        if not TrainingDatasetGuardSettings.from_config(self.config).enabled:
+            return
+
+        data_config = overrides.get("data")
+        if data_config is None:
+            data_config = self.train_params.get("data")
+        if data_config is None:
+            data_config = self._resolve_data_config(self.config)
+
+        epochs = overrides.get("epochs")
+        if epochs is None:
+            epochs = self.train_params.get("epochs")
+        guard_result = enforce_training_dataset_guard(
+            data_config,
+            epochs,
+            self.config,
+        )
+        if guard_result.applicable:
+            self.logger.info(guard_result.summary)
+
     def train(self, **kwargs: Any) -> Any:
+        self._guard_training_request(kwargs)
         if self.model is None:
             self.setup()
         params = self.train_params.copy()

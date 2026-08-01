@@ -189,6 +189,22 @@ training:
   # 数据加载workers数量（根据系统调整）
   max_workers_windows: 2  # Windows系统推荐值：2-4
   max_workers: 4          # Linux/Mac系统推荐值：4-16
+  dataset_guard:
+    enabled: true
+    smoke_markers:
+    - smoke
+    industrial_markers:
+    - industrial_defect
+    max_smoke_epochs: 5
+    require_manifest: true
+    manifest_filename: manifest.yaml
+    minimum_total_images: 300
+    minimum_split_images:
+      train: 200
+      val: 50
+      test: 50
+    minimum_images_per_class: 60
+    maximum_label_errors: 0
   
   # ✅ 新增：梯度累积配置（性能优化）
   gradient_accumulation_steps: 1  # 梯度累积步数，1=不累积，4=模拟4倍batch size

@@ -15,6 +15,10 @@ from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime
 
+from yolov8.utils.training_dataset_guard import (
+    enforce_training_dataset_guard,
+)
+
 try:
     from ultralytics import YOLO
 
@@ -57,6 +61,7 @@ class KnowledgeDistillationTrainer:
         student_model_path: str,
         config: Optional[DistillationConfig] = None,
         logger: Optional[logging.Logger] = None,
+        config_manager: Any = None,
     ):
         """
         初始化知识蒸馏训练器
@@ -72,6 +77,11 @@ class KnowledgeDistillationTrainer:
 
         self.logger = logger or logging.getLogger(__name__)
         self.config = config or DistillationConfig()
+        if config_manager is None:
+            from yolov8.utils.config import get_config_manager
+
+            config_manager = get_config_manager()
+        self._config_manager = config_manager
         self.teacher_model_path = str(teacher_model_path)
         self.student_model_path = str(student_model_path)
 
@@ -190,6 +200,16 @@ class KnowledgeDistillationTrainer:
         Returns:
             训练结果字典
         """
+        config_manager = getattr(self, "_config_manager", None)
+        if config_manager is None:
+            from yolov8.utils.config import get_config_manager
+
+            config_manager = get_config_manager()
+        enforce_training_dataset_guard(
+            data_config,
+            epochs,
+            config_manager,
+        )
         self.logger.info("=" * 60)
         self.logger.info("开始知识蒸馏训练")
         self.logger.info("=" * 60)

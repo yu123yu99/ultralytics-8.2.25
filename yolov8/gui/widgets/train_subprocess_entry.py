@@ -156,6 +156,7 @@ def main() -> int:
         prepare_amp_for_training,
     )
     from yolov8.utils.training_cache_policy import analyze_disk_cache_policy
+    from yolov8.utils.training_dataset_guard import enforce_training_dataset_guard
     from yolov8.utils.training_resume_checkpoint import (
         format_non_resumable_reason,
         preserve_resume_checkpoint,
@@ -186,6 +187,13 @@ def main() -> int:
             data_config=data_yaml,
             device=config.get("training.device", "auto"),
         )
+        guard_result = enforce_training_dataset_guard(
+            data_yaml,
+            train_params.get("epochs", 0),
+            config,
+        )
+        if guard_result.applicable:
+            _emit_log("INFO", guard_result.summary)
         epochs = int(train_params["epochs"])
         device = train_params["device"]
         amp = bool(train_params["amp"])

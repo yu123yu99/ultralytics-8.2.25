@@ -637,6 +637,22 @@ training:
   cache: disk
   cache_disk_min_ready_ratio: 0.95
   cache_disk_fallback_min_images: 5000
+  dataset_guard:
+    enabled: true
+    smoke_markers:
+    - smoke
+    industrial_markers:
+    - industrial_defect
+    max_smoke_epochs: 5
+    require_manifest: true
+    manifest_filename: manifest.yaml
+    minimum_total_images: 300
+    minimum_split_images:
+      train: 200
+      val: 50
+      test: 50
+    minimum_images_per_class: 60
+    maximum_label_errors: 0
   use_subprocess_windows: true
   max_workers: 4
   save: true

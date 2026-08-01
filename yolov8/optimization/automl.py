@@ -10,6 +10,10 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from yolov8.utils.training_dataset_guard import (
+    enforce_training_dataset_guard,
+)
+
 try:
     from ultralytics import YOLO
     YOLO_AVAILABLE = True
@@ -157,6 +161,11 @@ class AutoMLTuner:
         Returns:
             最佳参数和结果
         """
+        enforce_training_dataset_guard(
+            self.data_config,
+            epochs_per_trial,
+            self.cfg,
+        )
         self.logger.info("开始网格搜索...")
         
         self._search_start_time = time.time()
@@ -244,6 +253,11 @@ class AutoMLTuner:
         Returns:
             最佳参数和结果
         """
+        enforce_training_dataset_guard(
+            self.data_config,
+            epochs_per_trial,
+            self.cfg,
+        )
         if not SKOPT_AVAILABLE:
             self.logger.warning("scikit-optimize未安装，回退到网格搜索")
             return self.grid_search(max_trials=n_calls, epochs_per_trial=epochs_per_trial)
@@ -337,6 +351,11 @@ class AutoMLTuner:
         Returns:
             评估分数（mAP@0.5）
         """
+        enforce_training_dataset_guard(
+            self.data_config,
+            params.get("epochs", 0),
+            self.cfg,
+        )
         try:
             model = YOLO(self.model_path)
             

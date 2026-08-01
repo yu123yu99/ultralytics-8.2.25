@@ -10,8 +10,11 @@ import os
 import time
 import warnings
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Optional
+
+from yolov8.utils.training_dataset_guard import enforce_training_dataset_guard
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +42,25 @@ def _announce_training_process() -> None:
 
 def _get_first_config_value(config: Any, *keys: str, default: Any = None) -> Any:
     for key in keys:
-        try:
-            value = config.get(key, None)
-        except TypeError as exc:
-            logger.debug(f"config lookup failed for {key}: {exc}", exc_info=True)
-            value = None
+        if isinstance(config, Mapping):
+            value = config.get(key)
+            if value is None:
+                current: Any = config
+                for part in key.split("."):
+                    if not isinstance(current, Mapping) or part not in current:
+                        current = None
+                        break
+                    current = current[part]
+                value = current
+        else:
+            try:
+                value = config.get(key, None)
+            except (AttributeError, TypeError) as exc:
+                logger.debug(
+                    f"config lookup failed for {key}: {exc}",
+                    exc_info=True,
+                )
+                value = None
         if value not in (None, ""):
             return value
     try:
@@ -245,6 +262,24 @@ def resolve_training_evolution_config(config: Any) -> dict[str, int]:
         "trial_epochs": int(_get_first_config_value(config, "training.evolution.trial_epochs")),
     }
 
+
+def enforce_training_request_guard(
+    config: Any,
+    *,
+    data_config: str,
+    epochs: Optional[int],
+    evolve: bool = False,
+) -> None:
+    """Reject unsafe training requests before loading any model runtime."""
+
+    enforce_training_dataset_guard(data_config, epochs, config)
+    if evolve:
+        evolution_epochs = resolve_training_evolution_config(config)[
+            "trial_epochs"
+        ]
+        enforce_training_dataset_guard(data_config, evolution_epochs, config)
+
+
 warnings.filterwarnings("ignore")
 
 
@@ -380,6 +415,18 @@ def main(
         if hasattr(config, "reload"):
             config.reload()
 
+        data_config = resolve_training_dataset_config(
+            config,
+            data_config_path=data_config_path,
+            project_root=project_root,
+        )
+        enforce_training_request_guard(
+            config,
+            data_config=data_config,
+            epochs=epochs,
+            evolve=evolve,
+        )
+
         get_shared_resource_manager()
 
         try:
@@ -406,12 +453,6 @@ def main(
             logger.info(f"使用指定的权重路径: {model_path}")
         else:
             model_path = str(path_helper.get_model_path("train"))
-
-        data_config = resolve_training_dataset_config(
-            config,
-            data_config_path=data_config_path,
-            project_root=project_root,
-        )
 
         logger.info(f"加载数据集配置: {data_config}")
         logger.info(f"模型路径: {model_path}")
