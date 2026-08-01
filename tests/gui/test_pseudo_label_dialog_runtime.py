@@ -36,6 +36,8 @@ def test_pseudo_label_worker_forwards_logs_and_removes_handler(
 ) -> None:
     from yolov8.data import pseudo_labeler as pseudo_module
 
+    closed: list[bool] = []
+
     class FakePseudoLabeler:
         def __init__(self, model_path: str) -> None:
             assert model_path == "teacher.pt"
@@ -49,6 +51,9 @@ def test_pseudo_label_worker_forwards_logs_and_removes_handler(
                 "output_dir": "labels",
                 "cancelled": False,
             }
+
+        def close(self) -> None:
+            closed.append(True)
 
     monkeypatch.setattr(pseudo_module, "PseudoLabeler", FakePseudoLabeler)
     logger = logging.getLogger(pseudo_module.__name__)
@@ -75,6 +80,7 @@ def test_pseudo_label_worker_forwards_logs_and_removes_handler(
             }
         ]
         assert errors == []
+        assert closed == [True]
         assert tuple(logger.handlers) == handlers_before
         assert logger.level == logging.INFO
     finally:

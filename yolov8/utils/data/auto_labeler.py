@@ -12,6 +12,10 @@ from typing import Any, Callable
 
 import numpy as np
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.data.dataset_auto_label_config import DatasetAutoLabelSettings
 from yolov8.data.dataset_generation_store import (
     DatasetGenerationStore,
@@ -29,24 +33,52 @@ class AutoLabeler:
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None,
         device: str | None = None,
         *,
         cfg: Any = None,
         model: Any = None,
         store: DatasetGenerationStore | None = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
         self.cfg = cfg
         self.settings = DatasetAutoLabelSettings.from_config(cfg)
-        self.model_path = str(model_path)
+        self.model_path = str(model_path).strip() if model_path is not None else ""
         self.device = device or self.settings.device
+        self._runtime: RawInferenceRuntime | None = None
         if model is None:
-            from ultralytics import YOLO
-
-            model = YOLO(model_path)
+            runtime_device = (
+                None if str(self.device).strip().casefold() == "auto" else self.device
+            )
+            runtime = load_raw_inference_runtime(
+                model_path,
+                cfg,
+                device=runtime_device,
+                runtime_factory=runtime_factory,
+            )
+            self._runtime = runtime
+            self.model_path = str(runtime.active_model_path or "")
+            model = runtime
         self.model = model
         self.store = store or DatasetGenerationStore()
         self.logger = logger
+
+    def close(self) -> None:
+        """Release an internally owned inference runtime."""
+
+        runtime = self._runtime
+        self._runtime = None
+        if runtime is not None:
+            runtime.release()
+            self.model = None
+
+    release = close
+
+    def __enter__(self) -> "AutoLabeler":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     @staticmethod
     def _is_within(path: Path, root: Path) -> bool:

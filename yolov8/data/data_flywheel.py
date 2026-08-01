@@ -345,27 +345,32 @@ class DataFlywheel:
             else {}
         )
 
-        if strategy == "diversity":
-            result = sampler.diversity_sampling(
-                labeled_images_dir=labeled_dir,
-                budget=self._sampling_budget,
-                **cancel_kwargs,
-            )
-        elif strategy == "hybrid":
-            result = sampler.hybrid_sampling(
-                labeled_images_dir=labeled_dir,
-                budget=self._sampling_budget,
-                conf_low=self._conf_low,
-                conf_high=self._conf_high,
-                **cancel_kwargs,
-            )
-        else:  # uncertainty
-            result = sampler.uncertainty_sampling(
-                budget=self._sampling_budget,
-                conf_low=self._conf_low,
-                conf_high=self._conf_high,
-                **cancel_kwargs,
-            )
+        try:
+            if strategy == "diversity":
+                result = sampler.diversity_sampling(
+                    labeled_images_dir=labeled_dir,
+                    budget=self._sampling_budget,
+                    **cancel_kwargs,
+                )
+            elif strategy == "hybrid":
+                result = sampler.hybrid_sampling(
+                    labeled_images_dir=labeled_dir,
+                    budget=self._sampling_budget,
+                    conf_low=self._conf_low,
+                    conf_high=self._conf_high,
+                    **cancel_kwargs,
+                )
+            else:  # uncertainty
+                result = sampler.uncertainty_sampling(
+                    budget=self._sampling_budget,
+                    conf_low=self._conf_low,
+                    conf_high=self._conf_high,
+                    **cancel_kwargs,
+                )
+        finally:
+            close = getattr(sampler, "close", None)
+            if callable(close):
+                close()
 
         _raise_if_cancelled(should_cancel)
 
@@ -473,10 +478,12 @@ class DataFlywheel:
                 report.errors.append(f"step2_stage_copy ({img_path}): {exc}")
 
         # 调用伪标签引擎
+        labeler = None
         try:
             labeler = PseudoLabeler(
                 model_path=self._teacher_model_path,
                 device="auto",
+                cfg=self._cfg,
             )
             label_kwargs = {
                 "unlabeled_dir": str(tmp_images),
@@ -498,6 +505,10 @@ class DataFlywheel:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             self._staging_dirs.discard(tmp_dir)
             return []
+        finally:
+            close = getattr(labeler, "close", None)
+            if callable(close):
+                close()
 
         # 收集已标注的样本对
         _raise_if_cancelled(should_cancel)

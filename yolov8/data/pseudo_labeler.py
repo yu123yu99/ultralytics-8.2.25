@@ -10,35 +10,86 @@ import cv2
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.ai.active_learning_config import ActiveLearningSettings
 from yolov8.utils.data.image_extensions import iter_image_files
 
-# import ultralytics only when needed to save initial load time
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
-
 logger = logging.getLogger(__name__)
 
+
 class PseudoLabeler:
-    
-    def __init__(self, model_path: str, device: str = "auto"):
+
+    def __init__(
+        self,
+        model_path: str | None = None,
+        device: str = "auto",
+        *,
+        cfg: Any = None,
+        model: Any = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
+    ):
         """
-    :param model_path: 教师大模型路径 (例如 yolov8/weights/yolov8x.pt)
+        :param model_path: 显式教师模型路径；None 时使用生产后端策略
         """
-        if YOLO is None:
-            raise ImportError("请先运行 pip install ultralytics 以支持伪标签引擎。")
-            
-        self.model_path = model_path
-        self.device = "" if device == "auto" else device
-        logger.info(f"[PseudoLabeler] 正在唤醒重量级伪打标教师模型: {self.model_path}")
-        self.model = YOLO(self.model_path)
-        # 尝试将模型推至指定设备
-        if self.device:
-            self.model.to(self.device)
+        self.cfg = cfg
+        self.model_path = (
+            str(model_path).strip() if model_path is not None else None
+        )
+        self._requested_model_path = model_path
+        self.device = "" if device == "auto" else str(device)
+        self._runtime: RawInferenceRuntime | None = None
+        self.model = model
+
+        if self.model is None:
+            try:
+                runtime = load_raw_inference_runtime(
+                    model_path,
+                    cfg,
+                    device=self.device or None,
+                    runtime_factory=runtime_factory,
+                )
+            except FileNotFoundError as exc:
+                missing_path = getattr(exc, "filename", None) or self.model_path
+                raise FileNotFoundError(
+                    f"模型文件不存在: {missing_path}"
+                ) from exc
+            self._runtime = runtime
+            self.model = runtime
+            self.model_path = runtime.active_model_path
+        logger.info(
+            "[PseudoLabeler] 伪标签教师模型已就绪: %s",
+            self.model_path or "<injected>",
+        )
+
+    def _predict(self, image: Any, **kwargs: Any) -> Any:
+        predict = getattr(self.model, "predict", None)
+        if callable(predict):
+            return predict(image, **kwargs)
+        if callable(self.model):
+            return self.model(image, **kwargs)
+        raise RuntimeError("伪标签模型不支持 predict 调用")
+
+    def close(self) -> None:
+        """Release an internally owned inference runtime."""
+
+        runtime = getattr(self, "_runtime", None)
+        if runtime is not None:
+            runtime.release()
+            self._runtime = None
+            self.model = None
+
+    release = close
+
+    def __enter__(self) -> "PseudoLabeler":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     def generate_yolo_labels(self, 
                              unlabeled_dir: str, 
@@ -62,7 +113,7 @@ class PseudoLabeler:
         if not input_path.exists():
             raise FileNotFoundError(f"目录不存在: {input_path}")
 
-        settings = ActiveLearningSettings.from_config()
+        settings = ActiveLearningSettings.from_config(getattr(self, "cfg", None))
         conf_thres = (
             settings.pseudo_conf_threshold
             if conf_thres is None
@@ -119,7 +170,15 @@ class PseudoLabeler:
             h_img, w_img, _ = img.shape
             
             # 使用模型进行严格推理
-            results = self.model(img, stream=False, verbose=False, imgsz=imgsz, conf=conf_thres)
+            prediction_kwargs = {
+                "stream": False,
+                "verbose": False,
+                "imgsz": imgsz,
+                "conf": conf_thres,
+            }
+            if getattr(self, "device", ""):
+                prediction_kwargs["device"] = self.device
+            results = self._predict(img, **prediction_kwargs)
             if should_cancel is not None and should_cancel():
                 cancelled = True
                 break

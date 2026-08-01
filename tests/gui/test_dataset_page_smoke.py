@@ -102,6 +102,23 @@ def test_dataset_page_uses_extracted_worker_threads(qtbot):
     assert page._build_generic_dataset_tab.__func__.__module__.endswith(
         "dataset_page_generic_registry_tab"
     )
+
+
+def test_dataset_page_auto_label_uses_backend_policy_without_model_selection(
+    qtbot,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    monkeypatch.setattr(curation_tabs_module, "_AutoLabelThread", _FakeDatasetWorker)
+    page = dataset_page_module.DatasetPage()
+    qtbot.addWidget(page)
+    page._al_img_dir = str(tmp_path)
+
+    page._on_al_start()
+
+    assert page._thread.args[0] == str(tmp_path)
+    assert page._thread.args[1] is None
+    assert "生产后端策略" in page._al_mdl_lbl.text()
     assert page._build_traffic_intersection_tab.__func__.__module__.endswith(
         "dataset_page_traffic_intersection_tab"
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -23,6 +23,10 @@ from yolov8.utils.ai.active_learning_evidence import (
 )
 from yolov8.utils.common.file import atomic_write
 from yolov8.utils.data.image_extensions import iter_image_files
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 
 
 @dataclass
@@ -52,19 +56,25 @@ class ActiveLearningSelector:
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str | None = None,
         logger: Optional[logging.Logger] = None,
         *,
         cfg: Any = None,
         model: Any = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
-        if not isinstance(model_path, str) or not model_path.strip():
-            raise ValueError("model_path 必须是非空字符串")
+        if model_path is not None and (
+            not isinstance(model_path, str) or not model_path.strip()
+        ):
+            raise ValueError("model_path 必须是非空字符串或 None")
         self.logger = logger or logging.getLogger(__name__)
-        self.model_path = model_path
+        self.model_path = model_path.strip() if model_path is not None else None
+        self._requested_model_path = model_path
         self.cfg = cfg
         self.settings = ActiveLearningSettings.from_config(cfg)
         self.model = model
+        self._runtime_factory = runtime_factory
+        self._runtime: RawInferenceRuntime | None = None
         self.images_root: Optional[Path] = None
         self.labels_root: Optional[Path] = None
         self.labeled_samples: list[str] = []
@@ -77,13 +87,48 @@ class ActiveLearningSelector:
     def _load_model(self) -> Any:
         if self.model is not None:
             return self.model
-        if not os.path.isfile(self.model_path):
-            raise FileNotFoundError(f"模型文件不存在: {self.model_path}")
-        from ultralytics import YOLO
 
-        self.model = YOLO(self.model_path)
+        try:
+            runtime = load_raw_inference_runtime(
+                self._requested_model_path,
+                self.cfg,
+                runtime_factory=self._runtime_factory,
+            )
+        except FileNotFoundError as exc:
+            missing_path = getattr(exc, "filename", None) or self.model_path
+            raise FileNotFoundError(
+                f"模型文件不存在: {missing_path}"
+            ) from exc
+        self._runtime = runtime
+        self.model = runtime
+        self.model_path = runtime.active_model_path
         self.logger.info("模型已加载: %s", self.model_path)
         return self.model
+
+    def _prediction_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "verbose": False,
+            "conf": self.settings.inference_conf,
+        }
+        if self._runtime is None or self._requested_model_path is not None:
+            kwargs["device"] = self.settings.inference_device
+        return kwargs
+
+    def close(self) -> None:
+        """Release an internally owned inference runtime."""
+
+        if self._runtime is not None:
+            self._runtime.release()
+            self._runtime = None
+            self.model = None
+
+    release = close
+
+    def __enter__(self) -> "ActiveLearningSelector":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     def initialize_pool(
         self,
@@ -209,12 +254,7 @@ class ActiveLearningSelector:
         failures: list[dict[str, str]] = []
         for path in paths:
             try:
-                results = model.predict(
-                    path,
-                    verbose=False,
-                    conf=self.settings.inference_conf,
-                    device=self.settings.inference_device,
-                )
+                results = model.predict(path, **self._prediction_kwargs())
                 evidence = detection_evidence(
                     confidences_from_detection_results(results),
                     no_detection_uncertainty=self.settings.no_detection_uncertainty,
@@ -444,7 +484,7 @@ class ActiveLearningSelector:
 
 
 def create_active_learning_selector(
-    model_path: str,
+    model_path: str | None = None,
     logger: Optional[logging.Logger] = None,
 ) -> ActiveLearningSelector:
     return ActiveLearningSelector(model_path, logger)

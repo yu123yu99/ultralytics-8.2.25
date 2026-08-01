@@ -7,10 +7,16 @@
 
 import logging
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.data.image_extensions import iter_image_files
+from yolov8.utils.inference_config import build_inference_params
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +30,12 @@ class AutoAnnotation:
     def __init__(
         self,
         model_path: Optional[str] = None,
-        confidence_threshold: float = 0.5,
+        confidence_threshold: Optional[float] = None,
         logger: Optional[logging.Logger] = None,
+        *,
+        cfg: Any = None,
+        model: Any = None,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ):
         """
         初始化自动标注器
@@ -36,26 +46,55 @@ class AutoAnnotation:
             logger: 日志记录器
         """
         self.logger = logger or logging.getLogger(__name__)
-        self.model_path = model_path
-        self.confidence_threshold = confidence_threshold
-        self.model = None
+        self.cfg = cfg
+        self.model_path = (
+            str(model_path).strip() if model_path is not None else None
+        )
+        self._requested_model_path = model_path
+        self.confidence_threshold = float(
+            build_inference_params(cfg)["conf"]
+            if confidence_threshold is None
+            else confidence_threshold
+        )
+        self.model = model
+        self._runtime_factory = runtime_factory
+        self._runtime: RawInferenceRuntime | None = None
 
-        if model_path:
+        if model_path is not None and self.model is None:
             self._load_model()
 
-    def _load_model(self):
+    def _load_model(self) -> None:
         """加载模型"""
+        if self.model is not None:
+            return
         try:
-            from yolov8.utils.unified_error_handler import safe_import
-
-            yolo_module = safe_import("ultralytics", "ultralytics")
-            if yolo_module:
-                from ultralytics import YOLO
-
-                self.model = YOLO(self.model_path)
-                self.logger.info(f"模型已加载: {self.model_path}")
+            runtime = load_raw_inference_runtime(
+                self._requested_model_path,
+                self.cfg,
+                runtime_factory=self._runtime_factory,
+            )
+            self._runtime = runtime
+            self.model = runtime
+            self.model_path = runtime.active_model_path
+            self.logger.info("模型已加载: %s", self.model_path)
         except Exception as e:
             self.logger.warning(f"加载模型失败: {e}")
+
+    def close(self) -> None:
+        """Release an internally owned inference runtime."""
+
+        if self._runtime is not None:
+            self._runtime.release()
+            self._runtime = None
+            self.model = None
+
+    release = close
+
+    def __enter__(self) -> "AutoAnnotation":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     def annotate_image(
         self, image_path: str, output_format: str = "yolo", save_path: Optional[str] = None
@@ -71,7 +110,9 @@ class AutoAnnotation:
         Returns:
             标注结果字典
         """
-        if not self.model:
+        if self.model is None:
+            self._load_model()
+        if self.model is None:
             self.logger.error("模型未加载")
             return None
 

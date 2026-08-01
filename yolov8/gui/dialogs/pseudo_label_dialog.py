@@ -79,6 +79,7 @@ class _PseudoLabelThread(QThread):
         handler = _SignalLogHandler(self.log_msg)
         handler.setFormatter(logging.Formatter("[%(levelname)s] %(message)s"))
         logger.addHandler(handler)
+        labeler = None
         try:
             from yolov8.data.pseudo_labeler import PseudoLabeler
 
@@ -101,6 +102,9 @@ class _PseudoLabelThread(QThread):
             else:
                 self.error_occurred.emit(str(exc))
         finally:
+            close = getattr(labeler, "close", None)
+            if callable(close):
+                close()
             logger.removeHandler(handler)
 
 

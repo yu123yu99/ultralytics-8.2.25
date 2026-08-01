@@ -1,4 +1,7 @@
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 from PySide6.QtGui import QPixmap
 from PySide6.QtCore import QRectF
@@ -77,3 +80,68 @@ def test_manual_annotation_tab_reports_label_write_failure(qtbot, tmp_path, monk
     page.on_save_label()
 
     assert errors and "read-only" in errors[0][1]
+
+
+def test_manual_smart_annotation_uses_backend_policy_and_releases(
+    qtbot,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from yolov8.core import raw_inference_runtime as runtime_module
+
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    pixmap = QPixmap(100, 80)
+    pixmap.fill()
+    pixmap.save(str(image_dir / "frame.jpg"))
+    state = SimpleNamespace(load_calls=[], predict_calls=[], released=False)
+
+    class FakeTensor:
+        def __init__(self, values, scalar=None) -> None:
+            self.values = np.asarray(values)
+            self.scalar = scalar
+
+        def __getitem__(self, _index):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self.values
+
+        def item(self):
+            return self.scalar
+
+    class FakeRuntime:
+        names = {0: "person"}
+
+        def __init__(self, _config) -> None:
+            pass
+
+        def load(self, model_path=None) -> None:
+            state.load_calls.append(model_path)
+
+        def predict(self, source, **kwargs):
+            state.predict_calls.append((source, kwargs))
+            box = SimpleNamespace(
+                xywh=FakeTensor([50.0, 40.0, 20.0, 10.0]),
+                cls=FakeTensor([0], scalar=0),
+            )
+            return [SimpleNamespace(boxes=[box])]
+
+        def release(self) -> None:
+            state.released = True
+
+    monkeypatch.setattr(runtime_module, "RawInferenceRuntime", FakeRuntime)
+    page = manual_annotation_tab_module.ManualAnnotationTab()
+    qtbot.addWidget(page)
+    page.open_directory(str(image_dir))
+
+    page.on_smart_annotate()
+
+    assert state.load_calls == [None]
+    assert state.released is True
+    assert len(state.predict_calls) == 1
+    assert page.classes == ["目标", "person"]
+    assert len(page.canvas.boxes) == 1

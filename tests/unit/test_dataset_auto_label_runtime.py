@@ -74,6 +74,35 @@ def _write_images(root: Path, names: tuple[str, ...]) -> list[Path]:
     return paths
 
 
+def test_auto_label_default_model_uses_backend_policy_and_releases(
+) -> None:
+    state = SimpleNamespace(load_calls=[], released=False)
+
+    class FakeRuntime:
+        active_model_path = "policy-model.engine"
+        names = {0: "defect"}
+
+        def __init__(self, _cfg) -> None:
+            pass
+
+        def load(self, model_path=None) -> None:
+            state.load_calls.append(model_path)
+
+        def predict(self, _source, **_kwargs):
+            return [SimpleNamespace(boxes=None)]
+
+        def release(self) -> None:
+            state.released = True
+
+    labeler = AutoLabeler(None, runtime_factory=FakeRuntime)
+
+    assert state.load_calls == [None]
+    assert labeler.model_path == "policy-model.engine"
+    assert labeler.model.names == {0: "defect"}
+    labeler.close()
+    assert state.released is True
+
+
 def test_auto_label_config_blocks_are_synchronized_and_safe() -> None:
     blocks = [
         yaml.safe_load(path.read_text(encoding="utf-8"))["data_auto_label"]

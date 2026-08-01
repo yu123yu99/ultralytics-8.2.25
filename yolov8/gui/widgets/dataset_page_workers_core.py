@@ -259,7 +259,7 @@ class _AutoLabelThread(QThread):
     def __init__(
         self,
         img_dir: str,
-        model_path: str,
+        model_path: str | None,
         conf: float = 0.25,
         parent=None,
         *,
@@ -272,12 +272,16 @@ class _AutoLabelThread(QThread):
         self._cfg = cfg
 
     def run(self) -> None:
+        labeler = None
         try:
             from yolov8.data.dataset_auto_label_config import DatasetAutoLabelSettings
             from yolov8.utils.data.auto_labeler import AutoLabeler
 
             settings = DatasetAutoLabelSettings.from_config(self._cfg)
-            self.log_msg.emit(f"正在加载模型: {self._model_path}")
+            if self._model_path is None:
+                self.log_msg.emit("正在按生产后端策略选择自动标注模型")
+            else:
+                self.log_msg.emit(f"正在加载模型: {self._model_path}")
             out_dir = self._img_dir.parent / settings.output_dirname
             labeler = AutoLabeler(
                 self._model_path,
@@ -317,6 +321,9 @@ class _AutoLabelThread(QThread):
         except Exception as exc:
             logger.exception("自动标注线程异常: %s", exc)
             self.error_occurred.emit(str(exc))
+        finally:
+            if labeler is not None:
+                labeler.close()
 
 class _AnalysisThread(QThread):
     finished_ok = Signal(dict)
