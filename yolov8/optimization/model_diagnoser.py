@@ -18,12 +18,16 @@ from __future__ import annotations
 import logging
 import warnings
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import torch
 import torch.nn as nn
+from yolov8.core.raw_inference_runtime import (
+    RawInferenceRuntime,
+    load_raw_inference_runtime,
+)
 from yolov8.utils.inference_config import build_inference_params
 
 logger = logging.getLogger(__name__)
@@ -244,6 +248,8 @@ class ModelDiagnoser:
         model_path: str,
         cfg: Optional[Any] = None,
         logger_inst: Optional[logging.Logger] = None,
+        *,
+        runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
     ) -> None:
         """
         初始化诊断器。
@@ -255,6 +261,7 @@ class ModelDiagnoser:
         """
         self.model_path = model_path
         self._cfg = cfg or _global_config
+        self._runtime_factory = runtime_factory
         self.logger = logger_inst or logging.getLogger(__name__)
 
         # 从配置读取参数
@@ -513,8 +520,12 @@ class ModelDiagnoser:
     def _get_yolo_model(self) -> Any:
         """延迟加载 YOLO 模型（用于推理接口）。"""
         if self._yolo_model is None:
-            from ultralytics import YOLO
-            self._yolo_model = YOLO(self.model_path)
+            self._yolo_model = load_raw_inference_runtime(
+                self.model_path,
+                self._cfg,
+                device=self.device,
+                runtime_factory=self._runtime_factory,
+            )
             self.logger.info(f"[Diagnoser] YOLO 模型已加载: {self.model_path}")
         return self._yolo_model
 
@@ -522,9 +533,44 @@ class ModelDiagnoser:
         """延迟获取底层 PyTorch nn.Module，并移至目标设备。"""
         if self._torch_model is None:
             yolo = self._get_yolo_model()
-            self._torch_model = yolo.model.to(self.device)
-            self._torch_model.eval()
+            try:
+                model_wrapper = getattr(yolo, "model", None)
+                nested_model = getattr(model_wrapper, "model", None)
+                torch_model = (
+                    nested_model
+                    if isinstance(nested_model, nn.Module)
+                    else model_wrapper
+                )
+                if not isinstance(torch_model, nn.Module):
+                    raise TypeError("诊断模型没有公开 PyTorch nn.Module")
+                self._torch_model = torch_model.to(self.device)
+                self._torch_model.eval()
+            except Exception:
+                self.close()
+                raise
         return self._torch_model
+
+    def close(self) -> None:
+        """释放诊断器持有的推理运行时。"""
+
+        runtime = self._yolo_model
+        self._yolo_model = None
+        self._torch_model = None
+        close = getattr(runtime, "close", None) or getattr(
+            runtime,
+            "release",
+            None,
+        )
+        if callable(close):
+            close()
+
+    release = close
+
+    def __enter__(self) -> "ModelDiagnoser":
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
 
     def _preprocess_image(self, img_rgb: np.ndarray) -> torch.Tensor:
         """将 HxWx3 uint8 RGB 图像转换为归一化的模型输入张量。"""

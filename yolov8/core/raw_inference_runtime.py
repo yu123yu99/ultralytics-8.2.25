@@ -187,13 +187,17 @@ def load_raw_inference_runtime(
     model_path: str | None,
     config: Any = None,
     *,
+    device: str | None = None,
     runtime_factory: Callable[..., RawInferenceRuntime] = RawInferenceRuntime,
 ) -> RawInferenceRuntime:
     """Create and load a raw runtime with transactional failure cleanup."""
 
     runtime = runtime_factory(config)
     try:
-        runtime.load(model_path)
+        if device is None:
+            runtime.load(model_path)
+        else:
+            runtime.load(model_path, device=device)
     except Exception:
         try:
             runtime.release()
