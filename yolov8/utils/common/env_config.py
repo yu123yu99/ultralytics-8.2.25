@@ -18,6 +18,7 @@ from typing import ClassVar, Optional, Dict, Any, Union, Tuple
 from threading import Lock
 from yolov8.utils.config_migration import canonicalize_config_key, migrate_config_dict
 from yolov8.utils.common.runtime_paths import get_package_root, get_runtime_root
+from yolov8.utils.system.config_env import apply_env_overrides
 
 # 跨平台文件锁处理
 if os.name == "nt":
@@ -305,6 +306,7 @@ class ConfigManager:
                 self._base_data = fast_deepcopy(self._DEFAULT_CONFIG)
 
         merged_data = migrate_config_dict(merged_data, include_aliases=True)
+        merged_data = apply_env_overrides(merged_data)
 
         res_data = None
         try:

@@ -87,6 +87,39 @@ def test_config_manager_save_persists_only_user_overrides(monkeypatch):
         shutil.rmtree(project_dir, ignore_errors=True)
 
 
+def test_config_manager_applies_environment_overrides_without_persisting_them(
+    monkeypatch,
+):
+    project_dir = _make_project_dir()
+    monkeypatch.delenv("YOLOV8_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("YOLOV8_CONFIG_PATH", raising=False)
+    monkeypatch.setenv("YOLO_TRAINING_EPOCHS", "123")
+    monkeypatch.chdir(project_dir)
+
+    try:
+        _write_yaml(
+            project_dir / "yolov8" / "config.yaml",
+            {"training": {"epochs": 10}},
+        )
+        _write_yaml(
+            project_dir / "config.yaml",
+            {"training": {"epochs": 20}},
+        )
+
+        from yolov8.utils.common.env_config import ConfigManager
+
+        cfg = ConfigManager("config.yaml")
+
+        assert cfg.get("training.epochs") == 123
+        assert cfg.save() is True
+        saved = yaml.safe_load(
+            (project_dir / "config.yaml").read_text(encoding="utf-8")
+        )
+        assert saved["training"]["epochs"] == 20
+    finally:
+        shutil.rmtree(project_dir, ignore_errors=True)
+
+
 def test_get_config_respects_env_config_dir(monkeypatch):
     config_dir = _make_project_dir() / "configs"
     config_dir.mkdir(parents=True, exist_ok=True)

@@ -10,6 +10,10 @@ from pydantic import BaseModel, Field, field_validator
 from pathlib import Path
 
 from yolov8.utils.inference_config import DEFAULT_MODEL_PATH
+from yolov8.utils.system.config_env import (
+    apply_env_overrides,
+    parse_env_override_value,
+)
 
 
 class PathsConfig(BaseModel):
@@ -574,50 +578,10 @@ def validate_config(config_dict: dict) -> bool:
 
 
 def _parse_env_override_value(value: str) -> str | bool | int | float:
-    text = value.strip()
-    lowered = text.lower()
-    if lowered in {"true", "false"}:
-        return lowered == "true"
-    if text and text.lstrip("+-").isdigit():
-        return int(text)
-    if any(marker in lowered for marker in (".", "e")):
-        try:
-            return float(text)
-        except ValueError:
-            pass
-    return text
+    """Backward-compatible alias for the shared scalar parser."""
+    return parse_env_override_value(value)
 
 
 def _apply_env_overrides(config: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    应用环境变量覆盖
-
-    环境变量格式: YOLO_<SECTION>_<KEY>
-    例如: YOLO_TRAINING_EPOCHS=100
-
-    Args:
-        config: 原始配置字典
-
-    Returns:
-        应用环境变量后的配置
-    """
-    import os
-
-    for env_key, env_value in os.environ.items():
-        if not env_key.startswith("YOLO_"):
-            continue
-
-        # 解析环境变量
-        parts = env_key[5:].lower().split("_")
-        if len(parts) < 2:
-            continue
-
-        section = parts[0]
-        key = "_".join(parts[1:])
-
-        # 应用覆盖
-        section_config = config.get(section)
-        if isinstance(section_config, dict):
-            section_config[key] = _parse_env_override_value(env_value)
-
-    return config
+    """Backward-compatible alias for the shared override implementation."""
+    return apply_env_overrides(config)
