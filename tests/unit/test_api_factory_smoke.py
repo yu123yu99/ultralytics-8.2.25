@@ -271,6 +271,7 @@ def test_create_app_isolation_and_backward_compatibility(monkeypatch):
     assert "/detect" in route_paths
     assert "/health" in route_paths
     assert "/healthz" in route_paths
+    assert "/api/v1/inference/backend/metrics" in route_paths
     assert "/api/v1/detect/image" in route_paths
     assert "/api/v1/models" in route_paths
     assert "/api/v1/models/{model_path:path}/info" in route_paths

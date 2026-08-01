@@ -7,6 +7,9 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
+from yolov8.core.inference.backend_runtime_status import (
+    build_backend_runtime_status,
+)
 from yolov8.utils.inference_config import build_inference_params, get_inference_model_path
 
 
@@ -29,6 +32,7 @@ class DetectionService:
         self.inference_deps_available = inference_deps_available
         self.cv2 = cv2_module
         self.np = np_module
+        self._default_model_cache_key: Optional[str] = None
 
     def normalize_detection_output(self, result: Any) -> List[Dict[str, Any]]:
         if result is None:
@@ -77,13 +81,22 @@ class DetectionService:
         return self.normalize_detection_output(result)
 
     def get_model(self, model_path: Optional[str] = None) -> Any:
-        if model_path is None:
-            model_path = get_inference_model_path(self.runtime.config)
+        is_configured_default = model_path is None
+        configured_default_path = (
+            get_inference_model_path(self.runtime.config)
+            if is_configured_default
+            else None
+        )
 
         with self.runtime.model_lock:
-            if model_path in self.runtime.model_cache:
-                self.runtime.current_model_path = model_path
-                return self.runtime.model_cache[model_path]
+            cache_key = (
+                self._default_model_cache_key
+                if is_configured_default
+                else model_path
+            )
+            if cache_key in self.runtime.model_cache:
+                self.runtime.current_model_path = cache_key
+                return self.runtime.model_cache[cache_key]
 
             engine = None
             try:
@@ -97,9 +110,29 @@ class DetectionService:
 
                 engine = InferenceEngine(self.runtime.config)
                 engine.load(model_path)
+                model_path = str(
+                    getattr(engine, "active_model_path", None)
+                    or model_path
+                    or configured_default_path
+                )
                 self.runtime.model_cache[model_path] = engine
+                if is_configured_default:
+                    self._default_model_cache_key = model_path
                 self.runtime.current_model_path = model_path
-                self.logger.info("模型已加载: %s", model_path)
+                backend_status = build_backend_runtime_status(engine)
+                log_method = (
+                    self.logger.warning
+                    if backend_status["degraded"]
+                    else self.logger.info
+                )
+                log_method(
+                    "模型已加载: %s "
+                    "(backend=%s, admission=%s, degraded=%s)",
+                    model_path,
+                    backend_status["backend"] or "unknown",
+                    backend_status["admission"],
+                    backend_status["degraded"],
+                )
                 return engine
             except self.http_exception_cls:
                 if engine is not None:
@@ -218,6 +251,7 @@ class DetectionService:
                     or self.runtime.current_model_path
                     or "unknown"
                 ),
+                "backend_status": build_backend_runtime_status(model),
                 "image_size": img.shape[:2],
             }
             if global_anomaly_result is not None:

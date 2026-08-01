@@ -57,6 +57,7 @@ from yolov8.version import __version__
 # 将依赖性导入放到 FASTAPI_AVAILABLE 分支里，保证“仅导入模块”不会直接崩溃。
 if FASTAPI_AVAILABLE:
     from yolov8.api.auth_routes import register_auth_routes
+    from yolov8.api.backend_metrics_routes import register_backend_metrics_routes
     from yolov8.api.error_handlers import register_error_handlers
     from yolov8.utils.api.api_middleware import create_api_middleware
     from yolov8.utils.api.api_auth import AuthMethod
@@ -138,6 +139,7 @@ class DetectionResponse(BaseModel):
     detections: List[Dict[str, Any]]
     processing_time: float
     model_path: str
+    backend_status: Dict[str, Any] = Field(default_factory=dict)
     image_size: tuple
 
 
@@ -365,6 +367,7 @@ def create_app(
     # 注册路由到这个独立的 app 实例上
     register_error_handlers(local_app, local_route_deps)
     register_health_routes(local_app, local_route_deps)
+    register_backend_metrics_routes(local_app, local_route_deps)
     register_model_routes(local_app, local_route_deps)
     register_detection_routes(local_app, local_route_deps)
     register_ops_routes(local_app, local_route_deps)

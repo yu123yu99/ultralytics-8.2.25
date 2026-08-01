@@ -7,6 +7,9 @@ import pytest
 
 from yolov8.api.detection_service import DetectionService
 from yolov8.api.runtime import ApiRuntime
+from yolov8.core.inference.backend_observability import (
+    inactive_backend_observability_snapshot,
+)
 
 
 class DummyConfig:
@@ -166,6 +169,58 @@ def test_api_runtime_refresh_clears_cache_and_resets_semaphore():
     assert first_semaphore is not second_semaphore
 
 
+def test_api_runtime_reports_unique_cached_emergency_backend_status():
+    runtime = ApiRuntime(
+        config=DummyConfig(),
+        logger=logging.getLogger("test-api-runtime-backend-status"),
+        fastapi_available=False,
+    )
+    engine = SimpleNamespace(
+        active_backend="openvino",
+        active_backend_device="cpu",
+        active_model_path="assets/model_openvino",
+        backend_policy_status=SimpleNamespace(
+            candidate=SimpleNamespace(
+                backend="openvino",
+                device="cpu",
+                artifact="assets/model_openvino",
+                admission="emergency",
+                acceptance="failed",
+            ),
+            degraded=True,
+        ),
+    )
+    runtime.model_cache["configured.pt"] = engine
+    runtime.model_cache["assets/model_openvino"] = engine
+
+    statuses = runtime.cached_backend_statuses()
+
+    assert statuses == [
+        {
+            "backend": "openvino",
+            "device": "cpu",
+            "model_path": "assets/model_openvino",
+            "admission": "emergency",
+            "acceptance": "failed",
+            "degraded": True,
+            "policy_managed": True,
+            "recovery": {
+                "enabled": False,
+                "state": "unavailable",
+                "attempt_count": 0,
+                "consecutive_failures": 0,
+                "last_attempt_at": "",
+                "next_attempt_at": "",
+                "last_error": "",
+                "recovered_at": "",
+            },
+            "observability": inactive_backend_observability_snapshot(
+                state="unavailable"
+            ),
+        }
+    ]
+
+
 def test_detection_service_process_image_returns_structured_result():
     runtime = ApiRuntime(
         config=DummyConfig(
@@ -212,6 +267,19 @@ def test_detection_service_process_image_returns_structured_result():
     class FakeModel:
         def __init__(self):
             self.calls = []
+            self.active_backend = "openvino"
+            self.active_backend_device = "cpu"
+            self.active_model_path = "assets/model_openvino"
+            self.backend_policy_status = SimpleNamespace(
+                candidate=SimpleNamespace(
+                    backend="openvino",
+                    device="cpu",
+                    artifact="assets/model_openvino",
+                    admission="emergency",
+                    acceptance="failed",
+                ),
+                degraded=True,
+            )
 
         def predict(self, **kwargs):
             self.calls.append(kwargs)
@@ -232,6 +300,8 @@ def test_detection_service_process_image_returns_structured_result():
     assert result["success"] is True
     assert result["model_path"] == "weights.pt"
     assert result["image_size"] == (32, 64)
+    assert result["backend_status"]["degraded"] is True
+    assert result["backend_status"]["admission"] == "emergency"
     assert result["detections"][0]["class_name"] == "person"
     assert model.calls[0]["conf"] == 0.31
     assert model.calls[0]["iou"] == 0.52
@@ -276,6 +346,55 @@ def test_detection_service_get_model_reuses_cached_engine(monkeypatch):
     assert first is second
     assert runtime.current_model_path == "weights.pt"
     assert runtime.is_model_cached("weights.pt") is True
+    assert FakeEngine.created == 1
+
+
+def test_detection_service_default_model_uses_backend_policy_and_selected_cache_key(
+    monkeypatch,
+):
+    runtime = ApiRuntime(
+        config=DummyConfig(
+            {"prediction.model_path": "weights/configured.pt"}
+        ),
+        logger=logging.getLogger("test-api-default-backend-policy"),
+        fastapi_available=False,
+    )
+    service = DetectionService(
+        runtime=runtime,
+        logger=logging.getLogger("test-api-default-backend-policy"),
+        http_exception_cls=RuntimeError,
+        inference_deps_available=True,
+        cv2_module=None,
+        np_module=None,
+    )
+    fake_module = types.ModuleType("yolov8.core.inference.inference_engine")
+
+    class FakeEngine:
+        created = 0
+
+        def __init__(self, _cfg):
+            type(self).created += 1
+            self.active_model_path = "artifacts/selected.engine"
+            self.active_backend = "tensorrt"
+            self.active_backend_device = "cuda:0"
+
+        def load(self, path):
+            self.loaded_path = path
+
+    fake_module.InferenceEngine = FakeEngine
+    monkeypatch.setitem(
+        sys.modules,
+        "yolov8.core.inference.inference_engine",
+        fake_module,
+    )
+
+    first = service.get_model()
+    second = service.get_model()
+
+    assert first is second
+    assert first.loaded_path is None
+    assert runtime.current_model_path == "artifacts/selected.engine"
+    assert list(runtime.model_cache) == ["artifacts/selected.engine"]
     assert FakeEngine.created == 1
 
 

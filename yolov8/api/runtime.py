@@ -10,6 +10,10 @@ import os
 import threading
 from typing import Any, Callable, Dict, Optional
 
+from yolov8.core.inference.backend_runtime_status import (
+    build_backend_runtime_status,
+)
+
 _MISSING = object()
 
 
@@ -149,6 +153,18 @@ class ApiRuntime:
     def cached_model_paths(self) -> list[str]:
         with self.model_lock:
             return list(self.model_cache.keys())
+
+    def cached_backend_statuses(self) -> list[dict[str, Any]]:
+        with self.model_lock:
+            engines = list(
+                {id(engine): engine for engine in self.model_cache.values()}.values()
+            )
+        statuses = [build_backend_runtime_status(engine) for engine in engines]
+        return [
+            status
+            for status in statuses
+            if status["backend"] or status["model_path"]
+        ]
 
     def model_path_for_engine(self, engine: Any) -> Optional[str]:
         with self.model_lock:
