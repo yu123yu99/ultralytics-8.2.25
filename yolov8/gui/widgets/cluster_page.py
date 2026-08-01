@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from yolov8.config.config_utils import DEFAULT_MODEL_PATH, GUIConfigManager
+from yolov8.config.config_utils import GUIConfigManager
 from yolov8.gui.utils.text_edit import append_plain_text
 from yolov8.gui.widgets.cluster_page_helpers import (
     _DiscoveryQThread,
@@ -133,18 +133,13 @@ class ClusterPage(QWidget):
         if not ip or not src:
             ToastNotification.show_message("请填写目标 IP 和视频源", level="WARN")
             return
-        try:
-            model_path = self._config.get_model_path()
-        except Exception:
-            model_path = DEFAULT_MODEL_PATH
-
         spec = {
             "task_id": f"task-{uuid.uuid4().hex[:8]}",
             "source": src,
-            "model_path": model_path,
+            "model_path": None,
             "conf": self._conf_spin.value(),
             "imgsz": 640,
-            "device": "cpu",
+            "device": None,
         }
         self._task_thread = _SendTaskThread(ip, spec, parent=self)
         self._task_thread.log_line.connect(self._task_log_message.emit)

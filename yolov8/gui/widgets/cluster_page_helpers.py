@@ -4,10 +4,40 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
 from PySide6.QtCore import QThread, Signal
 
 logger = logging.getLogger(__name__)
+
+
+def _backend_transition_log_line(
+    status: object,
+    previous_status: Mapping[str, object] | None,
+) -> str | None:
+    if not isinstance(status, Mapping):
+        return None
+    backend = str(status.get("backend") or "unknown")
+    if status.get("degraded"):
+        if (
+            previous_status
+            and previous_status.get("degraded")
+            and previous_status.get("backend") == status.get("backend")
+        ):
+            return None
+        acceptance = str(status.get("acceptance") or "unknown")
+        return (
+            f"[WARN] 集群推理已降级到应急后端 {backend} "
+            f"(验收状态: {acceptance})"
+        )
+
+    recovery = status.get("recovery")
+    recovered = (
+        isinstance(recovery, Mapping) and recovery.get("state") == "recovered"
+    )
+    if (previous_status and previous_status.get("degraded")) or recovered:
+        return f"[OK] 集群推理已恢复到正式后端 {backend}"
+    return None
 
 
 class _DiscoveryQThread(QThread):
@@ -61,8 +91,20 @@ class _SendTaskThread(QThread):
                 self.log_line.emit(f"[Master] 节点 {self._ip} 不可用: {status}")
                 return
 
+            last_backend_status: dict[str, object] | None = None
+
             def _on_result(payload: dict) -> None:
+                nonlocal last_backend_status
                 if payload.get("type") == "result":
+                    backend_status = payload.get("backend_status")
+                    transition_message = _backend_transition_log_line(
+                        backend_status,
+                        last_backend_status,
+                    )
+                    if transition_message:
+                        self.log_line.emit(transition_message)
+                    if isinstance(backend_status, Mapping):
+                        last_backend_status = dict(backend_status)
                     self.log_line.emit(
                         f"帧 #{payload.get('frame', 0)}  "
                         f"检测: {payload.get('num_detections', 0)}  "
@@ -111,4 +153,9 @@ class _WorkerThread(QThread):
         self.wait(3000)
 
 
-__all__ = ["_DiscoveryQThread", "_SendTaskThread", "_WorkerThread"]
+__all__ = [
+    "_DiscoveryQThread",
+    "_SendTaskThread",
+    "_WorkerThread",
+    "_backend_transition_log_line",
+]
